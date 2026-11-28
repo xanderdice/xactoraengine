@@ -1,0 +1,454 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, symlink, rm, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { EditorProjects, editorRequest } from '../tools/editor-projects.js';
+import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, ProjectSession, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
+import { t, setLanguage } from '../editor/i18n.js';
+import { World } from '../src/core/world.js';
+import { serializeScene } from '../src/core/scene.js';
+async function fixture(t){const dir=await mkdtemp(join(tmpdir(),'webgpu-project-'));t.after(()=>rm(dir,{recursive:true,force:true}));const base=join(dir,'projects webgpu'),service=new EditorProjects(base),world=new World(),root=world.createEntity('Main'),document={...serializeScene(root,{format:'entities'}),assets:[]};return {dir,base,service,document};}
+test('creates persistent project and initial scene without global configuration, never replaces existing project',async t=>{
+    const {service,base,document}=await fixture(t);const initial=await service.run('defaultBase');assert.deepEqual(initial,{base});
+    const p=await service.run('create',{base,name:'Proyecto uno',document});assert.equal(p.scene,'Main.json');assert.deepEqual(p.document,document);
+    assert.equal(JSON.parse(await readFile(join(p.path,'project.json'))).name,'Proyecto uno');assert.deepEqual(JSON.parse(await readFile(join(p.path,'scenes','Main.json'))),document);
+    await assert.rejects(service.run('create',{base,name:'Proyecto uno',document}),/EEXIST/);await assert.rejects(service.run('create',{base,name:'../escape',document}),/Invalid/);
+    assert.deepEqual(await (await import('node:fs/promises')).readdir(join(base,'..')),['projects webgpu']);
+    const reopened=await new EditorProjects(base).run('open',{path:p.path});assert.deepEqual(reopened.document,document);
+});
+test('scene files survive restart, explicit save and exclusive creation',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),client=new ProjectSession((op,data)=>service.run(op,data));client.adopt(p);
+    const next=structuredClone(document);next.entities[next.root].name='Changed';await client.save(next);
+    const s=await client.createScene('Second.json',document);client.adopt(s);assert.equal(client.current.scenes.length,2);
+    const reopened=await new EditorProjects(base).run('open',{path:p.path,scene:'Second.json'});assert.equal(reopened.scene,'Second.json');assert.deepEqual((await client.openScene('Main.json')).document,next);
+    await assert.rejects(client.createScene('Main.json',document),/EEXIST/);await assert.rejects(client.openScene('../project.json'),/Invalid/);
+});
+test('asset directories and creation confined to project; reject traversal, symlinks and collisions',async t=>{
+    const {service,base,dir,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    await request('assetCreate',{kind:'folder',name:'Models'});await request('assetCreate',{folder:'Models',kind:'material',name:'Blue'});await request('assetCreate',{folder:'Models',kind:'script',name:'Movement'});
+    assert.deepEqual((await request('assets',{folder:'Models'})).map(x=>x.id),['Blue.mat','Movement.js']);assert.equal((await request('assets',{}))[0].folder,true);
+    await assert.rejects(request('assetCreate',{folder:'Models',kind:'material',name:'Blue'}),/EEXIST/);await assert.rejects(request('assetCreate',{kind:'script',name:''}),/Invalid/);await assert.rejects(request('assets',{folder:'..'}),/Invalid/);await assert.rejects(request('assets',{folder:'Models/../..'}),/Invalid/);await assert.rejects(request('assets',{folder:dir}),/Invalid/);
+    const outside=join(dir,'outside');await mkdir(outside);await writeFile(join(outside,'secret.txt'),'secret');await symlink(outside,join(p.path,'assets','link'),process.platform==='win32'?'junction':'dir');await assert.rejects(request('assets',{folder:'link'}),/Links/);assert.ok(!(await request('assets',{})).some(e=>e.id==='link'));
+    await assert.rejects(service.run('assets',{project:outside}),/not open/);
+});
+test('local project HTTP endpoint requires POST, same origin and custom header',async t=>{
+    const {service}=await fixture(t),server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));const url=`http://127.0.0.1:${server.address().port}`,headers={'Content-Type':'application/json','X-WebGPU-Editor':'1'};const body=JSON.stringify({op:'defaultBase'});
+    assert.equal((await fetch(url)).status,403);assert.equal((await fetch(url,{method:'POST',body,headers:{'Content-Type':'application/json'}})).status,403);assert.equal((await fetch(url,{method:'POST',body,headers:{...headers,Origin:'https://example.com'}})).status,403);
+    const response=await fetch(url,{method:'POST',body,headers});assert.equal(response.status,200);assert.equal(typeof (await response.json()).base,'string');
+});
+test('language catalogs switch without translating unknown authored strings',()=>{setLanguage('en',null);assert.equal(t('Archivo'),'File');assert.equal(t('My custom entity'),'My custom entity');setLanguage('es',null);assert.equal(t('Archivo'),'Archivo');setLanguage('unsupported',null);assert.equal(t('Archivo'),'Archivo');});
+
+test('persistent asset IDs survive rename, move and restart without overwriting',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const data=Buffer.from([0,1,2,255]),item=await request('assetImport',{name:'model.png',base64:data.toString('base64')});
+    assert.match(item.id,/^asset-/);assert.equal((await request('assets',{}))[0].assetId,item.id);
+    await request('assetCreate',{kind:'folder',name:'Models'});await request('assetMove',{id:item.id,folder:'Models',name:'Renamed.png'});
+    const newService=new EditorProjects(base);await newService.run('open',{path:p.path});
+    const got=await newService.run('assetRead',{project:p.path,id:item.id});assert.equal(got.path,'Models/Renamed.png');assert.deepEqual(Buffer.from(got.base64,'base64'),data);
+    await assert.rejects(request('assetImport',{name:'bad.exe',base64:'AA=='}),/extension/);await assert.rejects(request('assetImport',{name:'bad.glb',base64:'invalid'}),/Invalid/);
+    await assert.rejects(request('assetMove',{id:item.id,folder:'..',name:'outside.png'}),/Invalid/);
+    await request('assetImport',{folder:'Models',name:'Other.png',base64:'AA=='});
+    await assert.rejects(request('assetMove',{id:item.id,folder:'Models',name:'Other.png'}),/conflicts/);
+    await assert.rejects(request('assetRead',{id:'asset-unknown'}),/Unknown/);assert.equal((await request('assetRead',{id:item.id})).path,'Models/Renamed.png');
+});
+test('material writes validate before replacing the original descriptor',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const {id}=await request('assetCreate',{kind:'material',name:'Blue'}),old=await request('assetRead',{id});
+    await assert.rejects(request('materialSave',{id,document:{version:1,baseColor:[1,0,0,1],roughness:2,metallic:0}}),/Invalid/);
+    assert.deepEqual(await request('assetRead',{id}),old);
+    const next={version:1,baseColor:[0,0,1,1],roughness:.25,metallic:.9};await request('materialSave',{id,document:next});
+    assert.deepEqual(JSON.parse(Buffer.from((await request('assetRead',{id})).base64,'base64').toString()),next);
+});
+test('upload uses explicit same-origin header, accepts binary bytes and rejects wrong op',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));const url=`http://127.0.0.1:${server.address().port}`,headers={'Content-Type':'application/json','X-WebGPU-Editor':'1'};
+    const payload={op:'assetImport',data:{project:p.path,name:'x.png',base64:'AAEC/w=='}};
+    assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(payload)})).status,400);
+    const response=await fetch(url,{method:'POST',headers:{...headers,'X-WebGPU-Asset':'1'},body:JSON.stringify(payload)});assert.equal(response.status,200);assert.deepEqual(await readFile(join(p.path,'assets','x.png')),Buffer.from([0,1,2,255]));
+    assert.equal((await fetch(url,{method:'POST',headers:{...headers,'X-WebGPU-Asset':'1'},body:JSON.stringify({op:'defaultBase'})})).status,400);
+});
+
+test('material texture IDs are confined to registered project image files and survive moves',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const {id}=await request('assetCreate',{kind:'material',name:'Blue'}),image=await request('assetImport',{name:'image.png',base64:'AA=='}),old=await request('assetRead',{id});
+    const next={version:1,baseColor:[1,1,1,1],roughness:.5,metallic:0,maps:{texture:image.id}};
+    await assert.rejects(request('materialSave',{id,document:{...next,maps:{texture:id}}}),/supported texture/);assert.deepEqual(await request('assetRead',{id}),old);
+    await request('materialSave',{id,document:next});await request('assetMove',{id:image.id,name:'renamed.png'});assert.deepEqual(await request('textureAssets',{}),[{id:image.id,path:'renamed.png'}]);
+    assert.deepEqual(JSON.parse(Buffer.from((await request('assetRead',{id})).base64,'base64').toString()),next);
+});
+
+test('material catalogue discovers nested descriptors without decoding or following links',async t=>{
+    const {service,base,dir,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const folder=join(p.path,'assets','nested');await mkdir(folder);await writeFile(join(folder,'a.mat'),'not decoded');await writeFile(join(folder,'b.material.json'),'not decoded');await writeFile(join(folder,'c.png'),'not decoded');await symlink(dir,join(folder,'outside'),process.platform==='win32'?'junction':'dir');
+    const catalog=await request('materialAssets');assert.deepEqual(catalog.map(a=>a.path),['nested/a.mat','nested/b.material.json']);assert.deepEqual(await request('materialAssets'),catalog);assert.equal((await request('assetRead',{id:catalog[0].id})).path,'nested/a.mat');
+    await request('assetMove',{id:catalog[0].id,folder:'',name:'renamed.mat'});assert.equal((await request('materialAssets')).find(a=>a.id===catalog[0].id).path,'renamed.mat');
+});
+
+test('model catalogue discovers nested GLBs without loading contents or following links; scene listing counts saved actants',async t=>{
+    const {service,base,dir,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const folder=join(p.path,'assets','nested');await mkdir(folder);await writeFile(join(folder,'a.glb'),'not decoded');await writeFile(join(folder,'b.png'),'not decoded');await symlink(dir,join(folder,'outside'),process.platform==='win32'?'junction':'dir');
+    const models=await request('modelAssets');assert.equal(models.length,1);assert.equal(models[0].path,'nested/a.glb');assert.deepEqual(await request('modelAssets'),models);assert.equal((await request('assetRead',{id:models[0].id})).path,models[0].path);
+    assert.equal((await request('scenes'))[0].count,1);const changed=structuredClone(document);changed.editorCursor=[4,5,6];await request('sceneSave',{name:'Main.json',document:changed});assert.equal((await request('scenes'))[0].count,1);
+    await writeFile(join(p.path,'scenes','Broken.json'),'broken');assert.equal((await request('scenes')).find(e=>e.name==='Broken.json').count,null);
+});
+
+
+test('asset HTTP upload accepts the exact byte limit and rejects one byte over without writing',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document});
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,headers={'Content-Type':'application/json','X-WebGPU-Editor':'1','X-WebGPU-Asset':'1',Origin:url};
+    const upload=(name,bytes)=>fetch(url,{method:'POST',headers,body:JSON.stringify({op:'assetImport',data:{project:p.path,name,base64:bytes.toString('base64')}})});
+    const bytes=Buffer.alloc(LEGACY_ASSET_LIMIT+1,0xab),valid=bytes.subarray(0,LEGACY_ASSET_LIMIT),start=performance.now();
+    const accepted=await upload('boundary.png',valid);assert.equal(accepted.status,200);const item=await accepted.json();assert.match(item.id,/^asset-/);
+    assert.ok((await readFile(join(p.path,'assets','boundary.png'))).equals(valid));
+    t.diagnostic(`16 MiB HTTP + disk roundtrip: ${(performance.now()-start).toFixed(2)} ms`);
+    const rejected=await upload('oversized.png',bytes);assert.equal(rejected.status,400);assert.match((await rejected.json()).error,/16 MiB/);
+    await assert.rejects(readFile(join(p.path,'assets','oversized.png')),{code:'ENOENT'});assert.deepEqual((await service.run('assets',{project:p.path})).map(x=>x.id),['boundary.png']);
+});
+
+// GLB imports are packages now; raw-file tests above still verify exact binary bytes.
+test('GLB package writes original, embedded images, PBR and indexed subassets under selected folder',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    await request('assetCreate',{kind:'folder',name:'Characters'});
+    const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
+    for(const name of ['animated-robot.glb','morph-robot.glb','material-ao.glb','material-emissive.glb']){
+        const bytes=await readFile(new URL('../examples/assets/'+name,import.meta.url)),parsed=parseGLB(bytes),j=parsed.json,folder='Characters/'+name.slice(0,-4);
+        const result=await request('assetImport',{folder:'Characters',name,base64:bytes.toString('base64')});assert.equal(result.folder,folder);assert.equal(result.path,folder+'/'+name);
+        assert.deepEqual(Buffer.from((await request('assetRead',{id:result.id})).base64,'base64'),bytes);
+        const entries=await request('assets',{folder});assert.equal(entries.length,Object.values(result.counts).reduce((a,b)=>a+b,0));assert.equal(result.counts.animations,j.animations?.length??0);assert.equal(result.counts.skeletons,j.skins?.length??0);assert.equal(result.counts.meshes,j.meshes?.length??0);assert.equal(result.counts.textures,j.images?.length??0);assert.equal(result.counts.materials,j.materials?.length??0);
+        for(const [index,image] of (j.images??[]).entries()){
+            const entry=entries.find(e=>new RegExp('^texture_'+index+'(?:_|\\.)').test(e.id));assert.ok(entry);assert.deepEqual(Buffer.from((await request('assetRead',{id:entry.assetId})).base64,'base64'),Buffer.from(viewBytes(parsed,image.bufferView)));
+        }
+        for(const entry of entries.filter(e=>/\.(mesh|animation|skeleton|morph)\.json$/.test(e.id))){const data=JSON.parse(Buffer.from((await request('assetRead',{id:entry.assetId})).base64,'base64'));assert.equal(data.source,result.id);assert.ok(Number.isInteger(data.index));for(const primitive of data.primitives??[])if(primitive.material)assert.ok(entries.some(e=>e.assetId===primitive.material&&e.id.endsWith('.mat')));}
+        for(const entry of entries.filter(e=>e.id.endsWith('.mat'))){const material=JSON.parse(Buffer.from((await request('assetRead',{id:entry.assetId})).base64,'base64'));for(const id of Object.values(material.maps))assert.ok(entries.some(e=>e.assetId===id&&e.icon==='image'));await request('materialSave',{id:entry.assetId,document:material});}
+        await assert.rejects(request('assetImport',{folder:'Characters',name,base64:bytes.toString('base64')}),/EEXIST/);
+    }
+    assert.equal((await request('modelAssets')).length,4);assert.equal((await request('assets',{folder:'Characters'})).length,4);
+    await assert.rejects(request('assetImport',{folder:'Characters',name:'broken.glb',base64:'AA=='}),/GLB/);assert.equal((await request('assets',{folder:'Characters'})).length,4);
+    const old=await request('modelAssets');const model=old[0];await request('assetMove',{id:model.id,name:'renamed.glb'});const entries=await request('assets',{folder:model.path.split('/').slice(0,-1).join('/')});const mesh=entries.find(e=>e.id.endsWith('.mesh.json'));assert.equal(JSON.parse(Buffer.from((await request('assetRead',{id:mesh.assetId})).base64,'base64')).source,model.id);
+});
+
+test('GLB package failure leaves no partial folder or registry entries; existing destination is never overwritten',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const bytes=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),data={name:'Model.glb',base64:bytes.toString('base64')};
+    const before=await readFile(join(p.path,'project.json'));
+    const save=service.saveRegistry;service.saveRegistry=async()=>{throw Error('Injected manifest failure');};
+    await assert.rejects(request('assetImport',data),/Injected manifest failure/);assert.deepEqual(await request('assets'),[]);assert.deepEqual(await readFile(join(p.path,'project.json')),before);
+    service.saveRegistry=save;await request('assetCreate',{kind:'folder',name:'Model'});await writeFile(join(p.path,'assets','Model','keep.txt'),'keep');
+    await assert.rejects(request('assetImport',data),/EEXIST/);assert.equal(await readFile(join(p.path,'assets','Model','keep.txt'),'utf8'),'keep');assert.deepEqual(await readFile(join(p.path,'project.json')),before);
+    await assert.rejects(request('assetImport',{...data,folder:'../escape'}),/Invalid/);
+});
+
+test('new .mat is JSON, legacy material extension works, model badges follow actual references and texture replacement keeps ID',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const glb=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')});
+    const items=await request('assets',{folder:'Model'}),linkedMat=items.find(x=>x.icon==='material'&&x.linked),linkedTex=items.find(x=>x.icon==='image'&&x.linked);
+    assert.ok(linkedMat&&linkedTex);assert.ok(linkedMat.id.endsWith('.mat'));assert.ok((await request('modelLinks',{id:model.id})).length);
+    const {id}=await request('assetCreate',{kind:'material',name:'Unlinked'});assert.equal((await request('assets')).find(x=>x.assetId===id).linked,undefined);
+    const plain={version:1,baseColor:[1,1,1,1],roughness:1,metallic:0};const legacy=await request('assetImport',{name:'Legacy.material.json',base64:Buffer.from(JSON.stringify(plain)).toString('base64')});await request('materialSave',{id:legacy.id,document:plain});await request('assetMove',{id:legacy.id,name:'Legacy.mat'});assert.equal((await request('assetRead',{id:legacy.id})).path,'Legacy.mat');
+    const other=await request('assetImport',{name:'Other.png',base64:'AA=='});for(const mat of items.filter(x=>x.icon==='material'))await request('materialSave',{id:mat.assetId,document:{...plain,maps:{texture:other.id}}});
+    assert.equal((await request('assets',{folder:'Model'})).find(x=>x.assetId===linkedTex.assetId).linked,undefined);assert.equal((await request('assets')).find(x=>x.assetId===other.id).linked,true);
+    const before=await request('assetRead',{id:other.id});await assert.rejects(request('textureReplace',{id:other.id,name:'other.jpg',base64:'AQI='}),/same texture format/);assert.deepEqual(await request('assetRead',{id:other.id}),before);
+    await request('textureReplace',{id:other.id,name:'other.png',base64:'AQI='});const after=await request('assetRead',{id:other.id});assert.equal(after.path,before.path);assert.equal(after.base64,'AQI=');
+});
+
+test('browser project keys require both values; scene and project persistence and clearing are isolated',()=>{
+    const map=new Map([['other','keep']]),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+    assert.equal(readProject(storage),null);map.set('xeProjectName','A');assert.equal(readProject(storage),null);
+    assert.equal(writeProject(storage,{name:'A',path:'/projects/A',scene:'Second.json'}),true);assert.deepEqual(readProject(storage),{name:'A',path:'/projects/A',scene:'Second.json'});
+    assert.deepEqual([...map.keys()].filter(k=>k!=='other').sort(),['xeProjectName','xeProjectPath','xeProjectScene']);assert.equal(clearProject(storage),true);assert.equal(readProject(storage),null);assert.equal(map.get('other'),'keep');
+    assert.equal(readProject(null),null);assert.equal(writeProject(null,{}),false);assert.equal(clearProject(null),false);
+});
+test('independent opened projects do not overwrite each other or grant access after server restart',async t=>{
+    const {service,base,document}=await fixture(t);const a=await service.run('create',{base,name:'A',document}),b=await service.run('create',{base,name:'B',document});
+    await service.run('assetCreate',{project:a.path,kind:'text',name:'A'});await service.run('assetCreate',{project:b.path,kind:'text',name:'B'});
+    assert.deepEqual((await service.run('assets',{project:a.path})).map(a=>a.id),['A.txt']);assert.deepEqual((await service.run('assets',{project:b.path})).map(a=>a.id),['B.txt']);
+    const fresh=new EditorProjects(base);await assert.rejects(fresh.run('assets',{project:a.path}),/not open/);await fresh.run('open',{path:a.path});assert.equal((await fresh.run('assets',{project:a.path})).length,1);
+    await assert.rejects(fresh.run('assets',{project:b.path}),/not open/);
+});
+
+test('binary project transport imports and reads a GLB with an embedded image larger than 16 MiB',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document});
+    const {parseGLB,viewBytes}=await import('../src/assets/glb.js'),{deflateSync}=await import('node:zlib');
+    // Valid PNG with an intentionally uncompressed IDAT; exercise extraction without recoding.
+    const crcTable=Uint32Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=(n>>>1)^((n&1)?0xedb88320:0);return n;});
+    const chunk=(type,data)=>{const out=Buffer.alloc(data.length+12);out.writeUInt32BE(data.length);out.write(type,4);data.copy(out,8);let crc=0xffffffff;for(const b of out.subarray(4,-4))crc=(crc>>>8)^crcTable[(crc^b)&255];out.writeUInt32BE((crc^0xffffffff)>>>0,out.length-4);return out;};
+    const w=2304,h=2048,ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=6;
+    const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc((w*4+1)*h),{level:0})),chunk('IEND',Buffer.alloc(0))]);
+    assert.ok(png.length>LEGACY_ASSET_LIMIT);
+    const {json,bin}=parseGLB(await readFile(new URL('../examples/assets/material-ao.glb',import.meta.url)));
+    assert.ok(json.images.length);const index=json.images[0].bufferView;json.images[0].mimeType='image/png';
+    json.bufferViews[index]={buffer:0,byteOffset:bin.length,byteLength:png.length};
+    const rawLength=bin.length+png.length,binLength=(rawLength+3)&~3;json.buffers[0].byteLength=rawLength;
+    const text=Buffer.from(JSON.stringify(json)),jsonLength=(text.length+3)&~3;
+    const glb=Buffer.alloc(28+jsonLength+binLength);glb.writeUInt32LE(0x46546c67);glb.writeUInt32LE(2,4);glb.writeUInt32LE(glb.length,8);glb.writeUInt32LE(jsonLength,12);glb.writeUInt32LE(0x4e4f534a,16);glb.fill(32,20,20+jsonLength);text.copy(glb,20);glb.writeUInt32LE(binLength,20+jsonLength);glb.writeUInt32LE(0x004e4942,24+jsonLength);Buffer.from(bin).copy(glb,28+jsonLength);png.copy(glb,28+jsonLength+bin.length);
+    assert.ok(Buffer.from(viewBytes(parseGLB(glb),index)).equals(png));
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,baseHeaders={'X-WebGPU-Editor':'1',Origin:url};
+    const upload=(op,data,body,extra={})=>fetch(url,{method:'POST',headers:{...baseHeaders,'Content-Type':'application/octet-stream','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify({op,data:{project:p.path,...data}})),...extra},body});
+    const read=(id,maxBytes=ASSET_LIMIT)=>fetch(url,{method:'POST',headers:{...baseHeaders,'Content-Type':'application/json',Accept:'application/octet-stream'},body:JSON.stringify({op:'assetRead',data:{project:p.path,id,maxBytes}})});
+    await service.run('assetCreate',{project:p.path,kind:'folder',name:'Models'});
+    const start=performance.now(),response=await upload('assetImport',{folder:'Models',name:'Large.glb'},new Blob([glb]));assert.equal(response.status,200,await response.clone().text());const result=await response.json(),uploadMs=performance.now()-start;
+    assert.equal(result.folder,'Models/Large');assert.ok(result.extractedBytes>LEGACY_ASSET_LIMIT);assert.ok((await readFile(join(p.path,'assets',result.path))).equals(glb));
+    const entries=await service.run('assets',{project:p.path,folder:result.folder}),texture=entries.find(e=>e.id.startsWith('texture_0'));
+    assert.ok(texture);assert.ok((await readFile(join(p.path,'assets',result.folder,texture.id))).equals(png));
+    const readStart=performance.now(),download=await read(result.id);assert.equal(download.status,200);assert.equal(decodeURIComponent(download.headers.get('x-webgpu-asset-path')),result.path);assert.equal(Number(download.headers.get('content-length')),glb.length);assert.ok(Buffer.from(await download.arrayBuffer()).equals(glb));const downloadMs=performance.now()-readStart;
+    const image=await read(texture.assetId);assert.equal(image.status,200);assert.ok(Buffer.from(await image.arrayBuffer()).equals(png));
+    const denied=await read(result.id,LEGACY_ASSET_LIMIT);assert.equal(denied.status,400);assert.match((await denied.json()).error,/read budget/);
+    const duplicate=await upload('assetImport',{folder:'Models',name:'Large.glb'},new Blob([glb.subarray(0,32)]));assert.equal(duplicate.status,400);assert.ok((await readFile(join(p.path,'assets',result.path))).equals(glb));
+    const invalid=await upload('assetImport',{folder:'../escape',name:'escape.txt'},new Blob(['bad']));assert.equal(invalid.status,400);
+    const blocked=await upload('assetImport',{folder:'Models',name:'blocked.txt'},new Blob(['bad']),{Origin:'https://example.com'});assert.equal(blocked.status,403);
+    const replacement=await upload('textureReplace',{id:texture.assetId,name:'new.png'},new Blob([png]));assert.equal(replacement.status,200);assert.equal((await replacement.json()).id,texture.assetId);
+    const {request}=await import('node:http');
+    // Reject a declared oversized request before allocating or receiving its payload.
+    const oversized=await new Promise((resolve,reject)=>{const req=request(url,{method:'POST',headers:{...baseHeaders,'Content-Type':'application/octet-stream','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify({op:'assetImport',data:{project:p.path,name:'oversized.txt'}})),'Content-Length':ASSET_LIMIT+1}},res=>{let body='';res.on('data',c=>body+=c);res.on('end',()=>{resolve({status:res.statusCode,body});req.destroy();});});req.on('error',reject);req.flushHeaders();});
+    assert.equal(oversized.status,400);assert.match(oversized.body,/256 MiB/);await assert.rejects(readFile(join(p.path,'assets','oversized.txt')),{code:'ENOENT'});
+    t.diagnostic(`Large GLB ${glb.length} B, PNG ${png.length} B, binary upload + package ${uploadMs.toFixed(2)} ms, binary read ${downloadMs.toFixed(2)} ms`);
+});
+
+test('preview cache stores exact pixels in OS temp, invalidates linked texture edits and rejects stale writes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Preview',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const {id}=await request('assetCreate',{kind:'material',name:'Stone'}),image=await request('assetImport',{name:'stone.png',base64:'AA=='});
+    await request('materialSave',{id,document:{version:1,baseColor:[1,1,1,1],roughness:.5,metallic:0,maps:{texture:image.id}}});
+    const first=await request('previewRead',{id});assert.equal(first.base64,null);const pixels=Buffer.alloc(256*256*4,77),base64=pixels.toString('base64');
+    await assert.rejects(request('previewWrite',{id,key:first.key,base64:'AA=='}),/Invalid preview size/);
+    assert.deepEqual(await request('previewWrite',{id,key:first.key,base64}),{stored:true});assert.ok(service.previewDir.startsWith(join(tmpdir(),'xactora-preview-')));assert.deepEqual(await readFile(join(service.previewDir,first.key)),pixels);
+    assert.deepEqual(await request('previewRead',{id}),{key:first.key,base64});
+    await request('textureReplace',{id:image.id,name:'stone.png',base64:'AQI='});const second=await request('previewRead',{id});assert.notEqual(second.key,first.key);assert.equal(second.base64,null);assert.deepEqual(await request('previewWrite',{id,key:first.key,base64}),{stored:false});
+    await assert.rejects(request('previewRead',{id:image.id}),/Expected 3D/);await assert.rejects(request('previewRead',{id:'../secret'}),/Unknown asset/);
+});
+
+test('binary preview writes preserve pixels, enforce preview budget and reject stale keys',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'BinaryPreview',document});
+    const run=(op,data)=>service.run(op,{project:p.path,...data});
+    const {id}=await run('assetCreate',{kind:'material',name:'Stone'}),first=await run('previewRead',{id});
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,pixels=Buffer.alloc(PREVIEW_SIZE**2*4);for(let i=0;i<pixels.length;i++)pixels[i]=i%251;
+    const send=(key,bytes)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-WebGPU-Editor':'1','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify({op:'previewWrite',data:{project:p.path,id,key}}))},body:bytes});
+    for(const size of [0,pixels.length-1,pixels.length+1])assert.equal((await send(first.key,Buffer.alloc(size))).status,400);
+    assert.equal((await run('previewRead',{id})).base64,null);
+    const stored=await send(first.key,pixels);assert.equal(stored.status,200);assert.deepEqual(await stored.json(),{stored:true});
+    assert.deepEqual(await readFile(join(service.previewDir,first.key)),pixels);
+    assert.equal((await run('previewRead',{id})).base64,pixels.toString('base64'));
+    await run('materialSave',{id,document:{version:1,baseColor:[1,1,1,1],roughness:.25,metallic:0}});
+    const stale=await send(first.key,pixels);assert.equal(stale.status,200);assert.deepEqual(await stale.json(),{stored:false});
+    const second=await run('previewRead',{id});assert.notEqual(second.key,first.key);assert.equal(second.base64,null);
+    // Exercise the actual browser transport contract with a Blob; legacy JSON stays accepted.
+    const original=globalThis.fetch;globalThis.fetch=(path,options)=>original(new URL(path,url),options);
+    try{
+        assert.deepEqual(await projectRequest('previewRead',{project:p.path,id}),{key:second.key,base64:null});
+        assert.deepEqual(await projectRequest('previewWrite',{project:p.path,id,key:second.key,file:new Blob([pixels])}),{stored:true});
+        const hit=await projectRequest('previewRead',{project:p.path,id});assert.equal(hit.key,second.key);assert.deepEqual(Buffer.from(hit.bytes),pixels);assert.equal(hit.base64,undefined);
+        const read=accept=>original(url,{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1','Accept':accept},body:JSON.stringify({op:'previewRead',data:{project:p.path,id}})});
+        const binaryHit=await read('application/octet-stream');assert.equal(binaryHit.headers.get('x-webgpu-preview-key'),second.key);assert.equal(binaryHit.headers.get('cache-control'),'no-store');assert.deepEqual(Buffer.from(await binaryHit.arrayBuffer()),pixels);
+        const legacyHit=await read('application/json');assert.deepEqual(await legacyHit.json(),{key:second.key,base64:pixels.toString('base64')});
+        const invalid=await projectRequest('previewRead',{project:p.path,id:'../secret'}).catch(e=>e);assert.match(invalid.message,/Unknown asset/);
+    }finally{globalThis.fetch=original;}
+    assert.deepEqual(await readFile(join(service.previewDir,second.key)),pixels);
+});
+
+test('model and mesh preview keys follow linked material and texture changes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Preview',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const glb=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Model'});
+    const mesh=items.find(x=>x.icon==='mesh'&&x.id.endsWith('.mesh.json')),mat=items.find(x=>x.icon==='material'&&x.linked),tex=items.find(x=>x.icon==='image'&&x.linked);
+    const keys=async()=>Promise.all([model.id,mesh.assetId,mat.assetId].map(async id=>(await request('previewRead',{id})).key));
+    const before=await keys();assert.equal(new Set(before).size,3);
+    const old=JSON.parse(Buffer.from((await request('assetRead',{id:mat.assetId})).base64,'base64'));await request('materialSave',{id:mat.assetId,document:{...old,roughness:old.roughness===.123?.321:.123}});
+    const changed=await keys();for(let i=0;i<3;i++)assert.notEqual(changed[i],before[i]);
+    await request('textureReplace',{id:tex.assetId,name:tex.id,base64:'AAEC'});const replaced=await keys();for(let i=0;i<3;i++)assert.notEqual(replaced[i],changed[i]);
+});
+
+test('clip preview cache is distinct per original animation and follows source changes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Animation',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const glb=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'}),clips=items.filter(x=>x.id.endsWith('.animation.json'));
+    assert.equal(clips.length,2);const keys=async()=>Promise.all([model.id,...clips.map(x=>x.assetId)].map(async id=>(await request('previewRead',{id})).key));const before=await keys();assert.equal(new Set(before).size,3);
+    const material=items.find(x=>x.id.endsWith('.mat'));const old=JSON.parse(Buffer.from((await request('assetRead',{id:material.assetId})).base64,'base64'));await request('materialSave',{id:material.assetId,document:{...old,roughness:old.roughness===.123?.321:.123}});const after=await keys();for(let i=0;i<3;i++)assert.notEqual(after[i],before[i]);
+});
+
+test('compatible binary GLB reimport preserves IDs, authored materials, scene files and invalidates source previews',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Reimport',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
+    const original=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url));
+    const model=await request('assetImport',{name:'Model.glb',base64:original.toString('base64')}),items=await request('assets',{folder:'Model'}),mesh=items.find(x=>x.id.endsWith('.mesh.json')),mat=items.find(x=>x.id.endsWith('.mat')),tex=items.find(x=>x.icon==='image');
+    const authored=JSON.parse(Buffer.from((await request('assetRead',{id:mat.assetId})).base64,'base64'));await request('materialSave',{id:mat.assetId,document:{...authored,roughness:.123}});
+    const manifest=await readFile(join(p.path,'project.json')),scene=await readFile(join(p.path,'scenes','Main.json')),material=await request('assetRead',{id:mat.assetId}),texture=await request('assetRead',{id:tex.assetId});
+    const ids=[model.id,mesh.assetId,mat.assetId],keys=async()=>Promise.all(ids.map(async id=>(await request('previewRead',{id})).key)),before=await keys();
+    const reimport=bytes=>request('modelReimport',{id:model.id,name:'Edited.glb',base64:bytes.toString('base64')});
+    assert.equal((await reimport(original)).changed,false);assert.deepEqual(await keys(),before);
+    const edited=Buffer.from(original),parsed=parseGLB(edited),a=parsed.json.accessors[parsed.json.meshes[0].primitives[0].attributes.POSITION],v=viewBytes(parsed,a.bufferView),d=new DataView(v.buffer,v.byteOffset,v.byteLength),offset=a.byteOffset??0;d.setFloat32(offset,d.getFloat32(offset,true)+.125,true);
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,meta={op:'modelReimport',data:{project:p.path,id:model.id,name:'Edited.glb'}};
+    const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-WebGPU-Editor':'1','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify(meta))},body:edited});assert.equal(response.status,200);assert.equal((await response.json()).changed,true);
+    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,'project.json')),manifest);assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),scene);assert.deepEqual(await request('assetRead',{id:mat.assetId}),material);assert.deepEqual(await request('assetRead',{id:tex.assetId}),texture);
+    const after=await keys();assert.notEqual(after[0],before[0]);assert.notEqual(after[1],before[1]);assert.equal(after[2],before[2]);
+    const imageChanged=Buffer.from(edited),image=parseGLB(imageChanged);viewBytes(image,image.json.images[0].bufferView)[0]^=1;
+    await assert.rejects(reimport(imageChanged),/embedded images/);
+    const incompatible=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));await assert.rejects(reimport(incompatible),/unchanged indexed layout/);await assert.rejects(reimport(Buffer.from('bad')),/GLB/);
+    await assert.rejects(request('modelReimport',{id:mat.assetId,name:'Edited.glb',base64:edited.toString('base64')}),/Expected GLB/);
+    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,'project.json')),manifest);assert.deepEqual(await keys(),after);
+});
+
+test('scene assets are derived from actual references, with material values and texture dependencies; legacy files migrate',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Assets',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const {id}=await request('assetCreate',{kind:'material',name:'Used'}),unused=await request('assetCreate',{kind:'material',name:'Unused'});
+    const a=await request('assetImport',{name:'a.png',base64:'AA=='}),b=await request('assetImport',{name:'b.png',base64:'AQ=='});
+    const mat={version:1,baseColor:[1,0,0,1],roughness:.2,metallic:.5,maps:{texture:a.id}};
+    await request('materialSave',{id,document:mat});
+    const doc=structuredClone(document);doc.entities[doc.root].components.render={mesh:'box',material:id};doc.assets=[{id:unused.id,path:'fake'}];
+    const file=join(p.path,'scenes','Main.json'),read=async()=>JSON.parse(await readFile(file));
+    await request('sceneSave',{name:'Main.json',document:doc});let saved=await read();assert.deepEqual(new Set(saved.assets.map(a=>a.id)),new Set([id,a.id]));assert.deepEqual(saved.assets.find(a=>a.id===id).document,mat);
+    const changed={...mat,roughness:.9,maps:{texture:b.id}};
+    await request('materialSave',{id,scene:'Main.json',document:changed});saved=await read();assert.deepEqual(new Set(saved.assets.map(a=>a.id)),new Set([id,b.id]));assert.deepEqual(saved.assets.find(a=>a.id===id).document,changed);assert.deepEqual(saved.entities,doc.entities);
+    const before=await readFile(file);await request('materialSave',{id:unused.id,scene:'Main.json',document:mat});assert.deepEqual(await readFile(file),before);
+    const invalid={...changed,maps:{texture:unused.id}};await assert.rejects(request('materialSave',{id,scene:'Main.json',document:invalid}),/supported texture/);assert.deepEqual(await readFile(file),before);
+    delete saved.assets;await writeFile(file,JSON.stringify(saved));await request('sceneOpen',{name:'Main.json'});assert.deepEqual((await read()).assets.find(a=>a.id===id).document,changed);
+    await request('sceneSave',{name:'Main.json',document});assert.deepEqual((await read()).assets,[]);
+    assert.ok(await request('assetRead',{id}));
+});
+
+test('native model dependencies appear in scene assets and unused model packages do not',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Models',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const importModel=async name=>request('assetImport',{name,base64:(await readFile(new URL('../examples/assets/'+name,import.meta.url))).toString('base64')});
+    const model=await importModel('animated-robot.glb'),unused=await importModel('material-emissive.glb');
+    const doc=structuredClone(document);doc.entities[doc.root].model={asset:model.id,clip:0};
+    await request('sceneSave',{name:'Main.json',document:doc});
+    const assets=(await request('sceneOpen',{name:'Main.json'})).document.assets;
+    const linked=new Set((await request('modelLinks',{id:model.id})).flatMap(m=>m.primitives.map(p=>p.material)).filter(Boolean));
+    assert.ok(assets.some(a=>a.id===model.id));assert.ok(!assets.some(a=>a.id===unused.id));for(const id of linked)assert.ok(assets.some(a=>a.id===id&&a.document));
+    assert.equal(new Set(assets.map(a=>a.id)).size,assets.length);
+});
+
+test('queued writes preserve order and captured scene, keep indicator visible, and recover after errors',async()=>{
+    const events=[],calls=[];let release;
+    const gate=new Promise(r=>release=r),client=new ProjectSession(async(op,data)=>{calls.push([op,data]);if(calls.length===1)await gate;if(data.document?.fail)throw Error('write failed');return [];},saving=>events.push(saving));
+    client.adopt({path:'/project',scene:'A.json',scenes:[]});
+    const doc={value:1},first=client.save(doc);doc.value=2;const second=client.save(doc),material=client.saveMaterial('mat',{value:3});
+    await Promise.resolve();assert.equal(calls.length,1);assert.deepEqual(events,[true,true,true]);assert.equal(calls[0][1].document.value,1);assert.equal(client.pendingWrites,3);
+    release();await Promise.all([first,second,material]);assert.deepEqual(calls.map(([op,data])=>[op,data.document.value]),[['sceneSave',1],['sceneSave',2],['materialSave',3]]);assert.deepEqual(events,[true,true,true,false]);assert.equal(client.pendingWrites,0);
+    await assert.rejects(client.save({fail:true}),/write failed/);assert.equal(client.unsaved,true);await client.save({value:4});assert.equal(client.unsaved,false);assert.equal(events.at(-1),false);
+});
+
+test('file lock retries only transient errors, with a finite timeout',async()=>{
+    const {retryBusy}=await import('../tools/editor-projects.js');let attempts=0;
+    assert.equal(await retryBusy(()=>{if(++attempts<3)throw Object.assign(Error('locked'),{code:'EBUSY'});return 'saved';},{timeout:1000,interval:1}),'saved');assert.equal(attempts,3);
+    attempts=0;await assert.rejects(retryBusy(()=>{attempts++;throw Object.assign(Error('missing'),{code:'ENOENT'});},{interval:1}),/missing/);assert.equal(attempts,1);
+    await assert.rejects(retryBusy(()=>{throw Object.assign(Error('locked'),{code:'EPERM'});},{timeout:0,interval:1}),/locked/);
+});
+
+test('10000 actants persist over HTTP, retain GUIDs and material sync under a separate bounded scene budget',async t=>{
+    const {service,base}=await fixture(t),{SCENE_LIMIT,JSON_LIMIT}=await import('../editor/projects.js');
+    const {instantiateScene,sceneLimits}=await import('../src/core/scene.js');
+    const world=new World(),root=world.createEntity('Large scene');
+    for(let i=1;i<sceneLimits.maxEntities;i++)root.addChild(world.createEntity('Entity '+i));
+    const document=serializeScene(root,{format:'entities'}),pretty=Buffer.byteLength(JSON.stringify(document,null,2)+'\n');
+    assert.ok(Buffer.byteLength(JSON.stringify(document))>JSON_LIMIT);
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,headers={'Content-Type':'application/json','X-WebGPU-Editor':'1',Origin:url,Connection:'close'};
+    const http=(op,data,scene=false)=>fetch(url,{method:'POST',headers:{...headers,...(scene?{'X-WebGPU-Scene':'1'}:{})},body:JSON.stringify({op,data})});
+    const request=async(op,data,scene=false)=>{const r=await http(op,data,scene),result=await r.json();assert.equal(r.status,200,result.error);return result;};
+    const legacy=await http('create',{base,name:'TooLargeLegacy',document});assert.equal(legacy.status,413);await legacy.text();
+    const begin=performance.now(),p=await request('create',{base,name:'Large',document},true);
+    const file=join(p.path,'scenes','Main.json'),stored=await readFile(file);assert.ok(stored.length<pretty);assert.equal(p.scenes[0].count,sceneLimits.maxEntities);
+    const id=Object.keys(document.entities).at(-1),mat=await request('assetCreate',{project:p.path,kind:'material',name:'Shared'});
+    const before=structuredClone(document);document.entities[id].name='Último actante';document.entities[id].components.render={enabled:true,mesh:'box',material:mat.id};
+    const client=new ProjectSession((op,data)=>request(op,data,['create','sceneCreate','sceneSave'].includes(op)));client.adopt(p);
+    const startSave=performance.now();await client.save(document);const saveMs=performance.now()-startSave;
+    await client.saveMaterial(mat.id,{version:1,baseColor:[1,1,1,1],roughness:.35,metallic:0});
+    const loaded=await request('sceneOpen',{project:p.path,name:'Main.json'});assert.equal(loaded.document.entities[id].name,'Último actante');assert.equal(loaded.document.assets[0].document.roughness,.35);
+    const restoredWorld=new World(),mesh={},material={},engine={world:restoredWorld,root:restoredWorld.root,renderer:{meshes:new Set([mesh]),materials:new Set([material])}};
+    const restored=instantiateScene(engine,loaded.document,{assets:new Map([['box',mesh],[mat.id,material]])});assert.equal(restored.guid,root.guid);assert.equal(restoredWorld.guids.get(id).name,'Último actante');assert.equal(restored.children.size,9999);restored.destroy();assert.equal(restoredWorld.guids.size,1);
+    await request('sceneCreate',{project:p.path,name:'Second.json',document:before},true);
+    const oversize={...document,extra:'x'.repeat(SCENE_LIMIT)};const rejected=await http('sceneSave',{project:p.path,name:'Main.json',document:oversize},true);assert.equal(rejected.status,413);await rejected.text();
+    const forged=await http('materialSave',{project:p.path,id:mat.id,document:{}},true);assert.equal(forged.status,400);assert.match((await forged.json()).error,/Invalid scene write request/);
+    const excessive=structuredClone(document);excessive.entities.extra={};await assert.rejects(service.run('sceneSave',{project:p.path,name:'Main.json',document:excessive}),/Scene node limit/);
+    assert.equal(JSON.parse(await readFile(file)).entities[id].name,'Último actante');
+    t.diagnostic(JSON.stringify({count:sceneLimits.maxEntities,prettyBytes:pretty,storedBytes:stored.length,saveMs,totalMs:performance.now()-begin}));
+});
+
+test('detached authored documents transfer to FIFO save without cloning live ECS state',async()=>{
+    const world=new World(),root=world.createEntity('Before');
+    const docs=[];let release;
+    const gate=new Promise(r=>release=r);
+    const client=new ProjectSession(async(op,data)=>{if(op==='sceneSave'){docs.push(data.document);if(docs.length===1)await gate;}return {name:'A.json'};});
+    client.adopt({path:'/project',scene:'A.json',scenes:[]});
+    const first=serializeScene(root,{format:'entities'});
+    const p1=client.save(first,{takeOwnership:true});
+    root.name='After';const second=serializeScene(root,{format:'entities'});
+    const p2=client.save(second,{takeOwnership:true});
+    root.name='Uncommitted';await Promise.resolve();
+    assert.equal(docs.length,1);assert.equal(docs[0],first);assert.equal(docs[0].entities[root.guid].name,'Before');
+    release();await Promise.all([p1,p2]);
+    assert.equal(docs[1],second);assert.equal(docs[1].entities[root.guid].name,'After');assert.equal(client.pendingWrites,0);
+});
+
+test('audio catalogue and scene manifest use registered audio IDs only, reject non-audio and preserve rename',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Audio',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    await request('assetCreate',{kind:'folder',name:'Sounds'});
+    const clip=await request('assetImport',{folder:'Sounds',name:'clip.wav',base64:'AA=='}),unused=await request('assetImport',{folder:'Sounds',name:'unused.ogg',base64:'AA=='}),text=await request('assetImport',{name:'file.txt',base64:'AA=='});
+    assert.deepEqual((await request('audioAssets',{})).map(a=>a.id),[clip.id,unused.id]);
+    document.entities[document.root].components.audioSource={enabled:true,clip:clip.id};await request('sceneSave',{name:'Main.json',document});
+    const disk=()=>readFile(join(p.path,'scenes','Main.json'),'utf8').then(JSON.parse);
+    assert.deepEqual((await disk()).assets,[{id:clip.id,path:'Sounds/clip.wav'}]);
+    const invalid=structuredClone(document);invalid.entities[document.root].components.audioSource.clip=text.id;await assert.rejects(request('sceneSave',{name:'Main.json',document:invalid}),/audio asset/);assert.deepEqual((await disk()).assets,[{id:clip.id,path:'Sounds/clip.wav'}]);
+    await request('assetMove',{id:clip.id,name:'renamed.wav',folder:'Sounds'});
+    const opened=await service.run('open',{path:p.path});assert.deepEqual(opened.document.assets,[{id:clip.id,path:'Sounds/renamed.wav'}]);
+    document.entities[document.root].components.audioSource.clip='';await request('sceneSave',{name:'Main.json',document});assert.deepEqual((await disk()).assets,[]);
+});
+
+test('script catalogue and manifest are metadata only, reject wrong asset type, preserve rename',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Scripts',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const script=await request('assetImport',{name:'Move.js',base64:Buffer.from('throw Error("must not execute")').toString('base64')}),text=await request('assetImport',{name:'file.txt',base64:'AA=='});
+    assert.deepEqual(await request('scriptAssets',{}),[{id:script.id,path:'Move.js'}]);
+    document.entities[document.root].components.script={enabled:true,asset:script.id};await request('sceneSave',{name:'Main.json',document});
+    const disk=()=>readFile(join(p.path,'scenes','Main.json'),'utf8').then(JSON.parse);
+    assert.deepEqual((await disk()).assets,[{id:script.id,path:'Move.js'}]);
+    const invalid=structuredClone(document);invalid.entities[document.root].components.script.asset=text.id;await assert.rejects(request('sceneSave',{name:'Main.json',document:invalid}),/script asset/);
+    assert.deepEqual((await disk()).assets,[{id:script.id,path:'Move.js'}]);await request('assetMove',{id:script.id,name:'Renamed.js',folder:''});
+    const opened=await service.run('open',{path:p.path});assert.deepEqual(opened.document.assets,[{id:script.id,path:'Renamed.js'}]);
+});
+
+
+test('prefab import registers a bounded reusable node document without overwriting files',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Prefab project',document});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const world=new World(),root=world.createEntity('Template'),prefab=serializeScene(root),base64=Buffer.from(JSON.stringify(prefab)).toString('base64');
+    const result=await request('assetImport',{name:'Template.prefab.json',base64});
+    assert.equal((await request('assets'))[0].kind,'Prefab');assert.equal((await request('assetRead',{id:result.id})).base64,base64);
+    await assert.rejects(request('assetImport',{name:'Template.prefab.json',base64}),/EEXIST/);
+    await assert.rejects(request('assetImport',{name:'Bad.prefab.json',base64:Buffer.from(JSON.stringify(document)).toString('base64')}),/Invalid prefab/);
+    const missing=structuredClone(prefab);missing.nodes[0].components.push({type:'script',data:{enabled:true,asset:'asset-00000000-0000-4000-8000-000000000001'}});
+    await assert.rejects(request('assetImport',{name:'Missing.prefab.json',base64:Buffer.from(JSON.stringify(missing)).toString('base64')}),/Unknown asset ID/);
+    await assert.rejects(request('assetCreate',{kind:'json',name:'Invalid.prefab'}),/Save as prefab/);
+    await assert.rejects(request('assetMove',{id:result.id,name:'Template.json'}),/file type/);
+    await request('assetMove',{id:result.id,name:'Renamed.prefab.json'});assert.equal((await request('assetRead',{id:result.id})).base64,base64);
+    assert.equal((await request('assets')).length,1);assert.deepEqual(JSON.parse(await readFile(join(p.path,'scenes','Main.json'))),document);
+});
+
+test('explicit prefab replacement keeps registry and scenes byte-identical, validates references and skips identical writes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Prefab update',document});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const world=new World(),root=world.createEntity('Original'),before=serializeScene(root);
+    const {id}=await request('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(before)).toString('base64')});
+    await request('assetMove',{id,name:'Moved.prefab.json'});
+    const scenePath=join(p.path,'scenes','Main.json'),registryPath=join(p.path,'project.json'),assetPath=join(p.path,'assets','Moved.prefab.json');
+    const sceneBytes=await readFile(scenePath),registryBytes=await readFile(registryPath),oldBytes=await readFile(assetPath);
+    assert.deepEqual(await request('prefabAssets'),[{id,path:'Moved.prefab.json'}]);
+    const client=new ProjectSession((op,data)=>service.run(op,data));client.adopt(p);
+    root.name='Updated';const next=serializeScene(root);
+    const missing=structuredClone(next);missing.nodes[0].components.push({type:'script',data:{enabled:true,asset:'asset-00000000-0000-4000-8000-000000000001'}});
+    await assert.rejects(client.savePrefab(id,missing),/Unknown asset ID/);
+    await assert.rejects(client.savePrefab(id,{...next,version:2}),/Invalid prefab/);
+    await assert.rejects(client.savePrefab(id,{...next,nodes:[{...next.nodes[0],name:'a'.repeat(2*1024*1024)}]}),/exceeds 2 MiB/);
+    assert.deepEqual(await readFile(assetPath),oldBytes);
+    const pending=client.savePrefab(id,next);next.nodes[0].name='Mutated after enqueue';
+    assert.equal((await pending).changed,true);
+    const saved=JSON.parse(await readFile(assetPath));assert.equal(saved.nodes[0].name,'Updated');
+    assert.equal((await client.savePrefab(id,saved)).changed,false);
+    assert.deepEqual(await readFile(scenePath),sceneBytes);assert.deepEqual(await readFile(registryPath),registryBytes);
+    const script=await request('assetCreate',{kind:'script',name:'Code'});
+    await assert.rejects(client.savePrefab(script.id,saved),/Expected prefab asset/);
+    const reopened=new EditorProjects(base);await reopened.run('open',{path:p.path});
+    assert.deepEqual(await reopened.run('prefabAssets',{project:p.path}),[{id,path:'Moved.prefab.json'}]);
+});

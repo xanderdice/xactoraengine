@@ -1,0 +1,3 @@
+import {Worker as NodeWorker} from 'node:worker_threads';
+// Execute the actual browser Worker module using Node's worker_threads transport.
+export class BrowserWorkerAdapter{constructor(url){const source=`const {parentPort,workerData}=require('node:worker_threads');globalThis.self={postMessage:(data,transfer)=>parentPort.postMessage(data,transfer)};import(workerData).then(()=>parentPort.on('message',data=>self.onmessage({data})));`;this.w=new NodeWorker(source,{eval:true,workerData:url.href});this.w.on('message',data=>this.onmessage?.({data}));this.w.on('error',e=>this.onerror?.(e));}postMessage(...a){this.w.postMessage(...a);}terminate(){this.w.terminate();}}

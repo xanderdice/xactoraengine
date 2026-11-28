@@ -1,0 +1,58 @@
+import { EditorProjects, editorRequest } from './editor-projects.js';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFile, stat, realpath } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve, sep, extname } from 'node:path';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const canonicalRoot=await realpath(root);
+const projects = new EditorProjects(undefined,canonicalRoot);
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm':'application/wasm', '.ktx2':'image/ktx2', '.webp':'image/webp', '.cube':'text/plain; charset=utf-8' };
+const {version} = JSON.parse(await readFile(resolve(root,'package.json'),'utf8'));
+const launch = process.argv.includes('--open');
+const port = Number(process.env.PORT ?? (launch ? 8918 : 8080));
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid PORT');
+const server = createServer(async (req, res) => {
+    try {
+        const url = new URL(req.url, 'http://localhost');
+        const pathname = decodeURIComponent(url.pathname);
+        if(pathname === '/__editor/project') { await editorRequest(req,res,projects); return; }
+        if (pathname === '/__engine/version') { res.writeHead(200, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify({version})); return; }
+        if (pathname === '/favicon.ico') { res.writeHead(302, {Location:'/editor/xactoraengine.webp','Cache-Control':'no-store'}); res.end(); return; }
+        if (pathname === '/') { res.writeHead(302, { Location: '/examples/index.html' + url.search }); res.end(); return; }
+        let file = resolve(root, '.' + pathname);
+        if (!file.startsWith(resolve(root) + sep))
+            throw Error('Forbidden');
+        if ((await stat(file)).isDirectory()) {
+            // Relative CSS, scripts and imports must resolve from the directory URL.
+            if (!url.pathname.endsWith('/')) {
+                const location = url.pathname.replace(/^\/+/, '/') + '/' + url.search;
+                res.writeHead(308, { Location: location, 'Cache-Control': 'no-store' });
+                res.end();
+                return;
+            }
+            file = resolve(file, 'index.html');
+        }
+        const canonical=await realpath(file);
+        if(!canonical.startsWith(canonicalRoot+sep))throw Error('Forbidden');
+        const body = await readFile(canonical);
+        res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
+        res.end(body);
+    }
+    catch {
+        res.writeHead(404);
+        res.end('Not found');
+    }
+});
+server.on('error', err => {
+    console.error(`No se pudo iniciar Xactora Engine ${version}: ${err.message}. Revisá si ya está abierto o cambiá PORT.`); process.exitCode=1;
+});
+server.on('listening',()=>{
+    const url=`http://127.0.0.1:${server.address().port}/${launch ? 'editor/' : ''}`;
+    console.log(`Xactora Engine ${version}: ${url}`);
+    console.log(`Carpeta: ${root}`);
+    if(launch && process.platform==='win32'){
+        execFile('rundll32.exe',['url.dll,FileProtocolHandler',url],err=>{if(err)console.log(`Abrí manualmente ${url}`);});
+    }
+});
+server.listen(port,'127.0.0.1');

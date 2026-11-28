@@ -1,0 +1,5 @@
+# Continuidad Xactora Engine 0.9.13
+
+Leer AGENTS.md, ROADMAP_1_0.md, EDITOR_0913.md y los checkpoints anteriores. La entrega 0.9.13 parte de 0.9.12, conserva el ECS y el renderer. Cambios de operador: logo único original WebP, iconos de importación/parent/material, auditorías en diálogo único, conteo de escenas, inspector sin ID, selector de mallas GLB y cursor de autoría. El cursor es primer hijo de la raíz solo en editor, guardado como metadata, sin exportar entidad jugable; no renombrar/reparentar/duplicar/eliminar ni añadir componentes. Colocación por cursor, TRS explícito y duplicar preservados. Revisar compatibilidad de metadata y no duplicar importadores.
+
+737 Node, 249 checks; pruebas HTTP/DOM reales con renderer GPU simulado; auditoría WebGPU nativa ampliada, ejecución bloqueada en entorno de entrega. Siguiente: revisión visual del operador y continuar GLB/texturas, assets/ownership, audio, Play/Pause/Stop, F y estabilidad real. No prometer 1.0 ni certificación móvil. Ver evidencia `validation/release-0.9.13.json`.

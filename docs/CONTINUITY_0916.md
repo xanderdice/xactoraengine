@@ -1,0 +1,3 @@
+# Xactora Engine 0.9.16
+
+Base 0.9.15. Leer AGENTS.md, continuidad 0.9.10–0.9.15 y EDITOR_0916.md. Se añade importación por paquete GLB con textura real, PBR y descriptores indexados; no introducir otra representación binaria ni loader. Probar en Windows selección de destino, importación múltiple, inspección y auditoría WebGPU. Siguientes prioridades: materiales vinculados al modelo, GLB animado/serialización, miniaturas/previews reales, presupuesto para archivos grandes (sin elevar límites a ciegas), audio, Play/Pause/Stop, gameplay F y gates A/E/J. Sin dependencias externas autorizadas por esta entrega. START puerto 8916.

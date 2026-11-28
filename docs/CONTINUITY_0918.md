@@ -1,0 +1,3 @@
+# Xactora Engine 0.9.18
+
+Base exacta 0.9.17. Leer AGENTS.md, EDITOR_0918.md y continuidad previa. El operador exige no empaquetar validation/. No borrar o desactivar auditorías ejecutables. Las métricas se documentan, el test DOM consolidado es tests/editor-dom.py. Importar siempre abre selector primero; si no hay proyecto activo, tras seleccionar se puede abrir o crear uno, conservando la selección hasta confirmar/cancelar. No tocar el núcleo ni el servicio de disco. Pendientes de 0.9.17 intactos: miniaturas reales, preview 3D, GLB animado, reimport, archivos grandes, cache, audio, Play/Stop, gameplay F y estabilidad/móvil. Repetir auditoría WebGPU nativa del reemplazo (pendiente desde 0.9.17). START 8918.

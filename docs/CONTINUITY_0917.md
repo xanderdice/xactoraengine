@@ -1,0 +1,3 @@
+# Xactora Engine 0.9.17
+
+Base 0.9.16, leer AGENTS.md, EDITOR_0917.md y continuidad 0.9.10–0.9.16. Prioridad completada: `.mat` JSON, links de paquetes, edición auto commit, reemplazo/recarga de texturas y badges. No hacer otro importador ni otro material manager. Legado `.material.json` y escenas con IDs de material embebido compatibles mediante canonicalización de autoría. GLB animado, thumbnails reales, previews 3D, importaciones grandes/reimportación, audio, Play/Stop y F pendientes. Probar Windows, dos instancias, modificación PBR, reemplazo de PNG y Auditoría WebGPU nativa; enviar JSON. No dar por aprobada la nueva auditoría sin resultado nativo. START 8917.

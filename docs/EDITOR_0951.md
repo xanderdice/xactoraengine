@@ -1,0 +1,18 @@
+# 0.9.51 — Diagnóstico de GPU y geometría
+
+## Evidencia del operador 0.9.50
+
+Auditoría nativa aprobada, `passed:true`, `validationError:null`, `gameplayComponents`, `scriptBindings`, `gameCheckpoint`, `guidIdentity`, `guidReleased`, `released` true; selección 115 píxeles, manijas 402, cursor 56/0 oculto, grilla ocluida 0. Modelo GPU no inferible de `adapter` vacío. Geometría principal: 13/13 instancias visibles, 12 mallas y 12 lotes, 1 lote instanciado, 8 lotes con LOD, 799858 triángulos originales/enviados, 500667 vértices, LOD [13,0,0,0], 23 draws totales, 0 draws sombras y 1 vista cacheada (también al repetir), CPU submit 1.795 ms, intervalo previo 16.605 ms, GPU timing null. No extrapolar a otras escenas, FPS sostenidos o rendimiento físico del GLB de 25 MB. No es una comparación una/muchas copias.
+
+## Implementación
+
+- El editor no configuraba el intervalo del profiler (por defecto cero). El HUD ahora configura 600 ms con preferencia visible y timestamp-query soportado, 0 en otro caso. Se reutiliza el timestamp asíncrono existente, máximo una lectura en vuelo; no hay espera en el loop, sólo en auditoría. HUD sigue descartando muestras antiguas. La medición GPU abarca del primer al último timestamp de los pases de la gráfica (incluidos intervalos intermedios), no latencia de presentación ni tiempo CPU.
+- `GPUProfiler.completion` conserva la promesa de lectura que ya existía. `captureScenePerformance` espera que termine una muestra anterior, solicita una para el frame de geometría, espera su lectura, compara serial y restaura intervalo y fecha original con finally. El segundo render comprueba sombras sin perfilar. Durante fixtures de auditoría se desactiva el muestreo y al terminar se restaura. `gpuTimingStatus`: measured, unsupported, truncated, invalid, error o unavailable; `gpuTimingError` mensaje si falla el mapeo. La falta de timestamps no bloquea la validación funcional. Si hay error WebGPU de validación, se conserva el gate existente.
+- `measureGeometry({details:true})` reutiliza los indirectos y el sumarizador. `heaviestBatches` ordena hasta diez lotes por triángulos enviados; los nombres de ejemplo no identifican todas las instancias, IDs de malla son runtime. Informa triángulos por instancia y por nivel, distribución LOD, elegibilidad, error si existe y umbrales efectivos. Dimensiones de render y perfil/modo LOD permiten interpretar la muestra. Sin readbacks de geometría nuevos por frame ni cambios al selector LOD. No hay prueba física de calidad/latencia del GLB del operador.
+- Cambios limitados al profiler, diagnóstico del renderer y conexión del HUD, sin dependencias, cambios de formato, pipelines, nueva política de calidad ni managers.
+
+## Validación local
+
+
+- Node final 816/816 exit 0 (33 pruebas focalizadas, 3 regresiones nuevas); `npm run check` 253 archivos exit 0. Chromium DOM completo final exit 0, incluyendo capacidad simulada no soportada/soportada, HUD con valor de prueba 2,50 ms, activación 600 ms y desactivación 0, persistencia, juego/Stop/GLB/PCM y scripts. GPU y LocalStorage simulados; navegador/HTTP/disco/CPU reales. No se ejecutó WebGPU física en este entorno.
+- Auditoría estática por imports relativos: 253 módulos, 1012 relaciones, 0 ciclos y 0 imports relativos ausentes detectados. Revisión focalizada de los cuatro módulos de producción modificados. Sin dependencias/módulos nuevos. JS núcleo 776745→777764 B, editor 195200→196287 B, herramientas 99261 B sin cambios; total 1071206→1073312 B (+0,197%). No se mide mejora de FPS; se agrega diagnóstico, cuyo coste de timestamps en GPU física queda por medir.

@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { World } from '../src/core/world.js';
+import { Physics } from '../src/physics/physics.js';
+import { primitiveContact } from '../src/physics/dynamic-solver.js';
+const near=(a,b,e=.02)=>assert.ok(Math.abs(a-b)<e,`${a} != ${b}`);
+function setup(){const w=new World(),p=new Physics(w);function body(pos,opts={},collider={}){const e=w.createEntity();e.transform.setPosition(...pos);e.addComponent('collider',{type:'box',...collider});const rb=e.addComponent('rigidbody',{type:'dynamic',gravityScale:0,...opts});return {e,rb};}return {w,p,body};}
+test('equal masses exchange velocities with elastic contact',()=>{const {p,body}=setup(),a=body([-.55,0,0],{velocity:[3,0,0],restitution:1}),b=body([.55,0,0],{velocity:[-3,0,0],restitution:1});for(let i=0;i<3;i++)p.step(1/60);near(a.rb.velocity[0],-3);near(b.rb.velocity[0],3);});
+test('unequal masses preserve linear momentum and inelastic contact shares velocity',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,0,0],mass:2}),b=body([.51,0,0],{velocity:[0,0,0],mass:1});p.step(1/60);near(a.rb.velocity[0],2);near(b.rb.velocity[0],2);near(a.rb.velocity[0]*2+b.rb.velocity[0],6);});
+test('sphere contacts do not use bounding-box corners',()=>{const a={center:[1.4,1.4,0],half:[.5,.5,.5],radius:.5},b={center:[0,0,0],half:[1,1,1]};assert.equal(primitiveContact(a,b),null);a.center=[1.2,1.2,0];assert.ok(primitiveContact(a,b).depth>0);});
+test('dynamic masks and triggers exclude solid impulses',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,0,0]},{mask:2}),b=body([.51,0,0],{velocity:[0,0,0]},{layer:1});p.step(1/60);near(a.rb.velocity[0],3);assert.equal(p.stats.dynamicPairs,0);b.e.updateComponent('collider',{layer:2,trigger:true});p.step(1/60);near(a.rb.velocity[0],3);assert.equal(p.stats.dynamicPairs,0);});
+test('solver stacks boxes above static floor without sinking through it',()=>{const {w,p,body}=setup();const floor=w.createEntity();floor.transform.setPosition(0,-.5,0);floor.addComponent('collider',{halfExtents:[10,.5,10]});const a=body([0,.5,0],{gravityScale:1}),b=body([0,2,0],{gravityScale:1});for(let i=0;i<240;i++)p.step(1/60);near(a.e.transform.position[1],.5);near(b.e.transform.position[1],1.5);});
+test('sparse dynamic broadphase avoids all-pairs tests',()=>{const {p,body}=setup();for(let i=0;i<100;i++)body([i*8,0,0]);p.step(1/60);assert.equal(p.stats.dynamicCandidateTests,0);assert.equal(p.stats.dynamicIterations,0);});
+test('friction reduces tangential relative velocity',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,1,0],friction:1}),b=body([.51,0,0],{velocity:[0,0,0],friction:1});p.step(1/60);near(a.rb.velocity[1],b.rb.velocity[1]);});
+test('sleeping body is woken by dynamic collision',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,0,0]}),b=body([.51,0,0],{velocity:[0,0,0],allowSleep:true});b.rb.sleeping=true;b.rb.sleepPosition=[...b.e.transform.position];p.refreshIndex();p.lastStepIndexGeneration=p.indexGeneration;p.step(1/60);assert.equal(b.rb.sleeping,false);assert.ok(b.rb.velocity[0]>0);});
+import {auditDynamics} from '../examples/dynamic-audit.js';
+test('dynamic audit exercises isolated stacks and sparse broadphase',()=>{const a=auditDynamics();assert.equal(a.stackBodies,24);assert.ok(a.maxHeightError<.08);assert.ok(a.maxCandidates<a.allPossiblePairs);assert.deepEqual(a.elastic,[-3,3]);});

@@ -1,0 +1,21 @@
+> Documento histórico de 0.9.4. El editor actual y sus contratos se describen en `EDITOR_095.md`.
+
+# Editor de escenas mínimo — 0.9.4
+
+Abrir START.bat y luego http://127.0.0.1:8904/editor/ (si START elige otro puerto, usar el indicado). La demo incluye un enlace. Requiere WebGPU en contexto seguro. El editor vive fuera de `src/` y solo importa el motor y la API de escenas. No es necesario cargar `editor/` para publicar un juego.
+
+## Autoría
+
+- Jerarquía real de World, selección por árbol, grupos, cubos, esferas, puntos de luz y cámaras. Los objetos nuevos son hijos del seleccionado. Duplicar usa el descriptor de subárbol con los mismos assets; eliminar usa Entity.destroy. La raíz se protege. Nueva escena vuelve a la plantilla inicial (confirmación explícita).
+- Inspector: nombre, enabled, TRS, enabled de componentes, color lineal de instancia y sombras, collider (agrega caja), intensidad de luz. Matrices explícitas se conservan sin ofrecer TRS destructiva. Posiciones en metros, rotación mostrada en grados y convertida a los radianes de Transform, Euler XYZ del motor. X derecha, Y arriba, Z adelante. No se cambia la convención interna.
+- Viewport usa Engine.start y cámara de editor fuera del subárbol serializado. Orbit/zoom por botones y preview de cámara de autoría. No introduce otro reloj, renderer, estado de escena o actualización en el runtime de juego. En el propio editor el loop existente permanece activo para previsualizar. El árbol/inspector se regeneran al editar o seleccionar, no por frame.
+- Guardar JSON y abrir JSON reutilizan `serializeScene` / `instantiateScene`; el documento se limita a 2 MiB antes de leer y antes de descargar. Se reconstruye antes de destruir la escena previa; un descriptor inválido conserva el árbol anterior. Las claves de assets se resuelven desde una paleta fija de este editor (`box`, `sphere`, `matte`), no de archivos externos. Dos instancias comparten geometría/material; el color de instancia es independiente. El renderer es el propietario; al abandonar la página se dispone el motor. El editor no captura la cámara de autoría automáticamente al cargar.
+- El tamaño y profundidad del subárbol siguen el contrato de SCENES_093; las operaciones de autoría verifican el total mediante la serialización existente (O(n), fuera del frame; no optimizado para escenas enormes). La interfaz todavía no ofrece selección por picking, gizmos arrastrables, reparentado, undo/redo, creación/importación de assets externos, configuración completa de materiales, scripts, lightmaps o build de juego. No es un editor AAA completo ni una prueba de rendimiento móvil. La previsualización usa realtime (`bakingLights:'off'`) para esta paleta; el default del motor sigue siendo autobake.
+
+## Verificación
+
+1. Abrir el editor, crear grupo y cubo, modificar Y/Z en inspector, duplicar y mover copia. Confirmar visualmente que el original no se mueve. Cambiar color y luz, seleccionar cámara y volver a vista editor.
+2. Guardar JSON, abrirlo de nuevo. Verificar jerarquía, objetos y transformaciones. Probar documento incompatible: debe conservar la escena. El botón Auditar editor ejecuta la API con un subárbol temporal separado y registra `Editor native audit JSON`: roundtrip, assets compartidos, transform independiente, rechazo sin pérdida, reemplazo, no copias de assets y liberación. No es una comparación de píxeles ni certificación de la UI; complementar con los pasos anteriores y Run All.
+3. `npm test` 694/694 (tres nuevas pruebas de sesión sobre World real, renderer mock). `npm run check` 229 archivos JS, incluye editor. Los tres logs de 0.9.3 confirman 233 auditorías aprobadas, 0 bloqueantes, 3 UV2 experimentales conocidos, 22 omitidas; HDR roundtrip exacto en todas. HTTP local del editor verificado con curl. Chromium del entorno bloqueó navegación localhost (`ERR_BLOCKED_BY_ADMINISTRATOR`); interacción DOM y GPU nativa de 0.9.4 pendientes. No se relajan criterios ni se afirma mejora de FPS.
+
+Siguiente: integración jugable mínima independiente del editor, ampliar solo los contratos de autoría necesarios, y resolver gates de sesión sostenida, audio/input de hardware y móviles. No congelar la API ni declarar 1.0 hasta verificar los requisitos del roadmap. Path Tracing Baker pospuesto.

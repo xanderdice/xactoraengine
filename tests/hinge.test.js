@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {World} from '../src/core/world.js';
+import {Physics} from '../src/physics/physics.js';
+import {rotateOffset} from '../src/physics/angular.js';
+import {auditHinge} from '../examples/hinge-audit.js';
+const setup=(opts={})=>{const w=new World(),p=new Physics(w);p.gravity=[0,0,0];const a=w.createEntity(),b=w.createEntity();a.addComponent('collider',{type:'sphere',radius:.5});a.addComponent('rigidbody',{type:'dynamic',angular:true,angularDamping:0});a.addComponent('joint',{type:'hinge',connected:b,...opts});return {w,p,a,b};};
+const tick=(p,n)=>{for(let i=0;i<n;i++)p.step(1/60);};
+test('hinge audit hits both stops and preserves offset anchor',()=>{const r=auditHinge();assert.ok(r.maxLimitError<.01&&r.maxAnchorError<.01);});
+test('unlimited hinge removes transverse angular velocity but preserves axial spin',()=>{const {p,a}=setup();p.applyAngularImpulse(a,[.1,.2,.1]);tick(p,60);const v=a.getComponent('rigidbody').angularVelocity;assert.ok(Math.hypot(v[0],v[1])<1e-5);assert.ok(Math.abs(v[2]-1)<1e-5);assert.ok(p.stats.hingeAxisError<.001);});
+test('hinge axis follows rotated fixed support',()=>{const {p,a,b}=setup({axis:[0,1,0]});b.transform.setRotation(0,0,Math.PI/2);tick(p,30);const n=rotateOffset(a.transform.rotation,[0,1,0]);assert.ok(n[0]<-.999);assert.ok(p.stats.hingeAxisError<.001);});
+test('equal angular limits lock twist',()=>{const {p,a}=setup({minAngle:.2,maxAngle:.2});tick(p,30);p.applyAngularImpulse(a,[0,0,.1]);tick(p,60);assert.ok(Math.abs(a.transform.rotation[2]-.2)<.001);assert.ok(Math.hypot(...a.getComponent('rigidbody').angularVelocity)<1e-6);});
+test('invalid hinge axes, reference or limits skipped, dynamic support unsupported',()=>{const {p,a,b}=setup({axis:[0,0,0]});tick(p,1);assert.equal(p.stats.jointsSkipped,1);a.updateComponent('joint',{axis:[0,0,1],minAngle:1,maxAngle:-1});tick(p,1);assert.equal(p.stats.jointsSkipped,1);a.updateComponent('joint',{minAngle:-1,maxAngle:1,referenceAxis:[0,0,1]});tick(p,1);assert.equal(p.stats.jointsSkipped,1);a.updateComponent('joint',{referenceAxis:[1,0,0]});b.addComponent('collider',{type:'sphere'});b.addComponent('rigidbody',{type:'dynamic',angular:true});tick(p,1);assert.equal(p.stats.jointsSkipped,1);});
+test('destroyed support is skipped',()=>{const {p,b}=setup();tick(p,1);assert.equal(p.stats.hingeJoints,1);b.destroy();tick(p,1);assert.equal(p.stats.hingeJoints,0);assert.equal(p.stats.jointsSkipped,1);});

@@ -1,0 +1,11 @@
+import {BlendTreeController} from './blend-tree.js';
+import {AnimationController} from './state-machine.js';
+// One active state plus one outgoing state during a fade. No recursive state graphs.
+export function createGraphMotionController(graph,{resolve,duration,apply}){
+ const compiled=new Map();for(const state of graph.states){if(state.tree){const indices=new Map(state.tree.points.map(p=>[p,resolve(p.clip)]));for(const i of indices.values())if(!(duration(i)>0))throw Error('Blend tree requires positive clip duration');compiled.set(state.name,{indices});}else compiled.set(state.name,{index:resolve(state.clip)});}
+ let current=null,previous=null,fade=0,elapsed=0;
+ function player(state,ctrl){const spec=compiled.get(state.name),p={state,time:state.seek,cycles:0,sample:null};if(state.tree){p.tree=new BlendTreeController(state.tree,{value:state.tree.dimension===2?Object.fromEntries(state.tree.parameters.map(n=>[n,ctrl.get(n)])):ctrl.get(state.tree.parameter),speed:state.speed,duration:q=>duration(spec.indices.get(q)),apply:s=>{p.sample=s.samples?{index:spec.indices.get(s.samples.at(-1).point),samples:s.samples.map(q=>({index:spec.indices.get(q.point),weight:q.weight})),phase:s.phase,duration:s.duration,loop:true}:{index:spec.indices.get(s.upper),source:s.lower===s.upper?null:spec.indices.get(s.lower),weight:s.lower===s.upper?1:s.weight,phase:s.phase,duration:s.duration,loop:true};}});p.tree.update(0);}else{p.sample={index:spec.index,time:state.seek,loop:state.loop};}return p;}
+ function advance(p,dt,ctrl){if(p.tree){if(ctrl)for(const n of p.state.tree.parameters??[p.state.tree.parameter])p.tree.set(n,ctrl.get(n));p.tree.update(dt);p.cycles+=dt*p.state.speed/p.sample.duration;}else{p.time+=dt*p.state.speed;p.sample.time=p.time;}}
+ function emit(){apply(current.sample,previous?.sample??null,previous?Math.min(1,elapsed/fade):1,fade);}
+ const ctrl=new AnimationController(graph,{duration:s=>s.tree?duration(compiled.get(s.name).indices.get(s.tree.points[0])):duration(compiled.get(s.name).index),progress:s=>s.tree?current.cycles:null,play:(state,f,c)=>{previous=f>0?current:null;current=player(state,c);fade=f;elapsed=0;emit();},tick:(dt,c)=>{advance(current,dt,c);if(previous){advance(previous,dt,null);elapsed+=dt;if(elapsed>=fade-1e-9)previous=null;}emit();}});ctrl.applyCurrent=emit;return ctrl;
+}

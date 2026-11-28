@@ -1,0 +1,17 @@
+# 0.6.0 — PBR specular anti-aliasing (C)
+
+- Native 0.5.9 Lighting Lab: 77 passed, zero blocking, one unchanged experimental UV2 LOD failure, eight skipped. Native safeLOD: 4096→2050 triangles (-49.95%), 172 B optional geometry, identical full HDR and restore, no incompatible impostors, released; +1 draw and +1 dispatch from mixed LOD batches. GPU P50/P95 .524288/.851968 ms; CPU render P95 .315 ms. Independent sessions, not a controlled improvement. Lifecycle 8076→0 tracked bytes, 28→0 resources; weather exact. No mobile or sustained certification.
+- Block B closed for the conservative validated scope, not the entire original lighting roadmap. Deferred: variable-irradiance UV2 LOD, HDR impostors, regional baked LOD, portable lighting provenance, automatic SH persistence and large-world probe selection, external geometry/material invalidation. Strict variable-UV2 diagnostic remains unchanged and explicitly experimental. Path Tracing Baker deferred.
+- Specular AA uses the existing PBR material uniform word: -1 Lambert, 0 ordinary PBR, .25 PBR with filtering, 1 unlit. No material buffer enlargement. Default enabled when a normal map is supplied at material creation; explicit `specularAA:true` enables geometric normal filtering, false disables it. `loadGLB` forwards optional override, undefined uses per-material default. Texture changes do not change the creation-time choice. Lightmapped variants inherit the choice, impostor materials copy the word, streaming recognizes lit .25. Existing direct Lambert bake and unlit behavior unchanged.
+- Existing fragment shader computes screen-space variance from final normalized normal derivatives before discard, caps the variance at .25, broadens GGX roughness as `(rough^4 + variance)^(1/4)` capped at 1; exact original roughness if zero variance. Uses same roughness for direct lighting and IBL. No extra sampling, geometry, buffers, bindings, passes, dependencies or manager. Cost of derivatives, precision, filtering quality and temporal stability require real GPU validation; no claim of FPS improvement. This is spatial specular filtering, not TAA and not full normal-map mip variance preservation. Diffuse Fresnel can also vary with IBL roughness.
+- Existing Material GPU audit now calls isolated HDR fixture: changing normal gradient must alter HDR, flat normal must be exactly unchanged, off restore exact, no draw/dispatch increase. Reports center and peak half codes, not a temporal flicker benchmark. Native shader compilation and image checks pending; Node tests check code ordering and material ABI/variant/import ownership with mock GPU. 630/630 tests, 217 JS syntax checks. Core 85 JS, 693944→694398 B (+0.065%), sum individual gzip9 239557→239750 B (+0.081%). 4 core files modified. START.bat port 8600.
+- Next C: verify the actual material shader in native GPU, then prioritize missing glTF PBR material features (emissive, separate AO, tangent compatibility) and evaluate contact shadows and AA against cost. Do not add a duplicate rendering path for a feature that can share the existing renderer. Finish remaining roadmap blocks D–J with mobile and long-run release gates still open.
+
+## API
+
+```js
+const model = await engine.loadGLB("model.glb", {specularAA:false});
+const mat = engine.renderer.createMaterial({roughness:.1, metallic:1, specularAA:true});
+```
+
+Run `Auditar materiales GPU` and inspect `specularAA` in the material audit JSON.

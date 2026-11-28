@@ -1,0 +1,3 @@
+import { generateLODs } from './simplify.js';
+import { generateSkinLODs } from './skin-lod.js';
+self.onmessage=({data:{id,geometry,options,skin}})=>{try{const levels=skin?generateSkinLODs(geometry,skin.joints,skin.weights,skin.morph,options):generateLODs(geometry,options);const transfer=skin?levels.flatMap(l=>[l.geometry.vertices.buffer,l.geometry.indices.buffer,l.geometry.sourceVertices.buffer,l.joints.buffer,l.weights.buffer,...(l.morph?[l.morph.data.buffer,l.morph.radii.buffer]:[])]):levels.flatMap(l=>[l.vertices.buffer,l.indices.buffer,...(l.uv2?[l.uv2.buffer]:[])]);self.postMessage({id,levels},transfer);}catch(e){self.postMessage({id,error:String(e.message||e)});}};

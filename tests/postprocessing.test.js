@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PostProcessing, postDimensions, projectFlare } from '../src/renderer/postprocessing.js';
+import { dominantHDRSource } from '../src/renderer/environment.js';
+import { perspective } from '../src/core/math.js';
+import { Resources } from '../src/gpu/resources.js';
+import { aoWGSL, brightWGSL, blurWGSL, visibilityWGSL, composeWGSL } from '../src/renderer/postprocessing-shaders.js';
+test('post sizes: quarter width AND height, odd sizes and min one pixel',()=>{
+ assert.deepEqual(postDimensions(1920,1080,4),[480,270]);assert.deepEqual(postDimensions(1279,719,4),[320,180]);assert.deepEqual(postDimensions(1,1,4),[1,1]);
+});
+test('flare projection is perspective correct and rejects behind/offscreen sources',()=>{
+ const vp=perspective(Math.PI/2,1,.1,100);const p=projectFlare(vp,[0,0,-5]);assert.equal(p[0],.5);assert.equal(p[1],.5);assert.ok(p[2]>.9&&p[2]<1);assert.deepEqual(projectFlare(vp,[0,0,-1],true),[.5,.5,1]);assert.equal(projectFlare(vp,[0,0,5]),null);assert.equal(projectFlare(vp,[20,0,-1]),null);assert.equal(projectFlare(vp,[0,0,-200]),null);
+});
+test('detect dominant bright HDR feature once, do not mark uniformly bright panoramas as solar discs',()=>{
+ const p=new Float32Array(16*8*3).fill(.1);assert.equal(dominantHDRSource(16,8,p),null);p.set([100,80,50],(4*16+8)*3);const source=dominantHDRSource(16,8,p);assert.ok(source.direction[0]>.9);assert.ok(Math.abs(Math.hypot(...source.direction)-1)<1e-5);assert.deepEqual(source.color,[1,.8,.5]);assert.equal(dominantHDRSource(16,8,new Float32Array(p.length).fill(10)),null);
+});
+async function fixture(){
+ globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2,COPY_DST:4,COPY_SRC:8};globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,COPY_SRC:8};
+ const resource=()=>({destroy(){this.destroyed=true;},createView(){return {resource:this};}});let groups=0;const d={queue:{writeBuffer(){},writeTexture(){}},createBuffer:resource,createTexture:resource,createSampler(){return {};},createRenderPipelineAsync:async(desc)=>({desc,getBindGroupLayout(){return {};}}),createComputePipelineAsync:async(desc)=>({desc,getBindGroupLayout(){return {};}}),createBindGroup(desc){groups++;return desc;}};
+ const r={device:d,resources:new Resources(d),format:'bgra8unorm',width:1920,height:1080,depthView:{},hdrView:{},proj:perspective(Math.PI/3,16/9,.1,100),vp:perspective(Math.PI/3,16/9,.1,100),exposure:1,tonemap:'neutral',lod:{debug:false},environment:{enabled:false},world:{query(){return [];}}};
+ const camera={transform:{update:()=>new Float32Array(16)},getComponent:()=>({near:.1,far:100})};
+ const post=new PostProcessing(r);await post.init(async(code,label)=>({code,label}));return {r,post,camera,groups:()=>groups};
+}
+test('disabled effects use no render targets and do not store scene depth; low profiles allocate only requested targets',async()=>{
+ const {r,post,camera,groups}=await fixture();post.prepare(camera);const base=r.resources.bytes,binds=groups();assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);assert.equal(post.depthNeeded,false);post.prepare(camera);assert.equal(groups(),binds);
+ post.ao.enabled=true;post.bloom.enabled=true;post.prepare(camera);assert.equal(post.flags,3);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postTargets,3);assert.equal(post.stats().postBytes,480*270*8*3);
+ post.prepare(camera);assert.equal(post.stats().postTargets,3);post.streak.enabled=true;post.prepare(camera);assert.equal(post.flags,7);assert.equal(post.stats().postTargets,4);
+ post.enabled=false;post.prepare(camera);assert.equal(post.stats().postBytes,0);assert.equal(r.resources.bytes,base);assert.equal(post.depthNeeded,false);
+});
+test('post reuses bright target for final bloom, streak reads it before overwrite, no additional full-screen composition pass',async()=>{
+ const {r,post,camera}=await fixture();post.bloom.enabled=true;post.streak.enabled=true;post.prepare(camera);let labels=[];const encoder={beginRenderPass(d){labels.push(d.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}};
+ post.render(encoder);assert.deepEqual(labels,['Anamorphic dense seed','Anamorphic streak','HDR bloom extraction','Bloom horizontal','Bloom vertical']);assert.equal(post.stats().postTargets,3);assert.equal(post.drawCalls,5);assert.equal(post.groups.compose.entries[4].resource,post.targets.get('bright').view);assert.notEqual(post.groups.vertical.entries[0].resource,post.targets.get('bright').view);
+ r.width=640;r.height=480;r.hdrView={};r.depthView={};post.prepare(camera);assert.equal(post.stats().postBytes,160*120*8*3);r.lod.debug=true;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);
+});
+test('flare depth sampling is only enabled for an on-screen candidate, not all lights',async()=>{
+ const {r,post,camera}=await fixture();post.flare.enabled=true;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.depthNeeded,false);
+ r.environment={enabled:true,background:true,intensity:1,dominantSource:{direction:[0,0,-1],color:[1,.8,.5],strength:2}};post.prepare(camera);assert.equal(post.flags,8);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postBytes,8);assert.deepEqual([...post.f.slice(16,19)],[.5,.5,1]);r.environment.background=false;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);
+});
+test('all post shaders share a single vertex and uniform contract, with explicit depth and no CPU visibility readback in normal rendering',()=>{
+ for(const shader of [aoWGSL,brightWGSL,blurWGSL,visibilityWGSL,composeWGSL]){assert.equal((shader.match(/struct Post /g)||[]).length,1);assert.equal((shader.match(/@vertex fn vs/g)||[]).length,1);}
+ assert.match(visibilityWGSL,/texture_depth_2d/);assert.match(visibilityWGSL,/textureLoad\(depth/);assert.match(composeWGSL,/if\(visibility>0\.0\)/);assert.match(aoWGSL,/viewZ\(/);
+});
+test('optional post shader failure retains a minimal tone mapping path',async()=>{
+ globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2,COPY_DST:4,COPY_SRC:8};globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,COPY_SRC:8};
+ const resource=()=>({destroy(){},createView(){return {};}});let scopes=0;
+ const d={queue:{writeBuffer(){},writeTexture(){}},createBuffer:resource,createTexture:resource,createSampler(){return {};},createRenderPipelineAsync:async()=>({getBindGroupLayout(){return {};}}),createBindGroup(x){return x;},pushErrorScope(){scopes++;},async popErrorScope(){scopes--;return null;}};
+ const r={device:d,resources:new Resources(d),format:'bgra8unorm',width:64,height:64,depthView:{},hdrView:{},proj:perspective(Math.PI/3,1,.1,100),exposure:1,tonemap:'neutral',lod:{debug:false}};
+ const post=new PostProcessing(r),camera={getComponent:()=>({near:.1,far:100})};
+ await post.init(async(code,label)=>{if(label==='SSAO')throw Error('simulated compilation failure');return {};});
+ assert.equal(scopes,0);assert.equal(post.available,false);assert.match(post.error,/simulated/);post.ao.enabled=true;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);assert.equal(post.groups.base.entries.length,3);assert.equal(post.groups.compose,undefined);
+});
+
+test('presets are independent, preserve activation and allow a manual override without resetting values',async()=>{
+ const {post}=await fixture();post.ao.enabled=true;post.preset('realistic','ao');assert.equal(post.ao.quality,'high');assert.equal(post.bloom.quality,'low');assert.equal(post.ao.enabled,true);
+ post.preset('manual','ao');post.ao.radius=3;assert.equal(post.ao.preset,'manual');assert.equal(post.ao.radius,3);post.preset('balanced');assert.equal(post.ao.radius,1);assert.equal(post.ao.enabled,true);assert.equal(post.flare.enabled,false);assert.throws(()=>post.preset('unknown'));assert.throws(()=>post.preset('manual','unknown'));
+});
+test('streak convolution impulse has continuous, symmetric and non-increasing horizontal response for integer presets',async()=>{
+ const {streakStride}=await import('../src/renderer/post-presets.js');
+ assert.equal(streakStride(99),5);assert.equal(streakStride(-1),1);
+ for(let step=1;step<=5;step++){
+  const weight=x=>Math.max(0,5-Math.abs(x));const response=x=>Array.from({length:9},(_,i)=>weight(i-4)*Math.max(0,step-Math.abs(x-(i-4)*step))).reduce((a,b)=>a+b,0);
+  for(let x=1;x<5*step;x++){assert.ok(response(x)>0);assert.equal(response(x),response(-x));assert.ok(response(x)<=response(x-1),`stride ${step}, x ${x}`);}
+ }
+});
+test('independent streak quality reuses bloom scratch only when compatible',async()=>{
+ const {post,camera}=await fixture();post.streak.enabled=true;post.prepare(camera);assert.equal(post.targets.size,2);assert.ok(post.targets.has('streakScratch'));assert.ok(!post.targets.has('bright'));
+ post.bloom.enabled=true;post.prepare(camera);assert.equal(post.targets.size,3);assert.ok(!post.targets.has('streakScratch'));
+ post.streak.quality='high';post.prepare(camera);assert.equal(post.targets.size,4);assert.equal(post.targets.get('streakScratch').w,960);assert.equal(post.targets.get('blur').w,480);
+ post.streak.enabled=false;post.prepare(camera);assert.equal(post.targets.size,2);
+});
+test('auto exposure dispatches only when enabled and grading requires no extra pass or depth',async()=>{
+ const {post,camera,r}=await fixture();post.autoExposure.enabled=true;post.grading.enabled=true;post.prepare(camera);assert.equal(post.flags,96);assert.equal(post.depthNeeded,false);assert.equal(post.postBytes,0);assert.equal(post.groups.adapt.entries.length,3);
+ let calls=0;post.render({beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(n){assert.equal(n,1);calls++;},end(){}};}});assert.equal(calls,1);assert.equal(post.stats().postDispatches,1);assert.equal(post.drawCalls,0);
+ post.autoExposure.enabled=false;post.prepare(camera);assert.equal(post.flags,64);assert.equal(post.lastAdaptTime,null);assert.equal(post.groups.adapt,undefined);post.grading.enabled=false;r.tonemap='agx';post.prepare(camera);assert.equal(post.u[1],4);assert.equal(post.flags,0);
+});
+
+test('native LUT binds one 3D texture, intensity changes only the uniform, disable releases it',async()=>{
+ const {post,camera,r,groups}=await fixture();post.prepare(camera);const base=r.resources.bytes;
+ post.lut.enabled=true;post.prepare(camera);assert.equal(post.flags,128);assert.equal(post.depthNeeded,false);assert.equal(post.stats().postTargets,0);assert.equal(post.stats().lutBytes,17**3*8);assert.equal(post.stats().postBytes,17**3*8);
+ const first=post.lut.active.texture,bound=groups();assert.equal(post.groups.compose.entries[9].resource,post.lut.active.view);
+ post.lut.intensity=.25;post.prepare(camera);assert.equal(post.lut.active.texture,first);assert.equal(groups(),bound);assert.equal(post.f[43],.25);
+ post.preset('realistic','lut');post.prepare(camera);assert.equal(post.lut.active.size,33);assert.ok(first.destroyed);assert.equal(post.stats().lutBytes,33**3*8);assert.equal(post.lut.intensity,.25);
+ post.lut.intensity=0;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().lutBytes,0);assert.equal(r.resources.bytes,base);
+});
+test('custom LUT replacement and preset changes preserve imported cube and use domain uniform',async()=>{
+ const {post,camera}=await fixture();const cube='LUT_3D_SIZE 2\nDOMAIN_MIN -1 -2 -3\nDOMAIN_MAX 1 2 3\n'+Array.from({length:8},(_,i)=>`${i&1} ${(i>>1)&1} ${(i>>2)&1}`).join('\n');
+ post.lut.loadCube(cube);post.lut.enabled=true;post.prepare(camera);const original=post.lut.active.texture;assert.equal(post.lut.active.size,2);assert.deepEqual([...post.f.slice(40,43)],[-1,-2,-3]);assert.ok(Math.abs(post.f[46]-1/6)<1e-6);
+ post.preset('realistic');post.prepare(camera);assert.equal(post.lut.active.texture,original);assert.equal(post.lut.look,'custom');assert.throws(()=>post.lut.loadCube('invalid'));assert.equal(post.lut.look,'custom');post.lut.setLook('warm');post.prepare(camera);assert.ok(original.destroyed);post.lut.setLook('custom');post.prepare(camera);assert.equal(post.lut.active.size,2);
+});
+
+test('AA and sharpening share one 8-bit internal-resolution target and one extra pass',async()=>{
+ const {post,r,camera}=await fixture();post.prepare(camera);const baseline=r.resources.bytes;const output={};r.context={getCurrentTexture:()=>({createView:()=>output})};
+ const passes=[],encoder={beginRenderPass(desc){passes.push(desc);return {setPipeline(){},setBindGroup(){},draw(n){assert.equal(n,3);},end(){}};}};
+ post.aa.enabled=true;post.prepare(camera);assert.equal(post.flags,256);assert.equal(post.depthNeeded,false);assert.equal(post.stats().screenBytes,1920*1080*4);assert.equal(post.stats().postTargets,1);assert.equal(post.groups.compose,undefined);
+ const target=post.targets.get('screen');assert.equal(target.format,r.format);post.present(encoder);assert.deepEqual(passes.map(p=>p.label),['Tone mapping','Spatial AA + sharpening']);assert.equal(passes[0].colorAttachments[0].view,target.view);assert.equal(passes[1].colorAttachments[0].view,output);
+ post.sharpen.enabled=true;post.prepare(camera);assert.equal(post.flags,768);assert.equal(post.targets.get('screen'),target);assert.equal(post.stats().postBytes,1920*1080*4);assert.equal(post.groups.screen.entries[0].resource,target.view);
+ post.aa.enabled=false;post.prepare(camera);assert.equal(post.flags,512);assert.equal(post.targets.get('screen'),target);post.sharpen.intensity=0;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);assert.equal(r.resources.bytes,baseline);assert.ok(target.texture.destroyed);
+});
+test('screen filter resizes with internal resolution, keeps existing HDR composition, and bypasses diagnostics',async()=>{
+ const {post,r,camera}=await fixture();post.aa.enabled=true;post.bloom.enabled=true;post.preset('realistic','aa');post.prepare(camera);assert.equal(post.flags,1282);assert.ok(post.groups.compose);assert.equal(post.f[27],1);
+ const old=post.targets.get('screen');r.width=640;r.height=360;r.depthView={};r.hdrView={};post.prepare(camera);assert.equal(post.stats().screenBytes,640*360*4);assert.ok(old.texture.destroyed);
+ post.debug='bloom';post.prepare(camera);assert.equal(post.flags,2);assert.equal(post.stats().screenBytes,0);post.debug='none';r.lod.debug=true;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);
+});
+test('optional spatial filter failure does not disable existing post effects',async()=>{
+ const {post,camera}=await fixture();post.screenSupported=false;post.screenError='validation error';post.aa.enabled=true;post.sharpen.enabled=true;post.bloom.enabled=true;post.prepare(camera);assert.equal(post.flags,2);assert.equal(post.stats().screenBytes,0);assert.equal(post.stats().screenError,'validation error');assert.ok(post.groups.compose);
+});
+test('screen presets retain enable flags, expose intensity, and select high-quality AA only when active',async()=>{
+ const {post,camera}=await fixture();post.aa.enabled=true;post.preset('realistic');assert.equal(post.aa.enabled,true);assert.equal(post.sharpen.enabled,false);post.prepare(camera);assert.equal(post.flags,1280);post.aa.intensity=0;post.prepare(camera);assert.equal(post.flags,0);post.preset('manual','sharpen');post.sharpen.intensity=.7;assert.equal(post.sharpen.preset,'manual');assert.equal(post.sharpen.intensity,.7);
+});
+
+ test('horizon AO switches in the same uniform, pipeline and texture, restores legacy and preserves quality',async()=>{
+ const {r,post,camera,groups}=await fixture();post.ao.enabled=true;post.prepare(camera);const base=r.resources.bytes,texture=post.targets.get('ao').texture,binds=groups(),group=post.groups.ao;
+ assert.equal(post.f[24],4);assert.equal(post.stats().aoMode,'ssao');post.ao.mode='horizon';post.prepare(camera);assert.equal(post.f[24],-4);assert.equal(post.stats().aoMode,'horizon');assert.equal(post.targets.get('ao').texture,texture);assert.equal(r.resources.bytes,base);assert.equal(groups(),binds);assert.equal(post.groups.ao,group);
+ const labels=[];post.render({beginRenderPass(d){labels.push(d.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}});assert.deepEqual(labels,['Horizon AO reduced resolution']);
+ post.ao.quality='high';post.prepare(camera);assert.equal(post.f[24],-8);assert.equal(post.targets.get('ao').w,960);post.ao.mode='ssao';post.prepare(camera);assert.equal(post.f[24],8);post.ao.enabled=false;post.prepare(camera);assert.equal(post.stats().aoMode,null);assert.equal(post.stats().postBytes,0);
+ assert.match(aoWGSL,/horizon=max\(horizon,/);assert.match(composeWGSL,/abs\(post.options.x\) < 8.0/);
+});

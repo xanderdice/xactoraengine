@@ -1,0 +1,7 @@
+# Xactora Engine 0.9.25 — Continuidad
+
+Base exacta 0.9.24. Leer AGENTS.md, EDITOR_0925.md, CONTINUITY_0924.md y ROADMAP_1_0.md. Operador aprobó dos auditorías nativas 0.9.24 (passed:true, validationError:null, released:true, HDR exacto, residencia lógica restaurada). Log completo resumido en EDITOR_0925.md: 12 misses mediana 324.99 ms, 17 hits mediana 16.575 ms; queueMs por separado. No certifica fluidez sostenida.
+
+0.9.25: Inspector ancho fijo al panel, labels y valores arriba, wrap y filas de altura variable. .mat muestra preview primero y formulario PBR sin botón de edición ni guardado, metadata JSON y opciones de textura leídas sin carga GPU; auto guardado y vínculo existente, invalidación del preview. Se retiran Mover/renombrar del material, Aplicar a actante y drop implícito equivalente, Actualizar texturas manual; las referencias y edición Render existentes siguen. GLB rígidos y texturas mantienen funciones. 763 Node, 252 syntax, Chromium/HTTP/disco reales con GPU/LocalStorage simulados, 40 combinaciones de layout sin desbordamiento, cero page errors. Núcleo intacto. Nueva auditoría física pendiente. START 8918, ZIP sin validation/.
+
+Siguiente GLB animado y serialización de personajes, reproducción/preview interactivo, reimportación, audio, memoria, Play/Pause/Stop y F. No duplicar motor ni ampliar arquitectura sin autorización, Path Tracing Baker pospuesto, certificación móvil abierta.

@@ -1,0 +1,248 @@
+import { compose, identity, multiply } from './math.js';
+// Secure UUID v4, including non-secure browser contexts where randomUUID is absent.
+function newGuid(){
+    const crypto=globalThis.crypto;
+    if(crypto.randomUUID)return crypto.randomUUID();
+    const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
+    const h=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+}
+export const validGuid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)&&!['__proto__','constructor','prototype'].includes(id);
+export class Transform {
+    constructor(entity) {
+        this.entity = entity;
+        this.position = entity.world.originShifts?new Float64Array(3):new Float32Array(3);
+        this.rotation = new Float32Array(3);
+        this.scale = new Float32Array([1, 1, 1]);
+        this.local = identity();
+        this.world = identity();
+        this.version = 0;
+        this.dirty = true;
+    }
+    setLocalMatrix(matrix) {
+        if(matrix.length!==16||!Array.from(matrix).every(Number.isFinite))throw Error('Invalid transform matrix');
+        this.matrixOverride=new this.position.constructor(matrix);return this.markDirty();
+    }
+    clearLocalMatrix(){if(this.matrixOverride){this.matrixOverride=null;this.markDirty();}return this;}
+    setPosition(x, y, z) {
+        this.clearLocalMatrix();
+        const precise=this.position.BYTES_PER_ELEMENT===8;
+        if (this.position[0] === (precise?x:Math.fround(x)) && this.position[1] === (precise?y:Math.fround(y)) && this.position[2] === (precise?z:Math.fround(z))) return this;
+        this.position.set([x, y, z]);
+        return this.markDirty();
+    }
+    setRotation(x, y, z) {
+        this.clearLocalMatrix();
+        if (this.rotation[0] === Math.fround(x) && this.rotation[1] === Math.fround(y) && this.rotation[2] === Math.fround(z)) return this;
+        this.rotation.set([x, y, z]);
+        return this.markDirty();
+    }
+    setScale(x, y = x, z = x) {
+        this.clearLocalMatrix();
+        if (this.scale[0] === Math.fround(x) && this.scale[1] === Math.fround(y) && this.scale[2] === Math.fround(z)) return this;
+        this.scale.set([x, y, z]);
+        return this.markDirty();
+    }
+    markDirty() {
+        if (!this.dirty) {
+            this.dirty = true;
+            for (const e of this.entity.children)
+                e.transform.markDirty();
+        }
+        return this;
+    }
+    update() {
+        if (!this.dirty)
+            return this.world;
+        if(this.matrixOverride)this.local.set(this.matrixOverride);else compose(this.position, this.rotation, this.scale, this.local);
+        const parent = this.entity.parent;
+        if (parent)
+            multiply(parent.transform.update(), this.local, this.world);
+        else
+            this.world.set(this.local);
+        this.dirty = false;
+        this.version++;
+        return this.world;
+    }
+}
+export class Entity {
+    constructor(world, id, name, guid) {
+        this.world = world;
+        this.id = id;
+        Object.defineProperty(this,'guid',{value:guid,enumerable:true});
+        this.name = name;
+        this.parent = null;
+        this.children = new Set();
+        this.components = new Map();
+        this.enabled = true;
+        this.destroyed = false;
+        this.transform = new Transform(this);
+    }
+    get active() {
+        return !this.destroyed && this.enabled && (!this.parent || this.parent.active);
+    }
+    setEnabled(v) {
+        this.enabled = !!v;
+        this.world.revision++;
+        return this;
+    }
+    addChild(child, before = null) {
+        if (child.world !== this.world || child.destroyed || this.destroyed)
+            throw Error('Invalid entity');
+        for (let p = this; p; p = p.parent)
+            if (p === child)
+                throw Error('Hierarchy cycle');
+        if (before !== null && (before.parent !== this || !this.children.has(before)))
+            throw Error('Invalid sibling');
+        if (before === child) return child;
+        child.parent?.children.delete(child);
+        child.parent = this;
+        if (before === null) this.children.add(child);
+        else {
+            // Ordered Set remains the single source of truth for sibling order.
+            const siblings = [...this.children];
+            this.children.clear();
+            for (const sibling of siblings) {
+                if (sibling === before) this.children.add(child);
+                this.children.add(sibling);
+            }
+        }
+        child.transform.markDirty();
+        this.world.revision++;
+        return child;
+    }
+    addComponent(type, data = {}) {
+        if (this.destroyed)
+            throw Error('Destroyed entity');
+        if (this.components.has(type))
+            throw Error(`Duplicate component ${type}`);
+        const c = { ...data, enabled: data.enabled !== false, entity: this };
+        this.components.set(type, c);
+        this.world.register(type, c);
+        return c;
+    }
+    getComponent(type) {
+        return this.components.get(type);
+    }
+    updateComponent(type, patch) {
+        const c = this.components.get(type);
+        if (!c)
+            throw Error(`Missing component ${type}`);
+        if ('entity' in patch)
+            throw Error('Cannot change component owner');
+        Object.assign(c, patch);
+        this.world.revision++;
+        return c;
+    }
+    setComponentEnabled(type, enabled) {
+        return this.updateComponent(type, { enabled: !!enabled });
+    }
+    removeComponent(type) {
+        const c = this.components.get(type);
+        if (!c)
+            return false;
+        this.world.unregister(type, c);
+        this.components.delete(type);
+        return true;
+    }
+    onDestroy(callback) {
+        if (this.destroyed || this === this.world.root || typeof callback !== 'function')
+            throw Error('Invalid destruction callback');
+        (this._destroyCallbacks ??= new Set()).add(callback);
+    }
+    destroy() {
+        if (this === this.world.root)
+            throw Error('Cannot destroy root');
+        if (this.destroyed)
+            return;
+        for (const e of [...this.children])
+            e.destroy();
+        for (const t of [...this.components.keys()])
+            this.removeComponent(t);
+        this.parent?.children.delete(this);
+        this.world.entities.delete(this.id);
+        const owner=this.world.guids.get(this.guid);
+        if(owner===this){if(this._guidPrevious&&!this._guidPrevious.destroyed)this.world.guids.set(this.guid,this._guidPrevious);else this.world.guids.delete(this.guid);}
+        else if(owner?._guidPrevious===this)delete owner._guidPrevious;
+        delete this._guidPrevious;
+        this.destroyed = true;
+        this.world.revision++;
+        const callbacks = this._destroyCallbacks;
+        if (callbacks) {
+            delete this._destroyCallbacks;
+            for (const callback of callbacks) callback();
+        }
+    }
+}
+export { Entity as Actant };
+export class World {
+    constructor() {
+        this.entities = new Map();
+        this.guids = new Map();
+        this.components = new Map();
+        this.nextId = 1;
+        this.origin = Object.freeze([0,0,0]);
+        this.originShifts = 0;
+        this.revision = 0;
+        this.touchRevision = 0; // explicit full renderer refresh
+        this.root = this.createEntity('World', false);
+    }
+    // Global coordinates are Number precision. Scene transforms remain local f32.
+    toLocal(p) {return Array.from(p,(v,i)=>v-this.origin[i]);}
+    toGlobal(p) {return Array.from(p,(v,i)=>v+this.origin[i]);}
+    rebaseOrigin(x,z) {
+        if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||!Number.isSafeInteger(this.origin[0]+x)||!Number.isSafeInteger(this.origin[2]+z))throw Error('Invalid horizontal origin shift');
+        if(!x&&!z)return false;
+        const root=this.root.transform.update();
+        if(!root.every((v,i)=>v===(i%5===0?1:0))||['render','camera','light','collider','rigidbody','character','audioSource','audioListener'].some(k=>this.root.components.has(k)))throw Error('Floating origin requires identity World root');
+        const shift=p=>[p[0]-x,p[1],p[2]-z],transforms=[],targets=[],sleep=[];
+        for(const e of this.entities.values()){
+            if(e!==this.root&&(!e.parent||e.parent===this.root)){
+                const t=e.transform,p=shift(t.position),m=t.matrixOverride;
+                if(!p.every(v=>Number.isFinite(Math.fround(v)))||m&&(!Number.isFinite(Math.fround(m[12]-x))||!Number.isFinite(Math.fround(m[14]-z))))throw Error('Origin shift outside transform range');
+                transforms.push([t,p]);
+                const rb=e.getComponent('rigidbody');if(rb?.sleepPosition)sleep.push([rb,shift(rb.sleepPosition)]);
+            }
+            for(const type of ['camera','audioListener']){const c=e.getComponent(type);if(c?.target)targets.push([c,shift(c.target)]);}
+        }
+        for(const [t,p] of transforms){if(t.position.BYTES_PER_ELEMENT===4)t.position=new Float64Array(p);else t.position.set(p);if(t.matrixOverride){if(t.matrixOverride.BYTES_PER_ELEMENT===4)t.matrixOverride=new Float64Array(t.matrixOverride);t.matrixOverride[12]-=x;t.matrixOverride[14]-=z;}t.markDirty();}
+        for(const [c,p] of targets)c.target=p;
+        for(const [rb,p] of sleep)rb.sleepPosition=p;
+        this.origin=Object.freeze([this.origin[0]+x,0,this.origin[2]+z]);this.originShifts++;return true;
+    }
+    get actants(){return this.entities;}
+    createActant(name = 'Actant', attach = true) {return this.createEntity(name,attach);}
+    createEntity(name = 'Entity', attach = true, identity = null) {
+        let guid=identity?.guid;
+        if(guid===undefined){do{guid=newGuid();}while(this.guids.has(guid));}
+        if(!validGuid(guid))throw Error('Invalid actant GUID');
+        const previous=this.guids.get(guid);
+        if(previous&&previous!==identity?.replace)throw Error('Duplicate actant GUID');
+        const e = new Entity(this, this.nextId++, name, guid);
+        if(previous)e._guidPrevious=previous;
+        this.guids.set(guid,e);
+        this.entities.set(e.id, e);
+        if (attach)
+            this.root.addChild(e);
+        this.revision++;
+        return e;
+    }
+    register(type, c) {
+        if (!this.components.has(type))
+            this.components.set(type, new Set());
+        this.components.get(type).add(c);
+        this.revision++;
+    }
+    unregister(type, c) {
+        this.components.get(type)?.delete(c);
+        this.revision++;
+    }
+    *query(type) {
+        for (const c of this.components.get(type) || [])
+            if (c.enabled && c.entity.active)
+                yield c;
+    }
+    touch() {
+        this.touchRevision++;
+        this.revision++;
+    }
+}

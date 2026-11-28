@@ -1,0 +1,5 @@
+# Continuidad Xactora Engine 0.9.14
+
+Partir del ZIP 0.9.14. Leer AGENTS.md, EDITOR_0914.md, CONTINUITY_0913.md, ROADMAP_1_0.md y los contratos correspondientes. No duplicar ECS, parser GLB, texture manager ni profiling. La auditoría WebGPU nativa específica del editor 0.9.13 fue aprobada en equipo del operador, JSON conservado; 0.9.14 tiene núcleo idéntico pero no fue auditada nativamente. Mantener logo único WebP con dos regiones CSS, favicon mismo archivo y versión en Ayuda > Acerca de. Auditar editor centraliza todas las auditorías.
+
+738 Node, 249 checks, DOM HTTP/GLB/PNG reales con GPU simulada. Preview de imagen explícita acotada a 256 px de salida y 16 MiB de RGBA (o presupuesto inferior); información estructural GLB sin carga GPU. No confundir inspección de animación con autoría animada ni preview individual con miniaturas de grilla. Pendientes: thumbnails perezosos con presupuesto/cache, preview 3D, GLB animado y serialización, ownership/cache, audio externo, Play/Pause/Stop, scripts, F y estabilidad real/móvil. Mantener Path Tracing Baker pospuesto. START 8914. `validation/release-0.9.14.json`.

@@ -1,0 +1,14 @@
+import {createAnimationGraph} from '../src/animation/state-machine.js';
+import {expectedMorphRobot} from './morph-audit.js';
+import {maxVertexError} from './animated-glb-audit.js';
+export async function auditAnimationStateMachine(engine,camera){const r=engine.renderer,s=r.skinning,a=engine.animation,baseline=s.assets.size,meshes=s.meshes.size,controllers=a.controllers.size;let model,clone,result;try{
+ model=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{strict:true});clone=model.instantiate({compact:true,castShadows:false});model.root.setEnabled(false);clone.root.transform.setPosition(0,100000,0);const actor=clone.animators[0],mesh=clone.meshes[0];actor.updateComponent('animator',{updateHz:60});
+ const graph=createAnimationGraph({initial:'idle',parameters:{moving:false,face:{type:'trigger'}},states:{idle:{clip:0},walk:{clip:1,loop:false},face:{clip:2,loop:false}},transitions:[{from:'idle',to:'walk',when:[{param:'moving'}],fade:.5},{from:'*',to:'face',when:[{param:'face'}],fade:.25,priority:10},{from:'face',to:'idle',exitTime:1,fade:0}]});
+ const controller=clone.createAnimationController(graph);a.update(0,camera);controller.set('moving',true);a.update(.25,camera);controller.trigger('face');a.update(.25,camera,{deferRenderPoses:true});const deferred=a.isDeferred(actor);const queued=controller.state==='walk'&&controller.get('face')===true&&a.getBlendSample(actor)===null;if(!queued||!deferred)throw Error('State transition interrupted or trigger lost');
+ r.render(camera);const handoffError=maxVertexError(await s.readMesh(mesh),expectedMorphRobot(.5,[.5,.5],true));a.update(0,camera);r.render(camera);const boundaryError=maxVertexError(await s.readMesh(mesh),expectedMorphRobot(.5,[.5,.5],true));if(controller.state!=='face'||controller.get('face')!==false)throw Error('Queued transition not consumed');
+ a.update(.25,camera);r.render(camera);const endError=maxVertexError(await s.readMesh(mesh),expectedMorphRobot(.25,[.25,.75],false));if(a.getBlendSample(actor)!==null||Math.max(handoffError,boundaryError,endError)>1e-5)throw Error('State GPU mismatch');
+ // Move the logical controller through the rest of the clip without evaluating
+ // any pose: rendering/visibility does not own its clock.
+ a.update(.75,camera,{deferRenderPoses:true});a.update(0,camera,{deferRenderPoses:true});if(controller.state!=='idle')throw Error('Exit time failed');
+ result={queued,triggerConsumed:true,handoffError,boundaryError,endError,finalState:controller.state,transitions:controller.transitions,deferredBeforeHandoff:deferred};
+ }finally{clone?.destroy();model?.destroy();a.update(0,camera);r.render(camera);}if(s.assets.size!==baseline||s.meshes.size!==meshes||a.controllers.size!==controllers)throw Error('State machine leaked resources');return {...result,released:true};}

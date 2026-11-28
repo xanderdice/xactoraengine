@@ -1,0 +1,296 @@
+import {StaticAssetStreaming} from './streaming/static-assets.js';
+export {StaticAssetStreaming} from './streaming/static-assets.js';
+import {VisualStreaming} from './streaming/visual.js';
+export {VisualStreaming} from './streaming/visual.js';
+export {loadGLBAnimationClips} from './assets/glb.js';
+export {retargetAnimationClip} from './animation/retarget.js';
+export {createBlendTree2D} from './animation/blend-space.js';
+export {createBlendTree,BlendTreeController} from './animation/blend-tree.js';
+export { createAnimationGraph, AnimationController } from './animation/state-machine.js';
+export { MorphState, createMorphTrack } from './animation/morph.js';
+export { packMorph } from './renderer/morph.js';
+import { AnimationSystem } from './animation/animator.js';
+export { AnimationSystem, animationPresets } from './animation/animator.js';
+export { createSkeleton, createAnimationClip, samplePose, getSkeletonDefinition, getAnimationTracks } from './animation/pose.js';
+export { diffuseSH,bakeCube } from './renderer/environment.js';
+export { fogPreset } from './renderer/fog.js';
+import { loadGLB } from './assets/glb.js';
+import { World } from './core/world.js';
+export { Actant } from './core/world.js';
+import { ScriptSystem } from './core/scripts.js';
+export { CollisionFlags } from './physics/character.js';
+export { Script } from './core/scripts.js';
+import { Clock } from './core/clock.js';
+import { Input, cameraRelativeMove } from './core/input.js';
+import { updateCameraController, cameraConsumesMovement } from './core/camera.js';
+export { Input } from './core/input.js';
+export { Gizmos } from './renderer/gizmos.js';
+export { serializeScene, instantiateScene, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent, sceneModelRoot, sceneEntityCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
+import { inspectBakeLights, captureBakeDependencies, validateBakeDependencies } from './renderer/mobility.js';
+import { inspectBakeCoverage } from './renderer/material-policy.js';
+import { FrameDiagnostics } from './core/frame-diagnostics.js';
+const BAKE_METHODS=Object.freeze(['normal','raytracing','pathtracing']);
+const BAKE_QUALITIES=Object.freeze(['preview','balanced','high','production']);
+import { openGPU } from './gpu/resources.js';
+import { AdaptiveQuality } from './renderer/adaptive-quality.js';
+import { Renderer } from './renderer/renderer.js';
+import { Physics } from './physics/physics.js';
+import { AudioSystem } from './audio/audio.js';
+export { boxGeometry, sphereGeometry, capsuleGeometry } from './renderer/geometry.js';
+export { vec3 } from './core/math.js';
+export class Engine {
+    static async create(canvas, options = {}) {
+        const gpu = await openGPU();
+        let e;
+        try {
+            e = new Engine(canvas, gpu, options);
+            await e.renderer.init();
+            if(e.deviceLoss)throw e.deviceLoss;
+            e.setQuality(options.quality??'auto');
+        }
+        catch (err) {
+            // Mark intentional shutdown before destroy() resolves device.lost.
+            // Preserve the original initialization error even if cleanup fails.
+            try { if(e)await e.dispose();else gpu.device.destroy(); }
+            catch (cleanupError) { console.warn('Engine initialization cleanup:', cleanupError); }
+            throw err;
+        }
+        return e;
+    }
+    constructor(canvas, { adapter, device }, options = {}) {
+        this.bakeMethod=options.bakeMethod??'normal';
+        this.bakeQuality=options.bakeQuality??'balanced';
+        this.originThreshold=options.originThreshold??4096;
+        if(!Number.isFinite(this.originThreshold)||this.originThreshold<64)throw Error('Invalid origin threshold');
+        if(!['autobake','off'].includes(options.bakingLights??'autobake'))throw Error('bakingLights must be autobake or off');
+        this.frameDiagnostics=options.frameDiagnostics===true?new FrameDiagnostics():null;
+        this.world = new World();
+        this.root = this.world.root;
+        this.clock = new Clock(options);
+        this.scripts = new ScriptSystem(this);
+        this.adapter = adapter;
+        this.device = device;
+        this.renderer = new Renderer(device, canvas, this.world, options.stableVisibility);
+        this.renderer.bakingLights=options.bakingLights??'autobake';
+        this.quality = new AdaptiveQuality(this.renderer);
+        this.physics = new Physics(this.world);
+        this._readPlayerInput = () => {const input=this.input,controls=input.readCharacterControls();return cameraConsumesMovement(this.camera,input)?{x:0,z:0,jump:false}:controls;};
+        this._cameraRelativeMove = (x,z) => cameraRelativeMove(this.camera,x,z);
+        this.renderer.particles.physics=this.physics;
+        this.visualStreaming = new VisualStreaming(this.renderer,this.world);
+        this.staticStreaming = new StaticAssetStreaming(this.renderer,this.world,this.visualStreaming);
+        this.visualStreaming.staticAssets=this.staticStreaming;
+        this.animation = new AnimationSystem(this.world);
+        this.renderer.animation=this.animation;
+        this.audio = new AudioSystem(this.world,this.renderer.resourcePolicy);
+        this.running = false;
+        this.simulationEnabled = options.simulationEnabled !== false;
+        this.disposed = false;
+        this.camera = null;
+        this.floatingOrigin=options.floatingOrigin===true;
+        this.originShiftListeners=new Set();
+        this.onError = console.error;
+        this.fixedSystems = new Set();
+        this.frameSystems = new Set();
+        this.frameCount = 0;
+        this.frameTimeMs=null; this.cpuGameMs=null;
+        this._activeGLBImports=new Set();this.lastGLBImport=null;
+        this.deviceLoss=null;
+        this._gpuError=event=>{
+            if(this.disposed||this.deviceLoss)return;
+            this.stop();
+            this.onError(event.error);
+        };
+        device.addEventListener('uncapturederror',this._gpuError);
+        device.lost.then(info => {
+            if(this.disposed)return;
+            this.deviceLoss=Error(`GPU lost: ${info.message||info.reason}`);
+            this._input?.dispose();
+            for(const work of this._activeGLBImports)work.abort(this.deviceLoss);
+            this.stop();
+            this.onError(this.deviceLoss);
+        });
+    }
+    get input() {
+        if (this.disposed) throw Error('Engine disposed');
+        if (this.deviceLoss) throw this.deviceLoss;
+        return this._input ??= new Input(this.renderer.canvas);
+    }
+    get bakeMethod(){return this._bakeMethod??'normal';}
+    set bakeMethod(value){if(!BAKE_METHODS.includes(value))throw Error('Invalid bakeMethod');this._bakeMethod=value;}
+    get bakeQuality(){return this._bakeQuality??'balanced';}
+    set bakeQuality(value){if(!BAKE_QUALITIES.includes(value))throw Error('Invalid bakeQuality');this._bakeQuality=value;}
+    setDirectBake(config){return this.renderer.setDirectBake(config);}
+    setEnvironmentProbes(probes,options){return this.renderer.environment.setProbes(probes,options);}
+    inspectEnvironmentProbes(){return this.renderer.environment.inspectProbes();}
+    inspectBakingLights(){return inspectBakeLights(this.world,this.bakingLights);}
+    inspectBakeCoverage(options){return inspectBakeCoverage(this.renderer,options);}
+    captureBakeDependencies(options){return captureBakeDependencies(this.renderer,options);}
+    validateBakeDependencies(snapshot){return validateBakeDependencies(this.renderer,snapshot);}
+    get bakingLights(){return this.renderer.bakingLights;}
+    set bakingLights(mode){this.renderer.bakingLights=mode;}
+    createActant(name) {return this.world.createActant(name);}
+    createEntity(name) {
+        return this.world.createEntity(name);
+    }
+    get origin(){return this.world.origin;}
+    toLocal(p){return this.world.toLocal(p);}
+    toGlobal(p){return this.world.toGlobal(p);}
+    rebaseOrigin(x,z){
+        if(!this.world.rebaseOrigin(x,z))return false;
+        this.physics.streaming.syncOrigin();
+        this.visualStreaming.syncOrigin();
+        for(const f of this.originShiftListeners)f([x,0,z],this.origin);
+        return true;
+    }
+    updateOrigin(){
+        if(!this.floatingOrigin||!this.camera?.active)return false;
+        const m=this.camera.transform.update(),t=this.originThreshold,step=Math.max(1,Math.floor(t/4));
+        if(Math.max(Math.abs(m[12]),Math.abs(m[14]))<t)return false;
+        return this.rebaseOrigin(Math.trunc(m[12]/step)*step,Math.trunc(m[14]/step)*step);
+    }
+    get weather(){return this.renderer.environment.weather;}
+    get wind(){return this.renderer.environment.wind;}
+    createWind(entity,options={}){return this.wind.createReceiver(entity,options);}
+    createWindZone(entity,options={}){return this.wind.createZone(entity,options);}
+    createParticleEmitter(entity,options={}) {return this.renderer.particles.create(entity,options);}
+    loadGLB(input,options={}) {return loadGLB(this,input,options);}
+    // One public profile; existing subsystem controls remain optional advanced overrides.
+    setQuality(profile='auto') {
+        const r=this.renderer, policy=r.resourcePolicy, plan=policy.configure(profile);
+        this.quality.configure({enabled:profile==='auto',targetFPS:plan.targetFPS});
+        if(profile!=='manual'){
+            this.animation.preset=plan.animationPreset;
+            r.lod.configure({mode:'auto',profile:plan.lodProfile});
+            try{r.textureManager.setBudget(plan.textureBudget);policy.textureWarning=null;}
+            catch(error){policy.textureWarning=String(error.message??error);}
+        }
+        return policy.report();
+    }
+    setFPS(fps) {
+        this.clock.setFPS(fps);
+    }
+    get time() { return this.clock.current; }
+    setTimeScale(scale) { this.clock.setTimeScale(scale); }
+    // Both sources plan and evict every frame; only one may attempt a GPU
+    // commit. Alternate first choice to prevent starvation, even on failure.
+    updateStreaming() {
+        const first=this._staticFirst?this.staticStreaming:this.visualStreaming;
+        const second=this._staticFirst?this.visualStreaming:this.staticStreaming;
+        this._staticFirst=!this._staticFirst;
+        const committed=first.update(this.camera);
+        second.update(this.camera,{allowUpload:!committed});
+    }
+    start() {
+        if (this.disposed)
+            throw Error('Engine disposed');
+        if(this.deviceLoss)throw this.deviceLoss;
+        if (this.running)
+            return;
+        this.running = true;
+        if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,0,this.physics);
+        this.clock.rebase();
+        const diagnostics=this.frameDiagnostics;
+        if(!globalThis.document?.hidden)diagnostics?.start();
+        let previousRender=null, gameMs=0;
+        this._visibilityReset = () => { this.clock.rebase(); previousRender=null; gameMs=0; if(globalThis.document?.hidden)diagnostics?.stop();else diagnostics?.start(); };
+        const visibilityReset=this._visibilityReset;
+        globalThis.document?.addEventListener?.('visibilitychange',visibilityReset);
+        this.quality.resetSampling();
+        const tick = now => {
+            if (!this.running||this._visibilityReset!==visibilityReset)
+                return;
+            if(globalThis.document?.hidden){this.clock.rebase();this.raf=requestAnimationFrame(tick);return;}
+            try {
+                const fixedStart=performance.now();
+                diagnostics?.begin(now,fixedStart);
+                const fixedBudget=1000/Math.min(this.clock.fps||Infinity,this.quality.targetFPS||60)*.35;
+                this.clock.tick(now, (dt, timing) => {
+                    const t=performance.now();
+                    this.updateOrigin();
+                    if(this.simulationEnabled!==false){
+                        this.scripts.run('fixedUpdate', dt, timing);
+                        for (const f of this.fixedSystems) f(dt,timing);
+                        this.physics.step(dt,this._readPlayerInput,this._cameraRelativeMove);
+                    }
+                    gameMs+=performance.now()-t;
+                }, (dt, alpha, gameDt, timing) => {
+                    if(this._activeGLBImports?.size)for(const work of this._activeGLBImports)work.observeFrame(timing.unscaledDeltaTime);
+                    const t=performance.now();
+                    if(this.simulationEnabled!==false)this.scripts.run('update', dt, alpha, timing.unscaledDeltaTime, timing);
+                    for (const f of this.frameSystems)
+                        f(dt, alpha, timing.unscaledDeltaTime, timing);
+                    if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,timing.unscaledDeltaTime,this.physics);
+                    this.updateOrigin();
+                    const streamingStart=diagnostics?performance.now():0;
+                    this.updateStreaming();
+                    if(diagnostics)diagnostics.streaming(performance.now()-streamingStart);
+                    const preset=this.animation.preset;
+                    if(this.quality.enabled&&!this.quality.suspended&&!globalThis.document?.hidden&&this.quality.policy.level>=3)this.animation.preset='performance';
+                    try{this.animation.update(dt, this.camera,{deferRenderPoses:this.renderer.culling&&this.renderer.skinning.cullingEnabled&&this.camera?.getComponent('camera')?.enabled});}finally{this.animation.preset=preset;}
+                    this.audio.update();
+                    gameMs+=performance.now()-t;
+                    if (this.camera?.active && this.camera.getComponent('camera')?.enabled) {
+                        this.frameTimeMs=previousRender===null?null:now-previousRender; previousRender=now;
+                        this.cpuGameMs=gameMs;gameMs=0;
+                        this.quality.render(this.camera,{now:performance.now(),frameTimeMs:this.frameTimeMs,cpuGameMs:this.cpuGameMs,fps:this.clock.fps,timing,hidden:globalThis.document?.hidden===true});
+                        if(this.renderer.cpuProfiler?.enabled&&!this.quality.suspended)this.renderer.cpuProfiler.record(this.renderer.renderSerial,this.frameTimeMs,this.cpuGameMs,this.renderer.stats,this.renderer.batches.size,timing,this.clock.fps);
+                        diagnostics?.rendered(this.camera,this.clock.fps,this.renderer.stats,this.renderer.renderSerial);
+                        this.frameCount++;
+                    }
+                }, {canStep:()=>performance.now()-fixedStart<fixedBudget});
+                if(diagnostics)diagnostics.end(performance.now());
+            }
+            catch (err) {
+                this.stop();
+                this.onError(err);
+                return;
+            }
+            if(this.running&&this._visibilityReset===visibilityReset)this.raf = requestAnimationFrame(tick);
+        };
+        this.raf = requestAnimationFrame(tick);
+    }
+    stop() {
+        this.running = false;
+        this._input?.clear();
+        this.frameDiagnostics?.stop();
+        globalThis.document?.removeEventListener?.('visibilitychange',this._visibilityReset);
+        this._visibilityReset=null;
+        if(this.raf!=null)globalThis.cancelAnimationFrame?.(this.raf);
+        this.raf=null;
+    }
+    audit() {
+        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this.clock.report(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.entities.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
+    }
+    dispose() {
+        if(this._disposePromise)return this._disposePromise;
+        this.disposed=true;
+        for(const work of this._activeGLBImports)work.abort(Error('GLB import aborted: engine disposed'));
+        this.running=false;
+        // Share completion even when cleanup is called again during an async close.
+        this._disposePromise=Promise.resolve().then(async()=>{
+            const errors=[];
+            const clean=fn=>{try{fn();}catch(error){errors.push(error);}};
+            clean(()=>this.stop());
+            clean(()=>this.device.removeEventListener('uncapturederror',this._gpuError));
+            clean(()=>this.physics.streaming.disable());
+            clean(()=>this.visualStreaming.disable());
+            clean(()=>this.staticStreaming.close());
+            clean(()=>this.scripts.dispose());
+            clean(()=>this._input?.dispose());
+            try{await this.audio.dispose();}catch(error){errors.push(error);}
+            clean(()=>this.renderer.dispose());
+            clean(()=>this.device.destroy());
+            if(errors.length)throw new AggregateError(errors,'Engine disposal failed');
+        });
+        return this._disposePromise;
+    }
+}
+
+export {cookTriangleMesh} from './physics/triangle-mesh.js';
+
+export {cookTriangleMeshAsync} from './physics/mesh-cook-async.js';
+
+export {cookCompound} from './physics/compound.js';
+
+export {cookConvex} from './physics/convex.js';

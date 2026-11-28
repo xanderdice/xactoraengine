@@ -1,0 +1,21 @@
+# Xactora Engine 0.9.12 — Identidad, ergonomía y auditorías
+
+## Contrato
+
+- Nombre oficial Xactora Engine; Actant (EN), Actante/Actantes (ES). `Engine.createActant(name)`, `World.createActant(name, attach)` y `World.actants` apuntan al ECS existente. `Actant` se exporta desde `src/engine.js` y es el mismo constructor `Entity`. `createEntity`, `world.entities`, los campos internos/componentes y el codec JSON v1/v2 (`entities`) permanecen compatibles. No migrar ni renombrar contenido authored o carpetas de disco del usuario automáticamente. La base preferida de proyectos y las cabeceras de protocolo se conservan por compatibilidad.
+- Cabecera de Assets: título, contador, ruta, acciones (actualizar/importar/crear), buscador y modos mosaico/detalle; iconos SVG en CSS con aria-label/title. Una sola fila cuando hay ancho suficiente, wrap accesible si es estrecho. Las categorías internas son `models` y `materials`, no traducciones. Los nombres de carpetas de disco no se modifican.
+- Doble clic en carpetas y breadcrumbs; Enter para teclado. Entrada sintética `...` solo en subcarpetas, como primer elemento en ambos modos; doble clic sube un nivel. Clic simple no navega; selección de archivo sigue por clic. Se conserva búsqueda local y control de carreras del listado existente.
+- Contador dentro del botón Jerarquía: total del subárbol authored (raíz incluida), incluso ocultos por colapso o filtro, excluyendo la cámara interna y otros recursos fuera de escena. Se usa el recorrido existente, no un segundo contador. Inspector: Actante. Contextmenu global cancelado en editor, sin bloquear menús propios; algunos navegadores pueden reservar atajos especiales.
+- Ayuda concentra auditoría nativa de editor (icono insecto), enlaces City/Character/Mountain/Lighting con todas sus auditorías previas, pruebas de audio e input. Los enlaces abren pestañas separadas para no abandonar estado authored. Se conserva Run All y los informes originales. El botón de auditoría de editor ya no se duplica en footer. Añadir futuras auditorías en este menú.
+
+## Validación nativa
+
+`runEditorAudit` conserva roundtrip, assets compartidos, gizmos, depth, HDR sin cambios con overlay y liberación. Ahora agrega `textureVisual`: fixture PNG autocontenida en memoria, material persistente por ID con color base y emisión, carga por ProjectResources/TextureManager existentes, cambio de píxeles HDR real, identidad de mapas sRGB, restauración exacta y regreso a bytes lógicos de residencia anteriores. No escribe proyecto. Se ejecuta bajo error scope WebGPU y limpia estado; versión y adapter se registran en `Editor native audit JSON`, también se registra error si lanza excepción. No es una prueba de todos los slots PBR, ni de RAM física. La fixture no ha sido ejecutada en GPU nativa en el entorno de entrega: Chromium bloquea localhost y no hay dispositivo GPU expuesto. No relajar ningún gate. Si falla, enviar JSON y errores completos.
+
+## Evidencia
+
+733/733 Node, 249 syntax. Regresión Chromium con HTTP real, importador GLB y decoder PNG real, dispositivo simulado: doble clic en carpetas virtuales y reales anidadas, parent en mosaico/detalle, contador bajo colapso/filtro, cancelación de contextmenu, Actante, menú centralizado y flujo PBR 0.9.11 sin errores de página. Medición CSS controlada 1440x900, ancho panel 864px: cabecera+toolbar 93.359→42.594 px (-54.38%); listado 145→200 px (+55 px, +37.93%). Esta medición es geometría DOM, no FPS. Ver `validation/release-0.9.12.json`, `layout-0.9.12.py`, `editor-dom-0.9.12.py`, `native-editor-0.9.12.txt`. Sin nuevas dependencias ni módulos de producción, sin trabajo nuevo por frame. Revisión focalizada, no certificación exhaustiva.
+
+## Operador
+
+Descomprimir en carpeta nueva. START.bat (8912 por defecto; comprobar URL de consola); abrir `/editor/`. Cerrar diálogo proyecto si procede. Probar navegación, inspector y Ayuda > Auditar editor. Enviar `Editor native audit JSON`, consola completa si hay error; luego Run All en escenas, audio/input, giro prolongado, validación móvil. No confundir pruebas DOM con GPU nativa. Próximo roadmap sin cambios: audio persistente, GLB animado, thumbnails/previews, Play/Pause/Stop, F. Path Tracing Baker pospuesto.

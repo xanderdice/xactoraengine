@@ -1,0 +1,81 @@
+export { assetIdValid } from '../src/assets/asset-input.js';
+export const PREVIEW_SIZE=256;
+export const JSON_LIMIT=2*1024*1024;
+// Scene-specific budget, independent of ordinary JSON and binary assets.
+export const SCENE_LIMIT=8*1024*1024;
+export const sceneWriteOperation=op=>op==='create'||op==='sceneCreate'||op==='sceneSave';
+export const ASSET_LIMIT=256*1024*1024;
+// The legacy JSON transport remains bounded; new clients send binary files.
+export const LEGACY_ASSET_LIMIT=16*1024*1024;
+// Local project service; the engine never performs disk I/O. Requests are explicit.
+export async function projectRequest(op,data={},signal){
+    const upload=['assetImport','textureReplace','modelReimport'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
+    const {file,...metadata}=data;
+    const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
+    if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));
+    if(op==='assetRead'||op==='previewRead')headers.Accept='application/octet-stream';
+    const response=await fetch('/__editor/project',{method:'POST',headers,signal,body:binary?file:JSON.stringify({op,data})});
+    if(response.ok&&op==='assetRead'&&response.headers.get('content-type')==='application/octet-stream'){
+        return {id:data.id,path:decodeURIComponent(response.headers.get('x-webgpu-asset-path')),bytes:new Uint8Array(await response.arrayBuffer())};
+    }
+    if(response.ok&&op==='previewRead'&&response.headers.get('content-type')==='application/octet-stream'){
+        const key=response.headers.get('x-webgpu-preview-key'),bytes=new Uint8Array(await response.arrayBuffer());
+        if(!key||bytes.length!==PREVIEW_SIZE**2*4)throw Error('Invalid cached preview');
+        return {key,bytes};
+    }
+    if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Local editor server unavailable');
+    const result=await response.json();if(!response.ok)throw Error(result.error??'Project operation failed');return result;
+}
+export class ProjectSession {
+    constructor(request=projectRequest,onSaving=()=>{}){this.request=request;this.current=null;this.onSaving=onSaving;this.writes=Promise.resolve();this.pendingWrites=0;this.unsaved=false;}
+    async defaultBase(){return (await this.request('defaultBase')).base;}
+    async open(path,scene){return this.request('open',{path,scene});}
+    async create(base,name,document){return this.enqueueWrite(()=>this.request('create',{base,name,document}));}
+    adopt(result){this.current=result;delete this.current.document;this.unsaved=false;}
+    call(op,data={}){if(!this.current)throw Error('Open a project first');return this.request(op,{...data,project:this.current.path});}
+    enqueueWrite(operation){
+        this.pendingWrites++;this.onSaving(true);
+        const result=this.writes.then(operation).finally(()=>{if(--this.pendingWrites===0)this.onSaving(false);});
+        this.writes=result.catch(()=>{});return result;
+    }
+    // Editor-generated documents are detached from ECS state and can be transferred.
+    // External callers retain the defensive snapshot by default.
+    save(document,{takeOwnership=false}={}){
+        if(!this.current)throw Error('Open a project first');
+        const current=this.current,snapshot=takeOwnership?document:structuredClone(document);
+        return this.enqueueWrite(async()=>{
+            try{
+                const entry=await this.request('sceneSave',{project:current.path,name:current.scene,document:snapshot,summaryOnly:true});
+                current.scenes=current.scenes.map(scene=>scene.name===entry.name?entry:scene);
+                if(this.current===current)this.unsaved=false;
+            }
+            catch(error){if(this.current===current)this.unsaved=true;throw error;}
+        });
+    }
+    savePrefab(id,document){
+        const {path}=this.current,snapshot=structuredClone(document);
+        return this.enqueueWrite(()=>this.request('prefabSave',{project:path,id,document:snapshot}));
+    }
+    saveMaterial(id,document){
+        const {path,scene}=this.current,snapshot=structuredClone(document);
+        return this.enqueueWrite(()=>this.request('materialSave',{project:path,scene,id,document:snapshot}));
+    }
+    async openScene(name){return this.call('sceneOpen',{name});}
+    async createScene(name,document){const project=this.current.path;return this.enqueueWrite(()=>this.request('sceneCreate',{project,name,document}));}
+    assets(folder){return this.call('assets',{folder});}
+    createAsset(folder,kind,name){return this.call('assetCreate',{folder,kind,name});}
+}
+
+// The browser owns the current project; the server owns only validated project files.
+export function readProject(storage){
+    try {const name=storage.getItem('xeProjectName'),path=storage.getItem('xeProjectPath');return name?.trim()&&path?.trim()?{name,path,scene:storage.getItem('xeProjectScene')||undefined}:null;}
+    catch {return null;}
+}
+export function writeProject(storage,project){
+    try {storage.removeItem('xeProjectName');storage.setItem('xeProjectPath',project.path);storage.setItem('xeProjectScene',project.scene);storage.setItem('xeProjectName',project.name);return true;}
+    catch {return false;}
+}
+export function clearProject(storage){
+    try {for(const key of ['xeProjectName','xeProjectPath','xeProjectScene'])storage.removeItem(key);return true;}
+    catch {return false;}
+}
