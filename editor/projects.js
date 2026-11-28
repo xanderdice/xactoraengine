@@ -60,6 +60,11 @@ export class ProjectSession {
         const {path,scene}=this.current,snapshot=structuredClone(document);
         return this.enqueueWrite(()=>this.request('materialSave',{project:path,scene,id,document:snapshot}));
     }
+    async saveSettings(settings){
+        const current=this.current,snapshot=structuredClone(settings);
+        if(!current)throw Error('Open a project first');
+        return this.enqueueWrite(async()=>{const info=await this.request('projectSettings',{project:current.path,settings:snapshot});current.info=info;return info;});
+    }
     async openScene(name){return this.call('sceneOpen',{name});}
     async createScene(name,document){const project=this.current.path;return this.enqueueWrite(()=>this.request('sceneCreate',{project,name,document}));}
     assets(folder){return this.call('assets',{folder});}

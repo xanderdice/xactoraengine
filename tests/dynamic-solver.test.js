@@ -13,5 +13,5 @@ test('solver stacks boxes above static floor without sinking through it',()=>{co
 test('sparse dynamic broadphase avoids all-pairs tests',()=>{const {p,body}=setup();for(let i=0;i<100;i++)body([i*8,0,0]);p.step(1/60);assert.equal(p.stats.dynamicCandidateTests,0);assert.equal(p.stats.dynamicIterations,0);});
 test('friction reduces tangential relative velocity',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,1,0],friction:1}),b=body([.51,0,0],{velocity:[0,0,0],friction:1});p.step(1/60);near(a.rb.velocity[1],b.rb.velocity[1]);});
 test('sleeping body is woken by dynamic collision',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,0,0]}),b=body([.51,0,0],{velocity:[0,0,0],allowSleep:true});b.rb.sleeping=true;b.rb.sleepPosition=[...b.e.transform.position];p.refreshIndex();p.lastStepIndexGeneration=p.indexGeneration;p.step(1/60);assert.equal(b.rb.sleeping,false);assert.ok(b.rb.velocity[0]>0);});
-import {auditDynamics} from '../examples/dynamic-audit.js';
+import {auditDynamics} from '../editor/audits/dynamic-audit.js';
 test('dynamic audit exercises isolated stacks and sparse broadphase',()=>{const a=auditDynamics();assert.equal(a.stackBodies,24);assert.ok(a.maxHeightError<.08);assert.ok(a.maxCandidates<a.allPossiblePairs);assert.deepEqual(a.elastic,[-3,3]);});

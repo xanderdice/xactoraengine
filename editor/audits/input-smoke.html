@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Xactora Engine · Input smoke</title>
+<body style="font:16px system-ui;max-width:720px;margin:32px auto;padding:0 16px">
+<h1>Prueba de entrada</h1><p>Tocá o hacé clic en el área, mantené W o Space y soltá. En móvil, arrastrá dos dedos simultáneamente y soltá uno. Los punteros activos deben desaparecer al soltarlos o cancelar. Para gamepad, conectalo, presioná un botón y consultalo.</p>
+<canvas id="area" tabindex="0" width="640" height="240" style="width:100%;height:240px;background:#243447;touch-action:none;outline-offset:3px" aria-label="Área de prueba de entrada"></canvas>
+<p><button id="audit">Auditoría automática de eventos</button> <button id="pad">Consultar gamepad</button></p>
+<pre id="live" style="white-space:pre-wrap" aria-live="polite"></pre><pre id="result" style="white-space:pre-wrap"></pre>
+<script type="module" src="./input-smoke.js"></script></body></html>

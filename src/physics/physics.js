@@ -274,7 +274,7 @@ export class Physics {
             for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
             let controls,relativeControls;
             for(const c of chars){if(!this.supportsMotion(c.entity)||c.entity.getComponent('rigidbody')?.enabled)continue;this.stats.characters++;
-                const player=c.playerInput===true&&readPlayerInput;
+                const player=c.playerInput===true&&!c.entity.getComponent('npc')?.enabled&&readPlayerInput;
                 if(player)controls??=readPlayerInput();
                 if(stream.enabled){const cfg=characterConfig(c),p=Array.from(c.entity.transform.position),pad=cfg.radius+cfg.skin+cfg.radius*4+Math.abs(c.speed??4)*dt*4;
                     if(!stream.ready(bounds(p,[pad,cfg.height,pad]))){stream.blockedActors++;this.preserveTriggers(c.entity);continue;}}

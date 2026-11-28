@@ -15,7 +15,7 @@ function fixture(files){
 const modelId='asset-model',materialId='asset-mat';
 const file=(path,bytes)=>({path,base64:Buffer.from(bytes).toString('base64')});
 test('static GLB uses actual importer, persistent subresource keys, scene roundtrip and release',async()=>{
-    const glb=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url)),files={[modelId]:file('model.glb',glb)};
+    const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),files={[modelId]:file('model.glb',glb)};
     const {resources,session,renderer,world}=fixture(files);const model=await resources.load(modelId),a=resources.place(model,session,[1,0,5]),b=resources.place(model,session,[2,0,5]);
     assert.equal(await resources.load(modelId),model);assert.equal(model.model.root.enabled,false);assert.equal(a.transform.position[0],1);assert.equal(b.transform.position[0],2);
     const document=JSON.parse(JSON.stringify(session.document()));assert.deepEqual([...referencedAssets(document)],[modelId]);const meshCount=renderer.meshes.size,matCount=renderer.materials.size;
@@ -24,7 +24,7 @@ test('static GLB uses actual importer, persistent subresource keys, scene roundt
     files[modelId].path='Models/renamed.glb';const other=fixture(files);await other.resources.prepare(document);other.session.replace(document);assert.deepEqual(other.session.document(),document);other.session.root.destroy();other.resources.dispose();
 });
 test('unsupported animated GLB is rejected before importing or creating GPU resources',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),{resources,renderer}=fixture({[modelId]:file('robot.glb',bytes)});
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),{resources,renderer}=fixture({[modelId]:file('robot.glb',bytes)});
     await assert.rejects(resources.load(modelId),/Animated GLB/);assert.equal(renderer.meshes.size,0);assert.equal(resources.assets.size,0);
 });
 test('material update reuses persistent key, updates live instances and preserves old material on save failure',async()=>{
@@ -89,14 +89,14 @@ test('partial texture import and incompatible color space roll back all allocati
 });
 
 test('raster preview rejects non-image assets without allocating resources',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
     const {resources,renderer:r}=texturedFixture({[modelId]:file('robot.glb',bytes)});
     await assert.rejects(resources.previewTexture(modelId),/raster image/);assert.equal(r.resourcePolicy.pendingImportBytes,0);
 });
 
 // A package's extracted material is the only GPU material for the original model.
 test('package model borrows one canonical material, updates every instance, migrates legacy scene keys and releases only its own resources',async()=>{
-    const glb=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url));
+    const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
     const files={[modelId]:file('model.glb',glb),[materialId]:file('surface.mat',JSON.stringify(basic))};
     const {resources,renderer,session}=fixture(files);resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
     const model=await resources.load(modelId),material=await resources.load(materialId),a=resources.place(model,session,[0,0,0]),b=resources.place(model,session,[1,0,0]);
@@ -126,7 +126,7 @@ test('texture refresh replaces all loaded dependents transactionally, keeps unch
 });
 
 test('preview-only model and material imports are released without evicting existing scene assets',async()=>{
-    const glb=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url)),files={[modelId]:file('model.glb',glb),[materialId]:file('m.mat',JSON.stringify(basic))};
+    const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),files={[modelId]:file('model.glb',glb),[materialId]:file('m.mat',JSON.stringify(basic))};
     const {resources,renderer,session,world}=fixture(files),material=await resources.load(materialId),retained=new Set(resources.loaded.keys()),before=world.entities.size;
     const model=await resources.load(modelId);assert.ok(model.keys.length>0);resources.releaseExcept(retained);
     assert.equal(resources.loaded.size,1);assert.equal(resources.loaded.get(materialId),material);assert.equal(renderer.meshes.size,0);assert.equal(renderer.materials.size,1);assert.equal(world.entities.size,before);assert.ok(model.keys.every(k=>!resources.assets.has(k)));
@@ -167,7 +167,7 @@ test('texture visual audit completes independently of character fixtures and res
 });
 
 test('scene switch evicts unused packages, keeps borrowed material and reloads old scene by ID',async()=>{
-    const glb=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url));
+    const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
     const other='asset-other',unused='asset-unused',files={[modelId]:file('a.glb',glb),[other]:file('b.glb',glb),[materialId]:file('shared.mat',JSON.stringify(basic)),[unused]:file('unused.mat',JSON.stringify(basic))};
     const {resources,session,renderer}=fixture(files);
     resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
@@ -186,7 +186,7 @@ test('scene switch evicts unused packages, keeps borrowed material and reloads o
 });
 
 test('history keeps both undo and redo GLB references and borrowed material until last snapshot expires',async()=>{
-    const glb=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url));
+    const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
     const other='asset-other',files={[modelId]:file('a.glb',glb),[other]:file('b.glb',glb),[materialId]:file('shared.mat',JSON.stringify(basic))};
     const {resources,session,renderer}=fixture(files);
     resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];

@@ -4,7 +4,7 @@ import {cookTriangleMesh,meshShape,meshTriangles} from '../src/physics/triangle-
 import {PhysicsStreaming} from '../src/physics/streaming.js';
 import {Physics} from '../src/physics/physics.js';
 import {World} from '../src/core/world.js';
-import {auditMesh,tunnelGeometry} from '../examples/mesh-audit.js';
+import {auditMesh,tunnelGeometry} from '../editor/audits/mesh-audit.js';
 const quad={positions:new Float32Array([0,0,0,0,0,4,4,0,4,4,0,0]),indices:new Uint16Array([0,1,2,0,2,3])};
 test('cooking copies input and rejects invalid faces',()=>{const {positions,indices}=tunnelGeometry(2),a=cookTriangleMesh(positions,indices);positions.fill(99);indices.fill(0);assert.equal(a.vertices[0],0);assert.notEqual(a.indices[1],0);assert.throws(()=>cookTriangleMesh(positions,indices),/Degenerate/);assert.throws(()=>cookTriangleMesh(quad.positions,new Uint16Array([0,1,5])));assert.throws(()=>cookTriangleMesh(quad.positions,quad.indices,{maxTriangles:1}));});
 test('BVH local query discards remote triangles; translated instances share buffers',()=>{const a=cookTriangleMesh(...Object.values(tunnelGeometry())),s=meshShape(a,[40,0,0]),m={};const hits=[...meshTriangles(s,{min:[45.1,-.1,5.1],max:[45.9,.1,5.9]},null,null,Infinity,m)];assert.equal(hits.length,2);assert.equal(s.asset,a);assert.ok(m.nodes<100);assert.ok(hits.every(t=>t.every(v=>v[0]>=45&&v[0]<=46)));});

@@ -15,8 +15,8 @@ import {isSolidBoxGeometry} from './renderer/geometry.js';
 export {boxGeometry,sphereGeometry} from './renderer/geometry.js';
 export {Gizmos} from './renderer/gizmos.js';
 export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,sceneModelRoot,sceneEntityCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
-export class Engine {
- static async create(canvas,options){const e=new Engine(canvas,options);globalThis.__testEngine=e;return e;}
+export class xactoraengine {
+ static async create(canvas,options){const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
  constructor(canvas,options={}){this.clock=new Clock();this.simulationEnabled=options.simulationEnabled!==false;this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
  createEntity(n){return this.world.createEntity(n);}
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
             modules[key]='data:text/javascript;base64,'+base64.b64encode(code.encode()).decode();return key
         entry=module(root/'editor/main.js')
         logo_url='data:image/webp;base64,'+base64.b64encode((root/'editor/xactoraengine.webp').read_bytes()).decode()
-        html=(root/'editor/index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'editor/style.css').read_text().replace('url("xactoraengine.webp")','url("'+logo_url+'")')+'</style>').replace('<script type="module" src="main.js"></script>','<script type="importmap">'+json.dumps({'imports':modules})+'</script>')
+        html=(root/'editor/index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'editor/style.css').read_text().replace('url("xactoraengine.webp")','url("'+logo_url+'")')+'</style>').replace('<link rel="stylesheet" href="switch.css">','<style>'+(root/'editor/switch.css').read_text()+'</style>').replace('<script type="module" src="main.js"></script>','<script type="importmap">'+json.dumps({'imports':modules})+'</script>')
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
             errors=[]
@@ -111,24 +111,113 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            # Project parent / .xac metadata and context actions. Preserve original scene after temporary edits.
+            assert (project/'Test.xac').is_file() and not (project/'project.json').exists()
+            page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click()
+            page.locator('#inspector [data-project-setting=description]').wait_for();assert page.locator('#inspector button').count()==0
+            manifest=project/'Test.xac';scene_bytes=(project/'scenes/Main.json').read_bytes()
+            page.evaluate("""()=>{const fetch=window.fetch;window.fetch=async(url,options)=>{if(typeof options.body==='string'&&JSON.parse(options.body).op==='projectSettings'){await new Promise(r=>window.__releaseSettings=r);}return fetch(url,options);};window.__restoreSettings=()=>{window.fetch=fetch;};}""")
+            desc=page.locator('#inspector [data-project-setting=description]');desc.fill('Project inspector regression');desc.press('Tab')
+            page.locator('#savingIndicator').wait_for(state='visible');page.wait_for_function('typeof window.__releaseSettings==="function"')
+            assert json.loads(manifest.read_text()).get('description','')!='Project inspector regression'
+            page.evaluate('()=>{window.__restoreSettings();window.__releaseSettings();}');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert (project/'scenes/Main.json').read_bytes()==scene_bytes
+            page.wait_for_function("document.querySelector('#status').textContent==='Propiedades del proyecto guardadas'")
+            assert json.loads((project/'Test.xac').read_text())['description']=='Project inspector regression'
+            page.evaluate("""()=>{const fetch=window.fetch;window.fetch=async(url,options)=>{if(typeof options.body==='string'&&JSON.parse(options.body).op==='projectSettings')return new Response(JSON.stringify({error:'Injected settings write failure'}),{status:400,headers:{'content-type':'application/json'}});return fetch(url,options);};window.__restoreSettings=()=>{window.fetch=fetch;};}""")
+            desc.fill('Failed edit');desc.press('Tab');page.wait_for_function("document.querySelector('#status').textContent==='Injected settings write failure'");page.locator('#savingIndicator').wait_for(state='hidden')
+            assert desc.input_value()=='Project inspector regression' and json.loads(manifest.read_text())['description']=='Project inspector regression'
+            page.evaluate('()=>window.__restoreSettings()');desc.fill('Recovered edit');desc.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(manifest.read_text())['description']=='Recovered edit'
+            desc.fill('Project inspector regression');desc.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert page.locator('#sceneList .project-scenes [data-scene-node]').count()==1
+            page.locator('[data-tree-tab=hierarchy]').click();scene_before=(project/'scenes/Main.json').read_bytes()
+            page.locator('#tree .tree-label').filter(has_text='Floor').first.click(button='right')
+            menu=page.locator('#actantContextMenu');assert menu.get_by_role('menuitem',name='Añadir componente',exact=True).count()==0 and menu.get_by_role('menuitem',name='Prefab',exact=True).count()==0;menu.get_by_role('menuitem',name='Nuevo actante',exact=True).hover();menu.get_by_role('menuitem',name='3D',exact=True).hover();assert menu.get_by_role('menuitem',name='Cubo',exact=True).is_visible()
+            assert menu.locator('.hierarchy-menu-panel').count()==3
+            # A visible menu leaf creates a real child and shares the same authoring action.
+            menu.get_by_role('menuitem',name='Cubo',exact=True).click();page.locator('#savingIndicator').wait_for(state='hidden')
+            child_id=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert page.evaluate("id=>__testEngine.world.guids.get(id).parent.name==='Floor'",child_id)
+            branch_before=(project/'scenes/Main.json').read_bytes()
+            floor=page.locator('#tree .tree-label').filter(has_text='Floor').first
+            floor.click(button='right');page.locator('#contextCollapse').click()
+            assert floor.locator('..').get_attribute('aria-expanded')=='false'
+            assert page.locator(f'#tree .tree-row[data-guid="{child_id}"]').count()==0
+            floor.click(button='right');page.locator('#contextExpand').click()
+            assert floor.locator('..').get_attribute('aria-expanded')=='true'
+            child=page.locator(f'#tree .tree-row[data-guid="{child_id}"] .tree-label');assert child.is_visible()
+            child.click(button='right');assert page.locator('#contextCollapse').is_disabled() and page.locator('#contextExpand').is_disabled();page.keyboard.press('Escape')
+            assert (project/'scenes/Main.json').read_bytes()==branch_before
+            page.locator('#filter').fill('Floor');floor.click(button='right');assert page.locator('#contextCollapse').is_disabled();page.keyboard.press('Escape');page.locator('#filter').fill('')
+            child.click(button='right');page.locator('#contextRemove').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            assert (project/'scenes/Main.json').read_bytes()==scene_before
+            print('Hierarchy branch: recursive commands, leaf and search protections, unchanged disk passed',flush=True)
+            page.locator('#tree .tree-label').filter(has_text='Floor').first.click(button='right')
+            page.keyboard.press('Escape');assert not menu.is_visible()
+            # Keyboard navigation and edge positioning of the cascading menu.
+            page.locator('#tree .tree-label').filter(has_text='Floor').first.evaluate("el=>el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:innerWidth-2,clientY:innerHeight-2}))")
+            menu.wait_for();page.keyboard.press('ArrowRight');page.keyboard.press('ArrowDown');page.keyboard.press('ArrowRight');assert menu.get_by_role('menuitem',name='Cubo',exact=True).is_visible()
+            assert menu.locator('.hierarchy-menu-panel').evaluate_all('panels=>panels.every(p=>{const r=p.getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})')
+            page.keyboard.press('Escape')
+            page.locator('#tree .tree-label').filter(has_text='Floor').first.click(button='right');page.locator('#contextDuplicate').click()
+            page.locator('#savingIndicator').wait_for(state='hidden');guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
+            tags=page.locator('#inspector label').filter(has_text='Tags').locator('input');tags.fill('enemy, patrol');tags.press('Tab')
+            page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click();panel=page.locator('#inspector details[data-section="Añadir componente"]');panel.locator('summary').click() if not panel.evaluate('el=>el.open') else None;panel.locator('select').select_option('npc');panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            saved=json.loads((project/'scenes/Main.json').read_text());assert saved['entities'][guid]['tags']==['enemy','patrol'] and saved['entities'][guid]['components']['npc']['enabled']
+            page.locator('#filter').fill('patrol');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===2");page.locator('#filter').fill('')
+            # Toolbar and context creation use the same menu leaves. Filter changes are UI only.
+            page.locator('#primitiveMenu').click();menu.get_by_role('menuitem',name='3D',exact=True).hover();assert menu.locator('#create-box').is_visible();assert menu.locator('#contextRemove').count()==0;page.keyboard.press('Escape');page.locator('#primitiveMenu').click();assert menu.is_visible();page.locator('#primitiveMenu').click();assert not menu.is_visible()
+            assert page.evaluate("()=>{const [a,b,c]=['primitiveMenu','filter','hierarchyFilter'].map(id=>document.getElementById(id).getBoundingClientRect());return a.right<=b.left+1&&b.right<=c.left+1&&Math.abs(a.top-c.top)<3}")
+            before_filters=(project/'scenes/Main.json').read_bytes();tree=page.locator('#tree');tree_before=tree.bounding_box();scroll_before=tree.evaluate('el=>el.scrollTop')
+            page.locator('#hierarchyFilter').click();opts=page.locator('#hierarchySearchOptions');assert opts.is_visible()
+            assert tree.bounding_box()==tree_before and tree.evaluate('el=>el.scrollTop')==scroll_before
+            overlay=opts.bounding_box();assert abs(overlay['y']-tree_before['y'])<1 and overlay['height']<=tree_before['height']+1
+            assert page.evaluate("()=>[...document.querySelectorAll('input[type=checkbox]')].every(e=>getComputedStyle(e).appearance==='none'&&getComputedStyle(e,'::before').borderRadius==='50%')")
+            # Check actual keyboard semantics and theme styling, not a simulated switch div.
+            smart=opts.locator('#smartSearch');smart.focus();page.keyboard.press('Space');assert not smart.is_checked();page.keyboard.press('Space');assert smart.is_checked()
+            assert page.evaluate("()=>{const e=document.querySelector('#smartSearch'),s=getComputedStyle(e,'::before');return s.right!=='auto'&&parseFloat(s.right)>0}")
+            opts.locator('#searchSelectAll').focus();page.keyboard.press('Delete');assert (project/'scenes/Main.json').read_bytes()==before_filters;assert page.locator(f'#tree .tree-row[data-guid="{guid}"]').count()==1
+            for field in ['name','tags','guid']:opts.locator(f'[data-search-field={field}]').uncheck()
+            opts.locator('[data-search-field=component]').check();page.locator('#filter').fill('npc');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===2")
+            page.locator('#filter').fill('patrol');assert page.locator('#tree .tree-row').count()==0
+            opts.locator('[data-search-field=tags]').check();page.locator('#filter').fill('patrol npc');assert page.locator('#tree .tree-row').count()==2
+            opts.locator('#smartSearch').uncheck();assert page.locator('#tree .tree-row').count()==0;opts.locator('#smartSearch').check();assert page.locator('#tree .tree-row').count()==2
+            opts.locator('#searchSelectAll').click();assert opts.locator('[data-search-field]:checked').count()==5;opts.locator('#searchSelectAll').click();assert opts.locator('[data-search-field]:checked').count()==0
+            for field in ['name','tags','guid']:opts.locator(f'[data-search-field={field}]').check()
+            page.locator('#filter').fill('');page.keyboard.press('Escape');assert not opts.is_visible();assert tree.bounding_box()==tree_before;assert (project/'scenes/Main.json').read_bytes()==before_filters
+            if os.environ.get('XE_HIERARCHY_SCREENSHOT'):
+                page.locator('#hierarchyFilter').click();page.locator('#panelentity').screenshot(path=os.environ['XE_HIERARCHY_SCREENSHOT']);page.locator('#hierarchyFilter').click()
+            print('Hierarchy search: shared creation, component/tag filters, smart words, select all, same row and unchanged disk passed',flush=True)
+
+            page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click(button='right');page.locator('#contextDuplicate').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            duplicate=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert duplicate!=guid
+            assert page.evaluate("id=>__testEngine.world.guids.get(id).tags.has(['enemy','patrol'])",duplicate)
+            page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click(button='right');page.locator('#contextCopy').click()
+            page.locator(f'#tree .tree-row[data-guid="{duplicate}"] .tree-label').click(button='right');page.locator('#contextPaste').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            pasted=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert pasted not in [duplicate,guid]
+            assert page.evaluate("ids=>{const a=__testEngine.world.guids.get(ids[0]),b=__testEngine.world.guids.get(ids[1]);return b.parent.guid===ids[2]&&a.getComponent('render').mesh===b.getComponent('render').mesh&&b.tags.has('patrol')}",[guid,pasted,duplicate])
+            for key in [duplicate,guid]:
+                page.locator(f'#tree .tree-row[data-guid="{key}"] .tree-label').click(button='right');page.locator('#contextRemove').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            assert (project/'scenes/Main.json').read_bytes()==scene_before
+            print('Project/actant DOM: .xac, project autosave and disk indicator, cascading menus, keyboard/edge layout, component add, copy/paste/duplicate/delete, NPC/tags passed',flush=True)
+
             def check_prefab_update():
                 scene_path=project/'scenes'/page.evaluate("localStorage.getItem('xeProjectScene')")
-                page.locator('#primitiveMenu summary').click();page.locator('[data-add=box]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                page.locator('#primitiveMenu').click();page.locator('#actantContextMenu').get_by_role('menuitem',name='3D',exact=True).hover();page.locator('#create-box').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 source=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
                 page.evaluate("window.prompt=()=> 'Editable prefab'");page.locator('#menubar summary').nth(1).click();page.locator('#savePrefab').click()
                 asset=page.locator('#assets .asset-item').filter(has_text='Editable prefab.prefab.json');asset.wait_for()
                 path=project/'assets/Editable prefab.prefab.json';old=path.read_bytes()
-                asset_id=next(k for k,v in json.loads((project/'project.json').read_text())['assets'].items() if v==path.name)
+                asset_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v==path.name)
                 asset.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 copy=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert copy!=source
                 page.locator(f'#tree .tree-row[data-guid="{source}"] .tree-label').click()
                 name=page.locator('#inspector [data-section=Actante] input[type=text]').first;name.fill('Updated template');name.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
-                before=scene_path.read_bytes();registry=(project/'project.json').read_bytes()
+                before=scene_path.read_bytes();registry=(project/'Test.xac').read_bytes()
                 page.locator('#menubar summary').nth(1).click();page.locator('#updatePrefab').click();page.locator('#materialDialog').wait_for(state='visible')
                 page.locator('#materialFilter').fill(path.name);page.locator(f'#materialChoices button[data-id="{asset_id}"]').click()
                 page.evaluate('window.confirm=()=>false');page.locator('#applyMaterial').click();assert path.read_bytes()==old and page.locator('#materialDialog').is_visible()
                 page.evaluate('window.confirm=()=>true');page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
-                assert json.loads(path.read_text())['nodes'][0]['name']=='Updated template';assert scene_path.read_bytes()==before and (project/'project.json').read_bytes()==registry
+                assert json.loads(path.read_text())['nodes'][0]['name']=='Updated template';assert scene_path.read_bytes()==before and (project/'Test.xac').read_bytes()==registry
                 assert page.evaluate("id=>__testEngine.world.guids.get(id).name!=='Updated template'",copy)
                 asset.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 new=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert new not in (source,copy)
@@ -208,7 +297,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.evaluate("""()=>{const original=window.fetch;window.__saveCalls=[];window.fetch=async(u,o)=>{if(typeof o.body==='string'){const {op,data}=JSON.parse(o.body);if(op==='sceneSave'){window.__saveCalls.push(data.document);if(window.__saveCalls.length===1)await new Promise(r=>window.__releaseSave=r);}}return original(u,o);};window.__restoreSave=()=>window.fetch=original;}""")
             x=page.locator('#inspector input[type=number]').first;x.fill('2');x.press('Tab');page.wait_for_function("document.querySelector('#inspector input[type=number]').value==='2'&&typeof window.__releaseSave==='function'")
             page.locator('#savingIndicator').wait_for(state='visible')
-            page.locator('#primitiveMenu summary').click();page.locator('[data-add=box]').click();assert page.locator('#inspector input[type=number]').first.input_value()=='2'
+            page.locator('#primitiveMenu').click();page.locator('#actantContextMenu').get_by_role('menuitem',name='3D',exact=True).hover();page.locator('#create-box').click();assert page.locator('#inspector input[type=number]').first.input_value()=='2'
             assert page.evaluate('window.__saveCalls.length')==1;assert page.locator('#savingIndicator').is_visible()
             page.evaluate('()=>window.__releaseSave()');page.locator('#savingIndicator').wait_for(state='hidden');assert page.evaluate('window.__saveCalls.length')==2
             page.evaluate('()=>window.__restoreSave()');saved=json.loads((project/'scenes/Main.json').read_text());assert saved['editorCursor']==[2,0,0] and saved['assets']==[];assert any(e['name']=='Cube' and e['position']==[2,0,0] for e in saved['entities'].values())
@@ -253,10 +342,18 @@ with tempfile.TemporaryDirectory() as tmp:
             cc.locator('label').filter(has_text='Control del jugador').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['playerInput'] is True
             authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.keyboard.down('d');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[0]>2.1',arg=guid);page.keyboard.up('d')
+            # Use real DOM PointerEvents, synthetic touch hardware, on the active game canvas.
+            page.evaluate("""()=>{const c=document.querySelector('#sceneCanvas'),r=c.getBoundingClientRect();window.__touch=(type,id,x,y)=>c.dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType:'touch',clientX:r.left+x*r.width,clientY:r.top+y*r.height,buttons:type==='pointerup'?0:1}));__touch('pointerdown',101,.25,.65);__touch('pointermove',101,.25,.25);}""")
+            page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[2]>.1",arg=guid)
+            page.evaluate("()=>{__touch('pointerup',101,.25,.25);__touch('pointerdown',102,.9,.9);__touch('pointerup',102,.9,.9);}")
+            page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
+            assert page.evaluate("()=>__testEngine.input.touchEnabled&&__testEngine.input.pointers.size===0")
+            print('Touch controls: active DOM canvas movement, jump and independent release passed',flush=True)
+            page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.keyboard.press('Space');page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
-            page.locator('#gamePause').click();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').moveInput?.every(v=>v===0)",arg=guid)
+            page.locator('#gamePause').click();assert not page.evaluate('()=>__testEngine.input.touchEnabled');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').moveInput?.every(v=>v===0)",arg=guid);assert page.evaluate('()=>__testEngine.input.touchEnabled')
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
-            assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[0]===2&&__testEngine.world.guids.get(id).getComponent('character').moveInput===undefined",guid)
+            assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[0]===2&&__testEngine.world.guids.get(id).getComponent('character').moveInput===undefined&&!__testEngine.input.touchEnabled",guid)
             cc.locator('label').filter(has_text='Movimiento relativo a cámara').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['cameraRelative'] is True
             authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.evaluate("()=>{const cam=__testEngine.camera;const m=cam.transform.update();cam.getComponent('camera').target=[m[12]+1,m[13],m[14]];}")
@@ -298,7 +395,7 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Gameplay components: real CPU solver, inspector, autosave, undo/redo, edit frozen, Play simulation, Stop byte-identical and runtime state discarded',flush=True)
 
 
-            page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#entityCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
+            page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#entityCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button[data-scene-node]').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
             if os.environ.get('EDITOR_HEADER_SCREENSHOT'):page.locator('header').screenshot(path=os.environ['EDITOR_HEADER_SCREENSHOT'])
             print('New UI: logo, audit dialog, cursor protection, placement, scene count, inspector header passed',flush=True)
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
@@ -320,7 +417,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files([first,second]);page.locator('#assets .asset-item').filter(has_text='second.txt').wait_for();page.wait_for_function("document.querySelector('#status').textContent.includes('2/2')")
             assert (project/'assets/nested/first.txt').read_bytes()==b'first';assert (project/'assets/nested/second.txt').read_bytes()==b'second'
-            manifest=json.loads((project/'project.json').read_text());assert {'nested/first.txt','nested/second.txt'}<=set(manifest['assets'].values())
+            manifest=json.loads((project/'Test.xac').read_text());assert {'nested/first.txt','nested/second.txt'}<=set(manifest['assets'].values())
             # Duplicate and unsupported file do not abort following valid file; no overwrite.
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files([{'name':'first.txt','mimeType':'text/plain','buffer':b'overwrite'}, {'name':'bad.exe','mimeType':'application/octet-stream','buffer':b'bad'}, {'name':'third.txt','mimeType':'text/plain','buffer':b'third'}])
@@ -335,7 +432,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
             with page.expect_file_chooser() as chooser:
                 page.locator('#importAssets').click()
-            chooser.value.set_files(str(root/'examples/assets/lod-sample.glb'))
+            chooser.value.set_files(str(root/'editor/audits/assets/lod-sample.glb'))
             package=page.locator('#assets .asset-item').filter(has_text='lod-sample');package.wait_for()
             # Warm the newly imported package while the user is still in its parent.
             page.wait_for_function("(__testEngine.__previewCaptures??[]).some(c=>c.subjects.includes('Preview primitive'))")
@@ -366,8 +463,8 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Asset aplicado')")
             assert 'lod-sample.glb' in page.locator('#tree').inner_text()
             # Reimport a resident model: keep the scene and IDs, replace source bytes.
-            original=(root/'examples/assets/lod-sample.glb').read_bytes();edited=bytearray(original);json_size=struct.unpack_from('<I',edited,12)[0];doc=json.loads(edited[20:20+json_size]);a=doc['accessors'][doc['meshes'][0]['primitives'][0]['attributes']['POSITION']];offset=28+json_size+doc['bufferViews'][a['bufferView']].get('byteOffset',0)+a.get('byteOffset',0);struct.pack_into('<f',edited,offset,struct.unpack_from('<f',edited,offset)[0]+.125)
-            ids_before=page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)');registry_before=(project/'project.json').read_bytes();model_file=project/'assets/lod-sample/lod-sample.glb';count_before=page.locator('#entityCount').inner_text();reports=[]
+            original=(root/'editor/audits/assets/lod-sample.glb').read_bytes();edited=bytearray(original);json_size=struct.unpack_from('<I',edited,12)[0];doc=json.loads(edited[20:20+json_size]);a=doc['accessors'][doc['meshes'][0]['primitives'][0]['attributes']['POSITION']];offset=28+json_size+doc['bufferViews'][a['bufferView']].get('byteOffset',0)+a.get('byteOffset',0);struct.pack_into('<f',edited,offset,struct.unpack_from('<f',edited,offset)[0]+.125)
+            ids_before=page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)');registry_before=(project/'Test.xac').read_bytes();model_file=project/'assets/lod-sample/lod-sample.glb';count_before=page.locator('#entityCount').inner_text();reports=[]
             page.on('console',lambda msg:reports.append(json.loads(msg.text.removeprefix('Editor model reimport JSON '))) if msg.text.startswith('Editor model reimport JSON ') else None)
             page.on('dialog',lambda dialog:dialog.accept())
             glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
@@ -379,17 +476,17 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_function("document.querySelector('#status').textContent.includes('Injected reimport failure')");assert model_file.read_bytes()==original;assert page.locator('#entityCount').inner_text()==count_before;assert page.evaluate('()=>__testEngine.renderer.meshes.has(window.__oldReimportMesh)');page.evaluate('()=>window.__restoreReimport()')
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'edited.glb','mimeType':'model/gltf-binary','buffer':bytes(edited)})
-            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert model_file.read_bytes()==edited;assert (project/'project.json').read_bytes()==registry_before;assert page.locator('#entityCount').inner_text()==count_before;assert 'lod-sample.glb' in page.locator('#tree').inner_text();assert reports[-1]['passed'] and reports[-1]['sceneRebuilt'];assert page.evaluate("()=>!__testEngine.renderer.meshes.has(window.__oldReimportMesh)&&[...__testEngine.renderer.meshes].some(m=>Math.abs(Math.abs(m.firstVertex-window.__oldReimportMesh.firstVertex)-.125)<1e-6)");assert page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)')==ids_before;print('Reimport regression JSON '+json.dumps(reports),flush=True)
+            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert model_file.read_bytes()==edited;assert (project/'Test.xac').read_bytes()==registry_before;assert page.locator('#entityCount').inner_text()==count_before;assert 'lod-sample.glb' in page.locator('#tree').inner_text();assert reports[-1]['passed'] and reports[-1]['sceneRebuilt'];assert page.evaluate("()=>!__testEngine.renderer.meshes.has(window.__oldReimportMesh)&&[...__testEngine.renderer.meshes].some(m=>Math.abs(Math.abs(m.firstVertex-window.__oldReimportMesh.firstVertex)-.125)<1e-6)");assert page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)')==ids_before;print('Reimport regression JSON '+json.dumps(reports),flush=True)
             page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto').click();page.locator('#modelDialog').wait_for(state='visible');assert page.locator('#modelChoice option').count()==1;page.locator('#loadModel').click();page.locator('#applyModel').wait_for();page.wait_for_function("!document.querySelector('#applyModel').disabled");page.locator('#applyModel').click();page.locator('#modelDialog').wait_for(state='hidden');assert page.locator('#inspector select').first.input_value().startswith('asset-')
             check_inspector('Render');print('Project model mesh picker applied a real GLB resource',flush=True)
 
             page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')")
             scene=json.loads((project/'scenes/Main.json').read_text());ids=[e['components']['render']['mesh'] for e in scene['entities'].values() if 'render' in e['components']];assert any(x.startswith('asset-') for x in ids)
-            model_id=next(k for k,v in json.loads((project/'project.json').read_text())['assets'].items() if v.endswith('/lod-sample.glb'));page.evaluate("async data=>{const r=await fetch('/__editor/project',{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1'},body:JSON.stringify({op:'assetMove',data})});if(!r.ok)throw Error(await r.text());}",{'project':str(project),'id':model_id,'folder':'','name':'renamed.glb'});assert not (project/'assets/lod-sample/lod-sample.glb').exists();assert (project/'assets/renamed.glb').exists()
+            model_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v.endswith('/lod-sample.glb'));page.evaluate("async data=>{const r=await fetch('/__editor/project',{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1'},body:JSON.stringify({op:'assetMove',data})});if(!r.ok)throw Error(await r.text());}",{'project':str(project),'id':model_id,'folder':'','name':'renamed.glb'});assert not (project/'assets/lod-sample/lod-sample.glb').exists();assert (project/'assets/renamed.glb').exists()
             # Reopen the same persistent project via the UI (fresh page state).
             page=restart(page);page.locator('#assets .asset-item').filter(has_text='renamed.glb').wait_for();assert 'lod-sample.glb' in page.locator('#tree').inner_text()
             page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.evaluate('()=>__testEngine.__previewCapture.subjects.join()==="Asset preview"');page.locator('#inspector fieldset').wait_for();page.locator('#inspector fieldset input').last.fill('.8');page.locator('#inspector fieldset input').last.press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();check_inspector('Material');print('Material 3D preview UI and thumbnail invalidation passed (simulated GPU)',flush=True)
-            page.locator('#inspector canvas.asset-preview').wait_for();page.locator('[data-preview-view=yaw]').wait_for();assert page.locator('#inspector button').count()==0;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'project.json').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
+            page.locator('#inspector canvas.asset-preview').wait_for();page.locator('[data-preview-view=yaw]').wait_for();assert page.locator('#inspector button').count()==0;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
             # Stress the real material picker with 10k synthetic catalogue metadata entries, no GPU loading.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='materialAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Material '+String(i).padStart(5,'0')+'.mat'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
             before=page.evaluate('()=>__testEngine.renderer.materials.size');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())>=10000
@@ -423,7 +520,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingDecodedBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingImportBytes')==0
             times.sort();print('Preview benchmark JSON '+json.dumps({'width':1024,'height':512,'previewWidth':256,'previewHeight':128,'samples':20,'p50Ms':times[9],'p95Ms':times[18],'p99Ms':times[19],'encodedBytes':big.stat().st_size,'rgbaSourceBytes':1024*512*4,'rgbaPreviewBytes':256*128*4,'engineTextureResidentBytes':0,'pendingImportBytes':0,'pendingDecodedBytes':0}),flush=True)
             page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector fieldset').wait_for();page.wait_for_function("document.querySelector('#inspector select option[value^=asset-]')!==null")
-            manifest=json.loads((project/'project.json').read_text());image_id=next(k for k,v in manifest['assets'].items() if v=='color.png')
+            manifest=json.loads((project/'Test.xac').read_text());image_id=next(k for k,v in manifest['assets'].items() if v=='color.png')
             page.locator('#inspector fieldset select').nth(0).select_option(image_id);page.locator('#inspector fieldset select').nth(1).select_option(image_id)
             page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
             saved=json.loads((project/'assets/Blue.mat').read_text());assert saved['maps']=={'texture':image_id,'normalMap':image_id}
@@ -437,12 +534,12 @@ with tempfile.TemporaryDirectory() as tmp:
             # Import actual GLBs with images, animations and skeleton in an existing destination.
             page.locator('#assets .asset-item').filter(has_text='nested').dblclick();page.wait_for_function("document.querySelector('#assetPath').title==='Assets / nested'")
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
-            chooser.value.set_files([str(root/'examples/assets/material-emissive.glb'),str(root/'examples/assets/animated-robot.glb')])
+            chooser.value.set_files([str(root/'editor/audits/assets/material-emissive.glb'),str(root/'editor/audits/assets/animated-robot.glb')])
             page.locator('#assets .asset-item').filter(has_text='animated-robot').wait_for();page.locator('#assets .asset-item').filter(has_text='animated-robot').dblclick()
             robot=page.locator('#assets .asset-item').filter(has_text='animated-robot.glb');robot.wait_for();robot.click();page.locator('#inspector canvas.asset-preview').wait_for();robot.locator('canvas.asset-preview-thumb').wait_for()
             walk=page.locator('#assets .asset-item').filter(has_text='animation_1');walk.click();page.locator('#inspector canvas.asset-preview').wait_for();walk.locator('canvas.asset-preview-thumb').wait_for();assert page.evaluate("()=>__testEngine.__previewCaptures.some(c=>c.clips?.some(x=>x.name==='Walk'&&x.time===.25))")
             anim=page.locator('#assets .asset-item').filter(has_text='animation_0');anim.wait_for();anim.click();page.locator('#inspector button').filter(has_text='Inspeccionar subasset').click();page.wait_for_function("document.querySelector('#inspector').innerText.includes('Canales')");check_inspector('Animation');page.locator('#assets .asset-item').filter(has_text='skeleton_0').click();check_inspector('Skeleton')
-            assert (project/'assets/nested/animated-robot/animated-robot.glb').read_bytes()==(root/'examples/assets/animated-robot.glb').read_bytes()
+            assert (project/'assets/nested/animated-robot/animated-robot.glb').read_bytes()==(root/'editor/audits/assets/animated-robot.glb').read_bytes()
             robot.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Asset aplicado')")
             assert page.locator('#tree .tree-label').filter(has_text='animated-robot.glb').count()==1
             # Undo keeps the model alive for redo; a new branch discards it if no other state refers to it.
@@ -451,7 +548,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("()=>__testEngine.renderer.skinning.assets.size") == 1
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#tree .tree-label').filter(has_text='animated-robot.glb').wait_for()
             page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.wait_for_function("![...document.querySelectorAll('#tree .tree-label')].some(e=>e.textContent.includes('animated-robot.glb'))")
-            page.locator('#primitiveMenu summary').click();page.locator('[data-add=group]').click();page.wait_for_function("document.querySelector('#redo').disabled")
+            page.locator('#primitiveMenu').click();page.locator('#create-group').click();page.wait_for_function("document.querySelector('#redo').disabled")
             assert page.evaluate("()=>__testEngine.renderer.skinning.assets.size") == 0
             assert history_reports and history_reports[-1]['released']>=1,history_reports
             # Reinsert, remove, and exceed the existing 24-state history without another scene switch.
@@ -486,10 +583,10 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Animated GLB placed, clip selection and playback controls, clip undo/redo, duplicate undo/redo and persistent source index passed',flush=True)
             # Reimport a changed Walk keyframe with two existing characters.
             robot_file=project/'assets/nested/animated-robot/animated-robot.glb';robot_edit=bytearray(robot_file.read_bytes());n=struct.unpack_from('<I',robot_edit,12)[0];j=json.loads(robot_edit[20:20+n]);a=j['accessors'][j['animations'][1]['samplers'][-1]['output']];at=28+n+j['bufferViews'][a['bufferView']].get('byteOffset',0)+a.get('byteOffset',0)+12;struct.pack_into('<f',robot_edit,at,struct.unpack_from('<f',robot_edit,at)[0]+.125)
-            registry_before=(project/'project.json').read_bytes();page.on('dialog',lambda dialog:dialog.accept());robot.click();page.locator('#inspector canvas.asset-preview').wait_for()
+            registry_before=(project/'Test.xac').read_bytes();page.on('dialog',lambda dialog:dialog.accept());robot.click();page.locator('#inspector canvas.asset-preview').wait_for()
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'robot-edited.glb','mimeType':'model/gltf-binary','buffer':bytes(robot_edit)})
-            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert robot_file.read_bytes()==robot_edit;assert (project/'project.json').read_bytes()==registry_before
+            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert robot_file.read_bytes()==robot_edit;assert (project/'Test.xac').read_bytes()==registry_before
             assert page.locator('#tree .tree-label').filter(has_text='animated-robot.glb').count()==2
             page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')")
             saved_after=json.loads((project/'scenes/Main.json').read_text());assert set(saved_after['entities'])==set(saved['entities']);assert sorted([e['model']['asset']+str(e['model']['clip']) for e in saved_after['entities'].values() if 'model' in e])==sorted([e['model']['asset']+str(e['model']['clip']) for e in models]);print('Animated reimport: two references and selected clip preserved',flush=True)
@@ -527,6 +624,10 @@ with tempfile.TemporaryDirectory() as tmp:
             # No camera in the empty scene: Play must leave editing intact.
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('necesita una cámara')")
             assert page.evaluate("()=>__testEngine.running&&!__testEngine.simulationEnabled&&document.querySelector('#viewport').dataset.game==='editing'")
+            # Both project properties autosave without changing the currently edited scene.
+            page.locator('#sceneList [data-project-node]').click();startup=page.locator('#inspector [data-project-setting=startScene]');startup.select_option('Empty.json');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert json.loads((project/'Test.xac').read_text())['startScene']=='Empty.json';assert page.evaluate("localStorage.getItem('xeProjectScene')")=='Empty.json'
+            startup.select_option('Main.json');page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads((project/'Test.xac').read_text())['startScene']=='Main.json'
             page.locator('#sceneList button').filter(has_text='Main.json').dblclick()
             try:page.wait_for_function("localStorage.getItem('xeProjectScene')==='Main.json'")
             except Exception:
@@ -550,7 +651,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#assets .asset-item').filter(has_text='reopened.txt').wait_for();assert (project/'assets/reopened.txt').read_bytes()==b'reopened';assert not errors
             print('Restart with stored values restored project automatically; missing key blocked editor; reopened existing project and imported; no page errors',flush=True)
             # A real browser File exceeding the former 16 MiB gate: preserve the original GLB.
-            original=(root/'examples/assets/lod-sample.glb').read_bytes();json_len=struct.unpack_from('<I',original,12)[0];bin_at=20+json_len;bin_len=struct.unpack_from('<I',original,bin_at)[0];assert bin_at+8+bin_len==len(original)
+            original=(root/'editor/audits/assets/lod-sample.glb').read_bytes();json_len=struct.unpack_from('<I',original,12)[0];bin_at=20+json_len;bin_len=struct.unpack_from('<I',original,bin_at)[0];assert bin_at+8+bin_len==len(original)
             doc=json.loads(original[20:bin_at]);binary=original[bin_at+8:]+bytes(17*1024*1024);doc['buffers'][0]['byteLength']=len(binary)
             text=json.dumps(doc,separators=(',',':')).encode();text+=b' '*((-len(text))%4)
             large=struct.pack('<5I',0x46546c67,2,28+len(text)+len(binary),len(text),0x4e4f534a)+text+struct.pack('<2I',len(binary),0x004e4942)+binary
@@ -571,7 +672,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page=restart(page);page.locator('#inspector button[data-audio-id]').wait_for();assert page.locator('#inspector button[data-audio-id]').get_attribute('data-audio-id')==id;assert page.evaluate('()=>__testEngine.audio.context===null');assert not errors
             print('Audio DOM: real WAV import, lazy native decoding/play/stop, GUID reference and scene manifest, reopen without AudioContext passed',flush=True)
             # Script asset contents are never run by import/open. The test registers a trusted class explicitly.
-            page.locator('#primitiveMenu summary').click();page.locator('[data-add=camera]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            page.locator('#primitiveMenu').click();page.locator('#create-camera').click();page.locator('#savingIndicator').wait_for(state='hidden')
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files({'name':'Movement.js','mimeType':'text/javascript','buffer':b'globalThis.__assetExecuted=true; throw Error("unexpected asset execution")'});page.locator('#assets .asset-item').filter(has_text='Movement.js').wait_for()
             page.locator('#tree .tree-label').filter(has_text='Audio').first.click()
@@ -580,6 +681,18 @@ with tempfile.TemporaryDirectory() as tmp:
             panel.locator('select').select_option('script');panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
             page.locator('#inspector button[data-script-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('Movement.js');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
             script_id=page.locator('#inspector button[data-script-id]').get_attribute('data-script-id');script_path=project/'scenes/Audio.json';saved=json.loads(script_path.read_text());root_id=saved['root'];assert saved['entities'][root_id]['components']['script']=={'enabled':True,'asset':script_id};assert {'id':script_id,'path':'Movement.js'} in saved['assets']
+            page.locator('#hierarchyFilter').click();opts=page.locator('#hierarchySearchOptions')
+            for field in ['name','tags','guid']:opts.locator(f'[data-search-field={field}]').uncheck()
+            opts.locator('[data-search-field=script]').check();page.locator('#filter').fill('movement.js');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===1")
+            page.locator('#filter').fill('missing.js');assert page.locator('#tree .tree-row').count()==0
+            move_script="async data=>{const r=await fetch('/__editor/project',{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1'},body:JSON.stringify({op:'assetMove',data})});if(!r.ok)throw Error(await r.text());}"
+            page.evaluate(move_script,{'project':str(project),'id':script_id,'folder':'','name':'RenamedMovement.js'});page.locator('#refreshAssets').click();page.locator('#filter').fill('renamedmovement.js');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===1")
+            page.evaluate(move_script,{'project':str(project),'id':script_id,'folder':'','name':'Movement.js'});page.locator('#refreshAssets').click();page.locator('#filter').fill('renamedmovement.js');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===0")
+            page.locator('#hierarchyFilter').click();opts.locator('[data-search-field=script]').uncheck()
+            for field in ['name','tags','guid']:opts.locator(f'[data-search-field={field}]').check()
+            page.locator('#filter').fill('');page.locator('#hierarchyFilter').click();assert page.evaluate('()=>!window.__assetExecuted')
+            print('Hierarchy script filter: authored script asset path, no script execution',flush=True)
+
             page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(script_path.read_text())['entities'][root_id]['components']['script']['asset']==''
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(script_path.read_text())['entities'][root_id]['components']['script']['asset']==script_id
             page=restart(page);page.locator('#inspector button[data-script-id]').wait_for();assert page.locator('#inspector button[data-script-id]').get_attribute('data-script-id')==script_id
@@ -597,7 +710,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Audio'&&__testEngine.world.guids.get(id).transform.position[0]===0&&__testEngine.scripts.records.size===0&&__scriptEvents.join(',')==='init,enable,disable,destroy'&&!window.__assetExecuted",root_id);assert script_path.read_bytes()==authored;assert not errors
             print('Script DOM: asset never executed, virtual picker, manifest, Undo/Redo, reopen, unregistered Play rejected, explicit registered class lifecycle, Pause/Stop cleanup, timer/listener cleanup via destroy, failed Stop retry and byte-identical disk',flush=True)
             # Persistent independent prefab template, real binary HTTP and codec.
-            page.locator('#primitiveMenu summary').click();page.locator('[data-add=box]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            page.locator('#primitiveMenu').click();page.locator('#actantContextMenu').get_by_role('menuitem',name='3D',exact=True).hover();page.locator('#create-box').click();page.locator('#savingIndicator').wait_for(state='hidden')
             original_guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid');before_prefab=script_path.read_bytes()
             page.evaluate("window.prompt=()=> 'Reusable cube'");page.locator('#menubar summary').nth(1).click();page.locator('#savePrefab').click()
             prefab=page.locator('#assets .asset-item').filter(has_text='Reusable cube.prefab.json');prefab.wait_for();assert (project/'assets/Reusable cube.prefab.json').exists();assert script_path.read_bytes()==before_prefab

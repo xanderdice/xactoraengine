@@ -1,0 +1,12 @@
+import {createBlendTree} from '../../src/animation/blend-tree.js';
+import {expectedBlendRobot} from './animation-blending-audit.js';
+import {expectedMorphRobot} from './morph-audit.js';
+import {maxVertexError} from './animated-glb-audit.js';
+export async function auditBlendTree(engine,camera){const r=engine.renderer,s=r.skinning,a=engine.animation,assets=s.assets.size,meshes=s.meshes.size,controllers=a.controllers.size;let model,clone,result;try{
+ model=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{strict:true});clone=model.instantiate({compact:true,castShadows:false});model.root.transform.setPosition(0,100000,0);clone.root.transform.setPosition(2,100000,0);for(const m of [model,clone]){m.animators[0].updateComponent('animator',{updateHz:60});for(const c of engine.world.query('render'))if(c.mesh===m.meshes[0])c.castShadows=false;}
+ const tree=createBlendTree({points:[{value:0,clip:'Walk'},{value:2,clip:'Facial'}]}),c=model.createBlendTreeController(tree,{value:1,phase:.25}),other=clone.createBlendTreeController(tree,{value:1,phase:.25}),mesh=model.meshes[0],node=model.morphs[0].node;
+ a.update(0,camera);r.render(camera);const midError=maxVertexError(await s.readMesh(mesh),expectedBlendRobot([.25,.75])),sharedInitially=s.resolveMesh(mesh)===s.resolveMesh(clone.meshes[0]);if(!sharedInitially)throw Error('Tree pose not shared');
+ r.render(camera);const unchangedDispatches=s.stats.skinDispatches;if(unchangedDispatches)throw Error('Unchanged tree dispatched');
+ c.set('speed',2);a.update(0,camera);r.render(camera);const endError=maxVertexError(await s.readMesh(mesh),expectedMorphRobot(.25,[.25,.75],false)),split=s.resolveMesh(mesh)!==s.resolveMesh(clone.meshes[0]);c.set('speed',1);a.update(0,camera);r.render(camera);const merged=s.resolveMesh(mesh)===s.resolveMesh(clone.meshes[0]);
+ a.update(.25,camera,{deferRenderPoses:true});r.render(camera);const phase=c.phase,weights=Array.from(model.getMorphWeights(node));if(Math.max(midError,endError)>1e-5||!split||!merged||phase!==.5||weights.some(w=>Math.abs(w-.5)>1e-6)||other.phase!==phase)throw Error('Blend tree mismatch');result={midError,endError,sharedInitially,split,merged,unchangedDispatches,phase,weights};
+ }finally{clone?.destroy();model?.destroy();a.update(0,camera);r.render(camera);}if(s.assets.size!==assets||s.meshes.size!==meshes||a.controllers.size!==controllers)throw Error('Blend tree leaked resources');return {...result,released:true};}

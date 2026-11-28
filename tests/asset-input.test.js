@@ -78,7 +78,7 @@ test('shared reader reserves actual network bytes, declared length, and rolls ba
 
 test('decoded accessor admission is shared, cumulative and released after an actual GLB rejection',async()=>{
  const {readFile}=await import('node:fs/promises');
- const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));
+ const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
  const policy=new ResourcePolicy({bytes:0,optionalLODBytes:0},2);
  const engine={renderer:{resourcePolicy:policy},_activeGLBImports:new Set()};
  const held=policy.decodedImportBudget()-1;

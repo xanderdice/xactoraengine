@@ -15,6 +15,6 @@ function visit(p) {
         }
     }
 }
-for (const d of ['src', 'examples', 'editor', 'tools', 'tests'])
+for (const d of ['src', 'editor', 'tools', 'tests'])
     visit(d);
 console.log(`${count} JavaScript files syntax checked`);

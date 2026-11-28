@@ -4,7 +4,7 @@ import {World} from '../src/core/world.js';
 import {Physics} from '../src/physics/physics.js';
 import {cookCompound,compoundShape} from '../src/physics/compound.js';
 import {primitiveContact} from '../src/physics/dynamic-solver.js';
-import {auditCompound} from '../examples/compound-audit.js';
+import {auditCompound} from '../editor/audits/compound-audit.js';
 const make=()=>{const w=new World(),p=new Physics(w);return {w,p};};
 const two=()=>cookCompound([{type:'box',offset:[-2,0,0]},{type:'sphere',offset:[2,0,0],radius:.5}]);
 test('compound assets validate, copy and freeze inputs',()=>{const offset=[1,2,3],a=cookCompound([{type:'box',offset}]);offset[0]=8;assert.equal(a.parts[0].offset[0],1);assert.ok(Object.isFrozen(a.parts[0].offset));for(const parts of [[],[{type:'mesh'}],[{type:'sphere',radius:0}],[{type:'box',halfExtents:[1,0,1]}]])assert.throws(()=>cookCompound(parts));});

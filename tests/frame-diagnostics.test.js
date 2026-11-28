@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {FrameDiagnostics} from '../src/core/frame-diagnostics.js';
-import {Engine} from '../src/engine.js';
+import {xactoraengine} from '../src/engine.js';
 
 test('bake preferences validate separately from runtime baking policy',()=>{
- const e=Object.create(Engine.prototype);assert.equal(e.bakeMethod,'normal');assert.equal(e.bakeQuality,'balanced');
+ const e=Object.create(xactoraengine.prototype);assert.equal(e.bakeMethod,'normal');assert.equal(e.bakeQuality,'balanced');
  for(const v of ['normal','raytracing','pathtracing']){e.bakeMethod=v;assert.equal(e.bakeMethod,v);}
  for(const v of ['preview','balanced','high','production']){e.bakeQuality=v;assert.equal(e.bakeQuality,v);}
  assert.throws(()=>{e.bakeMethod='bad';},/bakeMethod/);assert.equal(e.bakeMethod,'pathtracing');assert.throws(()=>{e.bakeQuality='bad';},/bakeQuality/);assert.equal(e.bakeQuality,'production');

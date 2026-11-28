@@ -1,5 +1,5 @@
 import { assetIdValid } from '../assets/asset-input.js';
-import { validGuid } from './world.js';
+import { validGuid, validateTags } from './world.js';
 import { validFollowOffset, cameraModes, cameraControllerDefaults } from './camera.js';
 import { physicsComponentError } from '../physics/physics.js';
 import { characterConfig } from '../physics/character.js';
@@ -10,6 +10,7 @@ const COORDINATES = 'LH-Y-up-Z-forward';
 export const sceneLimits = Object.freeze({maxDepth:64,maxEntities:10000});
 const {maxDepth:MAX_DEPTH,maxEntities:MAX_ENTITIES}=sceneLimits;
 const schemas = {
+    npc: {},
     camera: { followPlayer: 'boolean', followOffset: 3, target: 3, near: 'number', far: 'number', fov: 'number' },
     cameraController: { mode:'string',target:'actant',speed:'number',sensitivity:'number',distance:'number',height:'number',lookHeight:'number',collision:'boolean',collisionRadius:'number' },
     light: { type: 'string', color: 3, direction: 3, intensity: 'number', range: 'number',
@@ -193,7 +194,7 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
             if(entity.components.size||entity.children.size!==native.children.length||native.children.some(c=>c.parent!==entity))fail('native model root accepts only authored transform and name');
             const extent=modelExtent(entity);expanded+=extent.count-1;
             if(expanded>MAX_ENTITIES||depth+extent.depth>=MAX_DEPTH)fail('hierarchy limit');
-            nodes.push({parent,name:entity.name,enabled:entity.enabled,transform:transformData(entity.transform),components:[],model:{...native.reference}});
+            nodes.push({parent,name:entity.name,enabled:entity.enabled,transform:transformData(entity.transform),components:[],model:{...native.reference},...(entity._tags?.size?{tags:entity.tags.list()}:{})});
             continue;
         }
         const components = [];
@@ -209,7 +210,7 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
             components.push({type,data});
             if(format==='nodes'&&type==='cameraController'&&data.target)cameraReferences.push(data);
         }
-        nodes.push({ parent, name: entity.name, enabled: entity.enabled, transform: transformData(entity.transform), components });
+        nodes.push({ parent, name: entity.name, enabled: entity.enabled, transform: transformData(entity.transform), components,...(entity._tags?.size?{tags:entity.tags.list()}:{}) });
         for (const child of entity.children) if(child!==exclude)queue.push([child,i,depth+1]);
     }
     if(format==='nodes'){
@@ -227,7 +228,7 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
     const entities={};
     for(let i=0;i<nodes.length;i++){
         const n=nodes[i],id=ids[i];
-        entities[id]={resource_id:id,name:n.name,enabled:n.enabled,parent:n.parent<0?null:ids[n.parent],children:[],...n.transform,components:Object.fromEntries(n.components.map(c=>[c.type,c.data])),...(n.model?{model:n.model}:{})};
+        entities[id]={resource_id:id,name:n.name,enabled:n.enabled,parent:n.parent<0?null:ids[n.parent],children:[],...n.transform,components:Object.fromEntries(n.components.map(c=>[c.type,c.data])),...(n.model?{model:n.model}:{}),...(n.tags?{tags:n.tags}:{})};
         if(n.parent>=0)entities[ids[n.parent]].children.push(id);
     }
     return {version:2,coordinates:COORDINATES,origin,root:ids[0],entities};
@@ -242,12 +243,12 @@ function readEntityMap(scene){
     for(let i=0;i<queue.length;i++){
         const [id,parent,depth]=queue[i],e=scene.entities[id];
         if(depth>=MAX_DEPTH)fail('hierarchy limit');
-        fields(e,['resource_id','name','enabled','parent','children','position','rotation','scale','matrix','components','model']);
+        fields(e,['resource_id','name','enabled','parent','children','position','rotation','scale','matrix','components','model','tags']);
         if(e.resource_id!==id||e.parent!==(parent<0?null:ids[parent])||!Array.isArray(e.children)||!plain(e.components))fail('invalid entity links');
         const transform=Object.hasOwn(e,'matrix')?{matrix:e.matrix}:{position:e.position,rotation:e.rotation,scale:e.scale};
         if(Object.hasOwn(e,'matrix')&&['position','rotation','scale'].some(k=>Object.hasOwn(e,k)))fail('mixed matrix and TRS');
         const components=Object.entries(e.components).map(([type,data])=>({type,data}));
-        nodes.push({parent,name:e.name,enabled:e.enabled,transform,components,...(Object.hasOwn(e,'model')?{model:e.model}:{})});ids.push(id);
+        nodes.push({parent,name:e.name,enabled:e.enabled,transform,components,...(Object.hasOwn(e,'model')?{model:e.model}:{}),...(Object.hasOwn(e,'tags')?{tags:e.tags}:{})});ids.push(id);
         for(const child of e.children){if(!idValid(child)||!Object.hasOwn(scene.entities,child)||seen.has(child))fail('invalid child link');seen.add(child);queue.push([child,i,depth+1]);}
     }
     if(seen.size!==keys.length)fail('unreachable entities');
@@ -284,7 +285,7 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
     for (let p = parent; p.parent; p = p.parent) parentDepth++;
     for (let i = 0; i < scene.nodes.length; i++) {
         const n = scene.nodes[i];
-        fields(n,['parent','name','enabled','transform','components','model']);
+        fields(n,['parent','name','enabled','transform','components','model','tags']);
         if (!Number.isInteger(n.parent) || (i === 0 ? n.parent !== -1 : n.parent < 0 || n.parent >= i) || typeof n.name !== 'string' || typeof n.enabled !== 'boolean') fail('invalid node');
         const depth = i === 0 ? 0 : depths[n.parent]+1;
         if (depth+parentDepth+1 > MAX_DEPTH) fail('hierarchy limit');
@@ -324,7 +325,8 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
             const get=type=>components.find(c=>c[0]===type)?.[1];
             const error=physicsComponentError(get('rigidbody'),get('character'),get('collider'));if(error)fail(error);
         }
-        plan.push({ parent:n.parent, name:n.name, enabled:n.enabled, transform, components, native });
+        let tags;try{tags=n.tags===undefined?undefined:validateTags(n.tags);}catch(error){fail(error.message);}
+        plan.push({ parent:n.parent, name:n.name, enabled:n.enabled, transform, components, native,tags });
     }
     // Restore identities only for this scene replacement. A second instance of a
     // document in the same World receives fresh GUIDs for any conflicting IDs.
@@ -347,6 +349,7 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
                 if(n.native.index!==undefined)model.playAnimation(n.native.index);
             }
             e.setEnabled(n.enabled);
+            if(n.tags)e.tags.set(n.tags);
             const t = n.transform;
             if (t.matrix) e.transform.setLocalMatrix(t.matrix);
             else e.transform.setPosition(...t.position).setRotation(...t.rotation).setScale(...t.scale);

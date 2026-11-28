@@ -1,12 +1,47 @@
 import { sceneModelRoot, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from '../src/core/scene.js';
-import { cameraRelativeMove } from '../src/core/input.js';
+import { Input, cameraRelativeMove } from '../src/core/input.js';
 import { updateCameraFollow, updateCameraController, cameraViewTarget } from '../src/core/camera.js';
 import { SceneSession } from './session.js';
+import { SceneManager } from '../src/core/scene-manager.js';
 import { ProjectResources, referencedAssets, encodeAsset } from './project-resources.js';
 import { viewAngles } from './navigation.js';
 import { previewAsset3D } from './preview.js';
 
+// Synthetic browser events on a separate target; do not change live canvas focus or capture.
+function auditTouchControls(){
+    const canvas=new EventTarget();canvas.getBoundingClientRect=()=>({left:0,top:0,width:400,height:240});
+    const input=new Input(canvas);
+    const touch=(type,id,x,y)=>canvas.dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType:'touch',clientX:x,clientY:y,buttons:type==='pointerup'?0:1}));
+    try{
+        input.setTouchControls();touch('pointerdown',1,80,140);touch('pointermove',1,80,76);
+        touch('pointerdown',2,260,80);touch('pointermove',2,290,95);
+        touch('pointerdown',3,360,220);touch('pointerup',3,360,220);
+        const move=input.readCharacterControls(),look=input.readCameraControls(),once=!input.readCharacterControls().jump&&input.readCameraControls().dx===0;
+        touch('pointercancel',1,80,76);touch('lostpointercapture',2,290,95);
+        return move.z===1&&move.x===0&&move.jump&&look.dx===30&&look.dy===15&&once&&input.pointers.size===0&&!input.touchNavigationActive();
+    }finally{input.dispose();}
+}
+
 // Readback from the actual optional WebGPU pipeline, not a DOM or draw-call proxy.
+// No actual OS pointer capture is requested during an unattended audit.
+async function auditPointerLockInput(){
+    const canvas=new EventTarget(),doc=new EventTarget();canvas.ownerDocument=doc;doc.activeElement=canvas;
+    canvas.requestPointerLock=()=>{doc.pointerLockElement=canvas;doc.dispatchEvent(new Event('pointerlockchange'));};
+    doc.exitPointerLock=()=>{doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));};
+    const input=new Input(canvas);
+    try{await input.requestPointerLock();doc.dispatchEvent(new MouseEvent('mousemove',{movementX:23,movementY:-7}));const controls=input.readCameraControls();input.exitPointerLock();return controls.locked&&controls.dx===23&&controls.dy===-7&&!input.pointerLocked()&&input.readCameraControls().dx===0;}
+    finally{input.dispose();}
+}
+function auditManagedScenes(engine,temp,actant){
+    const manager=new SceneManager(engine),before=engine.world.entities.size,originalCamera=engine.camera,document=temp.document(actant);
+    let passed=false;
+    try{
+        const first=manager.load(document,{assets:temp.assets,activateCamera:false}),second=manager.load(document,{assets:temp.assets,additive:true,activateCamera:false});
+        let rejected=false;try{manager.load({version:-1});}catch{rejected=manager.loaded.length===2&&!first.destroyed&&!second.destroyed;}
+        passed=rejected&&first.guid!==second.guid&&first.getComponent('render').mesh===actant.getComponent('render').mesh&&second.getComponent('render').material===actant.getComponent('render').material&&manager.unload(second)&&second.destroyed&&!first.destroyed;
+    }finally{manager.dispose();engine.camera=originalCamera;}
+    return passed&&engine.world.entities.size===before&&manager.loaded.length===0;
+}
 async function auditOverlay(renderer,gizmos,selection,cursor){
     const d=renderer.device,res=renderer.resources,size=256,row=size*4,owned=[];
     const oldDepth=renderer.depthView,oldGrid=gizmos.grid,oldIcons=gizmos.icons,oldSelection=gizmos.selected,oldCursor=gizmos.cursor,oldCursorVisible=gizmos.cursorVisible;
@@ -81,7 +116,7 @@ async function auditPreview3D(engine,session,gizmos){
         if(id===meshId)return {path:'preview.mesh.json',bytes:new TextEncoder().encode(JSON.stringify({version:1,source:modelId,index:0,primitives:[{material:null}]}))};
         if(id===materialId)return {path:'preview.mat',bytes:new TextEncoder().encode(JSON.stringify(document))};
         if(id===clipId)return {path:'Walk.animation.json',bytes:new TextEncoder().encode(JSON.stringify({version:1,source:animatedId,index:1}))};
-        if(id===modelId||id===animatedId){const path=id===modelId?'lod-sample.glb':'animated-robot.glb';const response=await fetch(new URL('../examples/assets/'+path,import.meta.url));if(!response.ok)throw Error('Cannot read preview audit GLB');return {path,bytes:new Uint8Array(await response.arrayBuffer())};}
+        if(id===modelId||id===animatedId){const path=id===modelId?'lod-sample.glb':'animated-robot.glb';const response=await fetch(new URL('./audits/assets/'+path,import.meta.url));if(!response.ok)throw Error('Cannot read preview audit GLB');return {path,bytes:new Uint8Array(await response.arrayBuffer())};}
         throw Error('Unknown preview audit asset');
     });
     const sample=async()=>{r.render(engine.camera);await engine.device.queue.onSubmittedWorkDone();r.render(engine.camera);return r.readHDR();};
@@ -285,6 +320,14 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
         result.cameraFollow=followAligned&&followCamera.destroyed&&restoredCamera.transform.position.every(v=>v===0)&&restoredCamera.getComponent('camera').followPlayer===true&&!Object.hasOwn(restoredCamera.getComponent('camera'),'target');
         const restoredExplicit=engine.world.guids.get(explicitCamera.guid),controller=restoredExplicit.getComponent('cameraController');
         result.cameraControllers=explicitAligned&&explicitCamera.destroyed&&controller.target===restoredBody.guid&&controller.mode==='thirdPerson'&&!Object.hasOwn(controller,'viewDelta')&&!Object.hasOwn(controller,'controlState')&&!Object.hasOwn(live.entities[explicitCamera.guid].components.cameraController,'viewDelta');
+        result.touchControls=auditTouchControls();
+        result.pointerLockInput=await auditPointerLockInput();
+        result.sceneManager=auditManagedScenes(engine,temp,a);
+        restoredCharacter.addComponent('npc');restoredCharacter.tags.add('audit-npc','audit-character');
+        const npcCopy=temp.duplicate(restoredCharacter),npcData=temp.document(restoredCharacter).entities[restoredCharacter.guid];
+        let npcInputReads=0;engine.physics.step(1/60,()=>{npcInputReads++;return {x:1,z:0,jump:false};});
+        result.npcTags=npcInputReads===0&&npcCopy.guid!==restoredCharacter.guid&&npcCopy.getComponent('npc').enabled&&npcCopy.tags.has(['audit-npc','audit-character'])&&npcData.tags.length===2&&npcData.components.npc.enabled&&temp.root.findByTag('audit-npc').length===2;
+        temp.remove(npcCopy);
         result.cameraCollision=cameraCollision&&!Object.hasOwn(controller,'controlState')&&!Object.hasOwn(live.entities[explicitCamera.guid].components.cameraController,'controlState');
         for(const id of gameplayIds)temp.remove(engine.world.guids.get(id));
         gizmos.root=temp.root;gizmos.cursor=null;gizmos.setMode('translate');gizmos.setSpace('world');gizmos.setSelection(a);gizmos.grid=true;gizmos.icons=true;gizmos.enabled=false;
@@ -308,6 +351,6 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
     }
     result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.entities.size;
     result.released=engine.world.entities.size===before;
-    result.passed=['cameraCollision','cameraControllers','cameraFollow','cameraRelativeControls','playerControls','prefabTemplates','scriptBindings','gameplayComponents','gameCheckpoint','guidIdentity','guidReleased','roundtrip','shared','independent','rejected','replaced','noAssetCopies','gizmoPass','gizmoOff','released'].every(k=>result[k]===true)&&result.scenePerformance.validationError===null&&result.validationError===null&&result.hdrChangedChannels===0&&result.gridVisiblePixels>0&&result.gridOccludedPixels===0&&result.selectionVisiblePixels>0&&result.handlesVisibleThroughDepth>0&&result.cursorVisiblePixels>0&&result.cursorHiddenPixels===0&&result.textureVisual.passed&&result.preview3D.passed;
+    result.passed=['sceneManager','npcTags','pointerLockInput','touchControls','cameraCollision','cameraControllers','cameraFollow','cameraRelativeControls','playerControls','prefabTemplates','scriptBindings','gameplayComponents','gameCheckpoint','guidIdentity','guidReleased','roundtrip','shared','independent','rejected','replaced','noAssetCopies','gizmoPass','gizmoOff','released'].every(k=>result[k]===true)&&result.scenePerformance.validationError===null&&result.validationError===null&&result.hdrChangedChannels===0&&result.gridVisiblePixels>0&&result.gridOccludedPixels===0&&result.selectionVisiblePixels>0&&result.handlesVisibleThroughDepth>0&&result.cursorVisiblePixels>0&&result.cursorHiddenPixels===0&&result.textureVisual.passed&&result.preview3D.passed;
     return result;
 }

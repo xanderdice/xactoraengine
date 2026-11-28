@@ -189,3 +189,67 @@ test('camera waits for async physical chunks and detects newly committed streame
  assert.equal(tick(),true);assert.ok(position(camera)[2]>3.7&&position(camera)[2]<3.72);
  stream.disable();for(let i=0;i<90;i++)tick();close3(position(camera),[5,1,1]);
 });
+
+function touchFixture(){
+ const f=fixture();f.doc.activeElement=f.canvas;f.canvas.style={touchAction:'pan-y'};
+ f.canvas.getBoundingClientRect=()=>({left:10,top:20,width:400,height:240});
+ f.canvas.focus=()=>{f.doc.activeElement=f.canvas;};
+ f.touch=(type,id,x,y)=>f.emit(type,{pointerId:id,pointerType:'touch',clientX:x+10,clientY:y+20,buttons:type==='pointerup'?0:1,pressure:.5});
+ return f;
+}
+test('touch gestures are opt-in; movement, look and jump have independent owners and one-shot deltas',()=>{
+ const {input,touch,canvas}=touchFixture();
+ touch('pointerdown',1,80,140);touch('pointermove',1,80,76);
+ assert.deepEqual(input.readCharacterControls(),{x:0,z:0,jump:false});
+ input.setTouchControls();assert.equal(canvas.style.touchAction,'none');assert.equal(input.pointers.size,0);
+ touch('pointerdown',1,80,140);touch('pointermove',1,80,108);
+ const move=input.readCharacterControls();assert.ok(Math.abs(move.z-(.5-.15)/.85)<1e-8);assert.equal(move.x,0);
+ touch('pointerdown',2,260,80);touch('pointermove',2,290,95);
+ touch('pointerdown',3,360,220);touch('pointerup',3,360,220);
+ assert.equal(input.readCharacterControls().jump,true);assert.equal(input.readCharacterControls().jump,false);
+ let c=input.readCameraControls();assert.equal(c.dx,30);assert.equal(c.dy,15);assert.equal(c.touchLook,true);assert.equal(c.z,move.z);
+ c=input.readCameraControls();assert.equal(c.dx,0);assert.equal(c.dy,0);
+ touch('pointermove',1,180,40);assert.ok(Math.abs(Math.hypot(input.touchMovement().x,input.touchMovement().z)-1)<1e-8);
+ touch('pointerup',1,180,40);assert.equal(input.readCharacterControls().z,0);assert.equal(input.lookTouch.id,2);
+ touch('pointermove',2,310,100);touch('pointerup',2,310,100);assert.equal(input.readCameraControls().dx,20);assert.equal(input.touchNavigationActive(),false);
+ input.setTouchControls(false);assert.equal(canvas.style.touchAction,'pan-y');assert.equal(input.pointers.size,0);input.dispose();
+});
+test('touch roles remain stable across zones, ignore extra fingers and clear on cancel, capture loss, blur and dispose',()=>{
+ const {input,touch,canvas,emit,doc,pad}=touchFixture();input.setTouchControls();
+ Object.assign(pad,{connected:true,mapping:'standard',axes:[1,0],buttons:[{pressed:false}]});
+ touch('pointerdown',1,100,100);touch('pointerdown',9,70,90);touch('pointermove',9,70,10);
+ assert.equal(input.readCharacterControls().x,0); // held touch overrides gamepad even inside dead zone
+ touch('pointermove',1,350,220);assert.equal(input.moveTouch.id,1);assert.equal(input.readCharacterControls().jump,false);
+ emit('keydown',{code:'KeyW'});assert.equal(input.readCharacterControls().z,1);emit('keyup',{code:'KeyW'});
+ touch('pointerdown',2,260,80);touch('pointermove',2,290,100);touch('pointercancel',2,290,100);assert.equal(input.readCameraControls().dx,0);
+ touch('pointerdown',3,360,220);touch('pointercancel',3,360,220);assert.equal(input.readCharacterControls().jump,false);
+ touch('lostpointercapture',1,350,220);assert.equal(input.moveTouch,null);
+ emit('blur');assert.equal(input.pointers.size,0);assert.equal(input.touchNavigationActive(),false);
+ touch('pointerdown',4,100,100);doc.hidden=true;doc.dispatchEvent(new Event('visibilitychange'));assert.equal(input.pointers.size,0);assert.equal(input.readCharacterControls().x,0);
+ doc.hidden=false;touch('pointerdown',5,100,100);input.dispose();assert.equal(canvas.style.touchAction,'pan-y');assert.equal(input.pointers.size,0);
+ input.setTouchControls();assert.equal(input.touchEnabled,false);
+});
+test('touch camera uses analog fly speed and independent target look without consuming character input in follow modes',()=>{
+ const {input,touch}=touchFixture(),w=new World(),camera=w.createEntity('Camera'),target=w.createEntity('Target');
+ camera.addComponent('camera');const c=camera.addComponent('cameraController',{mode:'wasdFly',speed:10,sensitivity:.01});input.setTouchControls();
+ touch('pointerdown',1,80,140);touch('pointermove',1,80,108);assert.equal(cameraConsumesMovement(camera,input),true);
+ assert.equal(updateCameraController(camera,input,.05),true);close3(position(camera),[0,0,.5*(.5-.15)/.85]);
+ touch('pointerup',1,80,108);assert.equal(cameraConsumesMovement(camera,input),false);
+ c.mode='firstPerson';c.target=target.guid;touch('pointerdown',2,260,80);touch('pointermove',2,260+Math.PI*50,80);
+ assert.equal(cameraConsumesMovement(camera,input),false);assert.equal(updateCameraController(camera,input,.05),true);close3(cameraViewTarget(camera),[1,2,0]);
+ input.dispose();
+});
+
+test('pointer lock uses movement delta without held buttons, exits, and handles cancellation/denial',async()=>{
+    const {canvas,doc,input,emit}=fixture();doc.activeElement=canvas;
+    let acquire;canvas.requestPointerLock=()=>{acquire=()=>{doc.pointerLockElement=canvas;doc.dispatchEvent(new Event('pointerlockchange'));};};
+    doc.exitPointerLock=()=>{doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));};
+    const pending=input.requestPointerLock();acquire();await pending;assert.equal(input.pointerLocked(),true);
+    doc.dispatchEvent(Object.assign(new Event('mousemove'),{movementX:35,movementY:-12}));
+    const w=new World(),camera=w.createEntity('Camera'),target=w.createEntity('Target');camera.addComponent('camera');camera.addComponent('cameraController',{mode:'firstPerson',target:target.guid,sensitivity:.01});
+    assert.ok(updateCameraController(camera,input,1/60));assert.ok(cameraViewTarget(camera)[0]>.3);assert.equal(input.readCameraControls().dx,0);
+    emit('keydown',{code:'KeyW'});input.exitPointerLock();assert.equal(input.pointerLocked(),false);assert.equal(input.isDown('KeyW'),false);
+    const cancelled=input.requestPointerLock();input.exitPointerLock();acquire();await assert.rejects(cancelled,{name:'AbortError'});assert.equal(input.pointerLocked(),false);
+    const denied=input.requestPointerLock();doc.dispatchEvent(new Event('pointerlockerror'));await assert.rejects(denied,/denied/);
+    const late=input.requestPointerLock();input.dispose();acquire();await assert.rejects(late,{name:'AbortError'});assert.equal(input.pointerLocked(),false);
+});

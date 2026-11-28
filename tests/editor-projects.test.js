@@ -14,7 +14,7 @@ async function fixture(t){const dir=await mkdtemp(join(tmpdir(),'webgpu-project-
 test('creates persistent project and initial scene without global configuration, never replaces existing project',async t=>{
     const {service,base,document}=await fixture(t);const initial=await service.run('defaultBase');assert.deepEqual(initial,{base});
     const p=await service.run('create',{base,name:'Proyecto uno',document});assert.equal(p.scene,'Main.json');assert.deepEqual(p.document,document);
-    assert.equal(JSON.parse(await readFile(join(p.path,'project.json'))).name,'Proyecto uno');assert.deepEqual(JSON.parse(await readFile(join(p.path,'scenes','Main.json'))),document);
+    assert.equal(JSON.parse(await readFile(join(p.path,p.info.file))).name,'Proyecto uno');assert.deepEqual(JSON.parse(await readFile(join(p.path,'scenes','Main.json'))),document);
     await assert.rejects(service.run('create',{base,name:'Proyecto uno',document}),/EEXIST/);await assert.rejects(service.run('create',{base,name:'../escape',document}),/Invalid/);
     assert.deepEqual(await (await import('node:fs/promises')).readdir(join(base,'..')),['projects webgpu']);
     const reopened=await new EditorProjects(base).run('open',{path:p.path});assert.deepEqual(reopened.document,document);
@@ -114,7 +114,7 @@ test('GLB package writes original, embedded images, PBR and indexed subassets un
     await request('assetCreate',{kind:'folder',name:'Characters'});
     const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
     for(const name of ['animated-robot.glb','morph-robot.glb','material-ao.glb','material-emissive.glb']){
-        const bytes=await readFile(new URL('../examples/assets/'+name,import.meta.url)),parsed=parseGLB(bytes),j=parsed.json,folder='Characters/'+name.slice(0,-4);
+        const bytes=await readFile(new URL('../editor/audits/assets/'+name,import.meta.url)),parsed=parseGLB(bytes),j=parsed.json,folder='Characters/'+name.slice(0,-4);
         const result=await request('assetImport',{folder:'Characters',name,base64:bytes.toString('base64')});assert.equal(result.folder,folder);assert.equal(result.path,folder+'/'+name);
         assert.deepEqual(Buffer.from((await request('assetRead',{id:result.id})).base64,'base64'),bytes);
         const entries=await request('assets',{folder});assert.equal(entries.length,Object.values(result.counts).reduce((a,b)=>a+b,0));assert.equal(result.counts.animations,j.animations?.length??0);assert.equal(result.counts.skeletons,j.skins?.length??0);assert.equal(result.counts.meshes,j.meshes?.length??0);assert.equal(result.counts.textures,j.images?.length??0);assert.equal(result.counts.materials,j.materials?.length??0);
@@ -132,18 +132,18 @@ test('GLB package writes original, embedded images, PBR and indexed subassets un
 
 test('GLB package failure leaves no partial folder or registry entries; existing destination is never overwritten',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const bytes=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),data={name:'Model.glb',base64:bytes.toString('base64')};
-    const before=await readFile(join(p.path,'project.json'));
+    const bytes=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),data={name:'Model.glb',base64:bytes.toString('base64')};
+    const before=await readFile(join(p.path,p.info.file));
     const save=service.saveRegistry;service.saveRegistry=async()=>{throw Error('Injected manifest failure');};
-    await assert.rejects(request('assetImport',data),/Injected manifest failure/);assert.deepEqual(await request('assets'),[]);assert.deepEqual(await readFile(join(p.path,'project.json')),before);
+    await assert.rejects(request('assetImport',data),/Injected manifest failure/);assert.deepEqual(await request('assets'),[]);assert.deepEqual(await readFile(join(p.path,p.info.file)),before);
     service.saveRegistry=save;await request('assetCreate',{kind:'folder',name:'Model'});await writeFile(join(p.path,'assets','Model','keep.txt'),'keep');
-    await assert.rejects(request('assetImport',data),/EEXIST/);assert.equal(await readFile(join(p.path,'assets','Model','keep.txt'),'utf8'),'keep');assert.deepEqual(await readFile(join(p.path,'project.json')),before);
+    await assert.rejects(request('assetImport',data),/EEXIST/);assert.equal(await readFile(join(p.path,'assets','Model','keep.txt'),'utf8'),'keep');assert.deepEqual(await readFile(join(p.path,p.info.file)),before);
     await assert.rejects(request('assetImport',{...data,folder:'../escape'}),/Invalid/);
 });
 
 test('new .mat is JSON, legacy material extension works, model badges follow actual references and texture replacement keeps ID',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')});
+    const glb=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')});
     const items=await request('assets',{folder:'Model'}),linkedMat=items.find(x=>x.icon==='material'&&x.linked),linkedTex=items.find(x=>x.icon==='image'&&x.linked);
     assert.ok(linkedMat&&linkedTex);assert.ok(linkedMat.id.endsWith('.mat'));assert.ok((await request('modelLinks',{id:model.id})).length);
     const {id}=await request('assetCreate',{kind:'material',name:'Unlinked'});assert.equal((await request('assets')).find(x=>x.assetId===id).linked,undefined);
@@ -178,7 +178,7 @@ test('binary project transport imports and reads a GLB with an embedded image la
     const w=2304,h=2048,ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=6;
     const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc((w*4+1)*h),{level:0})),chunk('IEND',Buffer.alloc(0))]);
     assert.ok(png.length>LEGACY_ASSET_LIMIT);
-    const {json,bin}=parseGLB(await readFile(new URL('../examples/assets/material-ao.glb',import.meta.url)));
+    const {json,bin}=parseGLB(await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url)));
     assert.ok(json.images.length);const index=json.images[0].bufferView;json.images[0].mimeType='image/png';
     json.bufferViews[index]={buffer:0,byteOffset:bin.length,byteLength:png.length};
     const rawLength=bin.length+png.length,binLength=(rawLength+3)&~3;json.buffers[0].byteLength=rawLength;
@@ -251,7 +251,7 @@ test('binary preview writes preserve pixels, enforce preview budget and reject s
 
 test('model and mesh preview keys follow linked material and texture changes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Preview',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Model'});
+    const glb=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Model'});
     const mesh=items.find(x=>x.icon==='mesh'&&x.id.endsWith('.mesh.json')),mat=items.find(x=>x.icon==='material'&&x.linked),tex=items.find(x=>x.icon==='image'&&x.linked);
     const keys=async()=>Promise.all([model.id,mesh.assetId,mat.assetId].map(async id=>(await request('previewRead',{id})).key));
     const before=await keys();assert.equal(new Set(before).size,3);
@@ -262,7 +262,7 @@ test('model and mesh preview keys follow linked material and texture changes',as
 
 test('clip preview cache is distinct per original animation and follows source changes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Animation',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'}),clips=items.filter(x=>x.id.endsWith('.animation.json'));
+    const glb=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'}),clips=items.filter(x=>x.id.endsWith('.animation.json'));
     assert.equal(clips.length,2);const keys=async()=>Promise.all([model.id,...clips.map(x=>x.assetId)].map(async id=>(await request('previewRead',{id})).key));const before=await keys();assert.equal(new Set(before).size,3);
     const material=items.find(x=>x.id.endsWith('.mat'));const old=JSON.parse(Buffer.from((await request('assetRead',{id:material.assetId})).base64,'base64'));await request('materialSave',{id:material.assetId,document:{...old,roughness:old.roughness===.123?.321:.123}});const after=await keys();for(let i=0;i<3;i++)assert.notEqual(after[i],before[i]);
 });
@@ -270,10 +270,10 @@ test('clip preview cache is distinct per original animation and follows source c
 test('compatible binary GLB reimport preserves IDs, authored materials, scene files and invalidates source previews',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Reimport',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
     const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
-    const original=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url));
+    const original=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
     const model=await request('assetImport',{name:'Model.glb',base64:original.toString('base64')}),items=await request('assets',{folder:'Model'}),mesh=items.find(x=>x.id.endsWith('.mesh.json')),mat=items.find(x=>x.id.endsWith('.mat')),tex=items.find(x=>x.icon==='image');
     const authored=JSON.parse(Buffer.from((await request('assetRead',{id:mat.assetId})).base64,'base64'));await request('materialSave',{id:mat.assetId,document:{...authored,roughness:.123}});
-    const manifest=await readFile(join(p.path,'project.json')),scene=await readFile(join(p.path,'scenes','Main.json')),material=await request('assetRead',{id:mat.assetId}),texture=await request('assetRead',{id:tex.assetId});
+    const manifest=await readFile(join(p.path,p.info.file)),scene=await readFile(join(p.path,'scenes','Main.json')),material=await request('assetRead',{id:mat.assetId}),texture=await request('assetRead',{id:tex.assetId});
     const ids=[model.id,mesh.assetId,mat.assetId],keys=async()=>Promise.all(ids.map(async id=>(await request('previewRead',{id})).key)),before=await keys();
     const reimport=bytes=>request('modelReimport',{id:model.id,name:'Edited.glb',base64:bytes.toString('base64')});
     assert.equal((await reimport(original)).changed,false);assert.deepEqual(await keys(),before);
@@ -281,13 +281,13 @@ test('compatible binary GLB reimport preserves IDs, authored materials, scene fi
     const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
     const url=`http://127.0.0.1:${server.address().port}`,meta={op:'modelReimport',data:{project:p.path,id:model.id,name:'Edited.glb'}};
     const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-WebGPU-Editor':'1','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify(meta))},body:edited});assert.equal(response.status,200);assert.equal((await response.json()).changed,true);
-    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,'project.json')),manifest);assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),scene);assert.deepEqual(await request('assetRead',{id:mat.assetId}),material);assert.deepEqual(await request('assetRead',{id:tex.assetId}),texture);
+    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,p.info.file)),manifest);assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),scene);assert.deepEqual(await request('assetRead',{id:mat.assetId}),material);assert.deepEqual(await request('assetRead',{id:tex.assetId}),texture);
     const after=await keys();assert.notEqual(after[0],before[0]);assert.notEqual(after[1],before[1]);assert.equal(after[2],before[2]);
     const imageChanged=Buffer.from(edited),image=parseGLB(imageChanged);viewBytes(image,image.json.images[0].bufferView)[0]^=1;
     await assert.rejects(reimport(imageChanged),/embedded images/);
-    const incompatible=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));await assert.rejects(reimport(incompatible),/unchanged indexed layout/);await assert.rejects(reimport(Buffer.from('bad')),/GLB/);
+    const incompatible=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));await assert.rejects(reimport(incompatible),/unchanged indexed layout/);await assert.rejects(reimport(Buffer.from('bad')),/GLB/);
     await assert.rejects(request('modelReimport',{id:mat.assetId,name:'Edited.glb',base64:edited.toString('base64')}),/Expected GLB/);
-    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,'project.json')),manifest);assert.deepEqual(await keys(),after);
+    assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,p.info.file)),manifest);assert.deepEqual(await keys(),after);
 });
 
 test('scene assets are derived from actual references, with material values and texture dependencies; legacy files migrate',async t=>{
@@ -310,7 +310,7 @@ test('scene assets are derived from actual references, with material values and 
 
 test('native model dependencies appear in scene assets and unused model packages do not',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Models',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const importModel=async name=>request('assetImport',{name,base64:(await readFile(new URL('../examples/assets/'+name,import.meta.url))).toString('base64')});
+    const importModel=async name=>request('assetImport',{name,base64:(await readFile(new URL('../editor/audits/assets/'+name,import.meta.url))).toString('base64')});
     const model=await importModel('animated-robot.glb'),unused=await importModel('material-emissive.glb');
     const doc=structuredClone(document);doc.entities[doc.root].model={asset:model.id,clip:0};
     await request('sceneSave',{name:'Main.json',document:doc});
@@ -432,7 +432,7 @@ test('explicit prefab replacement keeps registry and scenes byte-identical, vali
     const world=new World(),root=world.createEntity('Original'),before=serializeScene(root);
     const {id}=await request('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(before)).toString('base64')});
     await request('assetMove',{id,name:'Moved.prefab.json'});
-    const scenePath=join(p.path,'scenes','Main.json'),registryPath=join(p.path,'project.json'),assetPath=join(p.path,'assets','Moved.prefab.json');
+    const scenePath=join(p.path,'scenes','Main.json'),registryPath=join(p.path,p.info.file),assetPath=join(p.path,'assets','Moved.prefab.json');
     const sceneBytes=await readFile(scenePath),registryBytes=await readFile(registryPath),oldBytes=await readFile(assetPath);
     assert.deepEqual(await request('prefabAssets'),[{id,path:'Moved.prefab.json'}]);
     const client=new ProjectSession((op,data)=>service.run(op,data));client.adopt(p);
@@ -451,4 +451,29 @@ test('explicit prefab replacement keeps registry and scenes byte-identical, vali
     await assert.rejects(client.savePrefab(script.id,saved),/Expected prefab asset/);
     const reopened=new EditorProjects(base);await reopened.run('open',{path:p.path});
     assert.deepEqual(await reopened.run('prefabAssets',{project:p.path}),[{id,path:'Moved.prefab.json'}]);
+});
+
+test('named .xac project manifest, file open, settings and legacy conversion preserve the asset registry',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Named project',document});
+    assert.equal(p.info.file,'Named project.xac');assert.equal(p.info.legacy,false);assert.equal(p.info.startScene,'Main.json');
+    const manifest=join(p.path,p.info.file);await assert.rejects(readFile(join(p.path,'project.json')),{code:'ENOENT'});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data});
+    await request('assetCreate',{kind:'text',name:'Test'});await request('sceneCreate',{name:'Second.json',document});
+    const before=JSON.parse(await readFile(manifest));const info=await request('projectSettings',{settings:{startScene:'Second.json',description:'Description'}});
+    assert.equal(info.startScene,'Second.json');assert.equal(info.description,'Description');assert.deepEqual(JSON.parse(await readFile(manifest)).assets,before.assets);
+    const snapshot=await readFile(manifest);await assert.rejects(request('projectSettings',{settings:{startScene:'../outside.json'}}),/Invalid/);await assert.rejects(request('projectSettings',{settings:{assets:{}}}),/Invalid/);assert.deepEqual(await readFile(manifest),snapshot);
+    const opened=await new EditorProjects(base).run('open',{path:manifest});assert.equal(opened.scene,'Second.json');assert.equal(opened.info.description,'Description');
+    const {rename}=await import('node:fs/promises');await rename(manifest,join(p.path,'project.json'));const legacy=await service.run('open',{path:p.path});assert.equal(legacy.info.legacy,true);
+    const converted=await request('projectConvert');assert.equal(converted.file,'Named project.xac');assert.deepEqual(await readFile(manifest),snapshot);await assert.rejects(readFile(join(p.path,'project.json')),{code:'ENOENT'});
+    await writeFile(join(p.path,'Another.xac'),snapshot);await assert.rejects(service.run('open',{path:p.path}),/exactly one/);
+});
+
+test('project settings use FIFO patches, snapshot input and keep saving visible until all writes settle',async()=>{
+    let release;const gate=new Promise(r=>release=r),calls=[],events=[];const info={description:'old',startScene:'Main.json'};
+    const client=new ProjectSession(async(op,data)=>{calls.push([op,data]);if(calls.length===1)await gate;if(data.settings?.description==='fail')throw Error('disk failure');Object.assign(info,data.settings);return {...info};},saving=>events.push(saving));
+    const current={path:'/project',info:{...info}};client.adopt(current);
+    const settings={description:'new'},first=client.saveSettings(settings);settings.description='mutated';const second=client.saveSettings({startScene:'City.json'});
+    await Promise.resolve();assert.equal(calls.length,1);assert.deepEqual(events,[true,true]);release();await Promise.all([first,second]);
+    assert.deepEqual(current.info,{description:'new',startScene:'City.json'});assert.deepEqual(events,[true,true,false]);
+    await assert.rejects(client.saveSettings({description:'fail'}),/disk failure/);assert.equal(current.info.description,'new');await client.saveSettings({description:'retry'});assert.equal(current.info.description,'retry');assert.equal(events.at(-1),false);
 });

@@ -1,5 +1,7 @@
 # Xactora Engine
 
+<img src="editor/xactoraengine.webp" alt="Logo de Xactora Engine" width="180">
+
 Motor 3D y editor visual para crear juegos y experiencias interactivas en la web. Diseñado para mundos abiertos, escenas densas y personajes animados, con calidad visual escalable desde dispositivos móviles modestos hasta PC de alto rendimiento.
 
 **JavaScript ES Modules · WebGPU · WGSL · Web Audio API**
@@ -19,7 +21,7 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 
 | Área | Capacidades disponibles |
 | --- | --- |
-| ECS y escena | Actantes con GUID persistente, componentes habilitables, Transform jerárquico, consultas y ciclo de vida; reloj fijo y presentación; serialización JSON v1/v2 con referencias a assets. |
+| ECS y escena | Actantes con GUID persistente, componentes habilitables, Transform jerárquico, tags y consultas OR/AND, ciclo de vida; Scene Manager de runtime con carga, reemplazo, escenas aditivas y descarga; reloj fijo y presentación; serialización JSON v1/v2 con referencias a assets. |
 | Render | Forward+ agrupado, PBR HDR lineal, render graph, instancing GPU, draws indirectos, frustum culling, Hi-Z opcional, materiales opacos, mask y blend con ordenamiento compatible. |
 | Iluminación | Luces ambientales, direccionales, puntuales y spot; caché de sombras, filtrado PCF y opciones CSM/PCSS; IBL HDR, SH difuso y probes locales; iluminación estática y mixta con lightmaps/atlas y política autobake cuando corresponde. |
 | Postprocesado | Tone mapping Linear/None, Reinhard, ACES aproximado, Neutral y AgX aproximado; exposición manual/automática, SSAO, bloom, streak anamórfico, lens flare, viñeta, color grading, LUT 3D y AA espacial/sharpening opcionales. |
@@ -28,8 +30,8 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 | Mundo abierto | Streaming visual regional, partición de GLB estáticos elegibles, HLOD exacto y simplificado conservador, LOD de terreno, prioridad de visibilidad, cancelación de trabajos, floating origin XZ y streaming físico por anclas independientes. |
 | Animación | Importación de skins, clips y morph targets GLB; GPU skinning, morph GPU, animadores, blending, blend trees 1D/2D, máquinas de estados, retargeting offline y políticas LOD de geometría/animación. |
 | Física | Rigidbodies estáticos/dinámicos, colisiones y barridos, colliders AABB/esfera/OBB/compound/convex/trimesh según restricciones, heightfields, capas/máscaras, triggers, sleeping, dinámica y joints limitados; consultas raycast y sphere cast. |
-| Gameplay | Character Controller independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado y gamepad estándar opt-in, movimiento relativo a cámara opcional. |
-| Cámaras | Camera para proyección; Camera Controller independiente con ocho modos, target explícito por GUID y prevención opcional de obstáculos en tercera persona y órbita. |
+| Gameplay | Character Controller independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado, gamepad estándar y gestos multitouch opt-in, movimiento relativo a cámara opcional y componente NPC para excluir input humano. |
+| Cámaras | Camera para proyección; Camera Controller independiente con ocho modos, target explícito por GUID, control táctil de vista/vuelo, Pointer Lock opt-in y prevención opcional de obstáculos en tercera persona y órbita. |
 | Audio | Web Audio nativo, AudioSource/AudioListener, audio espacial, volumen, loop, buses master/music/sfx/voice y presupuesto acumulativo de voces y PCM activo. |
 | Scripts | Clases de confianza registradas explícitamente, hooks initialize/onEnable/fixedUpdate/update/onDisable/destroy; vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
 | Recursos | Ownership de buffers/texturas, reutilización de mallas y materiales, admisión de importaciones, mips y residencia de texturas, formatos GPU según soporte, liberación y cancelación. |
@@ -70,10 +72,10 @@ Para Third Person y Orbit, el SphereCast opcional usa colliders físicos actuale
 
 El editor es una aplicación de autoría separada del runtime. Trabaja sobre el ECS y el renderer reales, con proyectos externos en disco.
 
-- Proyectos con `project.json`, `assets/` y `scenes/`; IDs persistentes, rutas relativas y manifiesto de dependencias de la escena derivado de las referencias authored.
-- Jerarquía de actantes, escenas, búsqueda y virtualización de listas; Inspector de componentes con catálogos virtualizados, edición de propiedades, reparentado, duplicación y eliminación.
+- Proyectos con `<nombre>.xac` (JSON), `assets/` y `scenes/`; apertura y conservación de `project.json` legacy sin migración automática; IDs persistentes, rutas relativas y manifiesto de dependencias de la escena derivado de las referencias authored.
+- Jerarquía de actantes con menú contextual en cascada (crear hijos por categoría, expandir/contraer ramas, copiar/pegar dentro del proyecto, duplicar y eliminar), mismo menú de creación desde el botón +; búsqueda inteligente configurable por nombre, tipo de componente, nombre de script, tags y GUID con menú flotante que conserva el espacio del árbol; pestaña Escenas con proyecto padre, escenas hijas e Inspector de propiedades con autoguardado e indicador de disco; virtualización de listas; Inspector de componentes con catálogos virtualizados, edición de propiedades, reparentado, duplicación y eliminación.
 - Viewport 3D con navegación RMB+WASD, gizmos, selección AABB, grilla métrica, cursor de autoría ocultable, maximización y HUD de rendimiento recuperable desde Ver.
-- Interfaz adaptable, temas Ice/Matrix/Graphite, tipografía del sistema, halo CSS, español/inglés y preferencias locales.
+- Interfaz adaptable, temas Ice/Matrix/Graphite, tipografía del sistema, halo CSS, interruptores booleanos nativos con estilo compartido, español/inglés y preferencias locales.
 - Biblioteca de assets con carpetas, vistas de iconos/detalle, previews PBR y animados, caché binaria; importación de GLB rígidos y animados, mallas, materiales, texturas, audio y scripts vinculables. Conservación del original GLB y extracción referenciada de subassets, sin duplicar binarios innecesariamente.
 - Materiales `.mat` persistentes, mapas PBR y edición compartida, gestión de referencias y recursos; reimportación GLB compatible con estructura existente.
 - Selección y transporte de clips, play/pause/restart/stop, seek y navegación de preview; estados temporales de animación no se escriben como configuración authored.
@@ -94,40 +96,117 @@ En cualquier plataforma, desde la carpeta del motor:
 node tools/server.js --open
 ```
 
-Alternativamente, `npm start` utiliza el puerto 8080 sin apertura automática; abrir `http://127.0.0.1:8080/editor/`. Los examples están disponibles en `/examples/`. El puerto puede configurarse mediante `PORT`, pero las preferencias de LocalStorage corresponden al origen de cada puerto. Si el puerto habitual está ocupado, detener el servidor anterior antes de abrir la versión nueva. Crear o abrir un proyecto válido para iniciar la autoría. Los proyectos no deben almacenarse dentro de los archivos de distribución del motor.
+Alternativamente, `npm start` utiliza el puerto 8080 sin apertura automática; abrir `http://127.0.0.1:8080/editor/`. Los diagnósticos técnicos se abren desde Ayuda → Auditar editor y residen en `/editor/audits/` (rutas antiguas `/examples/` redirigidas). El puerto puede configurarse mediante `PORT`, pero las preferencias de LocalStorage corresponden al origen de cada puerto. Si el puerto habitual está ocupado, detener el servidor anterior antes de abrir la versión nueva. Crear o abrir un proyecto válido para iniciar la autoría. Los proyectos no deben almacenarse dentro de los archivos de distribución del motor.
 
 ### Uso del runtime desde JavaScript
 
-```js
-import { Engine, boxGeometry } from './src/engine.js';
+La clase principal se llama `xactoraengine` (minúsculas). Ambos métodos de carga utilizan exactamente el mismo núcleo ES Modules. La inicialización de WebGPU es asíncrona: crear la instancia con `new` no solicita recursos GPU hasta llamar a `init`. El canvas debe existir antes de inicializar. Servir la carpeta `src/` completa por HTTP/HTTPS, respetando sus rutas relativas (incluidos los workers).
 
-const engine = await Engine.create(document.querySelector('canvas'));
-const mesh = engine.renderer.createMesh(boxGeometry());
-const material = engine.renderer.createMaterial({ roughness: 0.6 });
-const floor = engine.createEntity('Floor');
+#### Opción A — ES Modules (import)
+
+```html
+<canvas id="game" tabindex="0"></canvas>
+<script type="module">
+    import { xactoraengine, boxGeometry } from './src/engine.js';
+    var xactora = new xactoraengine();
+    await xactora.init(document.querySelector('#game'));
+    // Crear la escena y llamar a xactora.start().
+</script>
+```
+
+También puede usarse la forma abreviada `const xactora = await xactoraengine.create(canvas, options)`. La antigua exportación `Engine` permanece como alias de compatibilidad; no es otra clase.
+
+#### Opción B — Script clásico, sin imports en la aplicación
+
+```html
+<canvas id="game" tabindex="0"></canvas>
+<script src="./src/xactoraengine.global.js"></script>
+<script>
+    xactoraengineReady.then(async ({ boxGeometry }) => {
+        var xactora = new xactoraengine();
+        await xactora.init(document.querySelector('#game'));
+        // Crear la escena y llamar a xactora.start().
+    }).catch(console.error);
+</script>
+```
+
+La entrada clásica carga los módulos nativos mediante `import()` interno y expone `window.xactoraengine`. `xactoraengineReady` es una Promise que se resuelve con las exportaciones del módulo (incluidas las utilidades como `boxGeometry`). Esperarla antes de construir la instancia; la carga de `<script>` por sí sola no garantiza que la clase ya esté disponible. Cargar la entrada varias veces reutiliza la misma Promise. No hay bundle duplicado, build obligatorio ni dependencia externa. La entrada ES Modules no instala variables globales.
+
+#### Ejemplo de escena
+
+Después de inicializar `xactora` mediante cualquiera de los métodos anteriores y obtener `boxGeometry`, ejecutar el siguiente código dentro del mismo módulo o callback:
+
+```js
+const mesh = xactora.renderer.createMesh(boxGeometry());
+const material = xactora.renderer.createMaterial({ roughness: 0.6 });
+const floor = xactora.createActant('Floor');
 floor.transform.setPosition(0, -0.5, 0).setScale(20, 1, 20);
 floor.addComponent('render', { mesh, material });
 floor.addComponent('collider', { type: 'box' });
-const player = engine.createEntity('Player');
+const player = xactora.createActant('Player');
 player.transform.setPosition(0, 1, 0);
 player.addComponent('character', { playerInput: true, cameraRelative: true });
-const camera = engine.createEntity('Camera');
+const camera = xactora.createActant('Camera');
 camera.addComponent('camera', { fov: 60, near: 0.1, far: 1000 });
 camera.addComponent('cameraController', {
     mode: 'thirdPerson', target: player.guid, distance: 5,
     height: 2, lookHeight: 1, collision: true, collisionRadius: 0.2
 });
-engine.camera = camera;
-const light = engine.createEntity('Sun');
+xactora.camera = camera;
+const light = xactora.createActant('Sun');
 light.addComponent('light', { type: 'directional', direction: [-1,-1,-1], intensity: 3, castShadows: true });
-engine.start();
+// Opcional para juegos táctiles; mantiene la API de teclado y gamepad.
+xactora.input.setTouchControls(true);
+xactora.start();
 ```
 
-Usar los setters de Transform y `updateComponent` para que los sistemas observen los cambios. La entrada requiere foco del canvas. Para NPC, usar `engine.physics.setCharacterMove(actante,x,z)` y `engine.physics.jump(actante)`; no se requiere Camera Controller. Consultar los contratos específicos antes de configurar streaming, scripts o iluminación baked.
+`init(canvas, options)` devuelve la misma instancia al completarse. `create(canvas, options)` usa esa misma inicialización. Esperar la Promise antes de utilizar el motor o disponerlo; un fallo de inicialización se propaga y libera el dispositivo adquirido. Para un nuevo arranque después de disponer o de un fallo, crear una nueva instancia. `await xactora.dispose()` libera los recursos.
+
+Usar los setters de Transform y `updateComponent` para que los sistemas observen los cambios. La entrada requiere foco del canvas. Para NPC, usar `xactora.physics.setCharacterMove(actante,x,z)` y `xactora.physics.jump(actante)`; no se requiere Camera Controller. Consultar los contratos específicos antes de configurar streaming, scripts o iluminación baked.
+
+### Entrada táctil de gameplay
+
+`xactora.input.setTouchControls(true)` habilita gestos en el canvas enfocable (`tabindex="0"`); `false` los desactiva, limpia las entradas y restaura su estilo `touch-action` previo. El editor los habilita durante Play y los deshabilita en Pause/Stop. No se captura el resto de la página.
+
+| Zona del canvas | Gesto y efecto |
+| --- | --- |
+| Mitad izquierda | Stick flotante: arrastrar desde el punto inicial para movimiento analógico en X/Z. |
+| Mitad derecha, excepto esquina de salto | Arrastrar para orientar cámaras Free Fly, WASD Fly, First Person, Third Person u Orbit. |
+| Último 25% de ancho y alto (esquina inferior derecha) | Pulsación de salto en personajes con `playerInput:true`. |
+
+Se mantienen roles por contacto, incluso si el dedo cruza otra zona; un dedo por rol, con hasta tres contactos simultáneos. El teclado tiene prioridad de movimiento, luego el stick táctil activo, luego el gamepad. Free Fly y WASD Fly consumen el movimiento para la cámara; los modos con target no lo consumen. En móvil WASD Fly admite gestos sin botón derecho; con mouse conserva su regla original. Fixed, Top Down y Look At no consumen el arrastre de vista. No hay pinch, vuelo vertical táctil ni HUD de juego personalizable todavía. El editor muestra guías no interactivas en dispositivos con puntero grueso. El consumidor puede diseñar su propia interfaz usando punteros crudos con los gestos integrados desactivados.
+
+### Escenas en runtime, NPC y tags
+
+```js
+// assets: Map de referencias ya resueltas por la aplicación.
+const level = await xactora.scenes.loadURL('./scenes/Main.json', { assets });
+const extra = xactora.scenes.load(otherDocument, { assets, additive: true });
+xactora.scenes.unload(extra);
+const npc = xactora.createActant('Guardia');
+npc.addComponent('character', { speed: 4 });
+npc.addComponent('npc');
+npc.tags.add('enemy', 'patrol');
+const guards = xactora.root.findByTag(['enemy', 'patrol']);
+xactora.physics.setCharacterMove(npc, 0, 1);
+```
+
+Scene Manager controla únicamente las raíces que carga; por defecto reemplaza las anteriores, con `additive:true` las conserva. Valida antes de sustituir, mantiene los actantes externos y permite cancelar una lectura pendiente. La aplicación sigue siendo propietaria del registro de recursos compartidos; no carga automáticamente los assets de un proyecto `.xac` ni evalúa JS importado. NPC es un marcador habilitable: excluye input humano en Character Controller, sin añadir IA, rutas o avoidance. Las consultas por tags son sensibles a mayúsculas; argumentos separados son OR y una lista es AND. No se recorren tags por frame.
+
+Pointer Lock se solicita con una acción explícita del usuario y puede fallar por permisos del navegador:
+
+```js
+canvas.addEventListener('click', () => {
+    xactora.input.requestPointerLock().catch(console.error);
+});
+// Para salir: xactora.input.exitPointerLock();
+```
+
+En Play, el editor ofrece un botón de captura de mouse; Pause/Stop liberan la captura. No se solicita de manera automática al cargar la escena.
 
 ## Alcance pendiente y objetivos de calidad
 
-La prioridad es completar una base profesional y estable, no acumular efectos o sistemas sin pruebas. Quedan abiertos: integración completa de gameplay y animación, control táctil jugable, control de cámara por gamepad, transiciones y cámaras avanzadas, navegación/avoidance, herramientas de bake y exportación de juegos, UI de juego, audio de música por streaming, certificación de sesiones largas y móviles, y recuperación completa de device lost. La ejecución directa de scripts externos y los prefabs vinculados/overrides requieren autorización explícita. Path Tracing Baker, efectos avanzados de GI, WebGL fallback y otras aspiraciones no se anuncian como disponibles.
+La prioridad es completar una base profesional y estable, no acumular efectos o sistemas sin pruebas. Quedan abiertos: integración completa de gameplay y animación, UI táctil personalizable, pinch-to-zoom y control de cámara por gamepad, transiciones y cámaras avanzadas, navegación/avoidance, herramientas de bake y exportación de juegos, UI de juego, audio de música por streaming, certificación de sesiones largas y móviles, y recuperación completa de device lost. Animaciones automáticas Idle/Walk/Run/Jump, Root Motion e IK están pospuestos. La ejecución directa de scripts externos y los prefabs vinculados/overrides requieren autorización explícita. La distribución en un único JS minificado con workers embebidos y BUILD.bat está pendiente de autorización de una herramienta de compilación; las dos entradas actuales siguen cargando ES Modules. Path Tracing Baker, efectos avanzados de GI, WebGL fallback y otras aspiraciones no se anuncian como disponibles.
 
 Objetivos de rendimiento (no garantías): 30 FPS sostenidos en móvil modesto, 60 FPS en hardware moderno y 60 FPS o más en PC, con resolución, escena, perfil y presupuesto especificados. Las pruebas CPU o con comandos simulados no certifican el rendimiento WebGPU real. Los resultados de aceptación se documentan en CHANGELOG y los checkpoints.
 
@@ -135,6 +214,7 @@ Objetivos de rendimiento (no garantías): 30 FPS sostenidos en móvil modesto, 6
 
 | Ruta | Responsabilidad |
 | --- | --- |
+| `src/xactoraengine.global.js` | Entrada clásica opcional; expone la misma clase pública y la Promise de carga. |
 | `src/core/` y `src/engine.js` | ECS, identidad, Transform, codec, entrada, cámara, reloj y coordinación del runtime. |
 | `src/renderer/`, `src/gpu/` | Renderer WebGPU, recursos, shaders, iluminación, post y profiling. |
 | `src/assets/`, `src/streaming/` | Importadores, trabajos de preparación y residencia visual. |
@@ -142,7 +222,7 @@ Objetivos de rendimiento (no garantías): 30 FPS sostenidos en móvil modesto, 6
 | `src/animation/`, `src/audio/` | Animación, morph, skinning coordinado, audio y ciclo de vida. |
 | `editor/` | Interfaz de autoría y gestión del proyecto. |
 | `tools/` | Servidor local, validación y herramientas de preparación. |
-| `examples/` | Escenas de demostración y diagnósticos técnicos. |
+| `editor/audits/` | Diagnósticos técnicos independientes y fixtures de pruebas; accesibles desde Ayuda. |
 | `tests/` | Pruebas funcionales, unitarias y de regresión. |
 | `docs/` | Contratos, alcance y evidencia técnica. |
 
@@ -153,12 +233,13 @@ npm test
 npm run check
 ```
 
-Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-assets-layout.py` y `tests/editor-virtual-layout.py` requieren un entorno de pruebas con Python y Playwright/Chromium ya disponible; no son dependencias de runtime. Ejecutar también las auditorías nativas desde el editor o los examples con hardware WebGPU real.
+Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-assets-layout.py` y `tests/editor-virtual-layout.py` requieren un entorno de pruebas con Python y Playwright/Chromium ya disponible; no son dependencias de runtime. Ejecutar también las auditorías nativas desde el editor o sus páginas de diagnóstico con hardware WebGPU real.
 
 - [AGENTS.md](AGENTS.md) y [reglas de código](docs/CODING_RULES.md): normas obligatorias, autorización, rendimiento y auditoría.
-- [Coordenadas](docs/COORDINATES.md), [arquitectura](docs/ARCHITECTURE.md) y [escenas](docs/SCENES_093.md): contratos y evolución del runtime.
+- [Coordenadas](docs/COORDINATES.md), [arquitectura](docs/ARCHITECTURE.md), [escenas](docs/SCENES_093.md) y [contrato de proyectos y runtime](docs/EDITOR_0962.md): contratos y evolución del runtime.
 - [LOD e impostores](docs/LOD_IMPOSTORS.md), [world streaming](docs/WORLD_STREAMING_ARCHITECTURE.md), [física regional](docs/PHYSICS_STREAMING.md), [lightmaps](docs/LIGHTMAPS.md) y [postprocesado](docs/POSTPROCESSING.md): diseño, API y restricciones por subsistema.
 - [Controladores de cámara](docs/EDITOR_0958.md) y [colisiones de cámara](docs/EDITOR_0959.md): contrato de gameplay.
+- [Autoguardado de proyecto y menú de jerarquía](docs/EDITOR_0963.md), [búsqueda](docs/EDITOR_0964.md) y [controles y ramas](docs/EDITOR_0965.md): contratos de autoría.
 - [Roadmap de cierre 1.0](docs/ROADMAP_1_0.md) y [plan maestro](docs/MASTER_PLAN.md): entregables y objetivos pendientes.
 - [CHANGELOG.md](CHANGELOG.md): historial de modificaciones y resultados de las versiones. Los checkpoints históricos pueden describir comportamientos ya superados; aplicar siempre el contrato vigente.
 - [Terceros y atribuciones](docs/THIRD_PARTY.md).

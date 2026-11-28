@@ -16,6 +16,8 @@ export { diffuseSH,bakeCube } from './renderer/environment.js';
 export { fogPreset } from './renderer/fog.js';
 import { loadGLB } from './assets/glb.js';
 import { World } from './core/world.js';
+import { SceneManager } from './core/scene-manager.js';
+export { SceneManager } from './core/scene-manager.js';
 export { Actant } from './core/world.js';
 import { ScriptSystem } from './core/scripts.js';
 export { CollisionFlags } from './physics/character.js';
@@ -38,26 +40,47 @@ import { Physics } from './physics/physics.js';
 import { AudioSystem } from './audio/audio.js';
 export { boxGeometry, sphereGeometry, capsuleGeometry } from './renderer/geometry.js';
 export { vec3 } from './core/math.js';
-export class Engine {
+export class xactoraengine {
     static async create(canvas, options = {}) {
-        const gpu = await openGPU();
-        let e;
-        try {
-            e = new Engine(canvas, gpu, options);
-            await e.renderer.init();
-            if(e.deviceLoss)throw e.deviceLoss;
-            e.setQuality(options.quality??'auto');
-        }
-        catch (err) {
-            // Mark intentional shutdown before destroy() resolves device.lost.
-            // Preserve the original initialization error even if cleanup fails.
-            try { if(e)await e.dispose();else gpu.device.destroy(); }
-            catch (cleanupError) { console.warn('Engine initialization cleanup:', cleanupError); }
-            throw err;
-        }
-        return e;
+        return new xactoraengine().init(canvas, options);
     }
-    constructor(canvas, { adapter, device }, options = {}) {
+    constructor(canvas, gpu, options = {}) {
+        this.disposed = false;
+        this.running = false;
+        // Preserve direct construction with an externally supplied GPU device.
+        if (gpu !== undefined) this._configure(canvas, gpu, options);
+        else if (canvas !== undefined) throw Error('Use init(canvas, options) or create(canvas, options)');
+    }
+    async init(canvas, options = {}) {
+        if (this.disposed) throw Error('Engine disposed');
+        if (this.device || this._initializing) throw Error('Engine already initialized or initializing');
+        this._initializing = true;
+        let gpu, configured = false;
+        try {
+            gpu = await openGPU();
+            this._configure(canvas, gpu, options);
+            configured = true;
+            await this.renderer.init();
+            if (this.deviceLoss) throw this.deviceLoss;
+            this.setQuality(options.quality ?? 'auto');
+            return this;
+        } catch (error) {
+            this._initializing = false;
+            // Preserve the initialization error even if cleanup fails.
+            try {
+                if (configured) await this.dispose();
+                else {
+                    this.disposed = true;
+                    gpu?.device.destroy();
+                    this._disposePromise = Promise.resolve();
+                }
+            } catch (cleanupError) { console.warn('Engine initialization cleanup:', cleanupError); }
+            throw error;
+        } finally {
+            this._initializing = false;
+        }
+    }
+    _configure(canvas, { adapter, device }, options) {
         this.bakeMethod=options.bakeMethod??'normal';
         this.bakeQuality=options.bakeQuality??'balanced';
         this.originThreshold=options.originThreshold??4096;
@@ -66,6 +89,7 @@ export class Engine {
         this.frameDiagnostics=options.frameDiagnostics===true?new FrameDiagnostics():null;
         this.world = new World();
         this.root = this.world.root;
+        this.scenes = new SceneManager(this);
         this.clock = new Clock(options);
         this.scripts = new ScriptSystem(this);
         this.adapter = adapter;
@@ -83,9 +107,7 @@ export class Engine {
         this.animation = new AnimationSystem(this.world);
         this.renderer.animation=this.animation;
         this.audio = new AudioSystem(this.world,this.renderer.resourcePolicy);
-        this.running = false;
         this.simulationEnabled = options.simulationEnabled !== false;
-        this.disposed = false;
         this.camera = null;
         this.floatingOrigin=options.floatingOrigin===true;
         this.originShiftListeners=new Set();
@@ -108,11 +130,13 @@ export class Engine {
             this._input?.dispose();
             for(const work of this._activeGLBImports)work.abort(this.deviceLoss);
             this.stop();
+            this.scenes.cancelLoad();
             this.onError(this.deviceLoss);
         });
     }
     get input() {
         if (this.disposed) throw Error('Engine disposed');
+        if (this._initializing || !this.renderer) throw Error('Engine not initialized');
         if (this.deviceLoss) throw this.deviceLoss;
         return this._input ??= new Input(this.renderer.canvas);
     }
@@ -184,6 +208,7 @@ export class Engine {
     start() {
         if (this.disposed)
             throw Error('Engine disposed');
+        if (this._initializing || !this.renderer) throw Error('Engine not initialized');
         if(this.deviceLoss)throw this.deviceLoss;
         if (this.running)
             return;
@@ -252,6 +277,7 @@ export class Engine {
     }
     stop() {
         this.running = false;
+        this._input?.exitPointerLock?.();
         this._input?.clear();
         this.frameDiagnostics?.stop();
         globalThis.document?.removeEventListener?.('visibilitychange',this._visibilityReset);
@@ -264,7 +290,9 @@ export class Engine {
     }
     dispose() {
         if(this._disposePromise)return this._disposePromise;
+        if(this._initializing)return Promise.reject(Error('Wait for engine initialization before disposal'));
         this.disposed=true;
+        if(!this.device)return this._disposePromise=Promise.resolve();
         for(const work of this._activeGLBImports)work.abort(Error('GLB import aborted: engine disposed'));
         this.running=false;
         // Share completion even when cleanup is called again during an async close.
@@ -276,6 +304,7 @@ export class Engine {
             clean(()=>this.physics.streaming.disable());
             clean(()=>this.visualStreaming.disable());
             clean(()=>this.staticStreaming.close());
+            clean(()=>this.scenes.dispose());
             clean(()=>this.scripts.dispose());
             clean(()=>this._input?.dispose());
             try{await this.audio.dispose();}catch(error){errors.push(error);}
@@ -286,6 +315,9 @@ export class Engine {
         return this._disposePromise;
     }
 }
+
+// Compatibility alias: both names refer to exactly the same class.
+export { xactoraengine as Engine };
 
 export {cookTriangleMesh} from './physics/triangle-mesh.js';
 

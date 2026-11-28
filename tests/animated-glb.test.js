@@ -2,8 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import {rea
 import {parseGLB,prepareGLBSkins,primitiveGeometry,skinPrimitive,loadGLB} from '../src/assets/glb.js';
 import {createSkeleton,createAnimationClip,samplePose} from '../src/animation/pose.js';
 import {World} from '../src/core/world.js';import {AnimationSystem} from '../src/animation/animator.js';
-import {packSkin,referenceSkin} from '../src/renderer/skinning.js';import {expectedRobot,maxVertexError} from '../examples/animated-glb-audit.js';
-const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));
+import {packSkin,referenceSkin} from '../src/renderer/skinning.js';import {expectedRobot,maxVertexError} from '../editor/audits/animated-glb-audit.js';
+const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
 function fixture(){const a=parseGLB(bytes),j=a.json,rig=prepareGLBSkins(a,j.scenes[0]).rigs.get(0),p=j.meshes[0].primitives[0],g=primitiveGeometry(a,p,{skinned:true}),d=skinPrimitive(a,p,g,rig);return {a,j,rig,p,g,d};}
 test('animated GLB remaps reversed joints and preserves translated non-joint ancestor and inverse binds',()=>{const {rig,g,d}=fixture();assert.equal(rig.skeleton.jointCount,8);assert.deepEqual(rig.remap,[7,6,5,4,3,2,1]);const packed=packSkin(g,d.joints,d.weights,rig.skeleton);for(const time of [0,.25,.5,.75,1]){const pose=samplePose(rig.skeleton,rig.clips[1],time,{loop:false}),out=referenceSkin(g.vertices,packed.data,pose.palette);assert.ok(maxVertexError(out,expectedRobot(time))<1e-5);}});
 test('missing inverse bind matrices default to identity per glTF',()=>{const a=parseGLB(bytes);delete a.json.skins[0].inverseBindMatrices;const rig=prepareGLBSkins(a,a.json.scenes[0]).rigs.get(0);const pose=samplePose(rig.skeleton);assert.equal(pose.palette[16+12],-2);});

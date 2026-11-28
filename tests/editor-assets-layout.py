@@ -18,7 +18,7 @@ html = '''<section id="assetPanel" class="panel" style="width:550px;height:220px
 with sync_playwright() as p:
     browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'), headless=True, args=['--no-sandbox'])
     page = browser.new_page(viewport={'width':1200,'height':800}); errors=[]; page.on('pageerror', lambda e:errors.append(str(e)))
-    page.set_content('<style>'+ (root/'editor/style.css').read_text()+'</style><script type="importmap">'+json.dumps({'imports':modules})+'</script>'+html)
+    page.set_content('<style>'+ (root/'editor/style.css').read_text()+((root/'editor/switch.css').read_text() if (root/'editor/switch.css').exists() else '')+'</style><script type="importmap">'+json.dumps({'imports':modules})+'</script>'+html)
     page.evaluate('''async entry=>{const {AssetBrowser}=await import(entry);window.calls=[];window.active=0;window.peak=0;const preview=async id=>{calls.push(id);peak=Math.max(peak,++active);await new Promise(r=>requestAnimationFrame(r));active--;const canvas=document.createElement('canvas');canvas.width=64;canvas.height=32;return {canvas};};window.ab=new AssetBrowser(document.querySelector('#assetPanel'),new Map(),{},id=>ab.select(id),preview);const items=Array.from({length:80},(_,i)=>({id:'long-file-name-'.repeat(6)+i+'.png',assetId:'asset-'+i,kind:'Textura',icon:'image',bytes:123456,linked:i===0}));await ab.setDisk(async()=>items,()=>{});}''', entry)
     panel=page.locator('#assetPanel'); listing=page.locator('#assets'); metrics=[]
     for width,height in [(550,220),(320,180),(200,140),(120,110),(550,400)]:

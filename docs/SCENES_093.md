@@ -7,7 +7,7 @@ El mismo módulo sirve para guardar un subárbol de escena e instanciarlo como p
 ```js
 import { serializeScene, instantiateScene, boxGeometry } from './src/engine.js';
 
-// engine ya inicializado con Engine.create(...)
+// engine ya inicializado con xactoraengine.create(...)
 const mesh = engine.renderer.createMesh(boxGeometry());
 const material = engine.renderer.createMaterial({ color: [0.8, 0.3, 0.1, 1] });
 const assets = new Map([['box', mesh], ['paint', material]]);
@@ -52,3 +52,7 @@ Actualización: validación nativa 0.9.3 aprobada (tres escenas, HDR exacto y to
 ## Extensión 0.9.5
 
 El formato v1 se conserva para consumidores existentes. `serializeScene(root,{assets,format:'entities'})` genera v2 con mapa `entities` inspirado en PlayCanvas y relaciones por ID. `instantiateScene` acepta ambos y utiliza un único plan validado. El editor guarda v2. `sceneComponentSchemas`, `sceneComponentOptions`, `validateSceneComponent` exponen metadata y validación de autoría al inspector. Ver `EDITOR_095.md` para ejemplo y restricciones. No confundir v2 con JSON directamente compatible con PlayCanvas.
+
+## Contrato vigente: tags, NPC y Scene Manager
+
+Los nodos v1/v2 pueden incluir `tags: ["enemy", "patrol"]`; lista omitida cuando vacía, máximo 128 etiquetas únicas de hasta 128 caracteres, sin comas, controles ni espacios extremos. Se valida antes de instanciar; las copias no comparten el Set. `npc` es un componente habilitable sin parámetros propios. `engine.scenes` reutiliza este codec para cargar, reemplazar y descargar raíces gestionadas; `loadURL` limita la lectura a 8 MiB y admite cancelación. La aplicación resuelve y conserva los assets; no se interpreta JS authored. Véase [contrato de proyectos y runtime](EDITOR_0962.md). Los proyectos nuevos usan `<nombre>.xac` JSON, los antiguos `project.json` hasta conversión explícita.

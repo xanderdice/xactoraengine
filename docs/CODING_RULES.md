@@ -84,3 +84,7 @@ Usar `EditorProjects` en el servidor y `ProjectSession` en el editor. No exponer
 ## Assets de autoría (0.9.10)
 
 El proyecto posee las referencias persistentes; el renderer y sus importadores poseen los recursos GPU. `ProjectResources` adapta el codec existente y respeta el ciclo de vida. No duplicar el loader GLB, ni registrar rutas absolutas en escenas, ni asumir que importar un archivo lo convierte en recurso válido. Ver `EDITOR_0910.md` para contratos y limitaciones.
+
+## Entrada pública del runtime
+
+La clase canónica es `xactoraengine`; las aplicaciones pueden usar ES Modules o la entrada clásica opcional `src/xactoraengine.global.js`. Ambas deben compartir identidad de clase, código, workers e inicialización asíncrona; conservar `Engine` sólo como alias de importación compatible. No generar otro motor ni cargar JS authored desde el editor.

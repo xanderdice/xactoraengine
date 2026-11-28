@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp } from 'node:fs/promises';
-import { resolve, join, relative, isAbsolute, sep, extname } from 'node:path';
+import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
@@ -82,14 +82,25 @@ export class EditorProjects {
     requireOutsideEngine(path){if(!this.protectedRoot)return;const rel=relative(this.protectedRoot,path);if(!rel||!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep))throw Error('Project folders must be outside the engine source directory');}
     async project(path){
         if(typeof path!=='string'||!isAbsolute(path))throw Error('Choose an absolute project path');
-        const root=await realpath(path);this.requireOutsideEngine(root);const manifest=await readJSON(await inside(root,'project.json',false));
-        if(manifest.version!==1||manifest.coordinates!=='LH-Y-up-Z-forward'||typeof manifest.name!=='string')throw Error('Unsupported project format');
+        const selected=await lstat(path);
+        if(selected.isSymbolicLink())throw Error('Links are not supported');
+        const root=await realpath(selected.isFile()?dirname(path):path);this.requireOutsideEngine(root);
+        const entries=await readdir(root,{withFileTypes:true});
+        const files=entries.filter(e=>e.name.toLowerCase().endsWith('.xac')||e.name==='project.json');
+        if(files.length!==1)throw Error('Expected exactly one .xac or legacy project.json manifest');
+        const manifestFile=files[0].name;
+        if(selected.isFile()&&basename(path)!==manifestFile)throw Error('Invalid project manifest');
+        const manifestPath=await inside(root,manifestFile,false),manifest=await readJSON(manifestPath);
+        if(manifest.version!==1||manifest.coordinates!=='LH-Y-up-Z-forward'||!nameValid(manifest.name)||manifestFile!=='project.json'&&manifestFile!==manifest.name+'.xac')throw Error('Unsupported project format');
+        sceneName(manifest.startScene);records(manifest);
+        if(manifest.description!==undefined&&(typeof manifest.description!=='string'||manifest.description.length>4096))throw Error('Invalid project description');
         const assets=await inside(root,'assets'),scenes=await inside(root,'scenes');
-        return {root,manifest,assets,scenes};
+        return {root,manifest,manifestFile,manifestPath,assets,scenes};
     }
+    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:Object.keys(p.manifest.assets??{}).length,legacy:p.manifestFile==='project.json'};}
     async listing(project){const result=[];for(const entry of await readdir(project.scenes,{withFileTypes:true})){if(!entry.isFile()||!nameValid(entry.name)||extname(entry.name).toLowerCase()!=='.json')continue;const s=await lstat(join(project.scenes,entry.name));let count=null;try{count=sceneCount(checkScene(await readJSON(join(project.scenes,entry.name),SCENE_LIMIT)));}catch{/* Invalid external scene remains visible and cannot be counted. */}result.push({name:entry.name,bytes:s.size,modified:s.mtime.toISOString(),count});}return result.sort((a,b)=>a.name.localeCompare(b.name));}
-    async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,records(project.manifest),previous);if(JSON.stringify(previous)!==JSON.stringify(document))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes};}
-    async saveRegistry(p,registry){await atomicJSON(join(p.root,'project.json'),{...p.manifest,assets:Object.fromEntries(registry)});}
+    async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,records(project.manifest),previous);if(JSON.stringify(previous)!==JSON.stringify(document))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
+    async saveRegistry(p,registry){await atomicJSON(p.manifestPath,{...p.manifest,assets:Object.fromEntries(registry)});}
     async modelLinks(p,registry,source=null){
         const meshes=[];
         for(const [id,path] of registry){
@@ -164,17 +175,36 @@ export class EditorProjects {
         if(op==='defaultBase')return {base:this.base};
         if(op==='create'){
             if(typeof data.base!=='string'||!isAbsolute(data.base))throw Error('Choose an absolute base folder');
-            const name=nameOf(data.name),document={...checkScene(data.document),assets:[]};if(referencedAssets(document).size)throw Error('New project cannot reference unregistered assets');const content=sceneJSON(document);
+            const name=nameOf(data.name),manifestFile=nameOf(name+'.xac'),document={...checkScene(data.document),assets:[]};if(referencedAssets(document).size)throw Error('New project cannot reference unregistered assets');const content=sceneJSON(document);
             this.requireOutsideEngine(resolve(data.base));await mkdir(data.base,{recursive:true});const base=await realpath(data.base),root=join(base,name);this.requireOutsideEngine(root);
             await mkdir(root); // exclusive; never overwrite an existing project
-            try{await mkdir(join(root,'assets'));await mkdir(join(root,'scenes'));await writeFile(join(root,'project.json'),json({version:1,name,coordinates:'LH-Y-up-Z-forward',startScene:'Main.json'}),{flag:'wx'});await writeFile(join(root,'scenes','Main.json'),content,{flag:'wx'});}
-            catch(error){for(const file of ['scenes/Main.json','project.json'])await unlink(join(root,file)).catch(()=>{});for(const dir of ['assets','scenes',''])await rmdir(join(root,dir)).catch(()=>{});throw error;}
+            try{await mkdir(join(root,'assets'));await mkdir(join(root,'scenes'));await writeFile(join(root,manifestFile),json({version:1,name,coordinates:'LH-Y-up-Z-forward',startScene:'Main.json'}),{flag:'wx'});await writeFile(join(root,'scenes','Main.json'),content,{flag:'wx'});}
+            catch(error){for(const file of ['scenes/Main.json',manifestFile])await unlink(join(root,file)).catch(()=>{});for(const dir of ['assets','scenes',''])await rmdir(join(root,dir)).catch(()=>{});throw error;}
             return this.activate(await this.project(root),'Main.json');
         }
         if(op==='open'){const p=await this.project(data.path);return this.activate(p,data.scene??p.manifest.startScene);}
         if(!this.opened.has(data.project))throw Error('Project not open; reopen it');
         const p=await this.project(data.project);
         if(p.root!==data.project)throw Error('Project path changed; reopen it');
+        if(op==='projectInfo')return this.projectInfo(p);
+        if(op==='projectSettings'){
+            const patch=data.settings;
+            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene'].includes(k)))throw Error('Invalid project settings');
+            if(Object.hasOwn(patch,'description')&&(typeof patch.description!=='string'||patch.description.length>4096))throw Error('Invalid project description');
+            if(Object.hasOwn(patch,'startScene'))checkScene(await readJSON(await inside(p.scenes,sceneName(patch.startScene),false),SCENE_LIMIT));
+            const manifest={...p.manifest,...patch};
+            if(JSON.stringify(manifest)!==JSON.stringify(p.manifest))await atomicJSON(p.manifestPath,manifest);
+            return this.projectInfo({...p,manifest});
+        }
+        if(op==='projectConvert'){
+            if(p.manifestFile!=='project.json')return this.projectInfo(p);
+            const manifestFile=nameOf(p.manifest.name+'.xac'),manifestPath=join(p.root,manifestFile);
+            // Explicit conversion; hard link prevents overwriting any existing file.
+            // If unlink fails, remove only the link created by this operation.
+            await link(p.manifestPath,manifestPath);
+            try{await unlink(p.manifestPath);}catch(error){await unlink(manifestPath);throw error;}
+            return this.projectInfo({...p,manifestFile,manifestPath});
+        }
         if(op==='scenes')return this.listing(p);
         if(op==='sceneOpen')return this.activate(p,data.name);
         if(op==='sceneSave'){

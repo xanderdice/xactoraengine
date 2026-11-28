@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {createBlendTree2D,blendSpaceWeights} from '../src/animation/blend-space.js';
 import {BlendTreeController} from '../src/animation/blend-tree.js';
 import {createAnimationGraph} from '../src/animation/state-machine.js';
-import {directionalTree} from '../examples/blend-space-audit.js';
+import {directionalTree} from '../editor/audits/blend-space-audit.js';
 const cross=directionalTree();
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
 test('cardinal 2D space interpolates three neighbors, exact point and clamps to closest boundary',()=>{const a=blendSpaceWeights(cross,.25,.25);assert.equal(a.length,3);assert.deepEqual(a.map(p=>[p.point.clip,p.weight]),[['Idle',.5],['Walk',.25],['Facial',.25]]);assert.deepEqual(blendSpaceWeights(cross,1,0).map(q=>q.weight),[1]);const b=blendSpaceWeights(cross,1,1);assert.deepEqual(b.map(q=>q.weight),[.5,.5]);for(let i=-10;i<=10;i++)for(let j=-10;j<=10;j++){const s=blendSpaceWeights(cross,i/10,j/10);near(s.reduce((n,q)=>n+q.weight,0),1);assert.ok(s.length<=3&&s.every(q=>q.weight>0));}assert.ok(Object.isFrozen(cross.points));});

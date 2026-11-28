@@ -4,7 +4,7 @@ import {World} from '../src/core/world.js';
 import {Physics} from '../src/physics/physics.js';
 import {rotateOffset} from '../src/physics/angular.js';
 import {compose} from '../src/core/math.js';
-import {auditAnchorJoints} from '../examples/anchor-joint-audit.js';
+import {auditAnchorJoints} from '../editor/audits/anchor-joint-audit.js';
 const make=()=>{const w=new World(),p=new Physics(w);p.gravity=[0,0,0];return {w,p};};
 function body(w,pos,mass=1,opts={}){const e=w.createEntity();e.transform.setPosition(...pos);e.addComponent('collider',{type:'sphere',radius:.5});e.addComponent('rigidbody',{type:'dynamic',mass,angular:true,angularDamping:0,...opts});return e;}
 const near=(a,b,tol=1e-5)=>assert.ok(Math.abs(a-b)<tol,`${a} != ${b}`);

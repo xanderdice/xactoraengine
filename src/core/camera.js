@@ -20,7 +20,7 @@ export function cameraViewTarget(camera,m=camera.transform.update()){
 }
 export function cameraConsumesMovement(camera,input){
     const c=camera?.active&&camera.getComponent('cameraController');
-    return !!(c?.enabled&&camera.getComponent('camera')?.enabled&&flying(c.mode)&&input?.focused()&&(c.mode==='freeFly'||input.mouseButtons()&2));
+    return !!(c?.enabled&&camera.getComponent('camera')?.enabled&&flying(c.mode)&&input?.focused()&&(c.mode==='freeFly'||input.pointerLocked?.()||input.mouseButtons()&2||input.touchNavigationActive?.()));
 }
 function setPose(camera,position,target,controller=null){
     const parent=camera.parent?.transform.update(),local=parentLocalDelta(parent,position.map((v,i)=>v-(parent?.[12+i]??0))),delta=target.map((v,i)=>v-position[i]);
@@ -37,7 +37,7 @@ function setPose(camera,position,target,controller=null){
 function legacyFollow(camera,c){
     if(c.followPlayer!==true)return false;
     let player;
-    for(const character of camera.world.query('character')){if(character.playerInput!==true)continue;if(player)return false;player=character;}
+    for(const character of camera.world.query('character')){if(character.playerInput!==true||character.entity.getComponent('npc')?.enabled)continue;if(player)return false;player=character;}
     if(!player)return false;
     for(let e=player.entity;e;e=e.parent)if(e===camera)return false;
     const offset=c.followOffset??defaultFollowOffset;if(!validFollowOffset(offset))return false;
@@ -56,14 +56,15 @@ export function updateCameraController(camera,input=null,dt=0,physics=null){
     const cfg={...cameraControllerDefaults,...controller},m=camera.transform.update(),eye=Array.from(m.slice(12,15));
     const interactive=flying(mode)||['thirdPerson','firstPerson','orbit'].includes(mode);
     const controls=(interactive?input?.readCameraControls():null)??{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,fast:false};
-    const look=!!(controls.buttons&(mode==='freeFly'?3:2));
+    const look=!!(controls.locked||controls.touchLook||controls.buttons&(mode==='freeFly'?3:2));
     const sensitivity=cfg.sensitivity;
     if(flying(mode)){
-        if(mode==='wasdFly'&&!(controls.buttons&2))return false;
+        if(mode==='wasdFly'&&!(controls.buttons&2)&&!controls.touchActive&&!controls.locked)return false;
         if((!look||!controls.dx&&!controls.dy)&&!controls.x&&!controls.y&&!controls.z)return false;
         const a=viewAngles(eye,cameraViewTarget(camera,m));
         const yaw=a.yaw+(look?controls.dx*sensitivity:0),pitch=clamp(a.pitch+(look?controls.dy*sensitivity:0),-1.54,1.54);
-        const delta=flyDelta(yaw,pitch,{right:controls.x,up:controls.y,forward:controls.z},cfg.speed*(controls.fast?3:1)*clamp(dt,0,.05));
+        const magnitude=controls.touchMove?Math.min(1,Math.hypot(controls.x,controls.z)):1;
+        const delta=flyDelta(yaw,pitch,{right:controls.x,up:controls.y,forward:controls.z},cfg.speed*magnitude*(controls.fast?3:1)*clamp(dt,0,.05));
         const pos=eye.map((v,i)=>v+delta[i]),forward=flyAxes(yaw,pitch).forward;
         return setPose(camera,pos,pos.map((v,i)=>v+forward[i]),controller);
     }

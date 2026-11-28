@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LUT_LOOKS, gradeLook, generateLUT, parseCube, packLUT } from '../src/renderer/color-lut.js';
-import { summarizeSamples } from '../examples/post-benchmark.js';
+import { summarizeSamples } from '../editor/audits/post-benchmark.js';
 const rows=Array.from({length:8},(_,i)=>`${i&1} ${(i>>1)&1} ${(i>>2)&1}`).join('\n');
 test('native looks are deterministic, unique, finite, and red-fastest',()=>{
  const variants=new Set();for(const look of Object.keys(LUT_LOOKS)){
@@ -31,8 +31,8 @@ function benchmarkFixture({fail=false}={}){
  const engine={renderer:r,running:true,stop(){this.running=false;},start(){this.running=true;}};return {engine,r,post,profiler};
 }
 test('benchmark measures exact frame timestamps and restores original settings',async()=>{
- const {benchmarkPost}=await import('../examples/post-benchmark.js');const {engine,r,post,profiler}=benchmarkFixture();const result=await benchmarkPost(engine,{}, {samples:4});assert.equal(result.profiles.off.gpuMs.p50,1);assert.equal(result.profiles.performance.gpuMs.p50,2);assert.equal(result.profiles.current.gpuMs.p50,3);assert.equal(result.profiles.current.deltaPercent,200);assert.equal(post.ao.quality,'high');assert.equal(post.lut.resolution,33);assert.equal(post.lut.look,'cinematic');assert.equal(r.geometryMetricsInterval,600);assert.equal(profiler.interval,600);assert.equal(r.lod.debug,true);assert.equal(engine.running,true);
+ const {benchmarkPost}=await import('../editor/audits/post-benchmark.js');const {engine,r,post,profiler}=benchmarkFixture();const result=await benchmarkPost(engine,{}, {samples:4});assert.equal(result.profiles.off.gpuMs.p50,1);assert.equal(result.profiles.performance.gpuMs.p50,2);assert.equal(result.profiles.current.gpuMs.p50,3);assert.equal(result.profiles.current.deltaPercent,200);assert.equal(post.ao.quality,'high');assert.equal(post.lut.resolution,33);assert.equal(post.lut.look,'cinematic');assert.equal(r.geometryMetricsInterval,600);assert.equal(profiler.interval,600);assert.equal(r.lod.debug,true);assert.equal(engine.running,true);
 });
 test('failed GPU benchmark restores state rather than leaving paused rendering',async()=>{
- const {benchmarkPost}=await import('../examples/post-benchmark.js');const {engine,r,post,profiler}=benchmarkFixture({fail:true});await assert.rejects(()=>benchmarkPost(engine,{}, {samples:4}),/Muestra GPU incompleta/);assert.equal(post.enabled,true);assert.equal(r.lod.debug,true);assert.equal(profiler.interval,600);assert.equal(engine.running,true);
+ const {benchmarkPost}=await import('../editor/audits/post-benchmark.js');const {engine,r,post,profiler}=benchmarkFixture({fail:true});await assert.rejects(()=>benchmarkPost(engine,{}, {samples:4}),/Muestra GPU incompleta/);assert.equal(post.enabled,true);assert.equal(r.lod.debug,true);assert.equal(profiler.interval,600);assert.equal(engine.running,true);
 });

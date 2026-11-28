@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Engine} from '../src/engine.js';
+import {xactoraengine} from '../src/engine.js';
 import {CooperativeWork} from '../src/core/cooperative-work.js';
 
 function fakeDevice(){
@@ -12,7 +12,7 @@ function construct(device=fakeDevice(),options={}){
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{gpu:{getPreferredCanvasFormat:()=> 'rgba8unorm'}}});
  Object.defineProperty(globalThis,'devicePixelRatio',{configurable:true,value:1});
  let unconfigured=0;const canvas={getContext:()=>({configure(){},unconfigure(){unconfigured++;}})};
- try{return {e:new Engine(canvas,{device,adapter:{}},options),device,unconfigured:()=>unconfigured};}
+ try{return {e:new xactoraengine(canvas,{device,adapter:{}},options),device,unconfigured:()=>unconfigured};}
  finally{if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;if(ratio)Object.defineProperty(globalThis,'devicePixelRatio',ratio);else delete globalThis.devicePixelRatio;}
 }
 test('device loss stops engine, blocks restart and cooperative import, and disposes once',async()=>{
@@ -28,10 +28,10 @@ test('intentional dispose suppresses loss notification; all cleanup attempts run
  const a=e.dispose();assert.equal(e.disposed,true);await Promise.resolve();assert.equal(typeof finish,'function');assert.equal(e.dispose(),a);assert.equal(device.destroyCount,0);finish();
  await assert.rejects(a,err=>err instanceof AggregateError&&err.errors.includes(failure));await device.lost;assert.equal(unconfigured(),1);assert.equal(device.destroyCount,1);assert.equal(errors.length,0);
 });
-test('Engine.create destroys newly acquired device if constructor rejects invalid options',async()=>{
+test('xactoraengine.create destroys newly acquired device if constructor rejects invalid options',async()=>{
  const device=fakeDevice(),old=Object.getOwnPropertyDescriptor(globalThis,'navigator');
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{gpu:{requestAdapter:async()=>({features:new Set(),requestDevice:async()=>device})}}});
- try{await assert.rejects(Engine.create(null,{originThreshold:1}),/Invalid origin threshold/);assert.equal(device.destroyCount,1);}
+ try{await assert.rejects(xactoraengine.create(null,{originThreshold:1}),/Invalid origin threshold/);assert.equal(device.destroyCount,1);}
  finally{if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;}
 });
 test('a callback from a stopped loop cannot revive it or compete with a new start',async()=>{
@@ -47,7 +47,7 @@ test('ordered visibility is the core default and fast visibility requires explic
  }
 });
 
-import {auditRuntimeSmoke} from '../examples/frame-timing-audit.js';
+import {auditRuntimeSmoke} from '../editor/audits/frame-timing-audit.js';
 test('integrated game fixture runs actual engine, scripts, character, hierarchy and pause/resume',async()=>{
  const {e}=construct(),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
  let now=0;globalThis.requestAnimationFrame=fn=>setImmediate(()=>fn(now+=1000/60));globalThis.cancelAnimationFrame=clearImmediate;
@@ -152,4 +152,35 @@ test('independent camera controller runs after gameplay and pauses with engine, 
  e.physics.setCharacterMove(target,1,0);callbacks.shift()(40);callbacks.shift()(60);assert.ok(target.transform.position[0]>0);assert.ok(Math.abs(camera.transform.position[0]-target.transform.position[0])<1e-6);
  e.stop();const before=Array.from(camera.transform.position);target.transform.setPosition(5,0,0);callbacks.shift()(80);assert.deepEqual(Array.from(camera.transform.position),before);
  }finally{globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;await e.dispose();}
+});
+
+import {Engine as legacyEngine} from '../src/engine.js';
+import {Renderer} from '../src/renderer/renderer.js';
+test('canonical constructor, legacy alias and classic entry share one class',async()=>{
+ assert.equal(xactoraengine.name,'xactoraengine');assert.equal(legacyEngine,xactoraengine);
+ const previous=globalThis.xactoraengine,previousReady=globalThis.xactoraengineReady;
+ try{
+  assert.equal(globalThis.xactoraengine,previous);
+  await import('../src/xactoraengine.global.js');const ready=globalThis.xactoraengineReady,api=await ready;
+  assert.equal(api.xactoraengine,xactoraengine);assert.equal(globalThis.xactoraengine,xactoraengine);assert.equal(api.Engine,xactoraengine);
+  await import('../src/xactoraengine.global.js?repeat');assert.equal(globalThis.xactoraengineReady,ready);
+  const e=new globalThis.xactoraengine();assert.throws(()=>e.start(),/not initialized/);assert.throws(()=>e.input,/not initialized/);
+  await e.dispose();await assert.rejects(e.init(null),/disposed/);
+ }finally{if(previous===undefined)delete globalThis.xactoraengine;else globalThis.xactoraengine=previous;if(previousReady===undefined)delete globalThis.xactoraengineReady;else globalThis.xactoraengineReady=previousReady;}
+});
+test('new then init and static create use identical setup and dispose lifecycle',async()=>{
+ const old=Object.getOwnPropertyDescriptor(globalThis,'navigator'),ratio=Object.getOwnPropertyDescriptor(globalThis,'devicePixelRatio');
+ const init=Renderer.prototype.init,quality=xactoraengine.prototype.setQuality;let devices=[],calls=[];
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{gpu:{getPreferredCanvasFormat:()=> 'rgba8unorm',requestAdapter:async()=>({features:new Set(),requestDevice:async()=>{const d=fakeDevice();devices.push(d);return d;}})}}});
+ Object.defineProperty(globalThis,'devicePixelRatio',{configurable:true,value:1});
+ Renderer.prototype.init=async function(){calls.push('renderer');};xactoraengine.prototype.setQuality=function(profile){calls.push(profile);};
+ const canvas={getContext:()=>({configure(){},unconfigure(){}})};
+ try{
+  const e=new xactoraengine();const pending=e.init(canvas,{quality:'manual',simulationEnabled:false});
+  assert.throws(()=>e.start(),/not initialized/);const duplicate=assert.rejects(e.init(canvas),/already initialized or initializing/);const earlyDispose=assert.rejects(e.dispose(),/Wait for engine initialization/);await Promise.all([duplicate,earlyDispose]);
+  assert.equal(await pending,e);assert.equal(e.simulationEnabled,false);assert.equal(e.root,e.world.root);assert.equal(e.createActant('A').name,'A');await assert.rejects(e.init(canvas),/already initialized/);
+  const other=await xactoraengine.create(canvas,{quality:'manual',simulationEnabled:false});assert.ok(other instanceof legacyEngine);assert.notEqual(other.world,e.world);assert.deepEqual(calls,['renderer','manual','renderer','manual']);
+  await e.dispose();await other.dispose();assert.deepEqual(devices.map(d=>d.destroyCount),[1,1]);
+  Renderer.prototype.init=async()=>{throw Error('injected init failure');};const failed=new xactoraengine();await assert.rejects(failed.init(canvas),/injected init failure/);assert.equal(failed.disposed,true);await failed.dispose();assert.equal(devices.at(-1).destroyCount,1);
+ }finally{Renderer.prototype.init=init;xactoraengine.prototype.setQuality=quality;if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;if(ratio)Object.defineProperty(globalThis,'devicePixelRatio',ratio);else delete globalThis.devicePixelRatio;}
 });

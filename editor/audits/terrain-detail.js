@@ -1,0 +1,7 @@
+// Tileable deterministic material detail, generated once; no external assets.
+const clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
+function hash(x,y){let h=Math.imul(x,374761393)+Math.imul(y,668265263)|0;h=Math.imul(h^(h>>>13),1274126177);return ((h^(h>>>16))>>>0)/4294967295;}
+function noise(u,v,n){const x=u*n,y=v*n,a=Math.floor(x),b=Math.floor(y),s=x-a,t=y-b,fx=s*s*(3-2*s),fy=t*t*(3-2*t),h=(i,j)=>hash((i%n+n)%n,(j%n+n)%n);return (h(a,b)*(1-fx)+h(a+1,b)*fx)*(1-fy)+(h(a,b+1)*(1-fx)+h(a+1,b+1)*fx)*fy;}
+export function terrainDetail(size=512){if(![128,256,512].includes(size))throw Error('Terrain detail size');const height=new Float32Array(size*size),albedo=new Uint8Array(size*size*4),normal=new Uint8Array(albedo.length);
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){const u=x/size,v=y/size,k=y*size+x,warp=noise(u,v,8)-.5,coarse=noise(u+warp*.075,v,16),medium=noise(u,v,48),fine=noise(u,v,128),grain=hash(x,y),vein=Math.abs(2*noise(u+warp*.09,v,24)-1),crack=1-clamp(vein*15);height[k]=.43*coarse+.23*medium+.16*fine+.045*grain-.14*crack;const g=Math.round(255*clamp(.68+.52*(coarse-.5)+.24*(medium-.5)+.15*(fine-.5)+.10*(grain-.5)-.22*crack));albedo.set([g,g,g,255],k*4);}
+ const h=(x,y)=>height[((y+size)%size)*size+(x+size)%size];for(let y=0;y<size;y++)for(let x=0;x<size;x++){const dx=(h(x+1,y)-h(x-1,y))*4,dy=(h(x,y+1)-h(x,y-1))*4,l=Math.hypot(dx,dy,1);normal.set([Math.round(255*(.5-.5*dx/l)),Math.round(255*(.5-.5*dy/l)),Math.round(255*(.5+.5/l)),255],(y*size+x)*4);}return {size,albedo,normal};}

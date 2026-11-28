@@ -60,7 +60,8 @@ export function componentDefaults(type,assets,renderer){
     }
     return validateSceneComponent(type,data,{assets,renderer});
 }
-const componentLabel=type=>type==='character'?'Character Controller':type==='cameraController'?'Camera Controller':type[0].toUpperCase()+type.slice(1);
+export const componentLabel=type=>type==='npc'?'NPC':type==='character'?'Character Controller':type==='cameraController'?'Camera Controller':type[0].toUpperCase()+type.slice(1);
+export const availableComponents=e=>Object.keys(sceneComponentSchemas).filter(type=>!e.components.has(type)&&(type!=='cameraController'||e.components.has('camera')));
 const labelFor=key=>key==='playerInput'?translate('Control del jugador'):key==='cameraRelative'?translate('Movimiento relativo a cámara'):key==='followPlayer'?translate('Seguir al jugador'):key==='followOffset'?translate('Desplazamiento de seguimiento · m'):key.replace(/([a-z])([A-Z])/g,'$1 $2');
 export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,cursor=null,cursorVisible=true,onCursorVisibility=null,chooseModel=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change}){
     const openStates=new Map([...form.querySelectorAll('details[data-section]')].map(el=>[el.dataset.section,el.open]));
@@ -77,8 +78,8 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         const name=document.createElement('span'),row=document.createElement('div');name.className='property-label';name.textContent=translate(label);row.className='vector';row.setAttribute('role','group');row.setAttribute('aria-label',translate(label));row.style.gridTemplateColumns=`repeat(${values.length},minmax(0,1fr))`;parent.append(name,row);
         Array.from(values).forEach((value,i)=>{const input=field(row,['X','Y','Z','W'][i],value,'number',v=>{const next=Array.from(values);next[i]=v;setter(next);});if(tracked)transformInputs.push({input,read:()=>tracked()[i]});});
     };
-    const info=section('Actante');const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});
-    if(e===cursor){name.disabled=true;if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());}else {field(info,'Activa',e.enabled,'boolean',v=>{onCameraChange();e.setEnabled(v);});const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);}
+    const info=section('Actante');const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';
+    if(e===cursor){name.disabled=true;if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());}else {field(info,'Activa',e.enabled,'boolean',v=>{onCameraChange();e.setEnabled(v);});const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'Tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}
     const t=e.transform,trans=section('Transform');
     if(t.matrixOverride){const p=document.createElement('p');p.textContent=translate('Matriz local authored · TRS y gizmos bloqueados para conservar la matriz.');trans.append(p);}
     else{
@@ -111,7 +112,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         if(type==='camera'&&c.target||type==='light'&&c.direction){const note=document.createElement('p');note.textContent=translate('Objetivo/dirección explícita de mundo: tiene prioridad sobre la rotación del Transform.');body.append(note);}
         if(type==='camera'&&c.followPlayer!==undefined){const note=document.createElement('p');note.textContent=translate('Seguimiento en Play: un único personaje con Control del jugador. Desplazamiento mundial desde el centro de su cápsula.');body.append(note);}
         if(type==='cameraController'){const note=document.createElement('p');note.textContent=translate('La cámara controla su propia vista en Play. Target: actante independiente, no necesita Character Controller.');body.append(note);}
-        if(type==='character'){const note=document.createElement('p');note.textContent=translate('Control del jugador: WASD/flechas, Espacio para saltar, stick izquierdo y botón principal del gamepad. Movimiento relativo a cámara opcional.');body.append(note);}
+        if(type==='character'){const note=document.createElement('p');note.textContent=translate('Control del jugador: WASD/flechas, Espacio para saltar, stick izquierdo y botón principal del gamepad; gestos táctiles en Play. Movimiento relativo a cámara opcional.');body.append(note);}
         if(type==='rigidbody'||type==='character'){const note=document.createElement('p');note.textContent=translate('Simulación en Play. Los actantes móviles requieren padres con transformación identidad; el controlador usa una cápsula propia.');body.append(note);}
         const update=(key,value)=>{if(type==='camera'||type==='cameraController')onCameraChange();componentPatch(e,type,key,value,{assets,renderer});};
         if(type==='script'){const note=document.createElement('p');note.textContent=translate('Play requiere una clase registrada por código. La ejecución de archivos JS del proyecto aún no está habilitada.');body.append(note);}
@@ -128,19 +129,18 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                 const target=e.world.guids.get(p.value),button=document.createElement('button');button.type='button';button.textContent=target?.name??translate(p.value?'Objetivo no disponible':'Elegir actante…');button.dataset.targetId=p.value??'';button.title=p.value??'';button.onclick=()=>chooseActant(e,p.value);labelled(body,'Target',button);
                 if(p.value){const clear=document.createElement('button');clear.type='button';clear.textContent=translate('Quitar objetivo');clear.onclick=()=>change(()=>update(p.key,''));body.append(clear);}continue;
             }
-            if(type==='script'&&p.key==='asset'&&chooseScript){
-                const b=document.createElement('button');b.type='button';b.dataset.scriptId=p.value??'';b.textContent=translate('Elegir script…');b.onclick=()=>chooseScript(e,p.value);labelled(body,label,b);
+            const scriptPicker=type==='script'&&p.key==='asset'&&chooseScript;
+            const audioPicker=type==='audioSource'&&p.key==='clip'&&chooseAudio;
+            if(scriptPicker||audioPicker){
+                const b=document.createElement('button');b.type='button';
+                b.dataset[scriptPicker?'scriptId':'audioId']=p.value??'';
+                b.textContent=translate(scriptPicker?'Elegir script…':'Elegir audio…');
+                b.onclick=()=>(scriptPicker||audioPicker)(e,p.value);labelled(body,label,b);
                 const value=document.createElement('div');value.className='readonly';value.textContent=p.value||'—';body.append(value);
-                if(p.value){const clear=document.createElement('button');clear.type='button';clear.textContent=translate('Quitar script');clear.onclick=()=>change(()=>update('asset',''));body.append(clear);}
+                if(p.value){const clear=document.createElement('button');clear.type='button';clear.textContent=translate(scriptPicker?'Quitar script':'Quitar clip');clear.onclick=()=>change(()=>update(p.key,''));body.append(clear);}
                 continue;
             }
             if(!p.editable){const note=document.createElement('div');note.className='readonly';note.textContent=`${label}: ${p.value==null?String(p.value):typeof p.value==='object'?'[referencia / datos internos]':String(p.value)}`;body.append(note);continue;}
-            if(type==='audioSource'&&p.key==='clip'&&chooseAudio){
-                const b=document.createElement('button');b.type='button';b.dataset.audioId=p.value??'';b.textContent=translate('Elegir audio…');b.onclick=()=>chooseAudio(e,p.value);labelled(body,label,b);
-                const value=document.createElement('div');value.className='readonly';value.textContent=p.value||'—';body.append(value);
-                if(p.value){const clear=document.createElement('button');clear.type='button';clear.textContent=translate('Quitar clip');clear.onclick=()=>change(()=>update('clip',''));body.append(clear);}
-                continue;
-            }
             if(p.kind==='asset'){
                 const current=[...assets].find(([,a])=>a===p.value)?.[0];
                 if(type==='render'&&p.key==='material'&&chooseMaterial){
@@ -172,6 +172,6 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         if(schema){const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent=translate('Quitar componente');remove.onclick=()=>change(()=>{if(type==='camera'||type==='cameraController')onCameraChange();e.removeComponent(type);});body.append(remove);}
         else {const note=document.createElement('p');note.textContent=translate('Sin contrato de autoría: no se puede guardar este componente todavía.');body.append(note);}
     }
-    const available=Object.keys(sceneComponentSchemas).filter(type=>!e.components.has(type)&&(type!=='cameraController'||e.components.has('camera')));
-    if(available.length){const body=section('Añadir componente',false),select=document.createElement('select'),button=document.createElement('button');for(const type of available){const option=document.createElement('option');option.value=type;option.textContent=['character','cameraController'].includes(type)?componentLabel(type):type;select.append(option);}button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>e.addComponent(select.value,componentDefaults(select.value,assets,renderer)));body.append(select,button);}
+    const available=availableComponents(e);
+    if(available.length){const body=section('Añadir componente',false),select=document.createElement('select'),button=document.createElement('button');for(const type of available){const option=document.createElement('option');option.value=type;option.textContent=['character','cameraController','npc'].includes(type)?componentLabel(type):type;select.append(option);}button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>e.addComponent(select.value,componentDefaults(select.value,assets,renderer)));body.append(select,button);}
 }

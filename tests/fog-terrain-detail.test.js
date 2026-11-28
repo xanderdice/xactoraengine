@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {fogUniform,fogAmount,fogPreset,CAMERA_BYTES} from '../src/renderer/fog.js';
-import {terrainDetail} from '../examples/terrain-detail.js';
+import {terrainDetail} from '../editor/audits/terrain-detail.js';
 import {rgbaMipChain} from '../src/gpu/textures.js';
 import {renderWGSL,sceneWGSL} from '../src/renderer/shaders.js';
 import {skyWGSL} from '../src/renderer/environment.js';

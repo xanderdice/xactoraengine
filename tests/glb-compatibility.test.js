@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {accessor,parseGLB,prepareGLBSkins,loadGLB} from '../src/assets/glb.js';
 import {samplePose} from '../src/animation/pose.js';
 import {World} from '../src/core/world.js';
-const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));
+const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
 function addView(a,data){const b=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),offset=Math.ceil(a.bin.length/4)*4,bin=new Uint8Array(offset+b.length);bin.set(a.bin);bin.set(b,offset);a.bin=bin;a.json.buffers[0].byteLength=bin.length;return a.json.bufferViews.push({buffer:0,byteOffset:offset,byteLength:b.length})-1;}
 function add(a,data,type,componentType){return a.json.accessors.push({bufferView:addView(a,data),type,componentType,count:data.length/({SCALAR:1,VEC3:3,VEC4:4}[type])})-1;}
 function encode(a){const raw=Buffer.from(JSON.stringify(a.json)),n=Math.ceil(raw.length/4)*4,b=Math.ceil(a.bin.length/4)*4,out=Buffer.alloc(28+n+b);[0x46546c67,2,out.length,n,0x4e4f534a].forEach((x,i)=>out.writeUInt32LE(x,i*4));out.fill(32,20,20+n);raw.copy(out,20);out.writeUInt32LE(b,20+n);out.writeUInt32LE(0x004e4942,24+n);out.set(a.bin,28+n);return out;}

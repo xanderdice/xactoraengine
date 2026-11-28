@@ -57,11 +57,16 @@ export class SceneSession {
         this.assets = assets;
         return next;
     }
-    add(parent, name, components = [], transform = {}, model=null) {
-        this.require(parent);if(parent===this.cursor||sceneModelRoot(parent))throw Error('Cannot add children to cursor or native model');
-        // Use the existing scene validator rather than defining another component schema.
+    childCapacity(parent) {
+        this.require(parent);
+        if(parent===this.cursor||sceneModelRoot(parent))throw Error('Cannot add children to cursor or native model');
         const maxEntities=sceneLimits.maxEntities-sceneEntityCount(this.root,this.cursor);
-        if (maxEntities<1) throw Error('Scene node limit');
+        if(maxEntities<1)throw Error('Scene node limit');
+        return maxEntities;
+    }
+    add(parent, name, components = [], transform = {}, model=null) {
+        // Use the existing scene validator rather than defining another component schema.
+        const maxEntities=this.childCapacity(parent);
         const descriptor = sceneNodeDocument(this.engine.world,[{ parent: -1, name, enabled: true, transform: {
             position: transform.position??this.spawnPosition(parent), rotation: [0,0,0], scale: [1,1,1], ...transform
         }, components,...(model?{model}:{}) }]);
@@ -73,11 +78,8 @@ export class SceneSession {
         return this.snapshot(entity);
     }
     placePrefab(document,parent=this.root){
-        this.require(parent);
-        if(parent===this.cursor||sceneModelRoot(parent))throw Error('Cannot add children to cursor or native model');
+        const maxEntities=this.childCapacity(parent);
         const template=prefabDocument(document);
-        const maxEntities=sceneLimits.maxEntities-sceneEntityCount(this.root,this.cursor);
-        if(maxEntities<1)throw Error('Scene node limit');
         const position=this.spawnPosition(parent);
         const root=instantiateScene(this.engine,template,{assets:this.assets,parent,maxEntities});
         // The codec validates every authored value first, then placement changes only translation.
@@ -92,10 +94,12 @@ export class SceneSession {
         this.require(entity);
         if (entity === this.root||entity===this.cursor) throw Error('Cannot duplicate scene root or cursor');
         const descriptor = this.snapshot(entity);
-        const maxEntities=sceneLimits.maxEntities-sceneEntityCount(this.root,this.cursor);
-        if (maxEntities<descriptor.nodes.length) throw Error('Scene node limit');
         descriptor.nodes[0].name += ' copy';
-        return instantiateScene(this.engine, descriptor, { assets: this.assets, parent: entity.parent,maxEntities });
+        return this.paste(descriptor,entity.parent);
+    }
+    paste(descriptor,parent){
+        const maxEntities=this.childCapacity(parent);
+        return instantiateScene(this.engine,prefabDocument(descriptor),{assets:this.assets,parent,maxEntities});
     }
     remove(entity) {
         this.require(entity);

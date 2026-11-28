@@ -1,7 +1,9 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { World } from '../src/core/world.js';
 import { SceneSession } from '../editor/session.js';
+import { hierarchyMatcher, setHierarchyCollapsed, isHierarchyBranch } from '../editor/hierarchy.js';
 function fixture(){
     const world=new World(),mesh={},material={},engine={world,root:world.root,createEntity:name=>world.createEntity(name),renderer:{meshes:new Set([mesh]),materials:new Set([material])}};
     const session=new SceneSession(engine,new Map([['box',mesh],['matte',material]]));
@@ -145,4 +147,50 @@ test('invalid prefab or protected selection never mutates scene',()=>{
     const {session,cube,world}=fixture(),doc=session.prefab(cube),before=session.document(),count=world.entities.size;
     for(const bad of [{...doc,version:2},{...doc,editorCursor:[0,0,0]}, {...doc,nodes:[{...doc.nodes[0],transform:{...doc.nodes[0].transform,position:[NaN,0,0]}}]}, {...doc,nodes:[{...doc.nodes[0],components:[{type:'render',data:{mesh:'missing',material:'matte'}}]}]}])assert.throws(()=>session.placePrefab(bad));
     assert.throws(()=>session.prefab(session.root),/root/);assert.equal(world.entities.size,count);assert.deepEqual(session.document(),before);
+});
+
+test('clipboard subtree paste preserves local TRS and shared resources, remaps identity and validates destination',()=>{
+    const {session,cube,mesh,material}=fixture(),parent=session.add(session.root,'Parent');
+    cube.tags.add('enemy');cube.transform.setPosition(1,2,3);
+    const child=session.add(cube,'Child'),document=session.snapshot(cube),pasted=session.paste(document,parent);
+    assert.equal(pasted.parent,parent);assert.notEqual(pasted.guid,cube.guid);assert.notEqual([...pasted.children][0].guid,child.guid);
+    assert.deepEqual([...pasted.transform.position],[1,2,3]);assert.equal(pasted.getComponent('render').mesh,mesh);assert.equal(pasted.getComponent('render').material,material);assert.ok(pasted.tags.has('enemy'));
+    const count=session.engine.world.entities.size,bad=structuredClone(document);bad.nodes[0].components[0].data.mesh='missing';
+    assert.throws(()=>session.paste(bad,parent),/missing render asset/);assert.equal(session.engine.world.entities.size,count);
+});
+
+test('hierarchy search supports selected fields, smart words and authored script names',()=>{
+    const {cube}=fixture();cube.name='Árbol grande';cube.tags.add('patrol','enemy');cube.addComponent('npc');cube.addComponent('script',{asset:'asset-script'});
+    const match=(q,options)=>hierarchyMatcher(q,options)(cube);
+    assert(match('grande arbol',{fields:['name']}));assert(!match('grande arbol',{fields:['name'],smart:false}));
+    assert(match('árbol grande',{fields:['name'],smart:false}));assert(!match('arbol',{fields:['name'],smart:false}));
+    assert(match('npc patrol',{fields:['component','tags']}));assert(!match('npc patrol',{fields:['component']}));
+    assert(match('movement.js',{fields:['script'],scriptNames:new Map([['asset-script','code/Movement.js']])}));assert(!match('asset-script',{fields:['script']}));
+    assert(match(cube.guid));assert(match('enemy'));assert(!match('enemy',{fields:['name']}));assert(!match('arbol',{fields:[]}));assert.equal(hierarchyMatcher('  '),null);
+});
+
+
+test('hierarchy collapse expands and contracts only the chosen branch without altering scene data',()=>{
+    const {session,cube}=fixture();
+    const child=session.add(cube,'Child'),grandchild=session.add(child,'Grandchild');
+    const sibling=session.add(session.root,'Sibling');session.add(sibling,'Other');
+    const before=session.document(),collapsed=new Set([sibling.guid]);
+    assert(isHierarchyBranch(cube));assert(!isHierarchyBranch(grandchild));
+    setHierarchyCollapsed(cube,collapsed,true);
+    assert.deepEqual(collapsed,new Set([sibling.guid,cube.guid,child.guid]));
+    setHierarchyCollapsed(cube,collapsed,false);
+    assert.deepEqual(collapsed,new Set([sibling.guid]));
+    setHierarchyCollapsed(session.root,collapsed,true);
+    assert.equal(collapsed.size,4);
+    setHierarchyCollapsed(session.root,collapsed,false);
+    assert.equal(collapsed.size,0);assert.deepEqual(session.document(),before);
+});
+
+
+test('editor and standalone audit report the distribution version',()=>{
+    const read=file=>readFileSync(new URL('../'+file,import.meta.url),'utf8');
+    const {version}=JSON.parse(read('package.json'));
+    assert.equal(read('editor/index.html').match(/id="engineVersion">([^<]+)</)?.[1],version);
+    assert.equal(read('editor/audits/demo.js').match(/window\.demoVersion='([^']+)'/)?.[1],version);
+    assert.match(read('editor/audits/index.html'),/id="auditVersion"/);
 });

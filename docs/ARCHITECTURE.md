@@ -1,5 +1,10 @@
 > Desde 0.9.4, `editor/` consume World y `core/scene.js` directamente; autoría fuera del runtime, sin segundo ECS, renderer o registro de assets del núcleo. Ver `EDITOR_094.md`.
 
+## Entrada pública vigente
+
+`src/engine.js` exporta la clase `xactoraengine`. `new xactoraengine()` seguido de `await init(canvas, options)` y `await xactoraengine.create(canvas, options)` inicializan el mismo runtime. El alias `Engine` conserva compatibilidad de importación. `src/xactoraengine.global.js` es una entrada clásica opcional que expone la clase original después de resolver `xactoraengineReady`, sin instanciarla ni duplicar módulos. No ejecutar automáticamente código de assets del editor. Los documentos históricos conservan su contexto de versión; ver README para el uso público vigente.
+
+
 > Desde 0.9.3: `core/scene.js` es la única frontera inicial de serialización de subárboles de autoría (ver `SCENES_093.md`). World sigue siendo propietario del árbol y Renderer de los assets; sin sistema por frame ni registro persistente adicional.
 
 > Contrato espacial vigente desde 0.9.2: `COORDINATES.md`. Mundo LH como Unity; vista GPU privada -Z; importación GLB y audio convierten solo en sus fronteras.

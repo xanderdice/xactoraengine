@@ -73,7 +73,7 @@ test('residency report distinguishes full source from physically resident mips',
  const {tm}=mock(),h=tm.rgba(256,256,new Uint8Array(256*256*4));tm.setMip(h,1);const r=tm.report();assert.equal(r.fullBytes,349524);assert.equal(r.residentBytes,87380);assert.deepEqual(r.residentMips,{1:1});tm.dispose();assert.equal(tm.report().sourceBytes,0);
 });
 
-import {auditGLBCrowdTextures} from '../examples/glb-crowd.js';
+import {auditGLBCrowdTextures} from '../editor/audits/glb-crowd.js';
 test('imported crowd residency audit runs with streaming disabled and restores original mip requests and state',async()=>{
  const {tm}=mock(),h=tm.rgba(512,512,new Uint8Array(512*512*4)),material={textureStreaming:true,alphaMode:'opaque',textures:[h]},original=h.bytes;
  const root=()=>({enabled:true,setEnabled(v){this.enabled=v;},transform:{position:new Float32Array(3),setPosition(...v){this.position.set(v);}}});

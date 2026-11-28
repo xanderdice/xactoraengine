@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {packMorph,morphRadius,referenceMorph} from '../src/renderer/morph.js';
 import {MorphState,createMorphTrack,sampleMorphTrack} from '../src/animation/morph.js';
-import {skinFixture} from '../examples/skinning-audit.js';
+import {skinFixture} from '../editor/audits/skinning-audit.js';
 import {World} from '../src/core/world.js';import {AnimationSystem} from '../src/animation/animator.js';import {Resources} from '../src/gpu/resources.js';import {SkinningManager,morphSkinningWGSL} from '../src/renderer/skinning.js';
 const f=skinFixture(),targets=Array.from({length:187},(_,i)=>({position:new Float32Array(i===186?[1,0,0,0,0,0,0,0,0]:i===0?[0,0,0,0,0,0,0,2,0]:9),normal:i===186?new Float32Array([0,1,0,0,0,0,0,0,0]):null})),packed=packMorph(3,targets);
 test('sparse morph stores only nonzero deltas and supports last of 187 targets, signed weights and normals',()=>{const w=new Float32Array(187);w[0]=-.5;w[186]=.25;assert.equal(packed.entries,2);assert.equal(packed.data.byteLength,72);const out=referenceMorph(f.geometry.vertices,packed,w);assert.equal(out[0],.25);assert.equal(out[4],.25);assert.equal(out[17],1);assert.ok(morphRadius(packed,w)>=1.25);assert.throws(()=>packMorph(3,[{position:new Float32Array(8)}]));});
@@ -12,7 +12,7 @@ import {readFile} from 'node:fs/promises';
 import {parseGLB,prepareGLBSkins,primitiveGeometry,skinPrimitive,morphPrimitive} from '../src/assets/glb.js';
 import {samplePose} from '../src/animation/pose.js';
 import {packSkin,referenceSkin} from '../src/renderer/skinning.js';
-import {expectedMorphRobot} from '../examples/morph-audit.js';
-const fixture=await readFile(new URL('../examples/assets/morph-robot.glb',import.meta.url));
+import {expectedMorphRobot} from '../editor/audits/morph-audit.js';
+const fixture=await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url));
 test('actual morph GLB fixture reproduces body+face, facial-only and default weights against independent robot reference',()=>{const a=parseGLB(fixture),{rigs,morphNodes,compatibility}=prepareGLBSkins(a,a.json.scenes[0],{strict:true}),rig=rigs.get(0),p=a.json.meshes[0].primitives[0],g=primitiveGeometry(a,p,{skinned:true,allowMorphFallback:true}),d=skinPrimitive(a,p,g,rig),m=morphPrimitive(a,p,g),skin=packSkin(g,d.joints,d.weights,rig.skeleton),info=morphNodes.get(8),state=new MorphState(info.defaults,info.names,info.tracks);assert.equal(compatibility.morphChannels,2);assert.equal(compatibility.ignoredMorphChannels,0);assert.equal(m.entries,2);assert.deepEqual([...state.sample(rig.clips[0],0)],[.25,.5]);for(const [index,t,weights,walk] of [[1,.25,[.25,.75],true],[2,.5,[.5,.5],false]]){const pose=samplePose(rig.skeleton,rig.clips[index],t,{loop:false}),actual=referenceSkin(referenceMorph(g.vertices,m,state.sample(rig.clips[index],t)),skin.data,pose.palette),expected=expectedMorphRobot(t,weights,walk);assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-5));}assert.throws(()=>packMorph(3,targets,{maxBytes:16}),/large/);});
 test('facial-only clip advances sample time without recomputing an unchanged skeleton',()=>{const a=parseGLB(fixture),rig=prepareGLBSkins(a,a.json.scenes[0]).rigs.get(0),w=new World(),anim=new AnimationSystem(w),e=w.createEntity();e.addComponent('animator',{skeleton:rig.skeleton,clip:rig.clips[2],loop:false,updateHz:60});anim.update(0);const pose=anim.getPose(e);anim.update(.5);assert.equal(anim.getSampleTime(e),.5);assert.equal(anim.getPose(e),pose);assert.equal(anim.stats.poseEvaluations,0);});

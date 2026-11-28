@@ -68,8 +68,11 @@ export class ScriptSystem {
         try { this.deactivate(r); }
         finally { r.instance.destroy?.(); }
     }
-    sync() {
+    releaseDetached() {
         for (const r of this.records.values()) if (!this.attached(r)) this.destroy(r);
+    }
+    sync() {
+        this.releaseDetached();
         for (const c of this.engine.world.components.get('script') || []) {
             for (const entry of c.scripts || []) {
                 const existing = this.records.get(entry);
@@ -101,7 +104,7 @@ export class ScriptSystem {
             if (this.active(r)) r.instance[hook]?.(...args);
             if (!this.active(r)) this.deactivate(r);
         }
-        for (const r of this.records.values()) if (!this.attached(r)) this.destroy(r);
+        this.releaseDetached();
     }
     clear({detach=false}={}) {
         const errors = [];

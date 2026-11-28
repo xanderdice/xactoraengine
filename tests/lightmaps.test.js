@@ -149,7 +149,7 @@ test('BC6H native compressed texture can be bound as single-level lightmap, only
  const m=await r.createLightmappedMaterial({lightmap:{texture:h}});assert.equal(m.lightmap,h);releaseMat(r,m);assert.ok(r.releaseTexture(h));
 });
 
-import {bc6hLightmapFixture} from '../examples/lightmap-audit.js';
+import {bc6hLightmapFixture} from '../editor/audits/lightmap-audit.js';
 test('HDR atlas variant selects native BC6H, lazy RGB fallback, rejects invalid assets and preserves ownership',async()=>{
  const {r,uploads}=renderer(),{width,height,ktx2,rgb}=bc6hLightmapFixture(),baseline=r.resources.bytes;let calls=0;
  const source={width,height,ktx2,rgb:()=>{calls++;return rgb;}};
@@ -377,7 +377,7 @@ test('explicit static mask coverage permits moving casters, rejects uncovered re
 
 const importedBakeFixture=async()=>{
  const {readFile}=await import('node:fs/promises'),{bakeStaticGLBLightmaps}=await import('../tools/lightmap-baker.js');
- const bytes=await readFile(new URL('../examples/assets/bake-transport.glb',import.meta.url));
+ const bytes=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url));
  const settings={selectReceiver:s=>s.material===0,tileWidth:8,padding:2,samples:16,sun:{direction:[0,-1,0],color:[1,1,1],intensity:0},sky:()=>[1,1,1]};
  const baked=await bakeStaticGLBLightmaps(bytes,settings);assert.equal(baked.admitted,true);assert.equal(baked.receivers,2);assert.equal(baked.totalAtlasBytes,1024);
  return {bytes,bakedLightmaps:baked.package,settings,bakeStaticGLBLightmaps};
@@ -403,7 +403,7 @@ test('GLB page rejects stale identity, invalid receiver and direct package; fail
 
 test('generated GLB UV2 layout is shared across receivers, imports exact corners and releases after the last clone',async()=>{
  const {readFile}=await import('node:fs/promises'),{bakeStaticGLBLightmaps,prepareStaticGLBTransport}=await import('../tools/lightmap-baker.js');
- const bytes=await readFile(new URL('../examples/assets/bake-transport-generated.glb',import.meta.url)),settings={selectReceiver:s=>s.material===0,tileWidth:8,padding:2,texelsPerUnit:1,samples:16,sun:{direction:[0,-1,0],color:[1,1,1],intensity:0},sky:()=>[1,1,1]};
+ const bytes=await readFile(new URL('../editor/audits/assets/bake-transport-generated.glb',import.meta.url)),settings={selectReceiver:s=>s.material===0,tileWidth:8,padding:2,texelsPerUnit:1,samples:16,sun:{direction:[0,-1,0],color:[1,1,1],intensity:0},sky:()=>[1,1,1]};
  const source=prepareStaticGLBTransport(bytes).surfaces[0].mesh;assert.equal(source.uv2,undefined);
  const baked=await bakeStaticGLBLightmaps(bytes,settings),plan=baked.package;assert.equal(baked.admitted,true);assert.equal(plan.layouts.length,1);assert.equal(baked.totalAtlasBytes,1024);
  const layout=plan.layouts[0];assert.equal(layout.uv2.byteLength+layout.indices.byteLength,44);
@@ -429,12 +429,12 @@ test('WGLM disk sidecar round trips exact HDR and generated UV2 and imports with
  const {encodeGLBLightmapPackage,decodeGLBLightmapPackage}=await import('../src/assets/glb-lightmap-package.js');
  const {settings,bakeStaticGLBLightmaps}=await importedBakeFixture(),folder=await mkdtemp(join(tmpdir(),'wglm-'));
  try{for(const name of ['bake-transport','bake-transport-generated']){
-  const bytes=await readFile(new URL(`../examples/assets/${name}.glb`,import.meta.url)),{package:plan}=await bakeStaticGLBLightmaps(bytes,{...settings,texelsPerUnit:1});
+  const bytes=await readFile(new URL(`../editor/audits/assets/${name}.glb`,import.meta.url)),{package:plan}=await bakeStaticGLBLightmaps(bytes,{...settings,texelsPerUnit:1});
   const encoded=await encodeGLBLightmapPackage(plan),path=join(folder,name+'.wglm');await writeFile(path,new Uint8Array(encoded));const disk=await readFile(path);
   assert.deepEqual(await decodeGLBLightmapPackage(disk),plan);assert.deepEqual(await encodeGLBLightmapPackage(await decodeGLBLightmapPackage(disk)),encoded);
   const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
   const model=await loadGLB(engine,bytes,{bakedLightmaps:new Blob([disk]),autoLOD:false,autoImpostor:false});assert.deepEqual(model.warnings,[]);assert.equal([...r.world.query('render')].filter(c=>c.lightmapChart).length,2);model.destroy();assert.equal(r.resources.bytes,base);
-  if(name.endsWith('generated')){const persisted=await readFile(new URL('../examples/assets/bake-transport-generated.wglm',import.meta.url));assert.deepEqual(persisted,disk);}
+  if(name.endsWith('generated')){const persisted=await readFile(new URL('../editor/audits/assets/bake-transport-generated.wglm',import.meta.url));assert.deepEqual(persisted,disk);}
  }}finally{await rm(folder,{recursive:true,force:true});}
 });
 test('WGLM rejects checksum, truncation, invalid manifest, excessive payload and stale GLB with realtime fallback',async()=>{
@@ -454,7 +454,7 @@ test('persisted GLB lightmap streams whole UV2 mesh and atlas, clones share resi
  const {r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;
  const baseline=r.resources.bytes,proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createEntity:n=>r.world.createEntity(n)};proc.staticAssets=manager;
  const camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});
- const bytes=await readFile(new URL('../examples/assets/bake-transport-generated.glb',import.meta.url)),pkg=await readFile(new URL('../examples/assets/bake-transport-generated.wglm',import.meta.url));
+ const bytes=await readFile(new URL('../editor/audits/assets/bake-transport-generated.glb',import.meta.url)),pkg=await readFile(new URL('../editor/audits/assets/bake-transport-generated.wglm',import.meta.url));
  const model=await loadGLB(engine,bytes,{bakedLightmaps:pkg,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});
  const settle=()=>{for(let i=0;i<10;i++)manager.update(camera);return manager.report();};
  const receivers=()=>[...r.world.query('render')].filter(c=>c.lightmapChart),out=new Float32Array(4);
@@ -517,9 +517,9 @@ test('regional imported lighting context survives eviction and clone; changing l
 
 test('imported constant atlas admits affine LOD once; nonuniform batch shares base mesh without LOD or impostor',async()=>{
  const {readFile}=await import('node:fs/promises'),{decodeGLBLightmapPackage}=await import('../src/assets/glb-lightmap-package.js'),{lodFlags}=await import('../src/renderer/mobility.js');
- const bytes=await readFile(new URL('../examples/assets/bake-lod-affine.glb',import.meta.url)),{r}=renderer(),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)},baseline=r.resources.bytes;
+ const bytes=await readFile(new URL('../editor/audits/assets/bake-lod-affine.glb',import.meta.url)),{r}=renderer(),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)},baseline=r.resources.bytes;
  r.resourcePolicy=new ResourcePolicy(r.resources,4);let jobs=0;r.lodJobs={generate:async(g,o)=>{jobs++;return generateLODs(g,o);}};r.impostors=new ImpostorManager(r);
- const plan=await decodeGLBLightmapPackage(await readFile(new URL('../examples/assets/bake-lod-affine.wglm',import.meta.url)));
+ const plan=await decodeGLBLightmapPackage(await readFile(new URL('../editor/audits/assets/bake-lod-affine.wglm',import.meta.url)));
  const model=await loadGLB(engine,bytes,{bakedLightmaps:plan,streaming:false,lodOptions:{thresholds:[10000]}}),[base]=model.meshes,[lower]=await base.lodReady;
  assert.deepEqual(model.warnings,[]);assert.equal(jobs,1);assert.equal(base.indexCount,6144);assert.equal(lower.indexCount,6);assert.equal(r.resources.optionalLODBytes,172);assert.equal(r.resourcePolicy.pendingLODBytes,0);assert.equal(r.impostors.pending.size,0);
  const cs=[...r.world.query('render')];assert.equal(cs.length,2);assert.ok(cs.every(c=>c.mesh===base&&lodFlags(c)===2));assert.ok(base.lod.constantLightmaps.has(cs[0].material));assert.ok(!base.lod.constantLightmaps.has(cs[1].material));
@@ -543,7 +543,7 @@ test('specular AA uses existing PBR material word and preserves regional variant
  assert.equal(variant.data[7],.25);assert.equal(variant.buffer.size,96);assert.throws(()=>r.createLightmapVariant(unlit,atlas));
  for(const m of [ordinary,mapped,disabled,smooth,unlit,matte,variant])releaseMat(r,m);
  r.releaseTexture(atlas);r.releaseTexture(normal);assert.equal(r.resources.bytes,baseline);
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/bake-transport.glb',import.meta.url)),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
  for(const specularAA of [true,false,undefined]){const model=await loadGLB(engine,input,{specularAA,autoLOD:false,autoImpostor:false,streaming:false});assert.ok([...r.world.query('render')].every(c=>c.material.data[7]===(specularAA ? .25 : 0)));model.destroy();assert.equal(r.resources.bytes,baseline);}
 });
 
@@ -560,7 +560,7 @@ test('independent AO shares material ABI, survives variants and texture replacem
 
 test('GLB imports separate AO, shared ORM/AO and AO-only as linear textures without leaking',async()=>{
  const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/material-ao.glb',import.meta.url));
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url));
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0,pixel;
  const pixels=[[255,128,0,255],[64,255,255,255],[64,128,0,255]];
  globalThis.createImageBitmap=async()=>{pixel=pixels[decodes++];return {width:1,height:1,close(){}};};
@@ -573,7 +573,7 @@ test('GLB imports separate AO, shared ORM/AO and AO-only as linear textures with
 
 test('GLB linear PNG maps use shared direct decoder and retain exact data channels before GPU upload',async()=>{
  const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/material-ao.glb',import.meta.url));
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url));
  const oldDecoder=globalThis.ImageDecoder,oldBitmap=globalThis.createImageBitmap;
  const pixels=[[255,128,0,255],[64,255,255,255],[64,128,0,255]];let decoded=0,closed=0,frames=0;
  globalThis.ImageDecoder=class{static async isTypeSupported(type){assert.equal(type,'image/png');return true;}constructor(o){assert.equal(o.colorSpaceConversion,'none');assert.ok(o.data.length);}async decode(){const pixel=pixels[decoded++];return {image:{visibleRect:{width:1,height:1},format:'RGBA',async copyTo(dst){dst.set(pixel);},close(){frames++;}}};}close(){closed++;}};
@@ -599,7 +599,7 @@ test('HDR RGB emission uses shared material layout, survives lightmaps and textu
 
 test('GLB emissive strength, sRGB texture and shared clone ownership',async()=>{
  const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url));
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0;
  globalThis.createImageBitmap=async()=>{decodes++;return {width:1,height:1,close(){}};};globalThis.OffscreenCanvas=class{getContext(){return {drawImage(){},getImageData(){return {data:Uint8ClampedArray.from([255,0,255,255])};}};}};
  try{const model=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false,streaming:false});assert.deepEqual(model.warnings,[]);const [mapped,constant,off]=model.materials;
@@ -609,7 +609,7 @@ test('GLB emissive strength, sRGB texture and shared clone ownership',async()=>{
 
 test('GLB sRGB PNG maps preserve original encoded RGB through shared direct decoder',async()=>{
  const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/material-emissive.glb',import.meta.url));
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
  const oldDecoder=globalThis.ImageDecoder,oldBitmap=globalThis.createImageBitmap;let decodes=0,closed=0,frames=0;
  globalThis.ImageDecoder=class{static async isTypeSupported(type){assert.equal(type,'image/png');return true;}constructor(o){assert.equal(o.colorSpaceConversion,'none');assert.ok(o.data.length);}async decode(){decodes++;return {image:{visibleRect:{width:1,height:1},format:'RGBA',async copyTo(dst){dst.set([255,0,255,255]);},close(){frames++;}}};}close(){closed++;}};
  globalThis.createImageBitmap=async()=>{throw Error('sRGB PNG must not roundtrip through Canvas when RGB decoding is available');};
@@ -631,7 +631,7 @@ test('Weather exposure shares material ABI and survives atlas and emission textu
 
 test('GLB weather exposure is opt-in and shared by instances',async()=>{
  const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../examples/assets/bake-lod-affine.glb',import.meta.url));
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-lod-affine.glb',import.meta.url));
  for(const weatherExposure of [undefined,.5,1]){
   const model=await loadGLB(engine,input,{weatherExposure,autoLOD:false,autoImpostor:false,streaming:false});
   assert.ok(model.materials.length);assert.ok(model.materials.every(m=>m.weatherExposure===(weatherExposure??0)&&m.data[19]===(weatherExposure??0)*.25));
@@ -700,7 +700,7 @@ test('authored GLB shares one batch and LOD chain across 100 copies; shadow cach
  const {r}=renderer(),engine={world:r.world,root:r.world.root,renderer:r,createEntity:n=>r.world.createEntity(n),loadGLB(input,options){return loadGLB(this,input,options);}};
  r.stats={};r.resourcePolicy=new ResourcePolicy(r.resources,4);let jobs=0;r.lodJobs={generate:async(g,o)=>{jobs++;return generateLODs(g,o);}};
  r.device.limits.maxTextureArrayLayers=256;GPUTextureUsage.RENDER_ATTACHMENT=8;r.shadowPipeline=r.pipeline;r.shadows=new ShadowManager(r);r.shadows.resolution=128;
- const bytes=await readFile(new URL('../examples/assets/lod-sample.glb',import.meta.url)),id='asset-00000000-0000-4000-8000-000000000011',materialId='asset-00000000-0000-4000-8000-000000000012';
+ const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),id='asset-00000000-0000-4000-8000-000000000011',materialId='asset-00000000-0000-4000-8000-000000000012';
  const resources=new ProjectResources(engine,new Map(),async key=>key===id?{path:'sample.glb',bytes}:{path:'sample.mat',bytes:new TextEncoder().encode(JSON.stringify({version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0}))},async()=>[{index:0,primitives:[{material:materialId}]}]);
  const session=new SceneSession(engine,resources.assets),baseline=r.resources.bytes;
  const item=await resources.load(id),[levels]=await item.model.lodReady;assert.equal(jobs,1);assert.ok(levels.length>0);

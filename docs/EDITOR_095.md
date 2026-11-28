@@ -7,8 +7,8 @@
 ## Gizmos: herramienta del núcleo, no del editor
 
 ```js
-import { Engine, Gizmos } from './src/engine.js';
-const engine = await Engine.create(canvas);
+import { xactoraengine, Gizmos } from './src/engine.js';
+const engine = await xactoraengine.create(canvas);
 const gizmos = await Gizmos.create(engine.renderer);
 gizmos.root = authoredRoot; // subárbol cuyos iconos y picking se consultan
 // selección única en esta versión:

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {bakePlanar,bakeMeshUV2,boxBakeGeometry} from '../tools/lightmap-baker.js';
-import {decodeBakedFloor,floorLightmapSettings} from '../examples/baked-floor.js';
-import {BAKE_SCENES,cityBuildings,seededCityRandom,floorUV2} from '../examples/bake-layout.js';
+import {decodeBakedFloor,floorLightmapSettings} from '../editor/audits/baked-floor.js';
+import {BAKE_SCENES,cityBuildings,seededCityRandom,floorUV2} from '../editor/audits/bake-layout.js';
 import {boxGeometry} from '../src/renderer/geometry.js';
 const sun={direction:[-1,-1,0],color:[1,1,1],intensity:3},wall={pos:[-1,1,0],scale:[.2,2,3],color:[.8,0,0,1]};
 const bake=(boxes,overrides={})=>bakePlanar({geometry:boxBakeGeometry(boxes),center:[0,0,0],size:[1,1],width:4,samples:256,sun,sky:()=>[0,0,0],...overrides});
@@ -11,9 +11,9 @@ test('unoccluded constant sky integrates to pi radiance, direct sunlight is neve
 test('red wall reflects actual solar energy, black wall absorbs, blocker prevents the bounce',()=>{const red=bake([wall]),black=bake([{...wall,color:[0,0,0,1]}]);assert.ok(red.bounceRays>0);assert.ok(red.rgb.some(x=>x>0));assert.ok(red.rgb.every((x,i)=>i%3===0||x===0));assert.ok(black.rgb.every(x=>x===0));const blocked=bake([wall,{pos:[0,3,0],scale:[8,.2,8],color:[0,0,0,1]}]);assert.ok(blocked.rgb.reduce((a,b)=>a+b,0)<red.rgb.reduce((a,b)=>a+b,0)*.1);assert.deepEqual(bake([wall]).rgb,red.rgb);});
 test('opaque geometry reduces sky irradiance',()=>{const open=bake([],{sky:()=>[1,1,1]}),covered=bake([{pos:[0,.5,0],scale:[3,.1,3],color:[0,0,0,1]}],{sky:()=>[1,1,1]});assert.ok(covered.hitRays>0);assert.ok(covered.rgb.every((v,i)=>v<open.rgb[i]));});
 test('bake layout deterministic and matches top UV coordinates',()=>{const rand=seededCityRandom(),a=[...cityBuildings(rand)],b=[...cityBuildings()];assert.equal(a.length,2552);assert.deepEqual(a,b);const g=floorUV2(boxGeometry());for(let i=8;i<12;i++)assert.deepEqual([...g.uv2.slice(i*2,i*2+2)],[...g.vertices.slice(i*8+6,i*8+8)]);});
-test('shipped atlases decode, finite and nonuniform, bad payload rejected',async()=>{for(const [name,c] of Object.entries(BAKE_SCENES)){const bytes=await readFile(new URL(`../examples/assets/${name}-irradiance.bin`,import.meta.url)),buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),d=decodeBakedFloor(buf,c.resolution);assert.ok(d.rgb.some((v,i)=>i>3&&v!==d.rgb[i%3]));assert.throws(()=>decodeBakedFloor(buf.slice(0,-1),c.resolution));new DataView(buf).setFloat32(8,NaN,true);assert.throws(()=>decodeBakedFloor(buf,c.resolution));}});
+test('shipped atlases decode, finite and nonuniform, bad payload rejected',async()=>{for(const [name,c] of Object.entries(BAKE_SCENES)){const bytes=await readFile(new URL(`../editor/audits/assets/${name}-irradiance.bin`,import.meta.url)),buf=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),d=decodeBakedFloor(buf,c.resolution);assert.ok(d.rgb.some((v,i)=>i>3&&v!==d.rgb[i%3]));assert.throws(()=>decodeBakedFloor(buf.slice(0,-1),c.resolution));new DataView(buf).setFloat32(8,NaN,true);assert.throws(()=>decodeBakedFloor(buf,c.resolution));}});
 test('demo bake toggles, falls back when lighting changes and releases its owned assets',async()=>{
- const {installBakedFloor}=await import('../examples/baked-floor.js'),bytes=await readFile(new URL('../examples/assets/lighting-irradiance.bin',import.meta.url));
+ const {installBakedFloor}=await import('../editor/audits/baked-floor.js'),bytes=await readFile(new URL('../editor/audits/assets/lighting-irradiance.bin',import.meta.url));
  const oldFetch=globalThis.fetch;globalThis.fetch=async()=>({ok:true,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)});
  const released=[],materials=new Set(),meshes=new Set(),r={materials,meshes,resources:{release:x=>released.push(x)},createMesh(g){const m={vertex:{},index:{},uv2:{},g};meshes.add(m);return m;},createLightmap(){return {};},async createLightmappedMaterial(o){const m={buffer:{},o,intensity:o.lightmap.intensity,blend:o.lightmap.blend};materials.add(m);return m;},setLightmapIntensity(m,v){m.intensity=v;},setLightmapBlend(m,v){m.blend=v;},releaseTexture:t=>released.push(t)};
  const mesh={},material={},preview={checked:true},strength={value:'1'},message={},entity={current:{mesh,material},updateComponent(_,v){this.current=v;}};let compatible=true;
@@ -37,7 +37,7 @@ test('atlas packer: deterministic independent chart placement, edge dilation and
 });
 
 test('paused scene audit temporarily enables a disabled bake, compares HDR and releases temporary assets',async()=>{
- const {installBakedFloor}=await import('../examples/baked-floor.js'),bytes=await readFile(new URL('../examples/assets/lighting-irradiance.bin',import.meta.url));
+ const {installBakedFloor}=await import('../editor/audits/baked-floor.js'),bytes=await readFile(new URL('../editor/audits/assets/lighting-irradiance.bin',import.meta.url));
  const oldFetch=globalThis.fetch;globalThis.fetch=async()=>({ok:true,arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength)});
  const mesh={},material={},preview={checked:false},strength={value:'2'},message={},entity={current:{mesh,material},updateComponent(_,v){this.current=v;}};
  const materials=new Set(),meshes=new Set(),released=[];
@@ -52,7 +52,7 @@ test('paused scene audit temporarily enables a disabled bake, compares HDR and r
 test('shipped irradiance atlases pass RGB9E5 error budget without expanding GPU payload',async()=>{
  const {packLightmapRGB9E5}=await import('../src/gpu/textures.js');
  for(const [name,c] of Object.entries(BAKE_SCENES)){
-  const bytes=await readFile(new URL(`../examples/assets/${name}-irradiance.bin`,import.meta.url)),{rgb}=decodeBakedFloor(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),c.resolution);
+  const bytes=await readFile(new URL(`../editor/audits/assets/${name}-irradiance.bin`,import.meta.url)),{rgb}=decodeBakedFloor(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),c.resolution);
   const packed=packLightmapRGB9E5(rgb);assert.ok(packed);assert.equal(packed.byteLength,c.resolution**2*4);
   const view=new DataView(packed.buffer);for(let i=0;i<rgb.length;i+=3){const v=view.getUint32(i/3*4,true),step=2**((v>>>27)-24);for(let k=0;k<3;k++)assert.ok(Math.abs(((v>>>(k*9))&511)*step-rgb[i+k])<=Math.max(.0005,rgb[i+k]*.01));}
  }
@@ -252,7 +252,7 @@ test('rigid transport reuses shared affine position conversion and keeps only po
 });
 
 test('static GLB transport decodes hierarchy and authored UV2 once per primitive; produces exact lit and blocked atlas tiles',async()=>{
- const {prepareStaticGLBTransport,bakeReceiverAtlas}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../examples/assets/bake-transport.glb',import.meta.url)),a=prepareStaticGLBTransport(input);
+ const {prepareStaticGLBTransport,bakeReceiverAtlas}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),a=prepareStaticGLBTransport(input);
  assert.equal(a.uniqueMeshes,2);assert.equal(a.sourceBytes,344);assert.equal(a.transportBytes,288);assert.equal(a.triangles,6);
  assert.deepEqual(a.surfaces.map(t=>[t.node,t.material,...t.matrix.subarray(12,15)]),[[1,0,3,0,0],[2,0,-3,0,0],[3,1,-3,1,0]]);
  assert.equal(a.surfaces[0].mesh,a.surfaces[1].mesh);assert.ok(a.surfaces.every(s=>s.mesh.uv2.length===8));
@@ -263,7 +263,7 @@ test('static GLB transport decodes hierarchy and authored UV2 once per primitive
 });
 
 test('static GLB transport rejects animated, textured, blended and malformed hierarchies instead of silently dropping blockers',async()=>{
- const {prepareStaticGLBTransport}=await import('../tools/lightmap-baker.js'),{parseGLB}=await import('../src/assets/glb.js'),input=await readFile(new URL('../examples/assets/bake-transport.glb',import.meta.url)),animated=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url));
+ const {prepareStaticGLBTransport}=await import('../tools/lightmap-baker.js'),{parseGLB}=await import('../src/assets/glb.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),animated=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
  assert.throws(()=>prepareStaticGLBTransport(animated),/rigid static/);
  function changed(edit){const a=parseGLB(input);edit(a.json);const raw=new TextEncoder().encode(JSON.stringify(a.json)),n=Math.ceil(raw.length/4)*4,out=new Uint8Array(28+n+a.bin.length),d=new DataView(out.buffer);[0x46546c67,2,out.length,n,0x4e4f534a].forEach((v,i)=>d.setUint32(i*4,v,true));out.fill(32,20,20+n);out.set(raw,20);d.setUint32(20+n,a.bin.length,true);d.setUint32(24+n,0x004e4942,true);out.set(a.bin,28+n);return out;}
  assert.throws(()=>prepareStaticGLBTransport(changed(j=>j.materials[1].alphaMode='BLEND')),/material/);assert.throws(()=>prepareStaticGLBTransport(changed(j=>j.materials[1].pbrMetallicRoughness.baseColorTexture={index:0})),/material/);
@@ -303,7 +303,7 @@ test('receiver page dedup admission includes the encoded shadow mask, not just i
 });
 
 test('textured rigid GLB transport samples per triangle in linear light, shares colors across instances and respects budgets',async()=>{
- const {prepareStaticGLBTransport,bakeReceiverAtlas}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../examples/assets/bake-transport-textured.glb',import.meta.url));
+ const {prepareStaticGLBTransport,bakeReceiverAtlas}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport-textured.glb',import.meta.url));
  const decodedImages=new Map([[0,{width:2,height:1,data:new Uint8Array([128,0,0,255,0,255,0,255])}]]),options={decodedImages};
  const a=prepareStaticGLBTransport(input,options),red=((128/255+.055)/1.055)**2.4,expected=[red*11/18,7/18,0,red*7/18,11/18,0];
  assert.ok(expected.every((v,i)=>Math.abs(v-a.geometry.colors[i])<1e-6));assert.deepEqual(a.geometry.colors.slice(0,6),a.geometry.colors.slice(6,12));assert.equal(a.surfaces[0].faceColors,a.surfaces[1].faceColors);assert.equal(a.sourceBytes,368);assert.equal(a.transportBytes,288);
@@ -313,7 +313,7 @@ test('textured rigid GLB transport samples per triangle in linear light, shares 
 });
 
 test('embedded image decoder closes bitmap, shares decode across instances and rejects decoded byte overflow',async()=>{
- const {prepareTexturedStaticGLBTransport}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../examples/assets/bake-transport-textured.glb',import.meta.url));
+ const {prepareTexturedStaticGLBTransport}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport-textured.glb',import.meta.url));
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0,closed=0,reads=0;
  globalThis.createImageBitmap=async(blob,options)=>{assert.equal(blob.type,'image/png');assert.equal(options.colorSpaceConversion,'none');decodes++;return {width:2,height:1,close(){closed++;}};};
  globalThis.OffscreenCanvas=class{getContext(){return {drawImage(){},getImageData(){reads++;return {data:new Uint8ClampedArray([128,0,0,255,0,255,0,255])};}};}};
@@ -321,7 +321,7 @@ test('embedded image decoder closes bitmap, shares decode across instances and r
 });
 
  test('textured transport produces colored diffuse bounce without changing direct light',async()=>{
- const {prepareStaticGLBTransport,meshBakeGeometry}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../examples/assets/bake-transport-textured.glb',import.meta.url)),a=prepareStaticGLBTransport(input,{decodedImages:new Map([[0,{width:2,height:1,data:new Uint8Array([128,0,0,255,0,255,0,255])}]])});
+ const {prepareStaticGLBTransport,meshBakeGeometry}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport-textured.glb',import.meta.url)),a=prepareStaticGLBTransport(input,{decodedImages:new Map([[0,{width:2,height:1,data:new Uint8Array([128,0,0,255,0,255,0,255])}]])});
  const {mesh,faceColors}=a.surfaces[0],matrix=new Float32Array([0,-.5,0,0,1,0,0,0,0,0,.5,0,-1,1,0,1]);
  const options={center:[0,0,0],size:[1,1],width:4,samples:256,sun,sky:()=>[0,0,0],includeDirect:true};
  const colored=bakePlanar({...options,geometry:meshBakeGeometry([{mesh,matrix,color:[0,0,0],faceColors}])}),black=bakePlanar({...options,geometry:meshBakeGeometry([{mesh,matrix,color:[0,0,0]}])});
@@ -329,7 +329,7 @@ test('embedded image decoder closes bitmap, shares decode across instances and r
 });
 
 test('offline native PNG readback keeps exact RGB bytes and closes decoder/frame, with unsupported-format fallback',async()=>{
- const {decodeGLBImage}=await import('../src/assets/glb.js'),{prepareTexturedStaticGLBTransport}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../examples/assets/bake-transport-textured.glb',import.meta.url));
+ const {decodeGLBImage}=await import('../src/assets/glb.js'),{prepareTexturedStaticGLBTransport}=await import('../tools/lightmap-baker.js'),input=await readFile(new URL('../editor/audits/assets/bake-transport-textured.glb',import.meta.url));
  const oldDecoder=globalThis.ImageDecoder,oldBitmap=globalThis.createImageBitmap,oldCanvas=globalThis.OffscreenCanvas;
  let closed=0,frames=0,copies=0,canvasReads=0,format='BGRA',supported=true;
  globalThis.ImageDecoder=class{static async isTypeSupported(type){assert.equal(type,'image/png');return supported;}constructor(o){assert.equal(o.colorSpaceConversion,'none');assert.ok(o.data.length>0);}async decode(){return {image:{visibleRect:{width:2,height:1},format,async copyTo(dst,options){assert.deepEqual(options.layout,[{offset:0,stride:8}]);copies++;dst.set([0,0,128,255,0,255,0,255]);},close(){frames++;}}};}close(){closed++;}};
@@ -363,7 +363,7 @@ test('multi-probe GI shares bounded radiosity and preserves exact independent SH
 
 test('probes consume the existing textured GLB transport and preserve shadowed regional contrast',async()=>{
  const {prepareStaticGLBTransport,bakeLocalProbes}=await import('../tools/lightmap-baker.js');
- const input=await readFile(new URL('../examples/assets/bake-transport-textured.glb',import.meta.url)),transport=prepareStaticGLBTransport(input,{decodedImages:new Map([[0,{width:2,height:1,data:new Uint8Array([128,0,0,255,0,255,0,255])}]])});
+ const input=await readFile(new URL('../editor/audits/assets/bake-transport-textured.glb',import.meta.url)),transport=prepareStaticGLBTransport(input,{decodedImages:new Map([[0,{width:2,height:1,data:new Uint8Array([128,0,0,255,0,255,0,255])}]])});
  const b=bakeLocalProbes({geometry:transport.geometry,volumes:[{center:[3,1,0],halfExtent:[2,2,2],blendDistance:1},{center:[-3,1,0],halfExtent:[2,2,2],blendDistance:1}],sun:{direction:[0,-1,0],color:[1,1,1],intensity:2},sky:()=>[0,0,0],shSamples:512,bounces:2,radiositySamples:64});
  const [open,shaded]=b.probes;assert.equal(b.radiosityRays,6*64);assert.ok(open.sh[0]>shaded.sh[0]&&open.sh[1]>shaded.sh[1]);assert.ok(open.sh[0]>0&&open.sh[1]>0);assert.ok(b.probes.every(p=>p.sh.every((v,i)=>Number.isFinite(v)&&(i%4!==2||v===0))));
 });

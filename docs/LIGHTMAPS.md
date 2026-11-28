@@ -111,12 +111,12 @@ Demo paused HDR comparison can temporarily enable an inactive floor preview at c
 
 ## 0.3.68 — future preparation preferences
 
-`Engine.create(canvas,{bakingLights:"autobake",bakeMethod:"normal",bakeQuality:"balanced"})`. Method values `normal`, `raytracing`, `pathtracing`; quality `preview`, `balanced`, `high`, `production`. Setters validate and store preferences for a future editor/offline exporter only. They do not invoke a baker, change existing atlas data, change runtime lighting or imply that an algorithm is implemented. Current offline planar tool is unchanged. Future compression: evaluate KTX2/Basis UASTC HDR to native BC6H or ASTC HDR only if API and device support the target; avoid assuming LDR Basis preserves HDR. RGB9E5 or RGBA16F fallback; quantify decoded HDR error, filtering, block padding and mip isolation, transfer, actual GPU allocation and peak worker memory. Atlas pages per spatial region; retain per-instance rect and sharing. Basis readiness still false in .67 reports.
+`xactoraengine.create(canvas,{bakingLights:"autobake",bakeMethod:"normal",bakeQuality:"balanced"})`. Method values `normal`, `raytracing`, `pathtracing`; quality `preview`, `balanced`, `high`, `production`. Setters validate and store preferences for a future editor/offline exporter only. They do not invoke a baker, change existing atlas data, change runtime lighting or imply that an algorithm is implemented. Current offline planar tool is unchanged. Future compression: evaluate KTX2/Basis UASTC HDR to native BC6H or ASTC HDR only if API and device support the target; avoid assuming LDR Basis preserves HDR. RGB9E5 or RGBA16F fallback; quantify decoded HDR error, filtering, block padding and mip isolation, transfer, actual GPU allocation and peak worker memory. Atlas pages per spatial region; retain per-instance rect and sharing. Basis readiness still false in .67 reports.
 
 # 0.3.67 — Instanced lightmap atlas and global policy
 
 ```js
-const engine = await Engine.create(canvas, {bakingLights:'autobake'});
+const engine = await xactoraengine.create(canvas, {bakingLights:'autobake'});
 const r = engine.renderer;
 // atlas = r.createLightmap(width, height, rgbIrradiance); mesh has UV2.
 const material = await r.createLightmappedMaterial({lightmap:{texture:atlas,instanced:true}});

@@ -19,7 +19,8 @@ const server = createServer(async (req, res) => {
         if(pathname === '/__editor/project') { await editorRequest(req,res,projects); return; }
         if (pathname === '/__engine/version') { res.writeHead(200, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify({version})); return; }
         if (pathname === '/favicon.ico') { res.writeHead(302, {Location:'/editor/xactoraengine.webp','Cache-Control':'no-store'}); res.end(); return; }
-        if (pathname === '/') { res.writeHead(302, { Location: '/examples/index.html' + url.search }); res.end(); return; }
+        if (pathname === '/') { res.writeHead(302, { Location: (url.searchParams.has('scene')?'/editor/audits/index.html':'/editor/') + url.search }); res.end(); return; }
+        if(pathname==='/examples'||pathname.startsWith('/examples/')){const tail=url.pathname.slice('/examples'.length);res.writeHead(308,{Location:'/editor/audits'+(tail||'/')+url.search,'Cache-Control':'no-store'});res.end();return;}
         let file = resolve(root, '.' + pathname);
         if (!file.startsWith(resolve(root) + sep))
             throw Error('Forbidden');

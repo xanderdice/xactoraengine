@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {OrbitInput,OrbitTrace} from '../examples/orbit-input.js';
+import {OrbitInput,OrbitTrace} from '../editor/audits/orbit-input.js';
 const e=(x,y,extra={})=>({pointerId:1,isPrimary:true,button:0,clientX:x,clientY:y,timeStamp:0,...extra});
 test('orbit consumes CSS coordinate deltas, independent of movementX or coalescing',()=>{
  const a=new OrbitInput(),b=new OrbitInput();a.begin(e(10,20));b.begin(e(10,20));
@@ -12,10 +12,10 @@ test('orbit isolates pointer IDs and retains final delta after release, cancels 
 test('manual trace separates moving, stationary, and event-bearing frames',()=>{
  const a=new OrbitInput(),t=new OrbitTrace();a.begin(e(0,0));a.move(e(3,4,{timeStamp:5}));a.move(e(6,8,{timeStamp:15}));t.observe(a);a.clear();t.observe(a);a.move(e(6,8,{timeStamp:45}));t.observe(a);a.clear();a.end(e(6,8));t.observe(a);assert.deepEqual(t.report(),{frames:4,dragFrames:3,eventFrames:2,movingFrames:1,events:3,maxEventsPerFrame:2,maxEventGapMs:30,maxDeltaCssPx:10,totalDeltaCssPx:10});
 });
-test('automatic ordinary-drag trace distinguishes missing input and missed frame deadlines, bounded ring',async()=>{const {DragFrameTrace}=await import('../examples/orbit-input.js'),a=new OrbitInput(),t=new DragFrameTrace(2);a.begin(e(0,0));a.move(e(5,0));t.observe(a,{unscaledDeltaTime:.016,rafMaxGapMs:16},60);a.clear();t.observe(a,{unscaledDeltaTime:.033,rafMaxGapMs:33},60);t.observe(a,{unscaledDeltaTime:.06,rafMaxGapMs:60},60);const r=t.report();assert.equal(r.frames,3);assert.equal(r.zeroMotionFrames,2);assert.equal(r.eventFrames,1);assert.equal(r.longIntervals,2);assert.equal(r.over50ms,1);assert.equal(r.intervals.samples,2);assert.ok(Math.abs(r.intervals.p99-60)<.01);});
+test('automatic ordinary-drag trace distinguishes missing input and missed frame deadlines, bounded ring',async()=>{const {DragFrameTrace}=await import('../editor/audits/orbit-input.js'),a=new OrbitInput(),t=new DragFrameTrace(2);a.begin(e(0,0));a.move(e(5,0));t.observe(a,{unscaledDeltaTime:.016,rafMaxGapMs:16},60);a.clear();t.observe(a,{unscaledDeltaTime:.033,rafMaxGapMs:33},60);t.observe(a,{unscaledDeltaTime:.06,rafMaxGapMs:60},60);const r=t.report();assert.equal(r.frames,3);assert.equal(r.zeroMotionFrames,2);assert.equal(r.eventFrames,1);assert.equal(r.longIntervals,2);assert.equal(r.over50ms,1);assert.equal(r.intervals.samples,2);assert.ok(Math.abs(r.intervals.p99-60)<.01);});
 
 test('free-camera travel is independent of fixed steps and visual cadence',async()=>{
- const {advanceOrbitTarget}=await import('../examples/orbit-input.js');
+ const {advanceOrbitTarget}=await import('../editor/audits/orbit-input.js');
  const keys=new Set(['w']),a=[0,1,0],b=[0,1,0];
  for(let i=0;i<60;i++)assert.equal(advanceOrbitTarget(a,keys,0,1/60),true);
  for(let i=0;i<144;i++)advanceOrbitTarget(b,keys,0,1/144);

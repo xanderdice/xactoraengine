@@ -7,6 +7,23 @@ function newGuid(){
     const h=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
 export const validGuid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)&&!['__proto__','constructor','prototype'].includes(id);
+// Tags are authored, case-sensitive labels; no frame polling or second entity registry.
+export function validateTags(values){
+    if(!Array.isArray(values)||values.length>128||values.some(v=>typeof v!=='string'||!v.length||v.length>128||v.trim()!==v||/[\x00-\x1f,]/.test(v))||new Set(values).size!==values.length)throw Error('Invalid actant tags');
+    return values;
+}
+class Tags {
+    #values=new Set();
+    constructor(entity){this.entity=entity;}
+    get size(){return this.#values.size;}
+    list(){return [...this.#values];}
+    add(...tags){return this.set([...new Set([...this.#values,...tags.flat()])]);}
+    remove(...tags){const removed=new Set(tags.flat());return this.set(this.list().filter(v=>!removed.has(v)));}
+    clear(){return this.set([]);}
+    set(tags){validateTags(tags);if(this.entity.destroyed)throw Error('Destroyed entity');if(tags.length===this.#values.size&&tags.every(t=>this.#values.has(t)))return false;this.#values=new Set(tags);this.entity.world.revision++;return true;}
+    // OR between arguments, AND inside an array (PlayCanvas-style).
+    has(...groups){return groups.some(group=>Array.isArray(group)?group.length>0&&group.every(v=>this.#values.has(v)):this.#values.has(group));}
+}
 export class Transform {
     constructor(entity) {
         this.entity = entity;
@@ -76,6 +93,13 @@ export class Entity {
         this.enabled = true;
         this.destroyed = false;
         this.transform = new Transform(this);
+    }
+    get tags(){return this._tags??=new Tags(this);}
+    // Subtree query: does not include detached asset templates elsewhere in World.
+    findByTag(...groups){
+        const result=[],stack=[this];
+        while(stack.length){const e=stack.pop();if(e.destroyed)continue;if(e._tags?.has(...groups))result.push(e);for(const child of [...e.children].reverse())stack.push(child);}
+        return result;
     }
     get active() {
         return !this.destroyed && this.enabled && (!this.parent || this.parent.active);
@@ -236,6 +260,7 @@ export class World {
         this.components.get(type)?.delete(c);
         this.revision++;
     }
+    findByTag(...groups){return [...this.entities.values()].filter(e=>!e.destroyed&&e._tags?.has(...groups));}
     *query(type) {
         for (const c of this.components.get(type) || [])
             if (c.enabled && c.entity.active)

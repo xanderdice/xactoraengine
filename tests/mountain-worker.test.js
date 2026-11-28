@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
-import {tileHeights,terrainGeometry,terrainSurface,TILE,SAMPLES} from '../examples/mountain.js';
+import {tileHeights,terrainGeometry,terrainSurface,TILE,SAMPLES} from '../editor/audits/mountain.js';
 import {makeHeightfield,rayHeightfield} from '../src/physics/heightfield.js';
-import {sceneName,restoreSettings,sceneSearch,installTabs} from '../examples/scene-tabs.js';
+import {sceneName,restoreSettings,sceneSearch,installTabs} from '../editor/audits/scene-tabs.js';
 import {cookTriangleMeshAsync} from '../src/physics/mesh-cook-async.js';
-import {auditMeshWorker} from '../examples/mesh-worker-audit.js';
+import {auditMeshWorker} from '../editor/audits/mesh-worker-audit.js';
 test('scene tabs resolve only supported scenes',()=>{assert.equal(sceneName('?scene=mountain'),'mountain');assert.equal(sceneName('?scene=character'),'character');assert.equal(sceneName('?scene=lighting'),'lighting');assert.equal(sceneName('?scene=unknown'),'city');});
 test('terrain tiles share identical edges and visual heightfield samples',()=>{const a=tileHeights(-1,0),b=tileHeights(0,0),g=terrainGeometry(0,0);for(let z=0;z<SAMPLES;z++){assert.equal(a[z*SAMPLES+SAMPLES-1],b[z*SAMPLES]);for(let x=0;x<SAMPLES;x++)assert.equal(g.vertices[(z*SAMPLES+x)*8+1],b[z*SAMPLES+x]);}assert.equal(g.indices.length,6*(SAMPLES-1)**2);assert.ok(g.vertices.every(Number.isFinite));});
 test('terrain visual interpolation matches physical raycasts',()=>{const a=makeHeightfield(0,0,TILE,{width:SAMPLES,depth:SAMPLES,heights:tileHeights(0,0)});for(const [x,z] of [[.1,.1],[2.8,3.7],[63.9,63.9],[20,40]]){const y=terrainSurface(x,z),h=rayHeightfield([x,500,z],[0,-1,0],a,1000);assert.ok(Math.abs(500-h.distance-y)<1e-5);}});

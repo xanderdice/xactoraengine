@@ -1,0 +1,11 @@
+# Diagnostic RGB channel swap. Display sRGB input and output.
+TITLE "Diagnostic Red Blue Swap"
+LUT_3D_SIZE 2
+0 0 0
+0 0 1
+0 1 0
+0 1 1
+1 0 0
+1 0 1
+1 1 0
+1 1 1

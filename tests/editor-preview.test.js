@@ -139,14 +139,14 @@ function animatedFixture(bytes, index=1){
     return {...f,assets,meshes,samples};
 }
 test('animated model and indexed clip previews sample the real animator, preserve authored scene and release ownership',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),count=f.engine.world.entities.size;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),count=f.engine.world.entities.size;
     const animation=f.engine.animation;animation.update(0);const previous={frame:animation.frame,stats:animation.stats,frameId:animation.frameId};
     await previewAsset3D(f.resources,'model',f.scene,f.gizmos);await previewAsset3D(f.resources,'clip',f.scene,f.gizmos,{clip:true});
     assert.equal(f.samples.length,2);assert.equal(f.samples[0].name,'Idle');assert.equal(f.samples[0].time,0);assert.equal(f.samples[1].name,'Walk');assert.equal(f.samples[1].time,.25);assert.notDeepEqual(f.samples[0].pose,f.samples[1].pose);assert.ok(f.samples.every(x=>x.playing===false));assert.equal(animation.frame,previous.frame);assert.equal(animation.stats,previous.stats);assert.equal(animation.frameId,previous.frameId);
     assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);assert.equal(f.engine.world.entities.size,count);assert.ok(f.scene.enabled&&f.engine.running);
 });
 test('preview-only load requires explicit scene registration; missing clip rolls back all resources',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes,999),count=f.engine.world.entities.size;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes,999),count=f.engine.world.entities.size;
     const item=await f.resources.load('model',{forPreview:true});assert.equal(item.nativeInstance,true);assert.equal(item.model.root.enabled,false);assert.equal(f.resources.assets.size,0);
     await assert.rejects(f.resources.load('model'),/Animated GLB/);assert.throws(()=>f.resources.place(item,null,[0,0,0]),/Animated GLB/);f.resources.dispose();
     await assert.rejects(previewAsset3D(f.resources,'clip',f.scene,f.gizmos,{clip:true}),/Animation is not supported/);
@@ -154,7 +154,7 @@ test('preview-only load requires explicit scene registration; missing clip rolls
 });
 
 test('morph preview uses the same clip weights and frees the rig and meshes',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/morph-robot.glb',import.meta.url)),f=animatedFixture(bytes,0);
+    const bytes=await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url)),f=animatedFixture(bytes,0);
     await previewAsset3D(f.resources,'clip',f.scene,f.gizmos,{clip:true});
     assert.ok(f.samples.some(x=>x.morphs.length&&x.morphs.every(w=>w.length>0&&w.every(Number.isFinite))));
     assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);
@@ -165,7 +165,7 @@ import { sceneModelRoot, sceneEntityCount, instantiateScene, serializeScene, sce
 import { referencedAssets } from '../editor/project-resources.js';
 test('native animated and morph instances roundtrip by asset and original clip; independent roots and shared rig ownership',async()=>{
     for(const name of ['animated-robot.glb','morph-robot.glb']){
-        const bytes=await readFile(new URL('../examples/assets/'+name,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
+        const bytes=await readFile(new URL('../editor/audits/assets/'+name,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
         const baseline=engine.world.entities.size,session=new SceneSession(engine,resources.assets,{cursor:true});
         const item=await resources.load('model',{forScene:true});
         const source=item.model.animations.at(-1).sourceIndex;
@@ -196,7 +196,7 @@ test('native animated and morph instances roundtrip by asset and original clip; 
     }
 });
 test('native model clone rollback releases skin meshes if a subsequent authored component fails',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
     const item=await resources.load('model',{forScene:true}),session=new SceneSession(engine,resources.assets);
     session.add(session.root,'Robot',[],{},{asset:'model',clip:item.model.animations[0].sourceIndex});
     session.add(session.root,'Light',[{type:'light',data:{enabled:true,type:'point'}}]);
@@ -207,7 +207,7 @@ test('native model clone rollback releases skin meshes if a subsequent authored 
 });
 
 test('authored clip controls preserve independent playback and persist only source index',async()=>{
-    const bytes=await readFile(new URL('../examples/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
     const session=new SceneSession(engine,resources.assets),item=await resources.load('model',{forScene:true});
     const a=resources.place(item,session,[0,0,0]),b=session.duplicate(a),animation=engine.animation;
     const actor=root=>[...engine.world.query('animator')].find(c=>sceneModelRoot(c.entity)===root).entity;
@@ -235,7 +235,7 @@ test('authored clip controls preserve independent playback and persist only sour
 
 test('authored timeline seeks skeletal and morph clips without changing the scene or another actor',async()=>{
     for(const file of ['animated-robot.glb','morph-robot.glb']){
-        const bytes=await readFile(new URL('../examples/assets/'+file,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
+        const bytes=await readFile(new URL('../editor/audits/assets/'+file,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
         const session=new SceneSession(engine,resources.assets),item=await resources.load('model',{forScene:true});
         const a=resources.place(item,session,[0,0,0]),b=session.duplicate(a),animation=engine.animation;
         const actors=root=>[...engine.world.query('animator')].filter(c=>sceneModelRoot(c.entity)===root).map(c=>c.entity);
