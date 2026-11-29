@@ -1,6 +1,16 @@
 import {windStrength} from './wind.js';
 import {renderMobility,lightBakeMode,inspectBakeLights,validateBakeDependencies} from './mobility.js';
-export const MATERIAL_BYTES=80,LIGHTMAP_MATERIAL_BYTES=MATERIAL_BYTES+16;
+// Float32 offsets shared by CPU material consumers; mirror Material in WGSL.
+export const SPECULAR_COLOR=20,SPECULAR_FACTOR=23,SPECULAR_MODE=24,SPECULAR_MAP=25,SPECULAR_COLOR_MAP=26,LIGHTMAP_RECT=28;
+export const MATERIAL_BYTES=LIGHTMAP_RECT*4,LIGHTMAP_MATERIAL_BYTES=MATERIAL_BYTES+16;
+export function specularPolicy({workflow='metallicRoughness',metallic=0,specularFactor=1,specularColor=[1,1,1],ormMap=null,specularMap=null,specularColorMap=null,unlit=false,lightingModel='pbr',water=false}={}){
+    const sg=workflow==='specularGlossiness';
+    if(!['metallicRoughness','specularGlossiness'].includes(workflow)||!Number.isFinite(specularFactor)||specularFactor<0||specularFactor>1||specularColor?.length!==3||!Array.from(specularColor).every(v=>Number.isFinite(v)&&v>=0&&v<=(sg?1:65504)))throw Error('Invalid specular material');
+    if(sg&&(metallic!==0||ormMap||specularMap||specularFactor!==1))throw Error('Invalid specular-glossiness workflow');
+    const mode=sg?2:Number(!!specularMap||!!specularColorMap||specularFactor!==1||Array.from(specularColor).some(v=>v!==1));
+    if(mode&&(unlit||lightingModel==='lambert'||water))throw Error('Specular workflow requires lit PBR');
+    return mode;
+}
 export function lightmapRect(texture,rect){
     const a=Array.from(rect??[1,1,0,0]);
     if(a.length!==4||!a.every(Number.isFinite)||a[0]<=0||a[1]<=0||a[2]<0||a[3]<0||a[0]+a[2]>1+1e-9||a[1]+a[3]>1+1e-9||Math.round(a[0]*texture.width)<1||Math.round(a[1]*texture.height)<1||a.some((v,i)=>Math.abs(v*(i%2?texture.height:texture.width)-Math.round(v*(i%2?texture.height:texture.width)))>1e-5))throw Error('Lightmap rect must align to texels and fit atlas');
@@ -23,7 +33,7 @@ function readyBakeReceiver(r,c,rect){
 function matchesBakeClaim(c,claim,rect){
     const m=c.material;
     if(claim.atlas!==m.lightmap||m.data[14]!==1||Math.abs(m.data[15])!==1&&m.data[15]!==-2||claim.rect?.length!==4)return false;
-    const current=m.instanceAtlas?rect:m.data.subarray(20,24);
+    const current=m.instanceAtlas?rect:m.data.subarray(LIGHTMAP_RECT,LIGHTMAP_RECT+4);
     return current.every((v,i)=>v===Math.fround(claim.rect[i]));
 }
 // Preparation/audit only. Explicit per-light diffuse coverage declarations from
@@ -129,7 +139,7 @@ export function materialBatch(c,mesh=c.mesh,groupBlend=false){
     const castShadows=mode!=='blend'&&c.castShadows!==false;const wind=windStrength(c)>0;
     return {castShadows,wind,key:`${mesh.id}:${c.material.id}:${Number(castShadows)}${mode==='blend'?(groupBlend?':ordered':':'+c.entity.id):''}${wind?':wind':''}`};
 }
-export const canOcclude=c=>!windStrength(c)&&!c.mesh?.skinAsset&&c.occluder===true&&(c.material?.alphaMode??'opaque')==='opaque';
+export const canOcclude=(c,bend)=>c.occluder===true&&!c.mesh?.skinAsset&&(c.material?.alphaMode??'opaque')==='opaque'&&!(bend??windStrength(c));
 export function sortTransparent(batches,view){
     const depth=b=>{const m=b.data;return -(view[2]*m[20]+view[6]*m[21]+view[10]*m[22]+view[14]);};
     return batches.sort((a,b)=>depth(b)-depth(a)||a.items[0].entity.id-b.items[0].entity.id);
@@ -141,10 +151,10 @@ export function pbrLayout(device,stage=GPUShaderStage,basePipeline=null,instance
     const storage=(binding,visibility)=>({binding,visibility,buffer:{type:'read-only-storage'}});
     const texture=(binding,viewDimension='2d',sampleType='float')=>({binding,visibility:F,texture:{sampleType,viewDimension}});
     const sampler=(binding,type='filtering')=>({binding,visibility:F,sampler:{type}});
-    const material=[uniform(0,V|F),texture(1),sampler(2),texture(3),texture(4),texture(5),texture(6)];
+    const material=[uniform(0,V|F),texture(1),sampler(2),texture(3),texture(4),texture(5),texture(6),texture(7),texture(8)];
     const scene=[uniform(0,V|F),storage(1,V|F),storage(2,V),storage(3,F),uniform(4,F)];
     if(instanceAtlas)return device.createPipelineLayout({bindGroupLayouts:[device.createBindGroupLayout({entries:[...scene,storage(5,V)]}),basePipeline.getBindGroupLayout(1),basePipeline.getBindGroupLayout(2),basePipeline.getBindGroupLayout(3)]});
-    if(basePipeline)return device.createPipelineLayout({bindGroupLayouts:[basePipeline.getBindGroupLayout(0),device.createBindGroupLayout({entries:[...material,texture(7),sampler(8)]}),basePipeline.getBindGroupLayout(2),basePipeline.getBindGroupLayout(3)]});
+    if(basePipeline)return device.createPipelineLayout({bindGroupLayouts:[basePipeline.getBindGroupLayout(0),device.createBindGroupLayout({entries:[...material,texture(9),sampler(10)]}),basePipeline.getBindGroupLayout(2),basePipeline.getBindGroupLayout(3)]});
     return device.createPipelineLayout({bindGroupLayouts:[
         scene,
         material,

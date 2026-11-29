@@ -60,3 +60,15 @@ test('different residency policies share immutable CPU mip backing without shari
  try{const full=await tm.rgbaAsync(n,n,data,{owner:a},first),coarse=await tm.rgbaAsync(n,n,data,{owner:b,baseMip:1},second);assert.notEqual(full,coarse);assert.equal(full.source,coarse.source);assert.equal(second.texturePreparation.reusedSources,1);assert.equal(tm.report().uniqueSources,1);assert.equal(tm.report().sourceBytes,349524);assert.equal(tm.bytes,349524+87380);tm.releaseOwner(a);assert.equal(tm.report().sourceBytes,349524);tm.setMip(coarse,0);assert.equal(coarse.bytes,349524);tm.releaseOwner(b);assert.equal(tm.rgbaCache.size,0);assert.equal(tm.report().sourceBytes,0);assert.equal(tm.resources.bytes,0);}
  finally{tm.dispose();}
 });
+
+
+test('compact source cache reuses exact pixels without expanding backing; misses still validate all pixels',async()=>{
+ const tm=textureFixture(),n=256,data=new Uint8Array(n*n*4).fill(37),owner={};tm.compactSources=true;
+ const work=()=>new CooperativeWork({running:false});
+ try{
+  const first=work(),h=await tm.rgbaAsync(n,n,data,{owner},first);assert.equal(tm.report().sourceBytes,21852);
+  const repeat=work();assert.equal(await tm.rgbaAsync(n,n,data.slice(),{owner},repeat),h);assert.equal(repeat.texturePreparation.reusedSources,1);assert.equal(repeat.texturePreparation.cooperativeJobs,0);assert.equal(repeat.texturePreparation.workerJobs,0);
+  const changed=data.slice();changed[17]=38;const miss=work(),other=await tm.rgbaAsync(n,n,changed,{owner},miss);assert.notEqual(other,h);assert.equal(miss.texturePreparation.reusedSources,0);
+  tm.releaseOwner(owner);assert.equal(tm.rgbaCache.size,0);assert.equal(tm.report().sourceBytes,0);assert.equal(tm.resources.bytes,0);
+ }finally{tm.dispose();}
+});

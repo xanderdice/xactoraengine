@@ -81,3 +81,19 @@ test('Opaque wind receivers opt out of impostors only by normal render rules, ma
  const world=new World(),w=new WindField(world),e=world.createEntity(),r=e.addComponent('render',{mesh:{},material:{alphaMode:'opaque'}});w.createReceiver(e,{windLOD:false});
  assert.equal(lodFlags(r),0);e.updateComponent('render',{impostor:false});assert.equal(lodFlags(r),2);e.updateComponent('render',{impostor:true,lod:false});assert.equal(lodFlags(r),1);e.updateComponent('render',{lod:true,material:{alphaMode:'mask'}});assert.equal(lodFlags(r),2);
 });
+
+test('instance packing resolves occlusion and wind once and preserves sparse upload ranges',()=>{
+ const world=new World(),mesh={radius:1},material={alphaMode:'opaque'},items=[],entities=[];let windReads=0;
+ for(let i=0;i<5;i++){
+  const e=world.createEntity(),get=e.getComponent.bind(e);e.getComponent=type=>{if(type==='wind')windReads++;return get(type);};entities.push(e);
+  items.push(e.addComponent('render',{mesh,material,occluder:i!==2,color:[.25,.5,.75,1]}));
+ }
+ const b={items,mesh,material,capacity:5,versions:new Float64Array(5).fill(-1),data:new Float32Array(140),instances:{},castShadows:true};
+ const writes=[],r={batches:new Map([[1,b]]),device:{queue:{writeBuffer(buffer,offset,data,start,count){assert.equal(buffer,b.instances);writes.push([offset,start,count]);}}},stats:{},casterRevision:0,occluderRevision:0};
+ const update=()=>Renderer.prototype.updateInstances.call(r);
+ update();assert.equal(windReads,5);assert.deepEqual(writes,[[0,0,140]]);assert.equal(r.stats.instanceUploadBytes,560);
+ windReads=0;writes.length=0;update();assert.equal(windReads,0);assert.deepEqual(writes,[]);
+ items[1].color=null;for(const i of [1,2,4])entities[i].transform.setPosition(i,1,0);
+ update();assert.equal(windReads,3);assert.deepEqual(writes,[[112,28,56],[448,112,28]]);assert.equal(r.stats.instanceUploadBytes,336);
+ assert.deepEqual([...b.data.slice(44,48)],[1,1,1,1]);assert.equal(b.data[28+25],1);assert.equal(b.data[56+25],0);assert.equal(r.occluderRevision,2);assert.equal(r.casterRevision,2);
+});

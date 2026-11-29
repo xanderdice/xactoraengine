@@ -8,13 +8,20 @@ export const ASSET_LIMIT=256*1024*1024;
 // The legacy JSON transport remains bounded; new clients send binary files.
 export const LEGACY_ASSET_LIMIT=16*1024*1024;
 // Local project service; the engine never performs disk I/O. Requests are explicit.
-export async function projectRequest(op,data={},signal){
+export async function projectRequest(op,data={},signal,sceneJSON){
     const upload=['assetImport','textureReplace','modelReimport'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
     const {file,...metadata}=data;
     const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
     if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));
     if(op==='assetRead'||op==='previewRead')headers.Accept='application/octet-stream';
-    const response=await fetch('/__editor/project',{method:'POST',headers,signal,body:binary?file:JSON.stringify({op,data})});
+    let body;
+    if(sceneJSON!==undefined){
+        if(op!=='sceneSave'||typeof sceneJSON!=='string'||'document' in data)throw Error('Invalid serialized scene request');
+        // The editor supplies its already stringified, size-checked snapshot.
+        // Preserve the existing JSON envelope without traversing the scene again.
+        body=JSON.stringify({op,data}).slice(0,-2)+',"document":'+sceneJSON+'}}';
+    }else body=binary?file:JSON.stringify({op,data});
+    const response=await fetch('/__editor/project',{method:'POST',headers,signal,body});
     if(response.ok&&op==='assetRead'&&response.headers.get('content-type')==='application/octet-stream'){
         return {id:data.id,path:decodeURIComponent(response.headers.get('x-webgpu-asset-path')),bytes:new Uint8Array(await response.arrayBuffer())};
     }
@@ -40,16 +47,23 @@ export class ProjectSession {
     }
     // Editor-generated documents are detached from ECS state and can be transferred.
     // External callers retain the defensive snapshot by default.
-    save(document,{takeOwnership=false}={}){
+    save(document,{takeOwnership=false,serialized=false,editorViewport}={}){
         if(!this.current)throw Error('Open a project first');
-        const current=this.current,snapshot=takeOwnership?document:structuredClone(document);
+        const current=this.current;
+        if(serialized&&typeof document!=='string')throw Error('Expected serialized scene snapshot');
+        const viewportOnly=document===undefined&&editorViewport!==undefined;
+        const viewport=editorViewport===undefined?{}:{editorViewport:structuredClone(editorViewport)};
+        const prepared=serialized&&this.request===projectRequest;
+        const snapshot=prepared?document:serialized?JSON.parse(document):takeOwnership?document:structuredClone(document);
         return this.enqueueWrite(async()=>{
             try{
-                const entry=await this.request('sceneSave',{project:current.path,name:current.scene,document:snapshot,summaryOnly:true});
+                const data={project:current.path,name:current.scene,summaryOnly:true,...viewport};
+                // Injected request adapters keep receiving ordinary documents.
+                const entry=prepared?await this.request('sceneSave',data,undefined,snapshot):await this.request('sceneSave',{...data,document:snapshot});
                 current.scenes=current.scenes.map(scene=>scene.name===entry.name?entry:scene);
-                if(this.current===current)this.unsaved=false;
+                if(!viewportOnly&&this.current===current)this.unsaved=false;
             }
-            catch(error){if(this.current===current)this.unsaved=true;throw error;}
+            catch(error){if(!viewportOnly&&this.current===current)this.unsaved=true;throw error;}
         });
     }
     savePrefab(id,document){

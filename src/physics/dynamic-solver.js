@@ -15,6 +15,13 @@ export function primitiveContact(a,b){
     for(let i=0;i<3;i++){const d=a.half[i]+b.half[i]-Math.abs(a.center[i]-b.center[i]);if(d<0)return null;if(d<depth){depth=d;axis=i;}}
     const normal=[0,0,0];normal[axis]=a.center[axis]<b.center[axis]?-1:1;return {normal,depth};
 }
+function applyImpulse(physics,entry,impulse,sign){
+    if(!entry.inv)return;
+    const v=entry.rb.velocity;
+    for(let i=0;i<3;i++)v[i]+=impulse[i]*sign*entry.inv;
+    if(entry.grounded&&v[1]<0)v[1]=0;
+    if(entry.rb.sleeping&&Math.hypot(...impulse)*entry.inv>.001)physics.wake(entry.c.entity);
+}
 export class DynamicSolver {
     constructor(){this.enabled=true;this.iterations=6;this.grid=new SpatialGrid();}
     solve(physics,entries){
@@ -38,13 +45,16 @@ export class DynamicSolver {
                 for(const pair of pairs){const {a,b,normal:n}=pair,sum=a.inv+b.inv;
                     const rv=a.rb.velocity.map((v,i)=>v-b.rb.velocity[i]);
                     const next=Math.max(0,pair.impulse+(pair.target-dot(rv,n))/sum),j=next-pair.impulse;pair.impulse=next;
-                    const apply=(impulse)=>{for(const [e,sign] of [[a,1],[b,-1]])if(e.inv){const v=e.rb.velocity;for(let i=0;i<3;i++)v[i]+=impulse[i]*sign*e.inv;if(e.grounded&&v[1]<0)v[1]=0;if(e.rb.sleeping&&Math.hypot(...impulse)*e.inv>.001)physics.wake(e.c.entity);}};
-                    if(Math.abs(j)>1e-8)apply(n.map(x=>x*j));
+                    if(Math.abs(j)>1e-8){
+                        const impulse=n.map(x=>x*j);
+                        applyImpulse(physics,a,impulse,1);applyImpulse(physics,b,impulse,-1);
+                    }
                     const rel=a.rb.velocity.map((v,i)=>v-b.rb.velocity[i]),vn=dot(rel,n),t=rel.map((v,i)=>v-n[i]*vn);
                     const mu=Math.sqrt(clamp(finite(a.rb.friction,.5),0,1)*clamp(finite(b.rb.friction,.5),0,1));
                     const trial=pair.tangent.map((v,i)=>v-t[i]/sum),len=Math.hypot(...trial),limit=mu*pair.impulse;
                     if(len>limit&&len>0)for(let i=0;i<3;i++)trial[i]*=limit/len;
-                    const change=trial.map((v,i)=>v-pair.tangent[i]);pair.tangent=trial;if(Math.hypot(...change)>1e-8)apply(change);
+                    const change=trial.map((v,i)=>v-pair.tangent[i]);pair.tangent=trial;
+                    if(Math.hypot(...change)>1e-8){applyImpulse(physics,a,change,1);applyImpulse(physics,b,change,-1);}
                     const h=primitiveContact(a.s,b.s);if(!h||h.depth<=SLOP)continue;
                     const correction=Math.min(.25,(h.depth-SLOP)*.75)/sum;
                     if(a.inv)physics.correctDynamic(a,h.normal.map(x=>x*correction*a.inv));

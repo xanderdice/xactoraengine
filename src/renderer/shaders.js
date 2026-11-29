@@ -223,14 +223,16 @@ fn sunShadowFactor(slot:u32,p:vec3f,n:vec3f,l:vec3f)->f32 {
  return mix(shade,1.0,blend);
 }`;
 const materialBindingsWGSL = (lightmapped=false) => /* wgsl */ `
-struct Material { factor:vec4f, surface:vec4f, maps:vec4f, impostor:vec4f, emission:vec4f${lightmapped?", lightmapRect:vec4f":""} }
+struct Material { factor:vec4f, surface:vec4f, maps:vec4f, impostor:vec4f, emission:vec4f, specular:vec4f, specularParams:vec4f${lightmapped?", lightmapRect:vec4f":""} }
 @group(1) @binding(0) var<uniform> material:Material;
 @group(1) @binding(1) var baseTexture:texture_2d<f32>;
 @group(1) @binding(2) var baseSampler:sampler;
 @group(1) @binding(3) var normalTexture:texture_2d<f32>;
 @group(1) @binding(4) var ormTexture:texture_2d<f32>;
 @group(1) @binding(5) var aoTexture:texture_2d<f32>;
-@group(1) @binding(6) var emissiveTexture:texture_2d<f32>;${lightmapped?"\n@group(1) @binding(7) var irradianceMap:texture_2d<f32>;\n@group(1) @binding(8) var irradianceSampler:sampler;":""}
+@group(1) @binding(6) var emissiveTexture:texture_2d<f32>;
+@group(1) @binding(7) var specularTexture:texture_2d<f32>;
+@group(1) @binding(8) var specularColorTexture:texture_2d<f32>;${lightmapped?"\n@group(1) @binding(9) var irradianceMap:texture_2d<f32>;\n@group(1) @binding(10) var irradianceSampler:sampler;":""}
 `;
 export const materialWGSL=materialBindingsWGSL();
 // Masked shadow depth uses the same alpha factors and UVs as the main material.
@@ -287,7 +289,7 @@ fn surfaceNormal(inputNormal:vec3f,pos:vec3f,uv:vec2f)->vec3f{
 `;
 export const directBRDFWGSL = /* wgsl */ `
 const PI:f32=3.14159265;
-fn brdf(n:vec3f,v:vec3f,l:vec3f,base:vec3f,metal:f32,rough:f32,radiance:vec3f)->vec3f{
+fn brdf(n:vec3f,v:vec3f,l:vec3f,base:vec3f,metal:f32,rough:f32,radiance:vec3f,reflectance:PBRReflectance)->vec3f{
  let nl=clamp(dot(n,l),0.0,1.0);if(nl<=0.0){return vec3f(0.0);}
  let nv=clamp(dot(n,v),0.001,1.0);let halfVector=v+l;let h=halfVector*inverseSqrt(max(dot(halfVector,halfVector),1e-12));
  let nh=clamp(dot(n,h),0.0,1.0);let vh=clamp(dot(v,h),0.0,1.0);
@@ -297,8 +299,9 @@ fn brdf(n:vec3f,v:vec3f,l:vec3f,base:vec3f,metal:f32,rough:f32,radiance:vec3f)->
  // Height-correlated Smith GGX visibility includes the 1/(4 NoL NoV) term.
  let gv=nl*sqrt(nv*nv*(1.0-a2)+a2);let gl=nv*sqrt(nl*nl*(1.0-a2)+a2);
  let visibility=0.5/max(gv+gl,1e-6);
- let f0=mix(vec3f(0.04),base,metal);let f=f0+(1.0-f0)*pow(1.0-vh,5.0);
- return ((1.0-f)*(1.0-metal)*base/PI+d*visibility*f)*radiance*nl;
+ let w=pow(1.0-vh,5.0);let f=mix(reflectance.f0,vec3f(reflectance.f90),w);
+ let diffuse=diffuseFresnel(reflectance,w,1.0);
+ return (diffuse*(1.0-metal)*base/PI+d*visibility*f)*radiance*nl;
 }
 `;
 export const pbrShader = (lightmapped=false,instanceAtlas=false) => sceneWGSL + windDeformationWGSL + shadowSampling + clusterTypes + clusterFragment + environmentLightingWGSL(!lightmapped) + /* wgsl */ `
@@ -334,9 +337,9 @@ fn worldNormal(m:mat4x4f,n:vec3f)->vec3f {
  return normalize(mat3x3f(cross(b,c),cross(c,a),cross(a,b))*n*select(-1.0,1.0,det>=0.0));
 }
 ${directBRDFWGSL}
-fn directLighting(n:vec3f,v:vec3f,l:vec3f,base:vec3f,metal:f32,rough:f32,radiance:vec3f,matte:bool)->vec3f{
+fn directLighting(n:vec3f,v:vec3f,l:vec3f,base:vec3f,metal:f32,rough:f32,radiance:vec3f,matte:bool,reflectance:PBRReflectance)->vec3f{
  if(matte){return base*radiance*(clamp(dot(n,l),0.0,1.0)/PI);}
- return brdf(n,v,l,base,metal,rough,radiance);
+ return brdf(n,v,l,base,metal,rough,radiance,reflectance);
 }
 ${fogWGSL}
 fn applyFog(color:vec3f,p:vec3f)->vec3f{
@@ -357,6 +360,10 @@ fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{re
  if(material.emission.w>0.5){emission*=textureSample(emissiveTexture,baseSampler,v.uv).rgb;}
  let orm=surfaceORM(v.uv);
  var metal=clamp(material.surface.x*orm.b,0.0,1.0);var rough=clamp(material.surface.y*orm.g,0.045,1.0);
+ var specular=material.specular;
+ let specMode=material.specularParams.x;
+ if(material.specularParams.y>0.5){specular.w*=textureSample(specularTexture,baseSampler,v.uv).a;}
+ if(material.specularParams.z>0.5){let specSample=textureSample(specularColorTexture,baseSampler,v.uv);specular=vec4f(specular.rgb*specSample.rgb,specular.w);if(specMode==2.0){rough=clamp(1.0-(1.0-material.surface.y)*specSample.a,0.045,1.0);}}
  let meshNormal=normalize(v.normal);var n=meshNormal;
  if(material.maps.x<0.0){n=worldNormal(instances[v.instanceId].model,textureSample(normalTexture,baseSampler,v.uv).xyz*2.0-1.0);}else{n=surfaceNormal(v.normal,v.pos,v.uv);}
  // Opt-in opaque water: two periodic analytic normal waves; fade unresolved frequencies.
@@ -408,6 +415,9 @@ fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{re
  var result=base*material.surface.z+emission;
  if(wetness>0.0){base*=mix(1.0,0.65,wetness);}
  if(snowCover>0.0){base=mix(base,vec3f(0.85,0.9,0.95),snowCover);}
+ let dielectric=min(vec3f(1.0),specular.rgb*0.04)*specular.w;
+ var reflectance=PBRReflectance(mix(dielectric,base,metal),mix(specular.w,1.0,metal),dielectric,specular.w,specMode);
+ if(specMode==2.0){reflectance=PBRReflectance(specular.rgb,1.0,specular.rgb,1.0,specMode);base*=1.0-maxChannel(specular.rgb);}
  ${lightmapped?`// Atlas rect is scale.xy, offset.zw. Clamp to interior texel centers.
  let direct=material.impostor.w==-1.0;
  let mask=material.impostor.w==-2.0;
@@ -425,15 +435,15 @@ fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{re
  result+=base*(1.0-metal)*irradiance*(ao/PI)*material.impostor.z*weight;
  }
  // Crossfade two diffuse estimates, never add full global diffuse to full baked diffuse.
- if(environment.params.w>0.5){if(environment.params.x>0.0){result+=environmentLight(n,eye,base,metal,rough,ao,v.pos,material.surface.w<0.0,1.0-weight);}}
- else if(weight<1.0){result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao*(1.0-weight);}`:`if(environment.params.w>0.5){if(environment.params.x>0.0){result+=environmentLight(n,eye,base,metal,rough,ao,v.pos,material.surface.w<0.0);}}else{result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao;}`}
- if(camera.sun.w>0.0 && !bakedSun){let l=normalize(-camera.sun.xyz);var shade=1.0;if(v.receive>0.5 && dot(n,l)>0.0){shade=sunShadowFactor(camera.options.z,v.pos,biasNormal,l)${lightmapped?"*staticVisibility":""};}result+=directLighting(n,eye,l,base,metal,rough,camera.sunColor.rgb*camera.sun.w,matte)*shade;}
+ if(environment.params.w>0.5){if(environment.params.x>0.0){result+=environmentLight(n,eye,base,metal,rough,ao,v.pos,material.surface.w<0.0,reflectance,1.0-weight);}}
+ else if(weight<1.0){result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao*(1.0-weight);}`:`if(environment.params.w>0.5){if(environment.params.x>0.0){result+=environmentLight(n,eye,base,metal,rough,ao,v.pos,material.surface.w<0.0,reflectance);}}else{result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao;}`}
+ if(camera.sun.w>0.0 && !bakedSun){let l=normalize(-camera.sun.xyz);var shade=1.0;if(v.receive>0.5 && dot(n,l)>0.0){shade=sunShadowFactor(camera.options.z,v.pos,biasNormal,l)${lightmapped?"*staticVisibility":""};}result+=directLighting(n,eye,l,base,metal,rough,camera.sunColor.rgb*camera.sun.w,matte,reflectance)*shade;}
  var lightCount=camera.options.x;var listOffset=0u;var useList=false;
  if(clusters.grid.w>0u){listOffset=clusterOffset(v.clip.xy,v.pos);let count=clusterLists[listOffset];if(count<=CLUSTER_CAPACITY){lightCount=count;useList=true;}}
  for(var i=0u;i<lightCount;i++){var lightIndex=i;if(useList){lightIndex=clusterLists[listOffset+1u+i];}let light=lights[lightIndex];let delta=light.position.xyz-v.pos;let d2=max(dot(delta,delta),0.01);let dist=sqrt(d2);let l=delta/dist;
    let attenuation=pow(max(1.0-pow(dist/light.position.w,4.0),0.0),2.0)/d2;
    var cone=1.0;if(light.params.x>0.5){cone=smoothstep(light.direction.w,light.params.y,dot(-l,light.direction.xyz));}
-   if(attenuation*cone>0.0 && dot(n,l)>0.0){var shade=1.0;var slot=u32(light.params.z);if(v.receive>0.5 && slot>0u){if(light.params.x<0.5){slot+=pointFace(-delta);}shade=shadowFactor(slot,v.pos,biasNormal,l);}result+=directLighting(n,eye,l,base,metal,rough,light.color.rgb*light.color.w*attenuation*cone,matte)*shade;}
+   if(attenuation*cone>0.0 && dot(n,l)>0.0){var shade=1.0;var slot=u32(light.params.z);if(v.receive>0.5 && slot>0u){if(light.params.x<0.5){slot+=pointFace(-delta);}shade=shadowFactor(slot,v.pos,biasNormal,l);}result+=directLighting(n,eye,l,base,metal,rough,light.color.rgb*light.color.w*attenuation*cone,matte,reflectance)*shade;}
  }
  result=applyFog(result,v.pos);
  return vec4f(result,outputAlpha);

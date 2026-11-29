@@ -1,5 +1,7 @@
 # Reglas obligatorias de desarrollo del motor
 
+Consultar también [decisiones y contratos históricos del proyecto](PROJECT_DECISIONS_HISTORY.md) y los checkpoints vigentes; los contratos históricos no sustituyen decisiones posteriores del operador. AGENTS.md es de edición exclusiva del usuario.
+
 `../AGENTS.md` es la norma universal principal, incluyendo autorización previa explícita del operador. Este archivo complementa esas reglas con contratos específicos del motor; no las sustituye. Se aplica a TODO el repositorio: núcleo, editor, JavaScript, WGSL, HTML, CSS, herramientas offline, demos, pruebas y contribuciones de agentes de IA. La versión no indica porcentaje de avance. El objetivo es un motor JavaScript/WebGPU de alta calidad visual, mantenible, simple y con buen rendimiento real en móviles de gama baja; escalable a gama media, alta y escritorio.
 
 ## 0. Filosofía obligatoria: KISS + DRY + SOLID pragmático + YAGNI + Performance First
@@ -24,6 +26,8 @@
 - Preservar API pública y comportamiento validado. Documentar correcciones incompatibles puntuales y migración si corresponde. No eliminar código por una búsqueda textual sin considerar exportaciones, workers, callbacks, reflexión y herramientas.
 
 ## 2. Rendimiento desde el núcleo
+
+- `.mat` es autoridad; el manifest de escena y la receta residente excluyen procedencia GLB voluminosa. Leer procedencia al inspeccionarla y preservarla en disco durante edición. No replicar documentos completos en caches ni leer disco por frame. Compactar backing de textura sin pérdida sólo cuando la política y el formato lo permitan; retener datos CPU requeridos por física, LOD, streaming o restauración. Diagnósticos de memoria bajo demanda, sin sumar categorías solapadas ni prometer un límite de heap físico.
 
 - Priorizar el cuello de botella medido: CPU, GPU, ancho de banda, RAM, VRAM, carga/IO y temperatura. No trasladar un problema de GPU a CPU o viceversa sin medir el coste total.
 - Hot paths: evitar asignaciones por entidad/píxel/frame, recorrer datos contiguos, TypedArrays y pools cuando aporten valor. No introducir caches sin límites, dueños e invalidación explícita.

@@ -194,3 +194,19 @@ test('editor and standalone audit report the distribution version',()=>{
     assert.equal(read('editor/audits/demo.js').match(/window\.demoVersion='([^']+)'/)?.[1],version);
     assert.match(read('editor/audits/index.html'),/id="auditVersion"/);
 });
+
+test('viewport metadata is validated for both scene formats without creating a runtime camera',()=>{
+    const {session,world}=fixture();
+    const pose={position:[3,4,5],rotation:[.25,-1,0]},before=world.entities.size;
+    for(const format of [session.snapshot(),session.document()]){
+        session.replace({...format,editorViewport:pose});
+        assert.equal(world.entities.size,before);
+        assert.ok(!Object.values(session.document().entities).some(e=>e.components.camera));
+        assert.equal(Object.hasOwn(session.document(),'editorViewport'),false);
+        const root=session.root;
+        for(const bad of [null,{position:[0,0,0],rotation:[0,Infinity,0]},{position:[0,0],rotation:[0,0,0]},{...pose,extra:true}]){
+            assert.throws(()=>session.replace({...format,editorViewport:bad}),/Scene:/);
+            assert.equal(session.root,root);
+        }
+    }
+});

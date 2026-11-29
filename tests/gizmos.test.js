@@ -98,3 +98,13 @@ test('hidden cursor removes icon, picking and selected handles without moving th
     g.cursorVisible=false;g.build();assert.equal(g.count,0);assert.equal(g.targets.length,0);assert.equal(g.handles.length,0);assert.deepEqual(Array.from(cursor.transform.position),[2,1,5]);
     g.cursorVisible=true;g.build();assert.ok(g.targets.some(t=>t.entity===cursor));assert.ok(g.handles.length>0);
 });
+test('multi-selection reuses world bounds and never exposes single-actant handles',()=>{
+    const {g,root,entity}=fixture();g.grid=false;g.icons=false;
+    const other=root.world.createEntity('Other');root.addChild(other);other.transform.setPosition(8,3,5);
+    const group=[entity,other];g.setSelection(other,group);g.build();
+    assert.equal(g.handles.length,0);assert.ok(g.count>0);
+    const bounds=g.selectionBounds(group);near(bounds.high[0],8.25);near(bounds.high[1],3.25);
+    const lines=[];g.worldLine=(a,b)=>lines.push([a,b]);g.drawSelection(other);assert.equal(lines.length,12);
+    other.setEnabled(false);lines.length=0;g.drawSelection(other);assert.equal(lines.length,12);
+    g.setSelection(entity);assert.equal(g.selectionGroup,null);
+});

@@ -111,6 +111,10 @@ function vector(value, length) {
     if (!out.every(v => typeof v === 'number' && Number.isFinite(Math.fround(v)))) fail('invalid vector values');
     return out;
 }
+export function validateEditorViewport(value) {
+    fields(value,['position','rotation']);
+    return {position:vector(value.position,3),rotation:vector(value.rotation,3)};
+}
 function componentData(type, data, resolveAsset, capture) {
     if (!Object.hasOwn(schemas, type) || !plain(data)) fail('unsupported component ' + type);
     const schema = schemas[type], out = {};
@@ -183,35 +187,46 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
     if(!['nodes','entities'].includes(format))fail('unknown scene format');
     if (!root || root.destroyed || root === root.world.root || root.world.entities.get(root.id) !== root) fail('requires a live non-World root');
     const owner=sceneModelRoot(root);if(owner&&owner!==root)fail('cannot serialize generated model descendant');
-    const reverse = assetRegistry(assets), nodes = [], queue = [[root,-1,0]], cameraReferences=[];let expanded=0;
+    const flat=format==='entities';
+    const reverse=assetRegistry(assets),nodes=flat?null:[],entities=flat?{}:null,queue=[[root,-1,0]],cameraReferences=[];
+    let expanded=0;
     for (let i = 0; i < queue.length; i++) {
         const [entity,parent,depth] = queue[i];
         if (++expanded > MAX_ENTITIES || depth >= MAX_DEPTH) fail('hierarchy limit');
         if(typeof entity.name!=='string'||typeof entity.enabled!=='boolean')fail('invalid entity');
-        const native=modelInstances.get(entity);
+        const native=modelInstances.get(entity),components=flat?{}:[];
         if(native){
             if(reverse.get(native.template)!==native.reference.asset||native.template.root.destroyed)fail('unregistered native model');
             if(entity.components.size||entity.children.size!==native.children.length||native.children.some(c=>c.parent!==entity))fail('native model root accepts only authored transform and name');
             const extent=modelExtent(entity);expanded+=extent.count-1;
             if(expanded>MAX_ENTITIES||depth+extent.depth>=MAX_DEPTH)fail('hierarchy limit');
-            nodes.push({parent,name:entity.name,enabled:entity.enabled,transform:transformData(entity.transform),components:[],model:{...native.reference},...(entity._tags?.size?{tags:entity.tags.list()}:{})});
-            continue;
+        }else{
+            if(entity.components.has('rigidbody')||entity.components.has('character')){
+                const error=physicsComponentError(entity.getComponent('rigidbody'),entity.getComponent('character'),entity.getComponent('collider'));if(error)fail(error);
+            }
+            for (const [type,c] of entity.components) {
+                if (type === 'render') checkRender(c);
+                const data=componentData(type,c,value => {
+                    if (!reverse.has(value)) fail('unregistered render asset');
+                    return reverse.get(value);
+                },true);
+                if(flat)components[type]=data;
+                else{
+                    components.push({type,data});
+                    if(type==='cameraController'&&data.target)cameraReferences.push(data);
+                }
+            }
+            for (const child of entity.children) if(child!==exclude)queue.push([child,i,depth+1]);
         }
-        const components = [];
-        if(entity.components.has('rigidbody')||entity.components.has('character')){
-            const error=physicsComponentError(entity.getComponent('rigidbody'),entity.getComponent('character'),entity.getComponent('collider'));if(error)fail(error);
-        }
-        for (const [type,c] of entity.components) {
-            if (type === 'render') checkRender(c);
-            const data=componentData(type,c,value => {
-                if (!reverse.has(value)) fail('unregistered render asset');
-                return reverse.get(value);
-            },true);
-            components.push({type,data});
-            if(format==='nodes'&&type==='cameraController'&&data.target)cameraReferences.push(data);
-        }
-        nodes.push({ parent, name: entity.name, enabled: entity.enabled, transform: transformData(entity.transform), components,...(entity._tags?.size?{tags:entity.tags.list()}:{}) });
-        for (const child of entity.children) if(child!==exclude)queue.push([child,i,depth+1]);
+        const transform=transformData(entity.transform),model=native?{model:{...native.reference}}:null,tags=entity._tags?.size?{tags:entity.tags.list()}:null;
+        if(flat){
+            // Parents precede children in the same breadth-first traversal. Emit
+            // the final document directly, without retaining a second node graph.
+            const id=entity.guid,parentId=parent<0?null:queue[parent][0].guid;
+            if(Object.hasOwn(entities,id))fail('duplicate actant GUID');
+            entities[id]={resource_id:id,name:entity.name,enabled:entity.enabled,parent:parentId,children:[],...transform,components,...model,...tags};
+            if(parentId!==null)entities[parentId].children.push(id);
+        }else nodes.push({parent,name:entity.name,enabled:entity.enabled,transform,components,...model,...tags});
     }
     if(format==='nodes'){
         // V1 is a portable subtree: internal references use node indexes, external
@@ -222,21 +237,13 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
         }
         return sceneNodeDocument(root.world,nodes);
     }
-    const origin=vector(root.world.origin,3);
-    const ids=queue.map(([e])=>e.guid);
-    if(new Set(ids).size!==ids.length)fail('duplicate actant GUID');
-    const entities={};
-    for(let i=0;i<nodes.length;i++){
-        const n=nodes[i],id=ids[i];
-        entities[id]={resource_id:id,name:n.name,enabled:n.enabled,parent:n.parent<0?null:ids[n.parent],children:[],...n.transform,components:Object.fromEntries(n.components.map(c=>[c.type,c.data])),...(n.model?{model:n.model}:{}),...(n.tags?{tags:n.tags}:{})};
-        if(n.parent>=0)entities[ids[n.parent]].children.push(id);
-    }
-    return {version:2,coordinates:COORDINATES,origin,root:ids[0],entities};
+    return {version:2,coordinates:COORDINATES,origin:vector(root.world.origin,3),root:root.guid,entities};
 }
 // Map-style document -> the same validated node plan; never create a second ECS.
 function readEntityMap(scene){
-    fields(scene,['version','coordinates','origin','root','entities','editorCursor','assets']);
+    fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
+    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
     if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid entity map');
     const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ENTITIES||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid entity IDs');
     const nodes=[],ids=[],seen=new Set([scene.root]),queue=[[scene.root,-1,0]];
@@ -274,8 +281,9 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
     let documentOrder;
     if(scene?.assets!==undefined&&!Array.isArray(scene.assets))fail('invalid scene assets');
     if(scene?.version===2){const mapped=readEntityMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
-    fields(scene,['version','coordinates','origin','nodes','editorCursor','assets']);
+    fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
+    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
     if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
     if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxEntities) fail('invalid node count');

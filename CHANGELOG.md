@@ -1,3 +1,201 @@
+# Xactora Engine 0.9.90 — Multi-selection, Asset Filtering & On-demand Profiler (candidata)
+
+- Selección múltiple, agrupación, TRS común, encuadre, filtro de assets y diagnóstico bajo demanda; reutilización de controles y bounds. Ver [checkpoint 0.9.90](docs/EDITOR_0990.md) para contratos, resultados y backlog pendiente.
+
+# Xactora Engine 0.9.89 — Inspector & Documentation Consolidation (candidata)
+
+- Consolidación de controles de inspector y eliminación de duplicación documental exacta, preservando historial y pruebas. Ver [checkpoint 0.9.89](docs/EDITOR_0989.md).
+
+# Xactora Engine 0.9.88 — Instance Packing Consolidation (candidata)
+
+- Auditoría física 0.9.87 aprobada (`passed:true`, `validationError:null`). Renderer: comparte bend y elegibilidad de oclusión por instancia modificada; evita array de color blanco y clasifica batches en un recorrido. Mantiene buffers, rangos de subida, límites y revisiones. Sin módulos productivos nuevos, dependencias ni shaders.
+- A/B CPU: 10000 instancias dinámicas P50 2,840→2,402 ms; con 10% dirty, 0,692→0,608 ms. Algunos escenarios pequeños y estáticos regresan; variante de flush descartada. Igualdad exacta en nueve escenarios, JS productivo +41 B, gzip9 núcleo +43 B.
+- 891/891 Node, 265 sintaxis, 112/112 focalizados, Chromium DOM/Assets Layout/Virtual Layout código 0. Sin repetición del estrés opcional de historial. AGENTS.md intacto; pendiente GPU física 0.9.88 y backlog general. Ver `docs/EDITOR_0988.md` y `docs/CONTINUITY_0988.md`.
+
+# Xactora Engine 0.9.87 — Light Preparation Efficiency (candidata)
+
+- Auditoría física 0.9.86 aprobada (`passed:true`, `validationError:null`). Renderer: evita normalizar direcciones de luces descartadas por intensidad, frustum o presupuesto, y reutiliza planos y posición. Mantiene orden, márgenes, layout y sombras. Sin módulos productivos nuevos, dependencias ni shaders.
+- A/B CPU: 4000 luces, 363 admitidas, P50 1,221→0,509 ms; 3636 admitidas, 1,933→1,654 ms. Buffers y estadísticas idénticos en seis escenarios; control base/base variable. JS productivo +129 B, gzip9 núcleo +21 B.
+- 890/890 Node, 265 sintaxis, 10/10 focalizados, Chromium DOM/Assets Layout/Virtual Layout código 0. Sin repetición de estrés opcional de historial. AGENTS.md intacto; pendiente GPU física 0.9.87 y backlog general. Ver `docs/EDITOR_0987.md` y `docs/CONTINUITY_0987.md`.
+
+# Xactora Engine 0.9.86 — Physics Efficiency & Robustness (candidata)
+
+- Auditoría física 0.9.85 aprobada por operador (`passed:true`, `validationError:null`). 35 draws incluyen 12 de sombra, repetición cacheada. Física: calcula normas de escala sólo para esferas, aplica impulsos con función privada sin closure ni arrays de pares y evita bucles de grilla con índices fuera del rango entero seguro. Conserva solver y fallback existentes.
+- A/B aislado: step 200 cuerpos P50 5,161→4,614 ms; raycast 5000 cajas dinámicas 2,230→1,780 ms; estados y estadísticas funcionales idénticos. P95 de step 50 y 200 regresó; ejecuciones preliminares variables. JS productivo +512 B, sin módulos productivos nuevos, dependencias ni shaders.
+- 890/890 Node, 265 sintaxis, 39 focalizados, Chromium DOM/Assets Layout/Virtual Layout código 0; no se repitió estrés opcional de historial. Pendiente validación física 0.9.86 y resto del backlog. AGENTS.md intacto. Ver `docs/EDITOR_0986.md` y `docs/CONTINUITY_0986.md`.
+
+# Xactora Engine 0.9.85 — Skeletal Pose Allocation Efficiency (candidata)
+
+- Auditoría física 0.9.84 aprobada por operador (`passed:true`, `validationError:null`). El núcleo calcula matrices directamente desde TRS interleaved y evita copiar rest/consultar tracks descartados en mezcla anidada. A/B 50 poses de 55 articulaciones P50 2,383→2,001 ms; 256 articulaciones 9,794→8,489 ms. P95 de 128 con mezcla anidada regresó. Buffers y métricas de poses idénticos; JS productivo −27 B, gzip9 por archivo del núcleo +15 B. Sin dependencias, nuevos módulos productivos ni cambios WGSL.
+- 888/888 Node, 265 sintaxis, 31 focalizados, DOM/Assets Layout/Virtual Layout código 0; no repetición del estrés opcional de historial. Ver `docs/EDITOR_0985.md` y `docs/CONTINUITY_0985.md`. Pendiente validación física 0.9.85, consolidación y resto del backlog general. AGENTS.md intacto.
+
+# Xactora Engine 0.9.84 — Transform Allocation Efficiency (candidata)
+
+- Auditoría física 0.9.83 aprobada por operador (passed true, validationError null). Transform TRS y compose escriben en buffers existentes; conserva precisión, matrices y dirty propagation. A/B 10000 actantes P50 3,317→1,873 ms; una medición pequeña preliminar regresó. Sin módulos productivos nuevos ni shaders.
+- Test DOM identifica la captura del canvas en vez de la última captura global, sin cambios de producción. Código productivo +381 B. 887/887 Node, 265 sintaxis, DOM/Assets Layout/Virtual Layout código 0, historial 144 operaciones. Ver `docs/EDITOR_0984.md` y `docs/CONTINUITY_0984.md` para resultados y límites; pendiente GPU física 0.9.84 y backlog restante.
+
+# Xactora Engine 0.9.83 — GLB Geometry Packing & Streaming Regression (candidata)
+
+- Auditoría física 0.9.82 aprobada. El importador del núcleo empaqueta directamente atributos GLB y calcula una vez la normal de cada cara; conserva validaciones, winding, UV2, presupuestos y formato. A/B 300000 vértices P50 170,044→120,604 ms; sin normales authored 133,411→104,789 ms. Sin cambios en shaders, API, dependencias ni nuevos módulos productivos. JS productivo +173 B.
+- Regresión de streaming GLB: 24 round trips, 28800 updates, presupuesto respetado y bytes contabilizados de fuente/GPU a cero al liberar. GPU simulada, no certificación física ni mundo grande.
+- 885 Node, 265 sintaxis, Assets Layout y Virtual Layout código 0. DOM: código 0 en la segunda ejecución completa, sin modificar la prueba. GPU física 0.9.83 pendiente; AGENTS.md intacto. Ver `docs/EDITOR_0983.md` y `docs/CONTINUITY_0983.md`.
+- Backlog general abierto; mantener autorizaciones específicas, consolidación y gates pendientes.
+
+---
+
+# Xactora Engine 0.9.82 — Descriptor & Texture Ownership Consolidation (candidata)
+
+- Operador aprobó 0.9.81; regresión Chromium DOM original repetida completa código 0. Reusar descriptores de malla dentro de la operación de dependencias, sin caché persistente; 24→12 lecturas en prueba de 12 modelos, P50 15,200→11,706 ms.
+- Núcleo RGBA síncrono reutiliza propiedad de mips generados, conserva copia defensiva del input (incluye Buffer). Copias redundantes de commit 5592404→0 B para 1024²; memoria residente y píxeles idénticos. JS productivo +463 B. No dependencia, módulo productivo ni cambio de formato.
+- 882/882 Node, 265 JS sintaxis (dos benchmarks MJS comprobados aparte), Chromium DOM completo, Assets Layout y Virtual Layout código 0; 144 operaciones de historial y 100 ciclos de modelos/materiales/texturas compartidas. Ver EDITOR_0982.md y CONTINUITY_0982.md para resultados, límites y backlog. GPU física 0.9.82 pendiente. AGENTS.md intacto.
+
+---
+
+# Xactora Engine 0.9.81 — Single-pass GLB Import (candidata)
+
+- 0.9.80 aprobada físicamente por operador. 0.9.81 elimina el segundo análisis JSON en ProjectResources; el importador admite la fuente y resuelve materiales mediante preparación interna, sin caché nueva.
+- A/B Node con GPU simulada: 2→1 análisis por carga; P50 1,625→1,180 ms (36,7 KB), 9,030→4,433 ms (633 KB), 50,931→30,042 ms (3,15 MB, metadata sintética). JS productivo +963 B. El presupuesto agregado ahora incluye la fuente GLB mientras se preparan texturas vinculadas; posibles rechazos cerca del límite.
+- 879 Node, 265 sintaxis, Assets Layout y Virtual Layout código 0; Chromium DOM parcial por límite de ejecución. GPU física pendiente. Ver docs/EDITOR_0981.md y docs/CONTINUITY_0981.md. AGENTS.md intacto.
+- Siguiente: completar regresión DOM, validar físicamente y medir relectura de descriptores, residencia CPU y duplicaciones restantes. Autorizaciones y tareas pospuestas vigentes.
+
+---
+
+# Xactora Engine 0.9.80 — Interactive Preview No-op Elimination (candidata)
+
+- 0.9.79 aprobada físicamente por el operador (`passed:true`, `validationError:null`). 0.9.80 evita capturas 3D de vistas idénticas ya mostradas o en ejecución; conserva reintentos tras fallo y los movimientos efectivos. La cola existente identifica prioridad 2 sin materializar array temporal.
+- A/B Chromium: diez eventos de rueda en el límite y diez resets neutros, 20→0 capturas interactivas; 5 MiB acumulados de salida evitada en el ensayo. GPU simulada; no implica reducción de memoria residente o FPS. JS productivo 1194681→1194900 B (+219 B); sin nuevos módulos de producción, `src/` y `tools/` intactos.
+- 877 Node, 265 JS sintaxis, Chromium DOM completo, Assets Layout y Virtual Layout aprobados. AGENTS.md intacto. Ver EDITOR_0980.md y CONTINUITY_0980.md.
+- Siguiente: validar GPU física 0.9.80, medir recarga de descriptores/GLB, fuentes CPU y cargas/liberaciones sostenidas; consolidar duplicaciones con evidencia. No iniciar cambios sujetos a autorización sin cumplir AGENTS.md.
+
+---
+
+# Xactora Engine 0.9.79 — Preview Readback & Code Consolidation (candidata)
+
+- 0.9.78 aprobada físicamente por el operador (`passed:true`, `validationError:null`). 0.9.79 reutiliza `assetBytes`, consolida el reset de seguimiento de previews de Assets y evita su duplicación al remontar filas virtuales; copia nativa de píxeles RGBA/BGRA y conservación de alpha opaco, padding y ownership.
+- A/B 256×256: P50 conversión RGBA 0,312→0,174 ms, BGRA 0,300→0,146 ms; readback GPU y número de capturas no cambian. Observador desconectado 2→1 veces por render probado. JavaScript de src/editor sin auditorías/tools 1.194.731→1.194.681 B, sin archivos productivos nuevos, `src/` y `tools/` idénticos. Ver EDITOR_0979.md.
+- 877 Node, 265 JS sintaxis y benchmark MJS comprobado por separado; Chromium DOM, Assets Layout y Virtual Layout terminados con código 0 (GPU simulada). AGENTS.md intacto.
+- Siguiente: GPU física 0.9.79, revisar capturas interactivas y relectura de descriptores, cuantificar fuentes CPU y cargas/liberaciones sostenidas, consolidar duplicaciones comprobadas. No eliminar funcionalidades, pruebas ni documentación para reducir tamaño artificialmente; autorizaciones específicas y tareas pospuestas siguen vigentes.
+
+---
+
+# Xactora Engine 0.9.78 — Persistent Viewport Camera (candidata)
+
+- 0.9.77 aprobada físicamente por el operador. 0.9.78 persiste `editorViewport` por escena, sin guardar navegación en historial ni modificar cámaras runtime. Guardado automático de vista mediante FIFO y escritura atómica, sin serializar World ni resolver assets para cambios exclusivos de vista.
+- Comparación de estrategias en 10000 actantes: cuerpo de solicitud 3009121→174 B, P50 local 125,905→47,330 ms; no A/B de versiones ni mejora global de FPS. Dos ensayos de historial de 144 operaciones, contadores constantes; heap inconcluyente.
+- 876 Node, 265 sintaxis, Chromium DOM completo con estrés y layouts aprobados; GPU simulada. Consultar `docs/EDITOR_0978.md` y `docs/CONTINUITY_0978.md` para detalle, fallo inicial y limitaciones.
+- Siguiente: GPU física 0.9.78, residencia de fuentes CPU recuperables y mediciones de carga/liberación en escenas grandes; backlog general abierto, autorizaciones AGENTS.md vigentes.
+
+---
+
+# Xactora Engine 0.9.77 — Resource Residency Efficiency (candidata)
+
+- 0.9.76 validada físicamente por el operador; 0.9.77 optimiza ProjectResources sin alterar el contrato de residencia, eliminando recorrido con registro vacío y copia/ordenación de entradas retenidas. A/B de 10000 entradas conservadas P50 1,511→0,272 ms (operación aislada).
+- Ensayo Chromium de 48 ediciones/Undo/Redo: contadores constantes y cinco muestras heap tras GC; incremento final 501312 B, sin diagnóstico concluyente de fugas. 874 Node, 264 sintaxis, DOM completo con estrés y layouts aprobados (GPU simulada). Ver EDITOR_0977.md y CONTINUITY_0977.md para resultados y límites.
+- Siguiente: GPU física de 0.9.77, medición sostenida en escenas grandes y residencia de fuentes CPU; restantes fases abiertas. AGENTS.md intacto y autorizaciones específicas vigentes.
+
+---
+
+# Xactora Engine 0.9.76 — Direct Scene Serialization (candidata)
+
+- Auditoría física de 0.9.75 aprobada (`passed:true`, `validationError:null`); 799858 triángulos, 23 draw calls. No prueba de fugas ni benchmark controlado.
+- Codec compartido: generar v2 directamente en BFS, sin grafo v1 intermedio ni conversión posterior. Conservar formato, GUID, validaciones, orden, referencias y modelos nativos. Sin cambios en renderer o formatos persistentes.
+- Benchmark Node A/B con semi-space de prueba ampliado: 10k P50 31,655→28,225 ms, delta heap P50 32366088→25671888 B; ejecución predeterminada muestra mayor delta heap en 10k. No es pico ni heap estabilizado; P95 de 5k no mejora. 873 Node, 263 sintaxis y Chromium DOM/Assets/Virtual Layout aprobados (GPU simulada). Ver EDITOR_0976.md para limitaciones. AGENTS.md intacto; GPU física de candidata pendiente.
+
+---
+
+# Xactora Engine 0.9.75 — Material Commit & Preview Efficiency (candidata)
+
+- Dos auditorías físicas 0.9.74 aprobadas. La consola muestra 10 invalidaciones selectivas y 139 misses de preview; no atribuirlos a un fallo de dependencias sin más evidencia.
+- El Inspector omite guardados sin cambios efectivos, conserva el mismo mapa sin otra lectura raster y registra la comparación únicamente tras éxito explícito. Reutiliza los valores de los controles y el guardado existente. Los cambios reales mantienen validación, escritura y previews.
+- Recuperar prioridad de miniaturas visibles al reanudar la cola tras invalidación, sin esperar otro evento de intersección. No cambia criterio de dependencias ni política de prewarm.
+- A/B Chromium: 40→0 llamadas de guardado ante 40 confirmaciones idénticas; mismo mapa 1→0 guardados. Reintento tras rechazo probado. 872 Node y 262 sintaxis, layout virtual y Assets aprobados; ver estado DOM y límites en EDITOR_0975.md. GPU física pendiente. AGENTS.md, src/ y tools/ intactos; sin dependencias nuevas.
+
+---
+
+# Xactora Engine 0.9.74 — Unified Virtual Asset Pickers & Color Editing (candidata)
+
+- Auditoría física 0.9.73 del operador aprobada (`passed:true`, `validationError:null`). No atribuir cambios de tiempo GPU a la versión sin controlar viewport y carga.
+- Muestras cuadradas de color base, especular y emisión con selector nativo y conversión sRGB/lineal reutilizando el núcleo. Preserva alfa, HDR de canales no modificados y edición numérica. Un único commit por cambio confirmado.
+- Modelos GLB y mallas usan el selector virtual compartido existente. Elimina diálogo y selects separados; carga modelo sólo al confirmar, cancela y libera recursos temporales. Materiales, mapas, audio, scripts, prefabs y actantes conservan el mismo mecanismo. Pruebas con 10k entradas de modelos/materiales/texturas: máximo 32 filas montadas en el viewport probado.
+- Referencias de assets de historial: un recorrido principal, sin tres arrays completos temporales; preserva orden de descubrimiento, filtros y codec v1/v2. Benchmark aislado de 10k P50 4,716→3,788 ms (19,7%).
+- 872/872 Node, DOM completo, Assets Layout y Virtual Layout aprobados; GPU simulada en Chromium. Primera ejecución Node detectó metadata de versión del auditor independiente desactualizada; corregida, repetición aprobada. GPU física 0.9.74 pendiente. Sin cambios en src/, tools/, AGENTS.md ni dependencias. Ver docs/EDITOR_0974.md y CONTINUITY_0974.md.
+
+---
+
+# Xactora Engine 0.9.73 — Material Swatches & Snapshot Efficiency (candidata)
+
+- Auditoría física 0.9.72 aprobada: `passed:true`, `validationError:null`. Las tandas de previews no identifican su operación de origen; no comparar tiempos de GPU/heap sin controlar viewport y carga.
+- Muestras de mapas asignados: reutilizar imagen raster existente de Assets o lectura acotada por ID, sin archivos nuevos, otra caché o textura GPU. Reutilizar una lectura para slots con el mismo ID; mantener selector virtual y fallback por nombre. Color base/specular/emisión con muestra sRGB de valores lineales, HDR recortado sólo en la muestra, sin guardados extra.
+- Capturas: comprobación de tamaño UTF-8 por límite seguro de longitud, Blob sólo en casos ambiguos. Límite 8 MiB intacto. Benchmark de 5000 actantes P50 9,842→7,380 ms, no mide heap ni FPS; 10k usa fallback.
+- 871/871 Node, 261 sintaxis y DOM/Assets/Virtual Layout código 0. GPU física 0.9.73 pendiente. `src/`, `tools/` y `AGENTS.md` intactos, sin dependencias nuevas. Ver `docs/EDITOR_0973.md` y `docs/CONTINUITY_0973.md`.
+
+---
+
+# Xactora Engine 0.9.72 — Selective Preview Invalidation (candidata)
+
+- 0.9.71 aprobada en auditoría WebGPU física del operador y regresión DOM completa reejecutada. No comparar tiempos con 0.9.70 sin controlar viewport y visibilidad.
+- Invalidación selectiva de miniaturas 3D y estados de preview al editar material sin modificar mapas; reutiliza `.xac`, descriptores y resolución de fuente de caché existente. Conserva invalidación global ante cambios de enlaces o fallo de consulta. Fixture disco: 41→5 candidatos invalidados; Chromium: 63→2 canvas 3D descartados. No es una medición de FPS ni latencia integral.
+- 870/870 Node y 260 sintaxis aprobados; pruebas focalizadas de servicio 39/39 y layout Assets aprobadas. Ver `docs/EDITOR_0972.md` para estado completo de regresiones. Sin cambios en src/ ni AGENTS.md, sin nuevas dependencias ni módulos de producción.
+
+---
+
+# Xactora Engine 0.9.71 — Editor Transaction & History Optimization (candidata)
+
+- Auditoría WebGPU física del operador 0.9.70: `passed:true`, `validationError:null`, incluidos preview, audio e input sintético. Muestra de 799858 triángulos, 23 draws, CPU submit 0,620 ms, GPU instrumentada 0,983 ms, frame 16,565 ms; no benchmark controlado ni certificación móvil.
+- Reutilizar JSON de transacción validado para autoguardado y Undo/Redo. Evitar recorrido JSON redundante en transporte y retención de un documento completo como trabajo pendiente en esa ruta; conservar contrato HTTP, FIFO, rollback, GUID, límites y adaptadores de prueba. No se modifica servidor ni codec.
+- A/B Node 22: preparación de solicitud con 10.000 actantes, mediana 34,405 → 16,869 ms; P95 44,958 → 33,621 ms. Bytes de payload idénticos. No mide disco, red, FPS ni heap total.
+- 869/869 tests Node, 260/260 sintaxis. Chromium DOM parcial: FIFO, TRS, Undo/Redo, materiales y controles comprobados antes del límite externo de ejecución; suite completa no certificada. GPU física 0.9.71 pendiente. `src/`, `tools/` y `AGENTS.md` idénticos; sin dependencias nuevas. Ver `docs/EDITOR_0971.md` y `docs/CONTINUITY_0971.md`.
+
+---
+
+# Xactora Engine 0.9.70 — Editor Optimization & Consolidation
+
+- Selección incremental de actantes/Assets/Escenas, sin remontar filas dentro de la ventana virtual; expansión/reveal y cambios estructurales mantienen la reconstrucción necesaria. TRS usa los vectores actuales y conserva controles DOM, historial, validación y autoguardado.
+- Material: un botón de asignación y uno de retirada por slot, reutilizando el diálogo virtualizado existente. El Inspector resuelve sólo IDs asignados mediante `textureAssets` acotado; catálogo completo únicamente al abrir el selector. No cambia `.mat`, manifest, GUID, WGSL ni ownership GPU.
+- Cola de previews: admisión especulativa de hasta 16 pendientes (visible/seleccionado tienen prioridad y pueden añadir trabajos), relleno progresivo mediante iteradores existentes; audio conserva activación por gesto, auditoría nativa e input se importan bajo demanda en el mismo botón.
+- `AGENTS.md` intacto byte por byte, `src/` idéntico a 0.9.69. Sin nuevos módulos JS/dependencias. Ver `docs/EDITOR_0970.md`, `docs/CONTINUITY_0970.md`.
+
+---
+
+# Xactora Engine 0.9.69 — Asset Inspectors & Unified Audit
+
+- Inspector inspirado en documentación oficial PlayCanvas: preview automático, material por secciones, datos geométricos de sólo lectura, mouse/teclado sin sliders. Texturas raster: zoom y pan de canvas limitado, sin texturas GPU nuevas. KTX2 no tiene preview raster. Operaciones de archivo trasladadas a menú contextual de assets, sin duplicar menús ni perder reemplazo/renombrado.
+- Ayuda → Auditar editor ejecuta memoria antes/después, audio nativo, input sintético y la suite nativa editor en la misma consola; no abre diálogo. Laboratorios City/Mountain/Character/Lighting siguen independientes por URL, no ejecutados automáticamente. Próximos gates del editor integrados al mismo comando.
+- GPU física 0.9.68 aprobada en consola del operador (incluido Specular 6457 y Glossiness 41168 píxeles). 0.9.69 sin cambios en `src/`, sin nuevas dependencias. Ver docs/EDITOR_0969.md y CONTINUITY_0969.md.
+
+- Documentación: AGENTS.md queda reservado a reglas generales y edición exclusiva del usuario; contratos anteriores trasladados a docs/PROJECT_DECISIONS_HISTORY.md. Resultados finales: 868/868 Node, 259 sintaxis y DOM/assets/virtualización Chromium con código 0; GPU/LocalStorage simulados, GPU física 0.9.69 pendiente.
+
+---
+
+# Xactora Engine 0.9.68 — Material & Memory Consolidation
+
+- Validación especular compartida por material JSON y renderer; índices descriptivos del buffer sin modificar ABI WGSL. Recetas residentes sin procedencia GLB; el servicio de proyecto preserva metadatos e identidad al guardar. No cambia la autoridad `.mat`, sincronización diferida de escenas ni reimportación.
+- Backing compacto sin pérdida en perfil pequeño; deduplicación exacta de fuentes compactadas y reducción de asignaciones temporales al generar mips. Sin modificar formato GPU ni resultados de mipmaps.
+- Diagnóstico de memoria bajo demanda en motor/editor y auditoría nativa. Reglas permanentes de residencia mínima y medición en AGENTS.md. 868/868 Node, 259 sintaxis, DOM completo y layouts aprobados (GPU/LocalStorage simulados). GPU física y móvil pendientes. Ver docs/EDITOR_0968.md y CONTINUITY_0968.md.
+- Mantener historial y geometría necesarios, sin paging especulativo; invalidación fina de previews y presupuesto total de heap pendientes de medición. Build, networking y streaming remoto pospuestos.
+
+---
+
+# Xactora Engine 0.9.67 — Materiales autoritativos y workflows especulares
+
+- `.mat` es SSOT de propiedades. `.xac` registra identidad/ruta; `scene.json` mantiene el manifest derivado de recursos usados, sin procedencia GLB voluminosa. Actualizar escena activa al editar, y escenas cerradas sólo al abrir; refrescar recursos residentes y previews afectados. Texturas/mallas incluyen ID, nombre de archivo y ruta en el manifest. No watcher continuo.
+- Importación GLB conserva identidad authored cuando es válida y única para el registro, y fallback persistente; conserva GUID original del material. Reimportación explícita compatible restablece sus `.mat`, incluso con GLB idéntico; preservar referencias, validar antes de escribir, rollback ante fallos ordinarios. Layout, nombres, IDs y bytes de imágenes deben seguir siendo compatibles.
+- Specular y Specular Glossiness integrados en importador, Inspector, materiales y PBR WGSL; dos mapas opcionales, canales alpha lineal y RGB sRGB, sin segundo renderer. Mantener metadata de extensiones no renderizadas. Materiales especulares avanzados excluidos del impostor convencional. GPU física pendiente; nuevo gate `preview3D.specularVisual`.
+- Build del juego (unificación/minificación de scene.json), networking, servidores y streaming pospuestos. No nuevas dependencias ni migración automática. Ver docs/EDITOR_0967.md y CONTINUITY_0967.md.
+# Validación: 864/864 Node, 259 sintaxis, Chromium editor-dom final y layouts aprobados; GPU física pendiente.
+
+---
+
+# Xactora Engine 0.9.66 — Identidad y metadatos de materiales GLB
+
+- Extraer cada material GLB a .mat v1 con GUID/ID fuente o ID persistente de registro, defaults, mapas ausentes, extensiones, extras y procedencia de texturas; preservar original y compartir el material por descriptor. Si una primitiva no declara material, generar uno implícito compartido. Colisiones de identificador no fusionan assets. Inspector muestra GUID y datos fuente plegables, mantiene PBR activo editable y autoguardado. Preservar procedencia al guardar, sin copiarla al manifest derivado de escena.
+- Extensiones avanzadas, UV/sampler y doubleSided preservados como datos, no implementados visualmente. No se cambia ABI WGSL ni render loop. Mantener restricciones de importación para extensiones requeridas/formatos/rangos no soportados. Sin dependencias nuevas; no migración automática de .mat históricos.
+- Networking, servidor autoritativo y Pixel Streaming en standby por decisión del operador. Ver docs/EDITOR_0966.md y docs/CONTINUITY_0966.md.
+
+- Validación: 861/861 Node, 259 sintaxis, Chromium editor-dom final y layouts assets/virtual aprobados. GPU física pendiente.
+
+---
+
 # Xactora Engine 0.9.65 — Filtros flotantes, interruptores y auditoría de simplicidad
 
 - Filtros de búsqueda superpuestos sobre árbol sin desplazar filas ni modificar scroll, interruptores booleanos nativos con CSS común para autoría y diagnósticos, expansión/contracción recursiva desde menú contextual. Sin cambios de escena o historial; filtro revela coincidencias temporalmente.

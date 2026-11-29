@@ -20,6 +20,22 @@ test('preview readback handles BGRA and row padding without retaining mapped mem
     assert.deepEqual([...previewPixels(raw,2,2,12,true)],[3,2,1,255,7,6,5,255,11,10,9,255,15,14,13,255]);
     const pixels=previewPixels(raw,2,2,12,false);raw.fill(0);assert.deepEqual([...pixels],[1,2,3,255,5,6,7,255,9,10,11,255,13,14,15,255]);
 });
+test('preview readback matches tight and padded rows, including source subviews',()=>{
+    for(const width of [1,63,64,65,256])for(const row of [width*4,Math.ceil(width*4/256)*256]){
+        const height=3,raw=new Uint8Array(row*height+7).subarray(7);
+        for(let i=0;i<raw.length;i++)raw[i]=(i*17+3)%256;
+        for(const bgra of [false,true]){
+            const expected=[];
+            for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+                const i=y*row+x*4;
+                expected.push(raw[i+(bgra?2:0)],raw[i+1],raw[i+(bgra?0:2)],255);
+            }
+            const actual=previewPixels(raw,width,height,row,bgra);
+            assert.deepEqual(actual,new Uint8ClampedArray(expected));
+            assert.notEqual(actual.buffer,raw.buffer);
+        }
+    }
+});
 test('offscreen dimensions do not resize the editor canvas; normal render restores them',()=>{
     globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2,COPY_SRC:4};
     const device={limits:{maxTextureDimension2D:4096},createTexture(){return {createView(){return {};},destroy(){}};}};

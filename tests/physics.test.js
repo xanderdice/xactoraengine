@@ -59,3 +59,20 @@ test('bounded sphere casts reject distant dynamic shapes and filter before narro
  assert.deepEqual(p.sphereCastAll([0,3,0],.2,[1,0,0],options).map(h=>h.entity),[nearer,farther]);
  nearer.transform.setPosition(100,3,0);assert.equal(p.sphereCast([0,3,0],.2,[1,0,0],options).entity,farther);assert.equal(p.queryStats.dynamicCandidates,1);
 });
+
+test('spatial grid uses bounded fallback for coordinates beyond safe cell indices',()=>{
+    const grid=new SpatialGrid(4),far=2**56;
+    const positive={bounds:bounds([far,0,0],[0,1,1])},negative={bounds:bounds([-far,0,0],[0,1,1])},local={bounds:bounds([0,0,0],[1,1,1])};
+    grid.insert(positive);grid.insert(negative);grid.insert(local);
+    assert.deepEqual(grid.large,[positive,negative]);
+    assert.deepEqual([...grid.query(positive.bounds)],[positive]);
+    assert.deepEqual([...grid.query(negative.bounds)],[negative]);
+    assert.deepEqual([...grid.query(local.bounds)],[local]);
+    grid.clear();assert.equal(grid.large.length,0);assert.equal(grid.entries.length,0);
+});
+test('scaled sphere and rotated box preserve public query dimensions',()=>{
+    const {w,p}=setup();
+    const sphere=w.createEntity();sphere.transform.setPosition(4,3,0);sphere.transform.setScale(1,2,3);sphere.addComponent('collider',{type:'sphere',radius:.5});
+    const box=w.createEntity();box.transform.setPosition(10,3,0);box.transform.setScale(2,1,1);box.transform.setRotation(0,Math.PI/2,0);box.addComponent('collider',{type:'box',halfExtents:[1,.5,.5]});
+    const hits=p.raycastAll([0,3,0],[1,0,0],{maxDistance:20});assert.deepEqual(hits.map(h=>h.entity),[sphere,box]);near(hits[0].distance,2.5);near(hits[1].distance,9.5);
+});

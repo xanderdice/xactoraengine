@@ -3,12 +3,13 @@ import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } 
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
-import { materialDocument, textureMime, isMaterialAsset } from '../editor/material.js';
-import { sceneLimits } from '../src/core/scene.js';
+import { materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
+import { sceneLimits, validateEditorViewport } from '../src/core/scene.js';
 import { sceneCount, referencedAssets, renderDocuments, audioDocuments, scriptDocuments, isPrefabAsset, prefabDocument } from '../editor/scenes.js';
 import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { rmSync } from 'node:fs';
+import { parseGLB } from '../src/assets/glb.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
 
@@ -70,7 +71,7 @@ async function inside(root,path='',directory=true){
     const s=await lstat(canonical);if(directory?!s.isDirectory():!s.isFile())throw Error('Invalid path type');return canonical;
 }
 function sceneName(name){nameOf(name);if(!name.toLowerCase().endsWith('.json'))throw Error('Expected .json scene');return name;}
-function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxEntities)throw Error('Scene node limit');return scene;}
+function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxEntities)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);return scene;}
 const assetTypes={folder:'',json:'.json',material:'.mat',script:'.js',shader:'.wgsl',text:'.txt'};
 const subassetKinds={prefab:'Prefab',material:'Material',mesh:'Malla',animation:'Animación',skeleton:'Esqueleto',morph:'Morph targets'};
 function subassetType(name){if(isPrefabAsset(name))return 'prefab';if(isMaterialAsset(name))return 'material';return /\.(material|mesh|animation|skeleton|morph)\.json$/i.exec(name)?.[1].toLowerCase();}
@@ -101,16 +102,16 @@ export class EditorProjects {
     async listing(project){const result=[];for(const entry of await readdir(project.scenes,{withFileTypes:true})){if(!entry.isFile()||!nameValid(entry.name)||extname(entry.name).toLowerCase()!=='.json')continue;const s=await lstat(join(project.scenes,entry.name));let count=null;try{count=sceneCount(checkScene(await readJSON(join(project.scenes,entry.name),SCENE_LIMIT)));}catch{/* Invalid external scene remains visible and cannot be counted. */}result.push({name:entry.name,bytes:s.size,modified:s.mtime.toISOString(),count});}return result.sort((a,b)=>a.name.localeCompare(b.name));}
     async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,records(project.manifest),previous);if(JSON.stringify(previous)!==JSON.stringify(document))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
     async saveRegistry(p,registry){await atomicJSON(p.manifestPath,{...p.manifest,assets:Object.fromEntries(registry)});}
-    async modelLinks(p,registry,source=null){
+    async modelLinks(p,registry,source=null,knownMeshes=null){
         const meshes=[];
         for(const [id,path] of registry){
             if(!/\.mesh\.json$/i.test(path))continue;
-            const doc=await readJSON(await inside(p.assets,path,false));
+            const doc=knownMeshes?.get(id)??await readJSON(await inside(p.assets,path,false));
             if(doc.version!==1||!assetIdValid(doc.source)||!Number.isInteger(doc.index)||doc.index<0||!Array.isArray(doc.primitives))throw Error('Invalid mesh descriptor');
             if(!registry.has(doc.source)||!/\.glb$/i.test(registry.get(doc.source)))throw Error('Unknown source model');
             if(source!==null&&!(source instanceof Set?source.has(doc.source):doc.source===source))continue;
             for(const primitive of doc.primitives)if(primitive.material!==null&&!isMaterialAsset(registeredPath(registry,primitive.material)))throw Error('Invalid linked material');
-            meshes.push(doc);
+            meshes.push({...doc,id});
         }
         return meshes;
     }
@@ -121,29 +122,59 @@ export class EditorProjects {
         for(const script of scriptDocuments(document))if(script?.asset&&!/\.js$/i.test(registeredPath(registry,script.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         for(const node of document.version===2?Object.values(document.entities):document.nodes)if(node.model?.asset)models.add(node.model.asset);
-        for(const render of renderDocuments(document))if(render?.material?.startsWith('asset-')&&render.material.includes(':material:'))models.add(render.material.split(':')[0]);
-        if(models.size)for(const mesh of await this.modelLinks(p,registry,models))for(const primitive of mesh.primitives)if(primitive.material)ids.add(primitive.material);
+        for(const render of renderDocuments(document))for(const key of [render?.mesh,render?.material])if(key?.startsWith('asset-')&&key.includes(':'))models.add(key.split(':')[0]);
+        if(models.size)for(const mesh of await this.modelLinks(p,registry,models)){ids.add(mesh.id);for(const primitive of mesh.primitives)if(primitive.material)ids.add(primitive.material);}
         const assets=[];
         for(const id of ids){
             const path=registeredPath(registry,id),file=await inside(p.assets,path,false),entry={id,path};
             if(isMaterialAsset(path)){
-                entry.document=override?.id===id?override.document:materialDocument(await readJSON(file));
+                const pbr=materialSnapshot(override?.get(id)??await readJSON(file));
+                // Keep the derived scene manifest compact. Original GLB provenance lives only in .mat.
+                entry.document=pbr;
                 for(const texture of Object.values(entry.document.maps??{})){if(!textureMime(registeredPath(registry,texture)))throw Error('Expected a supported texture asset');ids.add(texture);}
             }
+            if(textureMime(path)||/\.mesh\.json$/i.test(path))Object.assign(entry,{guid:id,name:basename(path)});
             assets.push(entry);
         }
         assets.sort((a,b)=>a.id.localeCompare(b.id));
         return {...document,assets};
     }
-    async previewKey(p,registry,id){
-        const path=registeredPath(registry,id),dependencies=new Set([id]);let source=id,links=[];
+    // Reuse mesh descriptors only within the current dependency operation.
+    async previewSource(p,registry,id,knownMeshes){
+        const path=registeredPath(registry,id);
+        if(isMaterialAsset(path))return null;
+        let source=id;
         if(/\.(mesh|animation)\.json$/i.test(path)){
-            const doc=await readJSON(await inside(p.assets,path,false));source=doc.source;dependencies.add(source);
+            const descriptor=await readJSON(await inside(p.assets,path,false));source=descriptor.source;
+            if(/\.mesh\.json$/i.test(path))knownMeshes.set(id,descriptor);
         }
-        if(/\.glb$/i.test(registeredPath(registry,source))){
-            links=await this.modelLinks(p,registry,source);for(const mesh of links)for(const primitive of mesh.primitives)if(primitive.material)dependencies.add(primitive.material);
-        }else if(!isMaterialAsset(path))throw Error('Expected 3D preview asset');
-        for(const key of dependencies){const name=registeredPath(registry,key);if(isMaterialAsset(name))for(const texture of Object.values(materialDocument(await readJSON(await inside(p.assets,name,false))).maps??{}))dependencies.add(texture);}
+        if(!/\.glb$/i.test(registeredPath(registry,source)))throw Error('Expected 3D preview asset');
+        return source;
+    }
+    async materialPreviewDependents(p,registry,id,candidates){
+        if(!isMaterialAsset(registeredPath(registry,id)))throw Error('Expected material asset');
+        if(!Array.isArray(candidates)||candidates.length>10000||!candidates.every(assetIdValid))throw Error('Invalid preview candidates');
+        const affected=new Set(),models=new Map(),knownMeshes=new Map();
+        for(const candidate of new Set(candidates)){
+            if(candidate===id){affected.add(id);continue;}
+            const source=await this.previewSource(p,registry,candidate,knownMeshes);
+            if(source!==null){if(!models.has(source))models.set(source,[]);models.get(source).push(candidate);}
+        }
+        if(models.size){
+            // Match previewKey: every view of a model depends on its linked materials,
+            // even a single mesh or clip. Resolve once for the candidate sources.
+            for(const mesh of await this.modelLinks(p,registry,new Set(models.keys()),knownMeshes))
+                if(mesh.primitives.some(primitive=>primitive.material===id))for(const candidate of models.get(mesh.source))affected.add(candidate);
+        }
+        return [...affected];
+    }
+    async previewKey(p,registry,id){
+        const dependencies=new Set([id]),knownMeshes=new Map(),source=await this.previewSource(p,registry,id,knownMeshes);let links=[];
+        if(source!==null){
+            dependencies.add(source);
+            links=await this.modelLinks(p,registry,source,knownMeshes);for(const mesh of links)for(const primitive of mesh.primitives)if(primitive.material)dependencies.add(primitive.material);
+        }
+        for(const key of dependencies){const name=registeredPath(registry,key);if(isMaterialAsset(name))for(const texture of Object.values(materialSnapshot(await readJSON(await inside(p.assets,name,false))).maps??{}))dependencies.add(texture);}
         const hash=createHash('sha256').update(JSON.stringify([p.root,id,links]));
         for(const key of [...dependencies].sort()){
             const name=registeredPath(registry,key),file=await inside(p.assets,name,false),stat=await lstat(file);
@@ -208,7 +239,17 @@ export class EditorProjects {
         if(op==='scenes')return this.listing(p);
         if(op==='sceneOpen')return this.activate(p,data.name);
         if(op==='sceneSave'){
-            const name=sceneName(data.name),file=await inside(p.scenes,name,false),document=await this.sceneDocument(p,records(p.manifest),data.document);
+            const name=sceneName(data.name),file=await inside(p.scenes,name,false);
+            const viewport=Object.hasOwn(data,'editorViewport')?validateEditorViewport(data.editorViewport):null;
+            // View-only saves preserve authored entities and derived recipes on disk.
+            // The same service queue and atomic writer order them with ordinary saves.
+            let document;
+            if(data.document===undefined&&viewport){
+                document=checkScene(await readJSON(file,SCENE_LIMIT));document.editorViewport=viewport;
+            }else{
+                const source=viewport?{...data.document,editorViewport:viewport}:data.document;
+                document=await this.sceneDocument(p,records(p.manifest),source);
+            }
             await atomicFile(file,sceneJSON(document));
             // Autosave must not read and parse all unrelated scenes on every edit.
             if(data.summaryOnly){const s=await lstat(file);return {name,bytes:s.size,modified:s.mtime.toISOString(),count:sceneCount(document)};}
@@ -216,8 +257,9 @@ export class EditorProjects {
         }
         if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,records(p.manifest),data.document));await writeFile(join(p.scenes,name),content,{flag:'wx'});return this.activate(p,name);}
         const registry=records(p.manifest),paths=new Map([...registry].map(([id,path])=>[path,id]));
-        const register=path=>{let id=paths.get(path);if(!id){id='asset-'+randomUUID();registry.set(id,path);paths.set(path,id);}return id;};
+        const register=(path,sourceGuid)=>{let id=paths.get(path);if(!id){const candidate=typeof sourceGuid==='string'?'asset-'+sourceGuid.replace(/^asset-/i,'').toLowerCase():null;id=candidate&&/^asset-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(candidate)&&!registry.has(candidate)?candidate:'asset-'+randomUUID();registry.set(id,path);paths.set(path,id);}return id;};
         if(op==='previewRead'||op==='previewWrite')return this.previewCache(p,registry,op,data,upload);
+        if(op==='materialPreviewDependents')return this.materialPreviewDependents(p,registry,data.id,data.candidates);
         if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'){
             const matches=op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
             const before=registry.size,items=[],queue=[''];let visited=0;
@@ -234,7 +276,26 @@ export class EditorProjects {
             return items.sort((a,b)=>a.path.localeCompare(b.path));
         }
         if(op==='modelLinks'){if(!/\.glb$/i.test(registeredPath(registry,data.id)))throw Error('Expected model asset');return this.modelLinks(p,registry,data.id);}
-        if(op==='textureAssets')return [...registry].filter(([,path])=>textureMime(path)).map(([id,path])=>({id,path})).sort((a,b)=>a.path.localeCompare(b.path));
+        if(op==='meshInfo'){
+            const path=registeredPath(registry,data.id);if(!/\.mesh\.json$/i.test(path))throw Error('Expected mesh descriptor');
+            const doc=await readJSON(await inside(p.assets,path,false)),source=registeredPath(registry,doc.source);
+            if(doc.version!==1||!Number.isInteger(doc.index)||doc.index<0||!/\.glb$/i.test(source))throw Error('Invalid mesh descriptor');
+            const {json}=parseGLB(await readBinaryAsset(await inside(p.assets,source,false))),mesh=json.meshes?.[doc.index];
+            if(!mesh?.primitives?.length)throw Error('Invalid mesh index');
+            let vertices=0,triangles=0;const attributes=new Set();
+            for(const primitive of mesh.primitives){const count=json.accessors?.[primitive.attributes?.POSITION]?.count,indexCount=primitive.indices===undefined?count:json.accessors?.[primitive.indices]?.count;
+                if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(indexCount)||indexCount<0)throw Error('Invalid mesh accessor count');
+                vertices+=count;if((primitive.mode??4)===4)triangles+=indexCount/3;else if([5,6].includes(primitive.mode))triangles+=Math.max(0,indexCount-2);
+                for(const key of Object.keys(primitive.attributes??{}))attributes.add(key);
+            }
+            return {'Vértices':vertices,'Triángulos':triangles,'Primitivas':mesh.primitives.length,'Esqueleto':attributes.has('JOINTS_0')?'✓':'—','Atributos':[...attributes].sort().join(', '),'Modelo fuente':source,'Índice':doc.index};
+        }
+        if(op==='textureAssets'){
+            const ids=data.ids;
+            if(ids!==undefined&&(!Array.isArray(ids)||ids.length>Object.keys(materialTextureSlots).length||!ids.every(assetIdValid)))throw Error('Invalid texture ID selection');
+            const entries=ids===undefined?[...registry]:[...new Set(ids)].map(id=>[id,registry.get(id)]);
+            return entries.filter(([,path])=>path&&textureMime(path)).map(([id,path])=>({id,path})).sort((a,b)=>a.path.localeCompare(b.path));
+        }
         if(op==='assetRead'||op==='materialSave'||op==='assetMove'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
             if(op==='assetRead'){if(data.binary)return {id:data.id,path,bytes:await readBinaryAsset(file,data.maxBytes)};const stat=await lstat(file);if(stat.size>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return {id:data.id,path,base64:(await readFile(file)).toString('base64')};}
@@ -247,12 +308,14 @@ export class EditorProjects {
                 if(previous.equals(content))return {id:data.id,path,changed:false};
                 await atomicFile(file,content);return {id:data.id,path,changed:true};
             }
-            if(op==='materialSave'){if(!isMaterialAsset(path))throw Error('Expected material asset');const value=materialDocument(data.document);for(const id of new Set(Object.values(value.maps??{}))){const path=registeredPath(registry,id);if(!textureMime(path))throw Error('Expected a supported texture asset');await inside(p.assets,path,false);}// Validate both files before publishing; restore the material on scene write failure.
+            if(op==='materialSave'){if(!isMaterialAsset(path))throw Error('Expected material asset');const existing=materialDocument(await readJSON(file));
+                // Older editors may omit provenance; never change imported identity or source metadata on save.
+                const value=mergeMaterialDocument(existing,data.document);for(const id of new Set(Object.values(value.maps??{}))){const path=registeredPath(registry,id);if(!textureMime(path))throw Error('Expected a supported texture asset');await inside(p.assets,path,false);}// Validate both files before publishing; restore the material on scene write failure.
                 let sceneFile,sceneContent;
                 if(data.scene!==undefined){
                     sceneFile=await inside(p.scenes,sceneName(data.scene),false);
                     const previous=checkScene(await readJSON(sceneFile,SCENE_LIMIT));
-                    const next=await this.sceneDocument(p,registry,previous,{id:data.id,document:value});
+                    const next=await this.sceneDocument(p,registry,previous,new Map([[data.id,value]]));
                     if(next.assets.some(asset=>asset.id===data.id)&&JSON.stringify(previous)!==JSON.stringify(next))sceneContent=sceneJSON(next);
                 }
                 const old=sceneContent!==undefined?await retryBusy(()=>readFile(file)):null;
@@ -265,10 +328,30 @@ export class EditorProjects {
             if(op==='modelReimport'){
                 if(!/\.glb$/i.test(path)||!/\.glb$/i.test(nameOf(data.name)))throw Error('Expected GLB model');
                 const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64),previous=await readBinaryAsset(file);
-                if(previous.equals(bytes))return {id:data.id,path,bytes:bytes.length,changed:false};
                 validateGLBReimport(previous,bytes);
-                // No registry or subasset rewrite: a single atomic source replacement.
-                await atomicFile(file,bytes);return {id:data.id,path,bytes:bytes.length,changed:true};
+                const folder=path.split('/').slice(0,-1).join('/');
+                const plan=planGLBPackage(basename(path),bytes,name=>{
+                    const id=paths.get(assetPath(folder,name));if(!id)throw Error('GLB package layout changed or asset moved; import as a new model instead');return id;
+                });
+                const materials=new Map(),writes=[];
+                if(!previous.equals(bytes))writes.push({file,old:previous,next:bytes});
+                for(const entry of plan.entries)if(isMaterialAsset(entry.file)){
+                    const target=await inside(p.assets,registeredPath(registry,entry.id),false),old=await readBinaryAsset(target,JSON_LIMIT),existing=materialDocument(JSON.parse(old.toString('utf8')));
+                    const next=materialDocument({...JSON.parse(entry.data.toString('utf8')),guid:existing.guid??entry.id});
+                    materials.set(entry.id,next);
+                    if(JSON.stringify(existing)!==JSON.stringify(next))writes.push({file:target,old,next:boundedJSON(next)});
+                }
+                if(data.scene!==undefined){
+                    const target=await inside(p.scenes,sceneName(data.scene),false),old=await readBinaryAsset(target,SCENE_LIMIT),existing=checkScene(JSON.parse(old.toString('utf8'))),next=await this.sceneDocument(p,registry,existing,materials);
+                    if(JSON.stringify(existing)!==JSON.stringify(next))writes.push({file:target,old,next:sceneJSON(next)});
+                }
+                const changed=writes.length>0;
+                if(data.preview===true)return {id:data.id,path,changed,materials:Object.fromEntries(materials)};
+                // Validate and stage all files before writing. Roll back completed writes on failure.
+                const completed=[];
+                try{for(const write of writes){await atomicFile(write.file,write.next);completed.push(write);}}
+                catch(error){const failures=[];for(const write of completed.reverse())try{await atomicFile(write.file,write.old);}catch(rollback){failures.push(rollback.message);}if(failures.length)throw Error(`GLB reimport failed: ${error.message}; rollback failed: ${failures.join("; ")}`);throw error;}
+                return {id:data.id,path,bytes:bytes.length,changed};
             }
             if(op==='textureReplace'){
                 if(!textureMime(path)||textureMime(path)!==textureMime(nameOf(data.name)))throw Error('Replacement must use the same texture format');
@@ -289,7 +372,7 @@ export class EditorProjects {
             const before=registry.size,items=[];for(const e of await readdir(folder,{withFileTypes:true})){if(!nameValid(e.name)||!e.isDirectory()&&!e.isFile())continue;const s=await lstat(join(folder,e.name));if(s.isSymbolicLink())continue;items.push({id:e.name,assetId:e.isFile()?register(assetPath(folderPath,e.name)):null,folder:e.isDirectory(),kind:e.isDirectory()?'Carpeta':subassetKinds[subassetType(e.name)]??(extname(e.name).slice(1)||'Archivo'),icon:e.isDirectory()?'folder':assetIcon(e.name),bytes:e.isDirectory()?null:s.size,properties:{'Modificado':s.mtime.toISOString()}});}
             if(registry.size!==before)await this.saveRegistry(p,registry);
             const linked=new Set();for(const mesh of await this.modelLinks(p,registry))for(const primitive of mesh.primitives)if(primitive.material)linked.add(primitive.material);
-            for(const id of [...linked]){const doc=materialDocument(await readJSON(await inside(p.assets,registeredPath(registry,id),false)));for(const texture of Object.values(doc.maps??{}))linked.add(texture);}
+            for(const id of [...linked]){const doc=materialSnapshot(await readJSON(await inside(p.assets,registeredPath(registry,id),false)));for(const texture of Object.values(doc.maps??{}))linked.add(texture);}
             for(const item of items)if(linked.has(item.assetId))item.linked=true;
             return items.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.id.localeCompare(b.id));
         }
@@ -305,8 +388,8 @@ export class EditorProjects {
             if(/\.glb$/i.test(name)){
                 const stem=nameOf(name.slice(0,-4)),packagePath=assetPath(folderPath,stem),target=join(folder,stem);
                 if([...paths.keys()].some(path=>path===packagePath||path.startsWith(packagePath+'/')))throw Error('EEXIST: model package already registered');
-                const plan=planGLBPackage(name,bytes,file=>{
-                    const path=assetPath(packagePath,nameOf(file));if(path.length>2048||paths.has(path))throw Error('Invalid or conflicting package path');return register(path);
+                const plan=planGLBPackage(name,bytes,(file,sourceGuid)=>{
+                    const path=assetPath(packagePath,nameOf(file));if(path.length>2048||paths.has(path))throw Error('Invalid or conflicting package path');return register(path,sourceGuid);
                 });
                 // Exclusive folder, then one manifest commit; roll back only files we created.
                 await mkdir(target);const written=[];

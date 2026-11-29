@@ -20,3 +20,33 @@ test('mixed residency respects combined memory cap after contraction and recover
 
  test('static audit drains pending diagnostic and LOD jobs before taking the resource baseline',async()=>{const {r}=fixture();const staging=r.resources.buffer('visibility audit staging',112,4);let finish; r.geometryPending=new Promise(resolve=>{finish=()=>{r.resources.release(staging);r.geometryPending=null;resolve();};});const mesh={};r.meshes.add(mesh);let completeLOD;mesh.lodJob=new Promise(resolve=>{completeLOD=()=>{r.resources.buffer('preexisting LOD',96,4);delete mesh.lodJob;resolve();};});const running=auditStaticStreaming(r);finish();await Promise.resolve();completeLOD();const result=await running;assert.equal(result.allocationDelta.beforeBytes,96);assert.equal(result.afterReleaseBytes,0);assert.deepEqual(result.allocationDelta.added,[]);assert.deepEqual(result.allocationDelta.removed,[]);});
  test('static audit rejects real leaked allocations and reports their labels even if total bytes match',async()=>{const {r}=fixture();const existing=r.resources.buffer('unrelated preexisting',64,4);const release=r.resources.release.bind(r.resources);r.resources.release=resource=>{if(r.resources.live.get(resource)?.label==='material'){release(existing);return;}release(resource);};await assert.rejects(auditStaticStreaming(r),error=>{const details=JSON.parse(error.message.split(': ')[1]);assert.equal(details.beforeBytes,details.afterBytes);assert.equal(details.added[0].label,'material');assert.equal(details.removed[0].label,'unrelated preexisting');return true;});});
+
+test('repeated disjoint GLB traversal preserves residency budgets and releases every allocation',async()=>{
+    const {world,r,engine,manager,cam}=fixture(),baseline={entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,live:r.resources.live.size};
+    let model;
+    try{
+        model=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});
+        const initial=manager.report(),checkpoints=[],positions=[[0,0,0],[768,0,768]];
+        let retired=new Set(),peakGeometryBytes=0;
+        for(let i=0;i<48;i++){
+            const region=i%2;cam.transform.setPosition(...positions[region]);
+            for(let tick=0;tick<600;tick++){
+                manager.update(cam);
+                assert.ok(manager.bytes<=manager.budget());
+                assert.equal(manager.sourceBytes,initial.sourceBytes);
+                peakGeometryBytes=Math.max(peakGeometryBytes,manager.bytes);
+            }
+            const report=manager.report(),pages=new Set(manager.resident.keys());
+            assert.equal(report.failures,0);assert.equal(report.residentPages,report.desiredPages);assert.ok(pages.size>0&&pages.size<initial.totalPages);
+            assert.ok([...retired].every(page=>!pages.has(page)&&page.mesh==null));
+            const state={pages,bytes:report.geometryBytes,triangles:report.residentTriangles,allocations:r.resources.live.size,entities:world.entities.size};
+            if(i<2)checkpoints[region]=state;else assert.deepEqual(state,checkpoints[region]);
+            retired=pages;
+        }
+        const end=manager.report();assert.ok(end.loadedPages>initial.totalPages&&end.unloadedPages>0);
+        model.destroy();model=null;
+        assert.equal(manager.sourceBytes,0);assert.equal(manager.bytes,0);assert.equal(manager.assets.size,0);assert.equal(manager.sources.size,0);
+        assert.deepEqual({entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,live:r.resources.live.size},baseline);
+        console.log('Static GLB traversal JSON '+JSON.stringify({roundTrips:24,ticks:48*600,triangles:18432,sourceBytes:initial.sourceBytes,peakGeometryBytes,loadedPages:end.loadedPages,unloadedPages:end.unloadedPages,regions:checkpoints.map(({pages,...state})=>({...state,pages:pages.size})),afterReleaseBytes:r.resources.bytes,afterReleaseSourceBytes:manager.sourceBytes}));
+    }finally{model?.destroy();manager.close();}
+});

@@ -66,10 +66,10 @@ export class Gizmos {
         renderer.gizmos=g;return g;
     }
     constructor(renderer){
-        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.hover=null;this.drag=null;
+        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.selectionGroup=null;this.hover=null;this.drag=null;
         this.data=new Float32Array(MAX_VERTICES*STRIDE);this.count=0;this.handles=[];this.targets=[];this.stats={draws:0,vertices:0,uploadedBytes:0,bufferBytes:0};
     }
-    setSelection(entity){if(this.selected!==entity){this.cancel();this.selected=entity;this.hover=null;}}
+    setSelection(entity,group=null){if(this.selected!==entity||this.selectionGroup!==group){this.cancel();this.selected=entity;this.selectionGroup=group;this.hover=null;this.handles.length=0;}}
     setMode(mode){if(!['translate','rotate','scale'].includes(mode))throw Error('Invalid gizmo mode');this.cancel();this.mode=mode;this.hover=null;}
     setSpace(space){if(!['world','local'].includes(space))throw Error('Invalid gizmo space');this.cancel();this.space=space;this.hover=null;}
     vertex(p,color,depth){if(this.count>=MAX_VERTICES)return;this.data.set([p[0]*2/this.w-1,1-p[1]*2/this.h,Math.max(0,Math.min(1,p[2])),depth?1:0,...color],this.count++*STRIDE);}
@@ -105,25 +105,32 @@ export class Gizmos {
         }
         return true;
     }
-    drawSelection(e){
-        if(!e.active||e===this.cursor)return;
+    selectionBounds(entities){
         const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
-        // A selected model/group includes its active render descendants, in world axes.
-        for(const child of hierarchy(e)){
-            if(child===this.cursor)continue;
-            const render=child.getComponent('render'),mesh=render?.mesh;if(!render?.enabled||!mesh)continue;
-            let bounds=mesh.bounds;
-            if(!bounds){const radius=mesh.solidBox ? .5 : mesh.boundsRadius??mesh.radius,center=mesh.boundsCenter??[0,0,0];
-                if(!Number.isFinite(radius)||radius<0)continue;
-                bounds={low:center.map(v=>v-radius),high:center.map(v=>v+radius)};
+        for(const e of entities){
+            let found=false;
+            // A selected model/group includes its active render descendants, in world axes.
+            for(const child of hierarchy(e)){
+                if(child===this.cursor)continue;
+                const render=child.getComponent('render'),mesh=render?.mesh;if(!render?.enabled||!mesh)continue;
+                let bounds=mesh.bounds;
+                if(!bounds){const radius=mesh.solidBox ? .5 : mesh.boundsRadius??mesh.radius,center=mesh.boundsCenter??[0,0,0];
+                    if(!Number.isFinite(radius)||radius<0)continue;
+                    bounds={low:center.map(v=>v-radius),high:center.map(v=>v+radius)};
+                }
+                const b=worldBounds(bounds,child.transform.update());if(!b.low.every(Number.isFinite)||!b.high.every(Number.isFinite))continue;found=true;
+                for(let i=0;i<3;i++){low[i]=Math.min(low[i],b.low[i]);high[i]=Math.max(high[i],b.high[i]);}
             }
-            const b=worldBounds(bounds,child.transform.update());
-            for(let i=0;i<3;i++){low[i]=Math.min(low[i],b.low[i]);high[i]=Math.max(high[i],b.high[i]);}
+            // Non-rendering actants have no mesh AABB: show a small world-space marker.
+            if(!found){
+                const p=origin(e.transform.update());for(let i=0;i<3;i++){low[i]=Math.min(low[i],p[i]-.25);high[i]=Math.max(high[i],p[i]+.25);}
+            }
         }
-        // Non-rendering actants have no mesh AABB: show a small world-space marker.
-        if(!low.every(Number.isFinite)||!high.every(Number.isFinite)){
-            const p=origin(e.transform.update());for(let i=0;i<3;i++){low[i]=p[i]-.25;high[i]=p[i]+.25;}
-        }
+        return {low,high};
+    }
+    drawSelection(e){
+        if(!this.selectionGroup&&(!e.active||e===this.cursor))return;
+        const {low,high}=this.selectionBounds(this.selectionGroup??[e]);
         const vertices=Array.from({length:8},(_,i)=>axes.map((_,j)=>(i&(1<<j))?high[j]:low[j]));
         const color=[1,.74,.25,.9];
         for(let i=0;i<8;i++)for(let j=0;j<3;j++)if(!(i&(1<<j)))this.worldLine(vertices[i],vertices[i|(1<<j)],color,1.25);
@@ -193,7 +200,7 @@ export class Gizmos {
             if(this.count+2400>=MAX_VERTICES)break;
             const m=e.transform.update(),p=projectPoint(this.vp,origin(m),this.w,this.h);if(p&&this.drawIcon(e,p))this.targets.push({entity:e,p,radius:15});
         }
-        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||this.cursorVisible)){this.drawSelection(this.selected);this.drawHandles(this.selected);}
+        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||this.cursorVisible)){this.drawSelection(this.selected);if(!this.selectionGroup)this.drawHandles(this.selected);}
     }
     hit(x,y){
         if(!this.enabled)return null;let best=null,distance=8;
@@ -216,7 +223,7 @@ export class Gizmos {
         return best;
     }
     begin(x,y){
-        const h=this.hit(x,y),e=this.selected;if(!h||!e||e.destroyed||e.transform.matrixOverride)return false;
+        const h=this.hit(x,y),e=this.selected;if(!h||!e||this.selectionGroup||e.destroyed||e.transform.matrixOverride)return false;
         const t=e.transform,parent=e.parent?.transform.update(),r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);
         const d={...h,entity:e,x,y,eye,parent:parent?.slice(),position:Array.from(t.position),rotation:Array.from(t.rotation),scale:Array.from(t.scale)};
         if(h.uniform){this.drag=d;return true;}

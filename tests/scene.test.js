@@ -85,6 +85,30 @@ test('entity-map v2 preserves IDs, ordered children, component map and shared as
     root.addChild(copy);const merged=serializeScene(root,{assets,format:'entities'});assert.equal(merged.root,data.root);assert.equal(Object.keys(merged.entities).length,6);assert.equal(new Set(Object.keys(merged.entities)).size,6);
     assert.deepEqual(serializeScene(root,{assets,format:'entities'}),merged);
 });
+test('direct v2 serialization preserves exact breadth-first layout, transforms, tags and excluded subtree',()=>{
+    const {world,root,child,assets,engine}=fixture();
+    const second=world.createEntity('Second'),grandchild=world.createEntity('Grandchild'),excluded=world.createEntity('Excluded');
+    root.addChild(second);child.addChild(grandchild);root.addChild(excluded);excluded.addChild(world.createEntity('Hidden'));
+    child.tags.add('player','visible');second.setEnabled(false);
+    grandchild.transform.setLocalMatrix([1,0,0,0,0,1,0,0,0,0,1,0,3,4,5,1]);
+    const opts={assets,exclude:excluded},legacy=serializeScene(root,opts),order=[root,child,second,grandchild];
+    const entities={};
+    for(const [i,n] of legacy.nodes.entries()){
+        const id=order[i].guid,parent=n.parent<0?null:order[n.parent].guid;
+        entities[id]={resource_id:id,name:n.name,enabled:n.enabled,parent,children:[],...n.transform,components:Object.fromEntries(n.components.map(c=>[c.type,c.data])),...(n.tags?{tags:n.tags}:{})};
+        if(parent!==null)entities[parent].children.push(id);
+    }
+    const expected={version:2,coordinates:legacy.coordinates,origin:legacy.origin,root:root.guid,entities};
+    const actual=serializeScene(root,{...opts,format:'entities'});
+    assert.equal(JSON.stringify(actual),JSON.stringify(expected));
+    assert.equal(Object.hasOwn(actual.entities,excluded.guid),false);
+    const copy=instantiateScene(engine,actual,{assets});
+    assert.equal([...copy.children].length,2);
+    assert.deepEqual([...copy.children][0].tags.list(),['player','visible']);
+    copy.destroy();
+    child.getComponent('render').color[0]=.5;
+    assert.equal(actual.entities[child.guid].components.render.color[0],1);
+});
 test('entity-map validation rejects cycles, dangling or inconsistent links, duplicates and unreachable records before mutation',()=>{
     const {root,assets,engine,world}=fixture(),data=serializeScene(root,{assets,format:'entities'}),id=data.root,child=data.entities[id].children[0];
     const invalid=[d=>d.entities[id].children.push(id),d=>d.entities[id].children.push(child),d=>d.entities[id].children.push('missing'),d=>d.entities[child].parent=null,d=>d.entities[child].resource_id='other',d=>d.entities[id].children=[],d=>d.entities[child].matrix=Array(16).fill(0),d=>d.entities[child].components.render.mesh='missing'];

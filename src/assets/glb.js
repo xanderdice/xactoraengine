@@ -17,25 +17,39 @@ export function parseGLB(input){
     let json,bin=new Uint8Array(),p=12;
     while(p<bytes.length){if(p+8>bytes.length)throw Error('GLB chunk incompleto');const n=d.getUint32(p,true),type=d.getUint32(p+4,true);p+=8;if(n%4||p+n>bytes.length)throw Error('GLB chunk inválido');const chunk=bytes.subarray(p,p+n);if(!json&&type!==0x4e4f534a)throw Error('GLB JSON debe ser primero');if(type===0x4e4f534a){if(json)throw Error('GLB JSON duplicado');json=JSON.parse(new TextDecoder().decode(chunk));}else if(type===0x004e4942){if(bin.length)throw Error('BIN duplicado');bin=chunk;}p+=n;}
     if(json?.asset?.version!=='2.0'||(json.buffers?.length??0)>1||json.buffers?.[0]?.uri||json.buffers?.[0]?.byteLength>bin.length)throw Error('Solo GLB 2.0 autocontenido');
-    for(const ext of json.extensionsRequired??[])if(!['KHR_materials_unlit','KHR_texture_basisu','KHR_materials_emissive_strength'].includes(ext))throw Error(`Extensión GLB no soportada: ${ext}`);
+    for(const ext of json.extensionsRequired??[])if(!['KHR_materials_unlit','KHR_texture_basisu','KHR_materials_emissive_strength','KHR_materials_specular','KHR_materials_pbrSpecularGlossiness'].includes(ext))throw Error(`Extensión GLB no soportada: ${ext}`);
     return {json,bin};
 }
 export function viewBytes(asset,index){const v=asset.json.bufferViews?.[index];if(!v||v.buffer!==0||!Number.isSafeInteger(v.byteLength)||v.byteLength<0||!Number.isSafeInteger(v.byteOffset??0)||(v.byteOffset??0)<0||(v.byteOffset??0)+v.byteLength>Math.min(asset.bin.length,asset.json.buffers?.[0]?.byteLength??0))throw Error('GLB bufferView inválido');return asset.bin.subarray(v.byteOffset??0,(v.byteOffset??0)+v.byteLength);}
 // Shared embedded texture source and pixel decoder for runtime import and offline bake.
+export const materialMapColorSpace=slot=>['texture','emissiveMap','specularColorMap'].includes(slot)?'srgb':'linear';
+export const glbTextureUVSupported=info=>(info.texCoord??0)===0&&!info.extensions?.KHR_texture_transform;
 export function glbTextureSource(asset,info){
-    if((info.texCoord??0)!==0||info.extensions?.KHR_texture_transform)throw Error('GLB requiere TEXCOORD_0 sin transform');
+    if(!glbTextureUVSupported(info))throw Error('GLB requiere TEXCOORD_0 sin transform');
     const t=asset.json.textures?.[info.index],index=t?.extensions?.KHR_texture_basisu?.source??t?.source,im=asset.json.images?.[index];
     if(!im||im.uri)throw Error('GLB imagen externa o inválida');
     return {index,image:im,texture:t,bytes:viewBytes(asset,im.bufferView)};
 }
 // The runtime and authoring importer share the same glTF PBR interpretation.
-export function glbMaterialRecipe(asset,index){
+export function glbMaterialRecipe(asset,index,{metadataOnly=false}={}){
     const m=asset.json.materials?.[index]??{},p=m.pbrMetallicRoughness??{};
-    const sameAO=m.occlusionTexture&&p.metallicRoughnessTexture&&m.occlusionTexture.index===p.metallicRoughnessTexture.index;
-    if(sameAO)glbTextureSource(asset,m.occlusionTexture);
+    const spec=m.extensions?.KHR_materials_specular,sg=m.extensions?.KHR_materials_pbrSpecularGlossiness;
+    if(spec&&sg||m.extensions?.KHR_materials_unlit&&(spec||sg))throw Error('Conflicting glTF material workflows');
+    const orm=sg?undefined:p.metallicRoughnessTexture;
+    const sameAO=m.occlusionTexture&&orm&&m.occlusionTexture.index===orm.index&&(!metadataOnly||glbTextureUVSupported(m.occlusionTexture)&&glbTextureUVSupported(orm));
+    if(sameAO&&!metadataOnly)glbTextureSource(asset,m.occlusionTexture);
     const strength=m.extensions?.KHR_materials_emissive_strength?.emissiveStrength??1,factor=m.emissiveFactor??[0,0,0];
     if(!Number.isFinite(strength)||strength<0||!Array.isArray(factor)||factor.length!==3||!factor.every(x=>Number.isFinite(x)&&x>=0&&x<=1))throw Error('Invalid GLB emissive factor/strength');
-    return {properties:{emissiveColor:factor.map(x=>x*strength),alphaMode:m.alphaMode??'OPAQUE',alphaCutoff:m.alphaCutoff??.5,color:p.baseColorFactor??[1,1,1,1],metallic:p.metallicFactor??1,roughness:p.roughnessFactor??1,unlit:!!m.extensions?.KHR_materials_unlit,normalScale:m.normalTexture?.scale??1,aoStrength:m.occlusionTexture?m.occlusionTexture.strength??1:0},maps:{emissiveMap:m.emissiveTexture,texture:p.baseColorTexture,normalMap:m.normalTexture,ormMap:p.metallicRoughnessTexture,aoMap:sameAO?null:m.occlusionTexture}};
+    const properties={emissiveColor:factor.map(x=>x*strength),alphaMode:m.alphaMode??'OPAQUE',alphaCutoff:m.alphaCutoff??.5,color:sg?(sg.diffuseFactor??[1,1,1,1]):p.baseColorFactor??[1,1,1,1],metallic:sg?0:p.metallicFactor??1,roughness:sg?1-(sg.glossinessFactor??1):p.roughnessFactor??1,unlit:!!m.extensions?.KHR_materials_unlit,normalScale:m.normalTexture?.scale??1,aoStrength:m.occlusionTexture?m.occlusionTexture.strength??1:0};
+    const maps={emissiveMap:m.emissiveTexture,texture:sg?sg.diffuseTexture:p.baseColorTexture,normalMap:m.normalTexture,ormMap:orm,aoMap:sameAO?null:m.occlusionTexture};
+    if(spec||sg){
+        properties.workflow=sg?'specularGlossiness':'metallicRoughness';
+        properties.specularFactor=sg?1:spec.specularFactor??1;
+        properties.specularColor=(sg?sg.specularFactor:spec.specularColorFactor)??[1,1,1];
+        maps.specularMap=spec?.specularTexture;
+        maps.specularColorMap=sg?sg.specularGlossinessTexture:spec.specularColorTexture;
+    }
+    return {properties,maps};
 }
 // Preserve PNG source channels for both linear and sRGB maps; sampling performs sRGB conversion.
 // Keep the Canvas fallback on browsers without native RGB frame access.
@@ -95,9 +109,16 @@ export function primitiveGeometry(asset,p,{skinned=false,allowMorphFallback=fals
     if(!(ix instanceof Uint32Array)||ix.length%3||ix.some(i=>i>=pos.count))throw Error('GLB índices inválidos');
     asset.work?.reserveDecoded(pos.count*32);
     const vertices=new Float32Array(pos.count*8);let radius=0;
-    for(let i=0;i<pos.count;i++){const x=-pos.data[i*3],y=pos.data[i*3+1],z=pos.data[i*3+2];if(![x,y,z].every(Number.isFinite))throw Error('GLB posición inválida');vertices.set([x,y,z],i*8);radius=Math.max(radius,Math.hypot(x,y,z));if(normal){vertices.set(normal.data.subarray(i*3,i*3+3),i*8+3);vertices[i*8+3]=-vertices[i*8+3];}if(uv)vertices.set(uv.data.subarray(i*2,i*2+2),i*8+6);}
+    for(let i=0;i<pos.count;i++){
+        const j=i*3,k=i*8,t=i*2,x=-pos.data[j],y=pos.data[j+1],z=pos.data[j+2];
+        if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))throw Error('GLB posición inválida');
+        vertices[k]=x;vertices[k+1]=y;vertices[k+2]=z;
+        radius=Math.max(radius,Math.hypot(x,y,z));
+        if(normal){vertices[k+3]=-normal.data[j];vertices[k+4]=normal.data[j+1];vertices[k+5]=normal.data[j+2];}
+        if(uv){vertices[k+6]=uv.data[t];vertices[k+7]=uv.data[t+1];}
+    }
     for(let i=0;i<ix.length;i+=3){const b=ix[i+1];ix[i+1]=ix[i+2];ix[i+2]=b;}
-    if(!normal){for(let i=0;i<ix.length;i+=3){const a=ix[i]*8,b=ix[i+1]*8,c=ix[i+2]*8,x=vertices[b]-vertices[a],y=vertices[b+1]-vertices[a+1],z=vertices[b+2]-vertices[a+2],u=vertices[c]-vertices[a],v=vertices[c+1]-vertices[a+1],w=vertices[c+2]-vertices[a+2];for(const k of [a,b,c]){vertices[k+3]+=y*w-z*v;vertices[k+4]+=z*u-x*w;vertices[k+5]+=x*v-y*u;}}for(let i=0;i<vertices.length;i+=8){const n=Math.hypot(vertices[i+3],vertices[i+4],vertices[i+5]);if(n){for(let k=3;k<6;k++)vertices[i+k]/=n;}else vertices[i+4]=1;}}
+    if(!normal){for(let i=0;i<ix.length;i+=3){const a=ix[i]*8,b=ix[i+1]*8,c=ix[i+2]*8,x=vertices[b]-vertices[a],y=vertices[b+1]-vertices[a+1],z=vertices[b+2]-vertices[a+2],u=vertices[c]-vertices[a],v=vertices[c+1]-vertices[a+1],w=vertices[c+2]-vertices[a+2];const nx=y*w-z*v,ny=z*u-x*w,nz=x*v-y*u;for(let j=i;j<i+3;j++){const k=ix[j]*8;vertices[k+3]+=nx;vertices[k+4]+=ny;vertices[k+5]+=nz;}}for(let i=0;i<vertices.length;i+=8){const n=Math.hypot(vertices[i+3],vertices[i+4],vertices[i+5]);if(n){for(let k=3;k<6;k++)vertices[i+k]/=n;}else vertices[i+4]=1;}}
     let uv2;
     if(lightmapUV2&&!skinned&&!p.targets?.length&&p.attributes.TEXCOORD_1!==undefined){
         const a=accessor(asset,p.attributes.TEXCOORD_1);
@@ -156,10 +177,20 @@ export async function loadGLB(engine,input,options={}){
     try{model=await importGLB(engine,input,options,work);success=true;return model;}
     finally{work.releaseInput();work.releaseDecoded();signal?.removeEventListener('abort',abort);engine._activeGLBImports?.delete(work);const report={...work.report(),success};engine.lastGLBImport=report;if(model)model.importPerformance=report;}
 }
-async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions={},name='GLB model',strict=false,sharePose=true,animatedLOD=autoLOD,skinLODOptions={},streaming='auto',streamingOptions={},lightmapUV2=false,bakedLightmaps=null,specularAA=undefined,weatherExposure=0,materialOverrides=null,maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576}={},work){
+async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions={},name='GLB model',strict=false,sharePose=true,animatedLOD,skinLODOptions={},streaming='auto',streamingOptions={},lightmapUV2=false,bakedLightmaps=null,specularAA=undefined,weatherExposure=0,materialOverrides=null,prepareImport=null,maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576}={},work){
     const inputBytes=await readAssetBytes(input,{maxBytes:maxInputBytes,label:'GLB',signal:work.signal,work});work.input={bytes:inputBytes.byteLength,limit:maxInputBytes};
     const asset=work.run('parseGLB',()=>parseGLB(inputBytes)),j=asset.json,r=engine.renderer,meshCache=new Map(),materials=new Map(),images=new Map(),textureOwner={},bakeOwner=bakedLightmaps?{}:null,warnings=[],impostorEntities=[],streamed=new Map();
+    // Trusted authoring callers resolve borrowed materials from the admitted JSON.
+    // Keep the source reservation and cancellation alive across this preparation.
+    if(prepareImport!==null){
+        if(typeof prepareImport!=='function'||materialOverrides!==null||bakedLightmaps||streaming!==false||autoImpostor)throw Error('Invalid GLB import preparation');
+        await work.checkpoint();
+        const prepared=await prepareImport(j,work.signal);work.check();
+        if(!prepared||typeof prepared.autoLOD!=='boolean'||!(prepared.materialOverrides===null||prepared.materialOverrides instanceof Map))throw Error('Invalid GLB import preparation result');
+        ({materialOverrides,autoLOD}=prepared);
+    }
     if(materialOverrides&&(!(materialOverrides instanceof Map)||bakedLightmaps||streaming!==false||autoImpostor))throw Error('Material overrides require a non-streamed, unbaked import without automatic impostors');
+    if(animatedLOD===undefined)animatedLOD=autoLOD;
     const borrowed=materialOverrides?new Set(materialOverrides.values()):null;
     const ownedMaterials=()=>borrowed?[...materials.values()].filter(m=>!borrowed.has(m)):materials.values();
     asset.work=work;
@@ -183,7 +214,7 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
         if(t.sampler!==undefined)warnings.push('Sampler GLB usa filtrado y wrap global del motor');images.set(key,handle);return handle;}
     async function material(index){if(materials.has(index))return materials.get(index);if(materialOverrides?.has(index)){const mat=materialOverrides.get(index);if(!r.materials.has(mat))throw Error('Invalid borrowed GLB material');materials.set(index,mat);return mat;}const {properties,maps}=glbMaterialRecipe(asset,index);
         const config={textureStreaming:true,specularAA,weatherExposure,...properties};
-        for(const [slot,info] of Object.entries(maps))config[slot]=info===null?null:await texture(info,slot==='texture'||slot==='emissiveMap'?'srgb':'linear',slot==='normalMap');
+        for(const [slot,info] of Object.entries(maps))config[slot]=info===null?null:await texture(info,materialMapColorSpace(slot),slot==='normalMap');
         await work.checkpoint();const mat=work.run('material',()=>r.createMaterial(config));materials.set(index,mat);return mat;}
     // Auto-classify only fully static imports. Skins, morphs, animated hierarchies,
     // and blended primitives retain their established render path.

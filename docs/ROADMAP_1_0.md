@@ -1,3 +1,155 @@
+# Xactora Engine 0.9.90 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0990.md): alcance implementado y backlog profesional autorizado pendiente. Mantener bloques A–J y AGENTS.md; no duplicar funcionalidades existentes. Historial en CHANGELOG.
+
+# Xactora Engine 0.9.89 — Consolidación
+
+- [Checkpoint vigente](EDITOR_0989.md). Mantener bloques A–J y autorizaciones; priorizar consolidación, residencia y gates físicos. Las entradas históricas idénticas se consultan en CHANGELOG.
+
+# Xactora Engine 0.9.88 — Instance Packing Consolidation (candidata)
+
+Historial completo de 0.9.88: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.87 — Light Preparation Efficiency (candidata)
+
+Historial completo de 0.9.87: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.86 — Physics Efficiency & Robustness (candidata)
+
+Historial completo de 0.9.86: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.85 — Skeletal Pose Allocation Efficiency (candidata)
+
+Historial completo de 0.9.85: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.84 — Transform Allocation Efficiency (candidata)
+
+Historial completo de 0.9.84: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.83 — GLB Geometry Packing & Streaming Regression (candidata)
+
+Historial completo de 0.9.83: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.82 — Descriptor & Texture Ownership Consolidation (candidata)
+
+Historial completo de 0.9.82: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.81 — Single-pass GLB Import
+
+- 0.9.80 aprobada físicamente por operador. 0.9.81 elimina el segundo análisis JSON en ProjectResources; el importador admite la fuente y resuelve materiales mediante preparación interna, sin caché nueva.
+- A/B Node con GPU simulada: 2→1 análisis por carga; P50 1,625→1,180 ms (36,7 KB), 9,030→4,433 ms (633 KB), 50,931→30,042 ms (3,15 MB, metadata sintética). JS productivo +963 B. El presupuesto agregado ahora incluye la fuente GLB mientras se preparan texturas vinculadas; posibles rechazos cerca del límite.
+- 879 Node, 265 sintaxis, Assets Layout y Virtual Layout código 0; Chromium DOM parcial por límite de ejecución. GPU física pendiente. Ver docs/EDITOR_0981.md y docs/CONTINUITY_0981.md. AGENTS.md intacto.
+- Siguiente: completar regresión DOM, validar físicamente y medir relectura de descriptores, residencia CPU y duplicaciones restantes. Autorizaciones y tareas pospuestas vigentes.
+
+---
+
+# Xactora Engine 0.9.80 — Interactive Preview No-op Elimination
+
+- 0.9.79 aprobada físicamente por el operador (`passed:true`, `validationError:null`). 0.9.80 evita capturas 3D de vistas idénticas ya mostradas o en ejecución; conserva reintentos tras fallo y los movimientos efectivos. La cola existente identifica prioridad 2 sin materializar array temporal.
+- A/B Chromium: diez eventos de rueda en el límite y diez resets neutros, 20→0 capturas interactivas; 5 MiB acumulados de salida evitada en el ensayo. GPU simulada; no implica reducción de memoria residente o FPS. JS productivo 1194681→1194900 B (+219 B); sin nuevos módulos de producción, `src/` y `tools/` intactos.
+- 877 Node, 265 JS sintaxis, Chromium DOM completo, Assets Layout y Virtual Layout aprobados. AGENTS.md intacto. Ver EDITOR_0980.md y CONTINUITY_0980.md.
+- Siguiente: validar GPU física 0.9.80, medir recarga de descriptores/GLB, fuentes CPU y cargas/liberaciones sostenidas; consolidar duplicaciones con evidencia. No iniciar cambios sujetos a autorización sin cumplir AGENTS.md.
+
+---
+
+# Xactora Engine 0.9.79 — Preview Readback & Code Consolidation
+
+- 0.9.78 aprobada físicamente por el operador (`passed:true`, `validationError:null`). 0.9.79 reutiliza `assetBytes`, consolida el reset de seguimiento de previews de Assets y evita su duplicación al remontar filas virtuales; copia nativa de píxeles RGBA/BGRA y conservación de alpha opaco, padding y ownership.
+- A/B 256×256: P50 conversión RGBA 0,312→0,174 ms, BGRA 0,300→0,146 ms; readback GPU y número de capturas no cambian. Observador desconectado 2→1 veces por render probado. JavaScript de src/editor sin auditorías/tools 1.194.731→1.194.681 B, sin archivos productivos nuevos, `src/` y `tools/` idénticos. Ver EDITOR_0979.md.
+- 877 Node, 265 JS sintaxis y benchmark MJS comprobado por separado; Chromium DOM, Assets Layout y Virtual Layout terminados con código 0 (GPU simulada). AGENTS.md intacto.
+- Siguiente: GPU física 0.9.79, revisar capturas interactivas y relectura de descriptores, cuantificar fuentes CPU y cargas/liberaciones sostenidas, consolidar duplicaciones comprobadas. No eliminar funcionalidades, pruebas ni documentación para reducir tamaño artificialmente; autorizaciones específicas y tareas pospuestas siguen vigentes.
+
+---
+
+# Xactora Engine 0.9.78 — Persistent Viewport Camera
+
+- 0.9.77 aprobada físicamente por el operador. 0.9.78 persiste `editorViewport` por escena, sin guardar navegación en historial ni modificar cámaras runtime. Guardado automático de vista mediante FIFO y escritura atómica, sin serializar World ni resolver assets para cambios exclusivos de vista.
+- Comparación de estrategias en 10000 actantes: cuerpo de solicitud 3009121→174 B, P50 local 125,905→47,330 ms; no A/B de versiones ni mejora global de FPS. Dos ensayos de historial de 144 operaciones, contadores constantes; heap inconcluyente.
+- 876 Node, 265 sintaxis, Chromium DOM completo con estrés y layouts aprobados; GPU simulada. Consultar `docs/EDITOR_0978.md` y `docs/CONTINUITY_0978.md` para detalle, fallo inicial y limitaciones.
+- Siguiente: GPU física 0.9.78, residencia de fuentes CPU recuperables y mediciones de carga/liberación en escenas grandes; backlog general abierto, autorizaciones AGENTS.md vigentes.
+
+---
+
+# Xactora Engine 0.9.77 — Resource Residency Efficiency
+
+- 0.9.76 validada físicamente por el operador; 0.9.77 optimiza ProjectResources sin alterar el contrato de residencia, eliminando recorrido con registro vacío y copia/ordenación de entradas retenidas. A/B de 10000 entradas conservadas P50 1,511→0,272 ms (operación aislada).
+- Ensayo Chromium de 48 ediciones/Undo/Redo: contadores constantes y cinco muestras heap tras GC; incremento final 501312 B, sin diagnóstico concluyente de fugas. 874 Node, 264 sintaxis, DOM completo con estrés y layouts aprobados (GPU simulada). Ver EDITOR_0977.md y CONTINUITY_0977.md para resultados y límites.
+- Siguiente: GPU física de 0.9.77, medición sostenida en escenas grandes y residencia de fuentes CPU; restantes fases abiertas. AGENTS.md intacto y autorizaciones específicas vigentes.
+
+---
+
+# Xactora Engine 0.9.76 — Direct Scene Serialization
+
+- 0.9.75 aprobada físicamente. 0.9.76 elimina la representación v1 intermedia al serializar escenas v2 mediante el mismo codec; formato y contrato conservados. A/B y límites de medición en EDITOR_0976.md y CONTINUITY_0976.md.
+- Siguiente: validar físicamente 0.9.76, medir heap estabilizado con ediciones/Undo/Redo repetidos, residencia CPU recuperable y coste integral de invalidación de mapas. Backlog general abierto; no iniciar tareas pospuestas o sujetas a autorización sin cumplir AGENTS.md.
+
+---
+
+# Xactora Engine 0.9.75 — Material Commit & Preview Efficiency
+
+- Dos auditorías físicas 0.9.74 aprobadas. 0.9.75 elimina commits de material sin cambio y restaura prioridad visible de miniaturas invalidadas. Las dependencias de cambios reales se conservan. Ver EDITOR_0975.md y CONTINUITY_0975.md.
+- Siguiente: validar físicamente 0.9.75, medir heap estabilizado en sesiones de edición/Undo/Redo; evaluar invalidación de mapas y residencia CPU recuperable. El backlog general sigue abierto y las autorizaciones específicas de AGENTS.md vigentes.
+
+---
+
+# Xactora Engine 0.9.74 — Unified Virtual Asset Pickers & Color Editing
+
+- 0.9.73 validada físicamente. 0.9.74 integra selector cuadrado de colores de material y virtualización de modelos GLB/mallas en selector común; optimiza referencias de assets de capturas del historial. Ver EDITOR_0974.md y CONTINUITY_0974.md.
+- Siguiente: validar 0.9.74 físicamente y el selector nativo en Windows; medir heap estabilizado en capturas y Undo/Redo, invalidación de mapas y costo integral de previews, residencia de fuentes recuperables. Backlog general abierto; las autorizaciones específicas de AGENTS.md y tareas pospuestas siguen vigentes.
+
+---
+
+# Xactora Engine 0.9.73 — Material Swatches & Snapshot Efficiency
+
+- 0.9.72 validada físicamente. 0.9.73 incorpora muestras de mapas/colores del material pedidas por el operador y reduce asignaciones temporales en capturas JSON sin cambiar historial o persistencia. Pruebas Node/DOM/layout aprobadas; GPU física pendiente. Ver EDITOR_0973.md y CONTINUITY_0973.md.
+- Siguiente: validar 0.9.73, medir capturas y heap sostenido, invalidación de cambios de mapas y latencia integral de previews; después residencia de fuentes y consolidación de UI. Backlog general abierto; no iniciar tareas pospuestas ni cambios sujetos a autorización sin cumplir AGENTS.md.
+
+---
+
+# Xactora Engine 0.9.72 — Selective Preview Invalidation
+
+- 0.9.71 aprobada por el operador y suite DOM completa reejecutada con código 0. 0.9.72 reduce invalidación de preview de material mediante dependencias existentes, sin registro paralelo. 41→5 candidatos afectados y 63→2 canvas descartados en fixtures; conserva fallback global y cambios de mapas. Consultar EDITOR_0972.md y CONTINUITY_0972.md para alcance, pruebas y límites.
+- Siguiente: auditoría física 0.9.72, medición de capturas/serialización y heap estabilizado, residencia de fuentes y consolidación de UI. No implica cierre de todo el backlog; mantener gates y autorizaciones según AGENTS.md.
+
+---
+
+# Xactora Engine 0.9.71 — Editor Transaction & History Optimization
+
+- 0.9.70: auditoría WebGPU física del operador aprobada. Se inicia consolidación transaccional: reutilizar JSON de comparación e historial en el transporte de autoguardado; mismo documento y contrato HTTP, sin cambiar arquitectura ni servidor. No elimina las capturas anterior/posterior ni la reconstrucción del Undo/Redo.
+- A/B reproducible en Node, 20 muestras por tamaño; mediana de preparación para 10k actantes 34,405 → 16,869 ms. 869 tests Node y 260 sintaxis aprobados. Chromium DOM parcial por límite externo; GPU física de 0.9.71 pendiente. Ver `EDITOR_0971.md`.
+- Siguiente puerta: completar regresión de navegador y auditoría nativa 0.9.71. Después medir capturas y heap, invalidación selectiva de miniaturas mediante relaciones existentes, residencia de fuentes, simplificación UI y restantes bloques del backlog. La autorización general del operador no elimina la autorización específica exigida por AGENTS.md para dependencias, cambios significativos, infraestructura y riesgos; no se ejecutaron tareas pospuestas en esta candidata.
+
+---
+
+# Xactora Engine 0.9.70 — Editor Optimization & Consolidation
+
+Historial completo de 0.9.70: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.69 — Asset Inspectors & Unified Audit
+
+- Inspector inspirado en documentación oficial PlayCanvas: preview automático, material por secciones, datos geométricos de sólo lectura, mouse/teclado sin sliders. Texturas raster: zoom y pan de canvas limitado, sin texturas GPU nuevas. KTX2 no tiene preview raster. Operaciones de archivo trasladadas a menú contextual de assets, sin duplicar menús ni perder reemplazo/renombrado.
+- Ayuda → Auditar editor ejecuta memoria antes/después, audio nativo, input sintético y la suite nativa editor en la misma consola; no abre diálogo. Laboratorios City/Mountain/Character/Lighting siguen independientes por URL, no ejecutados automáticamente. Próximos gates del editor integrados al mismo comando.
+- GPU física 0.9.68 aprobada en consola del operador (incluido Specular 6457 y Glossiness 41168 píxeles). 0.9.69 sin cambios en `src/`, sin nuevas dependencias. Ver docs/EDITOR_0969.md y CONTINUITY_0969.md.
+
+---
+
+# Xactora Engine 0.9.68 — Material & Memory Consolidation
+
+Historial completo de 0.9.68: [CHANGELOG.md](../CHANGELOG.md).
+
+# Xactora Engine 0.9.67 — Materiales autoritativos y workflows especulares
+
+- `.mat` es SSOT de propiedades. `.xac` registra identidad/ruta; `scene.json` mantiene el manifest derivado de recursos usados, sin procedencia GLB voluminosa. Actualizar escena activa al editar, y escenas cerradas sólo al abrir; refrescar recursos residentes y previews afectados. Texturas/mallas incluyen ID, nombre de archivo y ruta en el manifest. No watcher continuo.
+- Importación GLB conserva identidad authored cuando es válida y única para el registro, y fallback persistente; conserva GUID original del material. Reimportación explícita compatible restablece sus `.mat`, incluso con GLB idéntico; preservar referencias, validar antes de escribir, rollback ante fallos ordinarios. Layout, nombres, IDs y bytes de imágenes deben seguir siendo compatibles.
+- Specular y Specular Glossiness integrados en importador, Inspector, materiales y PBR WGSL; dos mapas opcionales, canales alpha lineal y RGB sRGB, sin segundo renderer. Mantener metadata de extensiones no renderizadas. Materiales especulares avanzados excluidos del impostor convencional. GPU física pendiente; nuevo gate `preview3D.specularVisual`.
+- Build del juego (unificación/minificación de scene.json), networking, servidores y streaming pospuestos. No nuevas dependencias ni migración automática. Ver docs/EDITOR_0967.md y CONTINUITY_0967.md.
+
+---
+
+# Xactora Engine 0.9.66 — Identidad y metadatos de materiales GLB
+
+Historial completo de 0.9.66: [CHANGELOG.md](../CHANGELOG.md).
+
 # Xactora Engine 0.9.65 — Estabilización de autoría
 
 - Filtros flotantes, interruptores compartidos, expansión/contracción de ramas, revisión y limpieza focalizada sin cambios de runtime. 859 Node, 258 sintaxis, DOM/virtual/assets aprobados. Ver EDITOR_0965.md y CONTINUITY_0965.md. GPU física pendiente; no añadir dependencias de build sin autorización, ni reabrir funcionalidades pospuestas. 
@@ -20,39 +172,15 @@
 
 # Xactora Engine 0.9.62 — Escenas de runtime, NPC, tags y proyecto XAC
 
-- Base 0.9.61 (SHA-256 `0ff00f280ae2d5080b5fd1890ebe50a8288667a465cbdd07126493c5c0d4d683`). El operador aprobó auditoría WebGPU nativa 0.9.61: touchControls y gates anteriores true, validationError null; 799858 triángulos, 23 draws, GPU instrumentada 0.32768 ms, CPU envío 1.285 ms, frame 16.545 ms a 1061×470. Muestra individual, no benchmark.
-- `engine.scenes`/`SceneManager`: carga documento v1/v2, URL asíncrona limitada a 8 MiB con AbortController, reemplazo o aditiva, descarte de documento inválido antes de sustituir, selección de cámara, unload/clear, sólo raíces gestionadas. Hasta 10000 actantes gestionados; usa codec y mismo World. Recursos compartidos suministrados y poseídos por consumidor; no cargador de proyectos ni assets automático. `prepareScripts` opt-in sólo registrados; libera scripts/física/audio de actantes destruidos. Cancelación al perder dispositivo/Stop de editor; no promete rollback de efectos arbitrarios de scripts ni cleanup que lance excepciones. 
-- Tags persistentes de actantes, OR/AND, sensibilidad de mayúsculas, búsqueda bajo demanda; límite 128 etiquetas únicas de hasta 128 caracteres, rechazar vacías, comas, controles y espacios extremos. NPC `npc` habilitable indica control IA, excluye input humano y seguimiento legacy de jugador; API manual de Character Controller intacta. Camera Controller explícito independiente. Sin NavMesh, pathfinding, avoidance ni decisiones IA.
-- Pointer Lock opt-in en canvas, requiere gesto y permiso; eventos relativos de mouse sin duplicar movimiento, soporta retorno Promise y legacy, limpia al cancelar/perder foco/salir/Stop/dispose. Botón durante Play. Auditoría sintética, no certificación OS.
-- Nuevos proyectos `<nombre>.xac` JSON en raíz, mismo registro y directorios `assets/`, `scenes/`. Lectura legacy `project.json`, conversión explícita por hardlink sin sobrescritura y eliminación del nombre antiguo (requiere filesystem compatible). Nunca migrar automáticamente. Apertura carpeta o archivo. Padre de proyecto en pestaña Escenas, inspector con nombre/ruta/formato/coordenadas/cantidad y descripción/escena inicial editables. Cola y escritura atómica existentes. Menú contextual: renombrar, duplicar, eliminar, activar/desactivar, encuadrar, guardar prefab y crear hijos; reusar comandos, respetar protecciones de autoría.
-- Se trasladaron examples y fixtures completos a `editor/audits/`, accesibles desde Ayuda, redirección HTTP 308 de `/examples/*`, inicio raíz editor. No se duplican fixtures ni se eliminan auditorías. Las páginas técnicas siguen separadas del viewport activo para aislar pruebas. Actualizados imports y rutas de tests.
-- Pruebas: 854/854 Node, 257/257 sintaxis. 57 focalizadas nuevas/relacionadas; 84 focalizadas previas a últimos ajustes. Chromium editor-dom completo, assets/layout y virtualización (10k actantes/assets) código 0; nuevo flujo `.xac`, raíz/Inspector, menú duplicar/eliminar, tags/NPC, búsqueda y disco. Primera regresión DOM falló por versión estática 0.9.61 en ayuda; corregida a 0.9.62, segunda ejecución completa aprobó. GPU/LocalStorage simulados; DOM, HTTP, disco, física CPU reales. Nuevos gates `sceneManager`, `npcTags`, `pointerLockInput` pendientes de ejecución nativa del operador. No se midió FPS adicional, RAM física ni captura de mouse OS real.
-- Sin nuevas dependencias. Código JS de producción sin auditorías: src 801493→810954 B, editor autoría 212822→221902 B, tools 100375→103414 B; total 1114690→1136270 B (+1.94%). Auditorías trasladadas 553297→553729 B. Revisión focalizada, no certificación exhaustiva de código muerto. START 8918. ZIP sin validation/.
-- Pendiente de autorización: BUILD.bat y único JS minificado en src/build; requiere bundler/minificador probado (propuesta esbuild build-only), workers y recursos de código embebidos, conservar una sola clase y validar ambos modos de entrada. No hay bundle ni BAT falsamente funcional en esta entrega. Animaciones automáticas, Root Motion, IK y prefabs vinculados/overrides pospuestos; JS authored no autorizado.
-
----
+Historial completo de 0.9.62: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.61 — Entrada táctil de gameplay
 
-- Base 0.9.60, SHA-256 `ae7c3612929098e66b2f68073b09b9076ca67123098cc7d368e9c9e49e150d2f`. La auditoría nativa 0.9.60 no fue recibida; se conserva el resultado previo de 0.9.59, no se declara otra aprobación física.
-- Input: `setTouchControls(true/false)` opt-in en canvas enfocable. Roles fijos por contacto: mitad izquierda stick flotante X/Z (radio CSS 12–64 px según área, zona muerta radial 15%, magnitud acotada a 1), mitad derecha vista, esquina inferior derecha (último 25% en ambos ejes) salto por flanco. Tres roles simultáneos, no reasignar al cruzar zonas, ignorar contactos extra. Prioridad teclado, stick táctil activo, gamepad. Deltas de vista consumidos una vez; limpiar al soltar/cancelar/perder captura/foco, ocultar documento, Stop o dispose. No añadir listeners de otro sistema; reutilizar eventos Pointer, Input y lectura por paso físico/render existentes. `touch-action` se restaura al deshabilitar; no bloquear la página fuera del canvas.
-- Camera Controller: Free Fly/WASD Fly admiten stick analógico y vista táctil, sin exigir RMB en touch; mouse conserva contrato. First Person/Third Person/Orbit admiten arrastre de vista. Fixed/Top Down/Look At no consumen vista táctil. Cámara de vuelo consume movimiento humano cuando corresponde; NPC/solver intactos. Sin pinza, vuelo vertical táctil, cámara gamepad ni UI de juego personalizable. No modificar codec ni renderer. Editor sólo habilita en Play/Resume, deshabilita en Pause/Stop; guías generales no interactivas en puntero grueso, acciones dependen de los componentes activos. Dos entradas públicas 0.9.60 conservadas.
-- Pruebas: 847/847 Node (17 focalizadas en tests/input.test.js); 255/255 sintaxis. Chromium editor-dom completo código 0: PointerEvents sintéticos en canvas real, movimiento/salto, Pause/Resume, Stop conserva archivo byte a byte, regresiones anteriores sin errores de página reportados. Assets/layout y virtualización código 0. Runtime-entry código 0 con emulación CDP de tres contactos simultáneos, movimiento, delta de vista, salto único, cancelación/liberación y restauración CSS; prueba de navegador real emulado, no teléfono físico. Navegador usa puente de módulos de pruebas; HTTP/disco/física CPU/Web Audio reales en editor, GPU/LocalStorage simulados. Gate `touchControls` sintético en auditoría editor, aún no ejecutado en GPU física. No medir FPS, latencia táctil ni RAM física en este incremento.
-- Grafo léxico de imports literales 255 módulos/1035 relaciones, sin ciclos ni destinos relativos ausentes tras normalizar query/fragment de URL. Núcleo JS 798295→801493 B, editor 211415→212822 B, tools 100375 B iguales; total 1110085→1114690 B (+0.415%). Sin nuevos módulos JS, dependencias, gestores, shaders o pasadas GPU. Revisión focalizada, no prueba exhaustiva de código muerto. START 8918, ZIP sin validation/.
-- Próximo F: locomoción y selección de animaciones Idle/Walk/Run/Jump reutilizando Animation y Character Controller; luego integración de juego, navegación y exportación. Prefabs vinculados/overrides y ejecución externa de JS permanecen pospuestos. Certificación móvil y estabilidad larga abiertas.
-
----
+Historial completo de 0.9.61: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.60 — API pública y dos entradas de carga
 
-- Auditoría WebGPU nativa 0.9.59 aprobada por operador en dos ejecuciones: `cameraCollision:true`, `cameraControllers:true`, `passed:true`, `validationError:null`, GUIDs y liberación correctos. Ambas 799.858 triángulos, 23 draws, 0 draws de sombras; GPU instrumentada 2,097152/1,048576 ms a 1007×470/1061×470 respectivamente; CPU envío 0,880/1,125 ms. Muestras aisladas, sin inferir cambios sistemáticos.
-- Clase principal real `xactoraengine` (minúsculas), exportada por `src/engine.js`. Construcción `new xactoraengine()` y `await init(canvas, options)`; `create(canvas, options)` comparte la inicialización. Alias `Engine` apunta a la misma clase por compatibilidad; se mantiene construcción avanzada con dispositivo GPU suministrado. Rechazo de doble inicialización, uso prematuro de start/input, dispose durante inicialización y limpieza de errores. No solicitar GPU al construir sin argumentos.
-- Entrada clásica opcional `src/xactoraengine.global.js`: `xactoraengineReady` Promise de importación nativa, expone `globalThis.xactoraengine` y entrega exports auxiliares. Sin import en código consumidor clásico, sin bundle ni dependencias, sin duplicar implementación o carga en el mismo origen. Esperar disponibilidad e init; no es carga síncrona de módulos, conservar árbol src y rutas relativas. No ejecutar scripts authored del editor.
-- README de producto incorpora el logo oficial existente (180 px en HTML, sin duplicar asset) y ambos ejemplos. Editor, demos, pruebas y referencias de API documental usan el nombre canónico. Historial CHANGELOG preservado. No cambia codec, shaders, renderer, cámara ni física.
-- Validación: 844/844 Node, 255 sintaxis, 16 pruebas focalizadas lifecycle; test HTTP real de script clásico, módulo y logo; Chromium runtime-entry mediante puente de import map, clase idéntica, carga repetida, helpers y logo original decodificado 1024×1024. Navegación HTTP Chromium bloqueada por el entorno (ERR_BLOCKED_BY_ADMINISTRATOR), no afirmar carga HTTP real en Chromium; HTTP se comprueba aparte en Node. Editor DOM, assets y virtualización alcanzaron sus comprobaciones finales sin errores reportados, GPU/LocalStorage simulados. Test inicial lifecycle falló por fixture que esperaba una microtarea de más; corregido para verificar antes de completar init. Auditoría física 0.9.60 pendiente.
-- Grafo léxico 255 módulos, 1035 relaciones, 0 ciclos o imports relativos ausentes detectados. JS núcleo 796639→798295 B, editor 211401→211415 B, tools 100375 B iguales; total 1108415→1110085 B (+0,151%). Un módulo nuevo de entrada de 305 B; sin nuevos managers, dependencias o pasos GPU. No medición de FPS para este cambio de arranque. START 8918, ZIP sin validation/. Próximo F/I: touch y locomoción/animación; prefabs vinculados/overrides y scripts externos pospuestos.
-
----
+Historial completo de 0.9.60: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.59 — Cámara y mundo abierto
 
@@ -64,118 +192,55 @@
 
 # Xactora Engine 0.9.58 — Controladores independientes
 
-- Solicitud explícita del operador: Character Controller sólo movimiento físico (IA/jugador); Camera Controller independiente con `target` de actante y modos Fixed, Free Fly, WASD Fly, Third Person, First Person, Orbit, Top Down y Look At. Nuevo `cameraController` opcional, fixed por defecto. El target GUID no exige Character Controller. Cámara activa en Play, Stop restaura checkpoint; catálogo virtualizado y atributos según modo.
-- Reutilizar Input, Transform, Physics, loop, codec y renderer. Matemática de vuelo compartida con editor; colisión opcional Third Person/Orbit mediante sphereCastAll, dirección común a render/LOD/streaming/input. No nueva pasada GPU, módulo de producción, manager o dependencia. Cámara de vuelo consume entrada humana para evitar movimiento involuntario de personaje; IA manual intacta. Sin suavizado, pointer lock ni touch/gamepad de cámara.
-- V2 GUID; referencias internas remapeadas en copias (V1 índice local convertido a GUID), externas conservadas e inertes si no resuelven. Compatibilidad de lectura anterior; cámaras 0.9.57 con followPlayer funcionan sólo sin controlador explícito. No se cambian prefabs vinculados/overrides ni ejecución de JS externo (pospuestos). No se recibió auditoría nativa 0.9.57 en este turno.
-- 838/838 Node, 254 sintaxis, 42 pruebas focalizadas, editor DOM completo, assets y virtualización código 0. DOM/HTTP/disco/física CPU/Web Audio reales; GPU y LocalStorage simulados. Gate nuevo `cameraControllers` pendiente validación física. No certificación de FPS, móvil o gamepad físico. Ver docs/EDITOR_0958.md y docs/CONTINUITY_0958.md. START 8918, ZIP sin validation/.
-- Siguiente F/I: suavizado opcional si se justifica, touch y animaciones Idle/Walk/Run/Jump. No reintroducir dependencia de la cámara con el jugador.
-
----
+Historial completo de 0.9.58: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.57 — Cámara de seguimiento
 
-- Operador aprobó auditoría WebGPU nativa 0.9.56 (`cameraRelativeControls:true`, `passed:true`, `validationError:null`, GUID y liberación correctos). 1061×470, 799.858 triángulos, 23 draws, cero draws de sombra, una vista cacheada; CPU envío 1,330 ms, GPU instrumentada 1,048576 ms, frame 16,005 ms. Muestra aislada; no evidencia de regresión sistemática.
-- Cámara activa con `followPlayer:true` opcional y `followOffset` mundial desde el centro de la cápsula (default [0,2,-5] m). Sigue un único Character Controller activo con `playerInput:true`; no selecciona arbitrariamente entre varios. Se actualiza al iniciar simulación y después de gameplay/física, antes de streaming/render. Usa target y Transform existentes, misma dirección de cámara para input. Stop restaura checkpoint; sin seguimiento en edición o pausa. Codec v1/v2 conserva lectura de escenas anteriores; los lectores antiguos estrictos no aceptan campos nuevos. Sin referencias de prefab nuevas ni JS externo.
-- `parentLocalDelta` se centraliza en math y se reexporta desde gizmos para conservar API; nuevo módulo focalizado core/camera.js, sin dependencias, manager, reloj, shader ni pasada GPU. No sigue si falta candidato único, padre singular, cámara con matriz local/solver propio o antecesora del jugador. No hay aún suavizado, órbita, obstáculos ni multijugador.
-- 833/833 Node, 254 controles de sintaxis, 37 pruebas focalizadas, Chromium completo código 0 (CPU/DOM/HTTP/disco/Web Audio reales; GPU/LocalStorage simulados, RAF simplificado). Núcleo 782456→784620 B; editor 203748→205432 B; tools 100375 B; total 1086579→1090427 B (+0,354%). Grafo léxico 254 módulos/927 aristas, 0 ciclos/imports ausentes detectados. No certificación exhaustiva de código muerto ni FPS. Gate `cameraFollow` pendiente GPU física. Ver docs/EDITOR_0957.md y docs/CONTINUITY_0957.md.
-- Siguiente F/I: colisión de cámara, touch y animaciones; preservar prefabs vinculados/overrides pospuestos, JS externo no autorizado. START 8918, ZIP sin validation/.
-
----
+Historial completo de 0.9.57: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.56 — Movimiento relativo a cámara
 
-- Dos auditorías WebGPU nativas 0.9.55 aprobadas por operador: `playerControls`, `passed`, liberación y GUIDs true, `validationError:null`. Misma geometría y resolución que 0.9.54: 799.858 triángulos, 23 draws, cero draws de sombras, una vista cacheada. GPU instrumentada 0,196608/0,98304 ms; frame 16,695/16,705 ms; muestras individuales, no benchmark controlado. No modificar renderer por estos datos.
-- `character.cameraRelative` opcional, false/ausente conserva ejes mundo. Con `playerInput:true`, WASD/flechas/stick se orientan por cámara activa, target o frente mundial, sin afectar magnitud, salto ni solver. Una conversión compartida por paso fijo sólo si hay consumidor relativo. Sin nuevo sistema, polling en edición ni cambios de renderer. Codec v1/v2 y checkpoint conservan configuración; lectores anteriores estrictos no reconocen nuevo campo. Sin prefabs vinculados/overrides ni JS externo.
-- 830/830 Node, 253 sintaxis, 49 focalizadas iniciales, Chromium completo código 0 (DOM/HTTP/disco/física CPU y Web Audio reales, GPU/LocalStorage simulados, RAF simplificado). Nuevo gate `cameraRelativeControls` reproducido con CPU/renderer stub; GPU física pendiente. Núcleo 781306→782456 B, editor 202628→203748 B, tools 100375 B; total 1084309→1086579 B (+0,209%). Grafo léxico 253 módulos/921 aristas, 0 ciclos/imports ausentes detectados; sin certificación exhaustiva de código muerto. Sin dependencias/módulos/pasadas nuevos. Ver docs/EDITOR_0956.md y docs/CONTINUITY_0956.md.
-- Siguiente F/I: cámara de seguimiento, touch y animaciones. Prefabs vinculados/overrides pospuestos por operador y JS externo no autorizado. START 8918, ZIP sin validation/.
-
----
+Historial completo de 0.9.56: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.55 — Control jugable de personajes
 
-- Auditoría WebGPU nativa 0.9.54 aprobada por operador, `passed:true`, `validationError:null`; la prueba específica de audio en su dispositivo no fue enviada. Misma resolución 1061×470 que 0.9.52: 13 instancias visibles, 799.858 triángulos, 23 draws, 0 draws de sombras, 1 vista cacheada; CPU envío 1,005 ms frente a 1,125 ms (−10,67%), GPU instrumentada 0,196608 ms igual, frame 16,690 frente a 16,615 ms (+0,45%). Muestras individuales, no benchmark A/B. No modificar renderer/LOD/sombras por estos datos.
-- Character Controller añade opción authored `playerInput` booleana opcional (false/ausente conserva control manual). Inspector: Control del jugador; WASD/flechas, Espacio, stick izquierdo y botón 0 de gamepad estándar índice 0. Ejes mundo LH, movimiento normalizado por solver, zona muerta radial .2 y teclado prioritario. Salto por flanco, tap de teclado entre pasos retenido una vez. Reutiliza Input, Engine, Physics y codec v1/v2, sin scripts externos, nuevos sistemas o trabajo de sondeo en edición. Sólo una muestra por paso fijo si hay controladores activos aptos; todos los opt-in comparten la entrada. Stop restaura GUIDs/configuración y descarta movimiento transitorio. Escenas anteriores compatibles al leer; motor anterior no acepta el nuevo campo estricto. No se modifica identidad/vinculación/propagación de prefabs ni overrides (pospuestos por el operador).
-- 828/828 Node, 253 sintaxis, 47 pruebas focalizadas, Chromium editor completo código 0 (teclado real del navegador automatizado, DOM/HTTP/disco/física CPU y Web Audio reales; RAF de simulación simplificado, GPU/LocalStorage simulados); gamepad sólo simulado. Núcleo 779.210→781.306 B (+0,269%), editor 201.651→202.628 B (+0,484%), tools 100.375 B sin cambios; total JS 1.081.236→1.084.309 B (+0,284%). Grafo léxico 253 módulos/918 aristas, 0 ciclos/imports relativos ausentes detectados. Sin módulos, dependencias, shaders, pasadas ni managers nuevos. No es certificación exhaustiva de código muerto ni medición de FPS. Gate `playerControls` pendiente de GPU nativa (entrada sintética, no certificación gamepad físico).
-- Siguiente F/I: cámara de juego y entrada relativa a cámara, controles touch, luego animación, audio automático e integración. Mantener prefabs vinculados/overrides pospuestos, no ejecutar JS de proyecto sin autorización. START 8918, ZIP sin validation/. Ver docs/EDITOR_0955.md y docs/CONTINUITY_0955.md.
-
----
+Historial completo de 0.9.55: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.54 — Presupuesto acumulado PCM de audio
 
-- Operador aprobó auditoría nativa 0.9.53 (`prefabTemplates`, `gameCheckpoint`, `guidIdentity`, `guidReleased`, `released`, `passed` true, `validationError:null`). **Operador no autorizó prefabs vinculados/overrides y pidió dejar ese bloque para más adelante.** Se conservan plantillas independientes y su edición, sin alterar codec ni formato. La ejecución de JS externo sigue sin autorización.
-- AudioSystem centraliza la admisión PCM acumulada de buffers únicos usados por voces activas, con el valor de `ResourcePolicy.decodedImportBudget()` como presupuesto independiente de importación; fallback sin política 128 MiB. Rechaza exceso antes de crear nodos Web Audio, conserva voz anterior ante rechazo/fallo, cuenta una sola vez un AudioBuffer compartido y deriva `activePCMBytes` de `active`, sin caché, contador mutable duplicado ni trabajo nuevo por frame. El editor conserva límite de fuente y elimina su guarda PCM por clip redundante. No promete limitar pico de decode, RAM física, copias internas del navegador ni buffers de consumidores externos. No hay deduplicación de decodes por ID ni streaming, autoplay o cambios del codec.
-- Ensayo A/B Node con Web Audio simulado: 16 clips distintos nominales de 8 MiB, gama baja, 128→48 MiB admitidos (-62,5%), 16→6 voces (10 rechazos), no ahorro a igual carga. Un mismo buffer de 8 MiB compartido por 16 voces: 8→8 MiB lógicos, sin rechazos. Prueba Web Audio real en Chromium headless: 16 voces de un buffer silencioso de 17.640 B, cero PCM activo al terminar, contexto cerrado. No mide salida audible, RAM física o FPS.
-- 823/823 Node, 253 controles de sintaxis, Chromium editor completo aprobado (GPU/LocalStorage simulados, DOM/HTTP/disco y decode Web Audio reales); núcleo 777.764→779.210 B (+0,186%), editor JS 201.776→201.651 B (-0,062%), tools 100.375 B sin cambios. Total JS 1.079.915→1.081.236 B (+0,122%). Sin módulos de producción, dependencias ni pasadas nuevos. GPU física 0.9.54 y audio en dispositivo del operador pendientes. START 8918, ZIP sin validation/. Ver docs/EDITOR_0954.md y docs/CONTINUITY_0954.md.
-- Siguiente: retomar gameplay F e integración I (input/controller, cámaras y audio); presupuesto de picos de decode/streaming musical y estabilidad móvil siguen abiertos. No continuar prefabs vinculados ni ejecutar JS de proyecto sin autorización explícita.
-
----
+Historial completo de 0.9.54: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.53 — Edición explícita de plantillas de prefab
 
-- Auditoría nativa 0.9.52 aprobada por operador: `prefabTemplates`, `scriptBindings`, `gameplayComponents`, `gameCheckpoint`, `guidIdentity`, `guidReleased`, `released`, `passed` verdaderos; `validationError:null`. Escena 1061×470, 13 instancias visibles, 12 lotes, 1 instanciado, 8 con LOD, 799.858 triángulos LOD0 y 23 draws. Sombras: 0 draws, 1 vista cacheada en ambas muestras; CPU submit 1,125 ms (−5,46% vs muestra 0.9.51), frame 16,615 ms (−0,72%), GPU instrumentada 0,196608 ms (igual). Muestras individuales, no benchmark A/B ni evidencia de saturación; mantener calidad/LOD/sombras.
-- Edición → Actualizar prefab…: seleccionar actante authored, elegir plantilla existente mediante el catálogo virtualizado compartido, confirmar reemplazo explícito. Usa `SceneSession.prefab`, el codec v1, `ProjectSession` FIFO y `EditorProjects` con escritura atómica. No crea otro archivo ni cambia ID/ruta/registro, escenas, GUIDs o historial. Cancelar no escribe; contenido byte-idéntico no vuelve a escribir. Los siguientes ejemplares usan la plantilla actualizada; los anteriores permanecen independientes. Límite 2 MiB UTF-8 y referencias verificadas antes de escribir; validación de componentes/hierarquía completa al capturar/instanciar en el codec, no prometer un validador completo de codec en servidor. No ejecuta scripts.
-- Núcleo idéntico 777.764 B; editor JS 200.298→201.776 B; tools 99.675→100.375 B; total 1.077.737→1.079.915 B (+0,2021%). Sin módulos JS nuevos, dependencias, recursos GPU ni trabajo por frame. Se consolidaron los metadatos de los cuatro tipos del selector en una tabla local, no un manager. 820/820 Node, 253 sintaxis; grafo léxico de imports literales al inicio de línea y dinámicos literales 253 módulos/918 aristas, 0 ciclos/imports relativos ausentes detectados (no certificación exhaustiva de código muerto). Chromium focalizado de actualización aprobado; layout de assets y virtualización 10.000+10.000 aprobados. Chromium completo en la segunda ejecución código 0, incluida actualización de prefab; primera ejecución llegó a prefab y falló por fixture que consultaba Main.json en lugar de la escena activa Audio.json, corregido para consultar xeProjectScene. GPU/LocalStorage simulados; DOM, HTTP, disco y física CPU reales. GPU nativa 0.9.53 pendiente. START 8918; ZIP sin validation/.
-- Siguiente: diseñar identidad estable de nodos de prefab, correspondencia con GUIDs de instancia y política de overrides/reconciliación antes de propagar cambios. No inferir vínculo de copias v1 por posición, nombre o índice de nodo; preservar proyectos existentes. Solicitar autorización antes de cambios significativos del contrato del codec. Ejecución directa de JS externo sigue pendiente de autorización. Ver docs/EDITOR_0953.md y docs/CONTINUITY_0953.md.
-
----
+Historial completo de 0.9.53: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.52 — Plantillas de prefabs independientes
 
-- Auditoría nativa 0.9.51 aprobada por operador: `passed:true`, `validationError:null`, todos los gates anteriores verdaderos. Una muestra de escena 1061×470, 13 instancias visibles, 12 lotes, 1 instanciado, 799.858 triángulos LOD0, 23 draws, 0 draws de sombra, 1 vista cacheada; CPU submit 1,190 ms, intervalo 16,735 ms; GPU timestamp medido 0,196608 ms (cuantizado, sólo pasadas instrumentadas). Ocho mallas con LOD disponible: 798.385→106.466 triángulos en sus últimos niveles; total potencial 107.939 (−86,51%), no medición de uso efectivo. Falta comparar una y varias copias del GLB real; no modificar umbrales o sombras por esta muestra.
-- Edición → Guardar como prefab… serializa un actante y sus descendientes authored con codec de nodos v1, en `.prefab.json` de hasta 2 MiB en la carpeta actual de assets. Reutiliza importación binaria, registro, no overwrite y validación de dependencias del servidor. La plantilla no contiene GUIDs de escena ni binarios ni manifest derivado. La validación completa de componentes y jerarquía ocurre en el codec al instanciar; el servidor valida envelope, tamaño y referencias como en escenas. No ejecutar scripts importados.
-- Asset Prefab → Añadir a escena o arrastrar al viewport: cargar referencias con ProjectResources, instanciar con codec, GUIDs nuevos, mover raíz al cursor conservando rotación/escala y descendientes, guardar por FIFO y permitir Undo/Redo. Fallo libera recursos recién cargados y restaura escena. Renombrar conserva ID. Son copias independientes: sin enlace vivo al prefab, overrides, actualización automática, anidación por referencia ni edición del archivo prefab aún. El scene manifest contiene dependencias efectivamente usadas, no el prefab fuente. Guardar la plantilla no cambia escena ni su historial. Mismo origen de mundo requerido por codec.
-- 819/819 Node, 253 controles sintaxis, 45 pruebas focalizadas, Chromium focalizado de prefab/HTTP/disco/DOM/codec real aprobado (GPU/LocalStorage simulados); primera ejecución focalizada falló al consultar un global antes de boot y se corrigió la espera. La regresión larga Chromium fue interrumpida por límite del entorno después de material/preview, no se certifica su aprobación completa. Auditoría estática relativa 253 módulos, 983 aristas, 0 imports ausentes/ciclos detectados. Diff focalizado, no certificación exhaustiva de código muerto. Núcleo idéntico 777.764 B, gzip9 266.030 B; editor 196.287→200.298 B, tools 99.261→99.675 B; total 1.073.312→1.077.737 B (+0,412%). Sin nuevo módulo, dependencia, sistema ni trabajo por frame. Gate `prefabTemplates` pendiente de GPU nativa 0.9.52. START 8918, ZIP sin validation/. Ver docs/EDITOR_0952.md y docs/CONTINUITY_0952.md.
-
----
+Historial completo de 0.9.52: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.51 — Diagnóstico preciso de GPU y LOD
 
-- Auditoría nativa 0.9.50 aprobada por operador: `passed:true`, `validationError:null`, gameplay/scripts/GUID/liberación verdaderos. Escena abierta: 13 instancias visibles, 12 lotes/mallas únicas, 1 lote instanciado, 8 lotes LOD, 799.858 triángulos enviados (todo LOD0), 23 draws, sombras 0 draws y 1 vista cacheada también al repetir; CPU submit 1,795 ms, Frame previo 16,605 ms. Una muestra, no A/B, no identifica el coste del GLB de 25 MB ni demuestra saturación GPU. `gpuTiming:null` no es tiempo cero.
-- Corregir conexión con el profiler existente: HUD visible muestrea timestamps cada 600 ms sólo con soporte, al ocultar desactiva muestreo. Auditoría fuerza una muestra y espera su promesa de lectura asíncrona, exige mismo frame que geometría, informa disponibilidad/error/truncamiento y restaura intervalo/última fecha incluso al fallar. Las fixtures de auditoría no perfilan. No se agrega otro reloj, profiler, pipeline ni política de calidad.
-- `scenePerformance` incluye dimensiones, perfil/modo LOD y hasta diez lotes de mayor geometría enviada, con ID de malla, ejemplo de actante/padre, elegibilidad, error de generación, umbrales, niveles y conteos de indirectos reales. Reutiliza el summarizer existente; no hay desglose adicional en muestras ordinarias. No cambiar umbrales ni desactivar sombras por una única muestra. GPU física 0.9.51 pendiente. Ver `docs/EDITOR_0951.md` y `docs/CONTINUITY_0951.md`.
-
----
+Historial completo de 0.9.51: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.50 — Viewport completo, HUD compacto y LOD de GLB rígidos
 
-- Auditoría WebGPU nativa 0.9.49 aprobada por el operador: `passed:true`, `validationError:null`, todos los gates de gameplay/scripts/GUID/liberación verdaderos; `selectionVisiblePixels:116`, `handlesVisibleThroughDepth:401`, `cursorVisiblePixels:56`, `cursorHiddenPixels:0`, `gridOccludedPixels:0`. Los dos logs idénticos se consideran una ejecución.
-- Maximizar oculta menú, footer y paneles, conserva toolbar y restauración; Escape conserva su comportamiento. HUD con X junto al FPS, altura por contenido, conserva opacidad y preferencia. Footer con estado comprensible y velocidad de navegación sólo al cambiarla, sin métricas gizmo en UI (se mantienen en auditoría).
-- Habilitar LOD automático de mallas rígidas GLB authored en ProjectResources, no importaciones de preview aisladas ni modelos animados. El importador permite LOD con materiales prestados en carga no streamed/no bake/sin autoimpostor. Reutiliza LOD jobs, presupuesto, batching y ownership; no nuevo sistema. Sombras mantienen caché y geometría conservadora existente. Auditoría nativa añade `scenePerformance` de escena real (conteos indirectos GPU, lotes, LOD, sombras y siguiente frame), no readback permanente. Sin cambios de formato de escena ni scripts de confianza.
-- 813/813 Node, 253 controles de sintaxis, Chromium DOM completo, assets y virtualización 10000+10000 aprobados. Prueba local 100 copias GLB de 36.700 B, 200 instancias, un lote, un draw de sombra al cambiar y cero al repetir sin cambios, un job de LOD compartido; 1.536→256 triángulos por malla al usar LOD2 (−83,33%, no GPU física ni FPS). GPU/encoder simulados y simplificación CPU real. Ver `docs/EDITOR_0950.md` y `docs/CONTINUITY_0950.md`. GPU física 0.9.50 pendiente; START 8918, ZIP sin validation/. Prefabs y ejecución autorizada de scripts pendientes.
-
----
+Historial completo de 0.9.50: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.49 — Viewport maximizado, HUD y glow reforzado
 
-- Auditoría WebGPU nativa 0.9.48 aprobada por el operador: `passed`, `gameCheckpoint`, `scriptBindings`, `gameplayComponents`, `guidIdentity`, `guidReleased`, `released` true, `validationError:null`; `selectionVisiblePixels:106`, `handlesVisibleThroughDepth:381`, `cursorVisiblePixels:48`, `cursorHiddenPixels:0`, `gridOccludedPixels:0`. No repetir checkpoint 0.9.48; no inferir modelo de GPU del campo adapter vacío.
-- Maximización ocupa exclusivamente main entre header/menu y footer reales; soporta cabecera envuelta en pantallas estrechas sin alturas vh arbitrarias. Conserva toolbar, restauración y estado de paneles. HUD cuadrado con botón cerrar, reapertura desde Ver > Estadísticas del viewport y Configuración, mismo flag `stats` en xePreferences. Opacidad .45 en reposo, 1 con hover/foco (táctil sin hover: 1), transición breve y respeto reduced-motion. Frame sustituye Despachos y usa `engine.frameTimeMs` (intervalo entre inicios de frames renderizados, no tiempo GPU ni simulación); no otro reloj, misma cadencia 250 ms. Preferencia no altera escena. Glow CSS reforzado por tema en letras, bordes, divisores y controles activos, no bloom del renderer.
-- 812/812 Node, 253 sintaxis, Chromium completo y layout assets/virtualización 10000+10000 aprobados. JS producción 1069698→1070089 B (+0.0366%), núcleo y tools idénticos, sin dependencias/módulos ni pasadas de render nuevas. Ver `docs/EDITOR_0949.md`, `docs/CONTINUITY_0949.md`. GPU nativa 0.9.49 pendiente; START 8918, ZIP sin validation/. Prefabs y backlog F/G/H/I/A/J pendientes. No habilitar ejecución de JS externos sin autorización explícita.
-
----
+Historial completo de 0.9.49: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.48 — Editor glow, cursor y selección AABB
 
-- Auditoría nativa 0.9.47 aprobada por el operador (`passed:true`, `validationError:null`, `scriptBindings`, `gameplayComponents`, `gameCheckpoint`, `guidIdentity`, `guidReleased`, `released` true). No se atribuyen las variaciones de readback entre sesiones a cambios de código.
-- START.bat abre directamente `/editor/` en 8918; `npm start` y la raíz histórica de examples siguen accesibles. Fuente responsive +10% en todos sus límites y escalas; glow CSS sutil por tema, sin filtro fullscreen ni nueva pasada GPU.
-- Cursor: visibilidad desde Inspector y preferencias, en `xePreferences`, independiente de posición, autoguardado e historial. Oculto: no icono, handles ni picking; conserva colocación de nuevos actantes. Grilla fija XZ de 1 m, extensión local acotada de 48×48 m, mayor cada 5 m, sin cambio automático de escala. Selección: AABB de mundo con geometría y descendientes activos; no esferas ni volúmenes de luz/cámara seleccionados. Para actantes sin malla, marcador cúbico de 0.5 m. Cajas conservadoras para mallas animadas (radio disponible) y transformaciones; no medición exacta por vértice deformado.
-- Reutilización: límites geométricos calculados al crear malla, mismo algoritmo de AABB local en streaming, misma transformación de bounds en math; sin segundo renderer ni ECS. A/B esfera visible, sólo overlay de selección: 576→72 vértices y 18432→2304 B (−87.5%), no FPS ni tiempo GPU. Corrección de redondeo de columnas de assets con tamaños fraccionales.
-- 812/812 Node, 253 sintaxis. Chromium assets y virtualización 10000+10000 aprobados. Ver `docs/EDITOR_0948.md` y `docs/CONTINUITY_0948.md`. GPU nativa 0.9.48 pendiente, nuevos controles `selectionVisiblePixels>0`, `cursorHiddenPixels===0`, y manijas comprobadas independientemente. START 8918; ZIP sin validation/. No se autoriza implícitamente ejecución de JS externos; prefabs y backlog F/G/H/I/A/J pendientes.
-
----
+Historial completo de 0.9.48: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.47 — Editor adaptable y transporte binario de previews
 
-- Auditoría WebGPU nativa 0.9.46 aprobada por operador (`scriptBindings`, `gameplayComponents`, `gameCheckpoint`, `guidIdentity`, `guidReleased`, `released`, `passed` true; `validationError:null`).
-- Editor: retirar leyenda WASD/RMB (Ayuda y comandos intactos), proyecto después de menú, HUD cuadrado con FPS/draw calls/GPU/CPU submit/dispatches existentes, fuente nativa responsive y labels no seleccionables alineados arriba/izquierda. Ajuste de tarjetas y filas; corregir cluster de VirtualRows al filtrar desde el final.
-- Completa lectura binaria de preview RGBA con negociación HTTP y compatibilidad JSON; 349614→262144 B (−25.02% cuerpo HTTP) y A/B P50 25.998→3.961 ms (−84.77%, Node HTTP+decode, 40 pares, no GPU/FPS). Núcleo sin cambios; JS producción +0.090%, 0 nuevas dependencias o módulos.
-- 809/809 Node, 253 sintaxis; Chromium DOM completo y layout assets/VirtualRows aprobados. Ver `docs/EDITOR_0947.md` y `docs/CONTINUITY_0947.md`. GPU nativa 0.9.47 pendiente, START 8918, ZIP sin validation/. Frontera de confianza de JS externo aún sin autorización específica, no habilitar ejecución. Prefabs y resto de F/G/H/I/A/J pendientes.
-
----
+Historial completo de 0.9.47: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.26 — Previsualización de personajes y clips
 
-- El editor admite preview automático de GLB con skin/morph y de `.animation.json` mediante el importador, AnimationSystem y renderer existentes. Muestra pose inicial o una muestra al 25% de duración del clip, sin playback continuo. Índice original preservado incluso si se omiten clips incompatibles. Caché temporal, cola exclusiva, material vinculado y liberación de ownership existentes. No se permite aún insertar/serializar personajes animados; malla skinned individual, playback y edición quedan abiertos. Nuevo gate nativo de personajes y clips pendiente de ejecutar.
-- Operador 0.9.25: auditoría nativa aprobada; 12 misses mediana 332,5125 ms, 3 hits mediana 18,695 ms (sin cola). 768/768 Node, 252 sintaxis; Chromium/HTTP/disco/GLB/PNG reales, GPU y LocalStorage simulados, sin errores de página. Auditoría de importaciones 252 módulos/955 aristas, cero ciclos, imports ausentes o externos. Núcleo +44 B, sin nuevos módulos/shaders/dependencias ni trabajo por frame. START 8918; ZIP sin validation/. Ver `docs/EDITOR_0926.md` y `docs/CONTINUITY_0926.md`.
+Historial completo de 0.9.26: [CHANGELOG.md](../CHANGELOG.md).
 
 # Xactora Engine 0.9.19 — Proyecto obligatorio y sesión local del navegador
 

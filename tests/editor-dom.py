@@ -21,6 +21,7 @@ export class xactoraengine {
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
  createEntity(n){return this.world.createEntity(n);}
  start(){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(this.simulationEnabled){this.scripts.run('fixedUpdate',1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));this.scripts.run('update',1/60);}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}this.raf=requestAnimationFrame(tick);};this.raf=requestAnimationFrame(tick);}
+ memoryReport(){return {heap:null,textureSourceBytes:this.renderer.textureManager.report().sourceBytes,gpuTrackedBytes:this.renderer.resources.bytes};}
  stop(){this.running=false;cancelAnimationFrame(this.raf);this.input.clear();}
  dispose(){this.stop();this.scripts.dispose();this.input.dispose();this.disposed=true;return Promise.resolve();}
 }'''
@@ -39,7 +40,7 @@ mock=mock.replace('this.materials.add(m);return m;}};}', '''this.materials.add(m
 mock=mock.replace('globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};','globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,RENDER_ATTACHMENT:4,COPY_SRC:8};globalThis.GPUBufferUsage={COPY_DST:1,MAP_READ:2};globalThis.GPUMapMode={READ:1};')
 mock=mock.replace('r.textureManager=new TextureManager(this.device,r.resources);','''r.textureManager=new TextureManager(this.device,r.resources);
  r.postprocessing={enabled:true};r.environment={background:true,weather:{enabled:false}};r.fog={enabled:false};r.clearColor=[0,0,0,1];r.tonemap='neutral';r.exposure=1;r.lod={debug:false};
- Object.assign(this.device,{pushErrorScope(){},async popErrorScope(){return null;},createBuffer({size}){return {async mapAsync(){},getMappedRange(){return new ArrayBuffer(size);},unmap(){},destroy(){}};},createCommandEncoder(){return {copyTextureToBuffer(){},finish(){return {};}};}});this.device.queue.submit=()=>{};
+ Object.assign(this.device,{pushErrorScope(){},async popErrorScope(){return null;},createBuffer({size}){return {async mapAsync(){},getMappedRange(){const bytes=new Uint8Array(size),id=this.captureId??0;bytes[0]=id&255;bytes[1]=(id>>>8)&255;bytes[2]=(id>>>16)&255;return bytes.buffer;},unmap(){},destroy(){}};},createCommandEncoder:()=>({copyTextureToBuffer:(_,{buffer})=>{buffer.captureId=this.__previewCaptures.length;},finish(){return {};}})});this.device.queue.submit=()=>{};
  r.render=(camera,timing,target)=>{if(target){this.__previewCapture={size:target.width,subjects:[...this.world.query('render')].map(c=>c.entity.name)};(this.__previewCaptures??=[]).push(this.__previewCapture);}};
  ''')
 # Actual native clip sampling with simulated skin buffers (not a GPU visual test).
@@ -75,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
             file=file.resolve();key='@project/'+file.relative_to(root).as_posix()
             if key in modules:return key
             modules[key]='';code=mock if file==root/'src/engine.js' else file.read_text()
-            pattern=r"(\bfrom\s*|\bimport\s*)(['\"])(\.{1,2}/[^'\"]+)\2"
+            pattern=r"(\bfrom\s*|\bimport\s*\(?\s*)(['\"])(\.{1,2}/[^'\"]+)\2"
             code=re.sub(pattern,lambda m:m.group(1)+json.dumps(module(file.parent/m.group(3))),code)
             modules[key]='data:text/javascript;base64,'+base64.b64encode(code.encode()).decode();return key
         entry=module(root/'editor/main.js')
@@ -111,6 +112,29 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            # Viewport pose: real navigation events, one small request per gesture/burst,
+            # no history, and restore after restarting the browser.
+            view_path=project/'scenes/Main.json';original_scene=json.loads(view_path.read_text())
+            pose_js="()=>({position:Array.from(__testEngine.camera.transform.position),rotation:Array.from(__testEngine.camera.transform.rotation)})"
+            default_pose=page.evaluate(pose_js)
+            page.evaluate("""()=>{const original=window.fetch;window.__viewWrites=[];window.fetch=(u,o)=>{if(typeof o.body==='string'){const body=JSON.parse(o.body);if(body.op==='sceneSave')window.__viewWrites.push(body.data);}return original(u,o);};window.__restoreViewFetch=()=>window.fetch=original;}""")
+            view=page.locator('#sceneCanvas');rect=view.bounding_box();x=rect['x']+rect['width']/2;y=rect['y']+rect['height']/2
+            page.mouse.move(x,y);page.mouse.down(button='right');page.mouse.move(x+40,y+25,steps=5);page.keyboard.down('w');page.wait_for_timeout(180);page.keyboard.up('w')
+            assert page.evaluate('window.__viewWrites.length')==0
+            page.mouse.up(button='right');page.wait_for_function('window.__viewWrites.length===1');page.locator('#savingIndicator').wait_for(state='hidden')
+            moved=page.evaluate(pose_js);assert moved['position']!=default_pose['position'] and moved['rotation']!=default_pose['rotation']
+            assert json.loads(view_path.read_text())=={**original_scene,'editorViewport':moved}
+            page.evaluate("()=>{const c=document.querySelector('#sceneCanvas');for(let i=0;i<20;i++)c.dispatchEvent(new WheelEvent('wheel',{deltaY:-10,cancelable:true}));}")
+            page.wait_for_function('window.__viewWrites.length===2');page.locator('#savingIndicator').wait_for(state='hidden');zoomed=page.evaluate(pose_js)
+            assert zoomed['position']!=moved['position'];assert page.evaluate('window.__viewWrites.every(d=>!Object.hasOwn(d,"document"))')
+            assert json.loads(view_path.read_text())=={**original_scene,'editorViewport':zoomed}
+            assert page.locator('#undo').is_disabled() and page.locator('#redo').is_disabled()
+            page.evaluate('()=>{window.__restoreViewFetch();}');page=restart(page);page.wait_for_function("document.querySelector('#projectLabel').textContent==='Test' && !document.querySelector('main').inert")
+            assert page.evaluate(pose_js)==zoomed
+            page.locator('#resetView').click();page.wait_for_function('p=>JSON.stringify(Array.from(__testEngine.camera.transform.position))===JSON.stringify(p)',arg=default_pose['position']);page.wait_for_timeout(400);page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(view_path.read_text())['editorViewport']==default_pose
+            print('Viewport persistence: fly and wheel burst, two metadata-only writes, no history, reopen and reset passed',flush=True)
+            if os.environ.get('XE_VIEWPORT_ONLY')=='1':
+                assert not errors,errors;browser.close();raise SystemExit(0)
             # Project parent / .xac metadata and context actions. Preserve original scene after temporary edits.
             assert (project/'Test.xac').is_file() and not (project/'project.json').exists()
             page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click()
@@ -200,6 +224,43 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (project/'scenes/Main.json').read_bytes()==scene_before
             print('Project/actant DOM: .xac, project autosave and disk indicator, cascading menus, keyboard/edge layout, component add, copy/paste/duplicate/delete, NPC/tags passed',flush=True)
 
+            # Selection is UI-only; mixed local axes edit individually, group/duplicate/delete use one history entry each.
+            root_id=page.locator('#tree .tree-row').first.get_attribute('data-guid')
+            root_row=page.locator(f'#tree .tree-row[data-guid="{root_id}"] .tree-label')
+            initial=(project/'scenes/Main.json').read_bytes()
+            ids=[]
+            for _ in range(2):
+                root_row.click(button='right');menu.get_by_role('menuitem',name='Nuevo actante',exact=True).hover();menu.get_by_role('menuitem',name='Grupo vacío',exact=True).click();page.locator('#savingIndicator').wait_for(state='hidden');ids.append(page.locator('#tree .tree-row.selected').get_attribute('data-guid'))
+            def row(id):return page.locator(f'#tree .tree-row[data-guid="{id}"] .tree-label')
+            row(ids[0]).click();pos=page.locator('#inspector [aria-label="Posición · m"] input');pos.nth(0).fill('2');pos.nth(0).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            before_multi=(project/'scenes/Main.json').read_bytes()
+            row(ids[1]).click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
+            assert pos.nth(0).input_value()=='' and page.locator('[data-mode="translate"]').is_disabled()
+            assert (project/'scenes/Main.json').read_bytes()==before_multi
+            assert page.evaluate('()=>__testEngine.renderer.gizmos.selectionGroup.length===2&&__testEngine.renderer.gizmos.handles.length===0')
+            pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert page.evaluate('ids=>ids.every(id=>__testEngine.world.guids.get(id).transform.position[1]===3)&&__testEngine.world.guids.get(ids[0]).transform.position[0]===2',ids)
+            row(ids[0]).click();row(ids[1]).click(modifiers=['Shift']);assert page.locator('#tree .tree-row.selected').count()==2
+            row(ids[0]).click(button='right');page.locator('#contextGroup').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            group_id=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
+            assert page.evaluate('([ids,g])=>ids.every(id=>__testEngine.world.guids.get(id).parent.guid===g&&__testEngine.world.guids.get(id).transform.position[1]===3)&&__testEngine.world.guids.get(g).transform.position.every(v=>v===0)',[ids,group_id])
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert page.locator('#tree .tree-row.selected').count()==2
+            assert page.evaluate("ids=>ids.every(id=>__testEngine.world.guids.get(id).parent.name==='Main')",ids)
+            row(ids[1]).click(button='right');page.locator('#contextDuplicate').click();page.locator('#savingIndicator').wait_for(state='hidden');assert page.locator('#tree .tree-row.selected').count()==2
+            copies=page.locator('#tree .tree-row.selected').evaluate_all('rows=>rows.map(row=>row.dataset.guid)');assert not set(ids)&set(copies)
+            row(copies[0]).click(button='right');page.locator('#contextRemove').click();page.locator('#savingIndicator').wait_for(state='hidden');assert page.evaluate('ids=>ids.every(id=>!__testEngine.world.guids.has(id))',copies)
+            row(ids[0]).click();row(ids[1]).click(modifiers=['Control']);row(ids[0]).click(button='right');page.locator('#contextRemove').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            assert (project/'scenes/Main.json').read_bytes()==initial
+            print('Multi-selection DOM: ctrl/range, mixed local axes, shared transaction, grouping, undo, duplicate and delete passed',flush=True)
+            # On-demand renderer geometry sampling. Only the GPU result is simulated.
+            page.evaluate("""()=>{const r=__testEngine.renderer;window.__profileReads=0;r.measureGeometry=async()=>{__profileReads++;return {registeredInstances:17,visibleInstances:12,submittedTriangles:1234,frustumRejected:5,occlusionRejected:null,lodInstances:[9,3,0,0],impostorInstances:0};};}""")
+            page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog=page.locator('#profilerDialog');dialog.wait_for()
+            assert page.evaluate('__profileReads')==1 and '1234' in dialog.inner_text() and '9 / 3 / 0 / 0' in dialog.inner_text() and 'GPU contabilizada' in dialog.inner_text()
+            assert dialog.locator('dt').filter(has_text='Oclusión rechazados').evaluate("el=>el.nextElementSibling.textContent")=='—'
+            dialog.get_by_role('button',name='Cerrar').click();page.wait_for_timeout(50);assert page.evaluate('__profileReads')==1
+            page.evaluate('()=>{delete __testEngine.renderer.measureGeometry;}');assert (project/'scenes/Main.json').read_bytes()==initial
+            print('On-demand profiler DOM: one geometry sample, unavailable values explicit, no scene write',flush=True)
+
             def check_prefab_update():
                 scene_path=project/'scenes'/page.evaluate("localStorage.getItem('xeProjectScene')")
                 page.locator('#primitiveMenu').click();page.locator('#actantContextMenu').get_by_role('menuitem',name='3D',exact=True).hover();page.locator('#create-box').click();page.locator('#savingIndicator').wait_for(state='hidden')
@@ -284,7 +345,10 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("()=>!document.querySelector('#assetPanel').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))");assert page.locator('#assetDialog').is_visible();page.locator('#assetCancel').click()
             assert page.locator('#menubar #audit').get_attribute('data-icon')=='bug';assert page.locator('footer #audit').count()==0
             assert page.locator('#selectionId').count()==0;assert page.locator('header #engineVersion').count()==0;assert page.locator('header .brand-logo span').count()==2;assert page.locator('link[rel=icon]').get_attribute('href')=='xactoraengine.webp';assert page.locator('.brand-symbol').evaluate('el=>getComputedStyle(el).backgroundImage')==page.locator('.brand-wordmark').evaluate('el=>getComputedStyle(el).backgroundImage');assert page.locator('.brand-symbol').evaluate('el=>getComputedStyle(el).backgroundPosition')!=page.locator('.brand-wordmark').evaluate('el=>getComputedStyle(el).backgroundPosition');assert page.locator('#importAssets').get_attribute('data-icon')=='asset-import'
-            assert page.locator('#menubar a').count()==0;page.locator('#menubar summary').last.click();page.locator('#audit').click();assert page.locator('#auditDialog').is_visible();assert page.locator('#auditDialog a').count()==6;page.locator('#auditDialog form button').click();page.locator('#menubar summary').last.click();page.locator('#help').click();assert page.locator('#helpDialog').is_visible();assert page.locator('#engineVersion').inner_text()==json.loads((root/'package.json').read_text())['version'];page.locator('#helpDialog form button').click()
+            # The combined audit calls real Web Audio/Input; the GPU audit itself cannot pass on the simulated device.
+            reports=[];page.on('console',lambda msg:reports.append(json.loads(msg.text.removeprefix('Editor native audit JSON '))) if msg.text.startswith('Editor native audit JSON ') else None)
+            assert page.locator('#menubar a').count()==0;page.locator('#menubar summary').last.click();page.locator('#audit').click();page.wait_for_function("/Auditoría de editor (aprobada|fallida)/.test(document.querySelector('#status').textContent)",timeout=20000);assert page.locator('#auditDialog').count()==0;assert reports and reports[-1]['audio']['passed'] and reports[-1]['input']['passed'] and reports[-1]['memoryBefore']['heap'] is None and 'memoryReport' in reports[-1],reports
+            page.locator('#menubar summary').last.click();page.locator('#help').click();assert page.locator('#helpDialog').is_visible();assert page.locator('#engineVersion').inner_text()==json.loads((root/'package.json').read_text())['version'];page.locator('#helpDialog form button').click()
             page.locator('#tree .tree-label').filter(has_text='Cursor').click();assert page.locator('#inspector input').first.is_disabled();assert page.locator('[data-mode=rotate]').is_disabled();assert not page.locator('#tree .tree-row').filter(has_text='Cursor').get_attribute('draggable')=='true'
             cursor_toggle=page.locator('#inspector label').filter(has_text='Mostrar cursor en viewport').locator('input')
             assert cursor_toggle.is_checked();before_cursor=(project/'scenes/Main.json').read_bytes()
@@ -304,6 +368,13 @@ with tempfile.TemporaryDirectory() as tmp:
             guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert saved['entities'][guid]['resource_id']==guid and page.evaluate('(id)=>__testEngine.world.guids.has(id)',guid)
             assert page.locator('#inspector').inner_text().find(guid)>=0
             print('Autosave DOM: two ordered commits, disk scene and save indicator passed; GUID matches real entity and scene',flush=True)
+            # Incremental TRS: two axes in the same form, live vectors and stable DOM.
+            page.evaluate("()=>{window.__trsInput=document.querySelector('#inspector input[type=number]');window.__trsTree=document.querySelector('#tree .tree-row');window.__trsScene=document.querySelector('#sceneList [data-scene-node]');}")
+            pos=page.locator('#inspector [role=group][aria-label="Posición · m"] input');pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');pos.nth(2).fill('4');pos.nth(2).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert page.evaluate("id=>Array.from(__testEngine.world.guids.get(id).transform.position).join(',')==='2,3,4' && __trsInput===document.querySelector('#inspector input[type=number]') && __trsTree===document.querySelector('#tree .tree-row') && __trsScene===document.querySelector('#sceneList [data-scene-node]')",guid)
+            for axis in [1,2]:pos.nth(axis).fill('0');pos.nth(axis).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert json.loads((project/'scenes/Main.json').read_text())['entities'][guid]['position']==[2,0,0]
+            print('Incremental TRS: live vector, stable inspector/tree/scenes and disk passed',flush=True)
             # Real ECS/codec and UI, simulated renderer/RAF. Mutate only gameplay state.
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
@@ -397,7 +468,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
             page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#entityCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button[data-scene-node]').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
             if os.environ.get('EDITOR_HEADER_SCREENSHOT'):page.locator('header').screenshot(path=os.environ['EDITOR_HEADER_SCREENSHOT'])
-            print('New UI: logo, audit dialog, cursor protection, placement, scene count, inspector header passed',flush=True)
+            print('New UI: logo, unified audit, cursor protection, placement, scene count, inspector header passed',flush=True)
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files({'name':'pending.txt','mimeType':'text/plain','buffer':b'pending'})
             page.locator('#assets .asset-item').filter(has_text='pending.txt').wait_for();assert (project/'assets/pending.txt').read_bytes()==b'pending';page.locator('#assets .asset-item').filter(has_text='pending.txt').click();check_inspector('File')
@@ -445,16 +516,29 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate('()=>__testEngine.__previewCaptures.some(c=>c.size===256&&!c.subjects.includes("Floor")) && __testEngine.running')
             page.evaluate('()=>{__testEngine.__previewCapture=null}')
             glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCapture===null')
-            mesh.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCaptures.some(c=>c.subjects.every(s=>s==="Preview primitive"))');assert page.locator('#inspector button').filter(has_text='Mover o renombrar').count()==0;check_inspector('Mesh')
+            mesh.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCaptures.some(c=>c.subjects.every(s=>s==="Preview primitive"))');assert page.locator('#inspector button').filter(has_text='Mover o renombrar').count()==0;page.locator('#inspector').get_by_text('Vértices',exact=True).wait_for();check_inspector('Mesh')
             glb_id=glb_row.locator('[data-preview-id]').get_attribute('data-preview-id')
             page.evaluate("""id=>{const original=window.fetch;window.__previewAbort=false;window.__previewReads=0;window.fetch=async(u,o)=>{if(typeof o.body==='string'){const {op,data}=JSON.parse(o.body);if(op==='previewRead'&&data.id===id){window.__previewReads++;window.__previewPending=true;await new Promise((resolve,reject)=>{window.__releasePreview=resolve;o.signal.addEventListener('abort',()=>{window.__previewAbort=true;reject(o.signal.reason)},{once:true});});}}return original(u,o);};window.__restorePreviewFetch=()=>window.fetch=original;}""",glb_id)
             glb_row.click();page.wait_for_function('window.__previewPending');glb_row.click();mesh.click();glb_row.click();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');mesh.click();page.evaluate('()=>window.__releasePreview()');page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');assert '.mesh.json' in page.locator('#inspector canvas.asset-preview').get_attribute('aria-label');page.evaluate('()=>window.__restorePreviewFetch()');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
             print('DOM scheduling: same active ID reused, latest selection promoted, no stale Inspector image',flush=True)
             # Interactive view is a separate queued capture, not a cached thumbnail rewrite.
-            page.locator('[data-preview-view=yaw]').wait_for()
-            result=page.evaluate("""async()=>{const old=document.querySelector('#inspector canvas.asset-preview'),before=__testEngine.__previewCaptures.length,start=performance.now();for(const [key,value] of [['yaw',90],['pitch',15],['zoom',1.5]]){const input=document.querySelector(`[data-preview-view=${key}]`);input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));}while(document.querySelector('#inspector canvas.asset-preview')===old){if(performance.now()-start>10000)throw Error('Interactive preview timed out');await new Promise(r=>setTimeout(r,10));}return {captures:__testEngine.__previewCaptures.length-before,elapsedMs:performance.now()-start};}""")
-            assert result['captures']==1,result;assert page.locator('[data-preview-view=zoom]').input_value()=='1.5';print('Interactive preview JSON '+json.dumps(result),flush=True)
-            page.evaluate('()=>{__testEngine.__previewCapture=null}');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCapture===null');assert page.locator('[data-preview-view=yaw]').input_value()=='0'
+            surface=page.locator('#inspector .preview-surface');surface.wait_for();assert page.locator('[data-preview-view]').count()==0
+            surface.scroll_into_view_if_needed();box=surface.bounding_box();before=page.evaluate('()=>__testEngine.__previewCaptures.length');page.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2);page.mouse.down();page.mouse.move(box['x']+box['width']/2+35,box['y']+box['height']/2+15,steps=4);page.mouse.up();page.mouse.wheel(0,-150);page.wait_for_function('(n)=>__testEngine.__previewCaptures.length>n',arg=before);page.wait_for_timeout(300);surface.dblclick();page.wait_for_timeout(300)
+            # Identical poses at reset and zoom limits must not schedule GPU captures.
+            interactive=[];page.on('console',lambda msg:interactive.append(json.loads(msg.text.removeprefix('Editor interactive preview JSON '))) if msg.text.startswith('Editor interactive preview JSON ') else None)
+            surface.evaluate("el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-10000,cancelable:true}))")
+            page.wait_for_timeout(300);assert interactive;start=len(interactive)
+            for _ in range(10):
+                surface.evaluate("el=>el.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true}))");page.wait_for_timeout(150)
+            at_limit=len(interactive)-start
+            surface.evaluate("el=>el.dispatchEvent(new MouseEvent('dblclick'))");page.wait_for_timeout(300);assert len(interactive)>start+at_limit
+            start=len(interactive)
+            for _ in range(10):
+                surface.evaluate("el=>el.dispatchEvent(new MouseEvent('dblclick'))");page.wait_for_timeout(150)
+            at_reset=len(interactive)-start
+            print('Interactive no-op captures JSON '+json.dumps({'zoomLimit':at_limit,'reset':at_reset}),flush=True)
+            assert at_limit==at_reset==0
+            page.evaluate('()=>{__testEngine.__previewCapture=null}');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCapture===null')
 
             # Force misses only in the test bridge; same model, same real disk/HTTP, simulated GPU.
             times=page.evaluate("""async id=>{const original=window.fetch,results={hit:[],miss:[]};let bypass=false;window.fetch=async(u,o)=>{const response=await original(u,o);if(bypass&&typeof o.body==='string'&&JSON.parse(o.body).op==='previewRead'){const key=response.headers.get('x-webgpu-preview-key')??(await response.json()).key;return new Response(JSON.stringify({key,base64:null}),{headers:{'Content-Type':'application/json'}});}return response;};try{for(let i=0;i<10;i++){for(const mode of ['miss','hit']){bypass=mode==='miss';const old=document.querySelector('#inspector canvas.asset-preview'),start=performance.now();document.querySelector(`[data-preview-id="${id}"]`).closest('button').click();while(!document.querySelector('#inspector canvas.asset-preview')||document.querySelector('#inspector canvas.asset-preview')===old){if(performance.now()-start>5000)throw Error('Preview timed out');await new Promise(r=>setTimeout(r,5));}results[mode].push(performance.now()-start);}}return results;}finally{window.fetch=original;}}""",glb_id)
@@ -470,14 +554,28 @@ with tempfile.TemporaryDirectory() as tmp:
             glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
             page.evaluate("()=>{const e=[...__testEngine.world.entities.values()].find(e=>e.name==='lod-sample.glb'&&e.active);const stack=[e];while(stack.length){const node=stack.pop(),r=node.getComponent('render');if(r){window.__oldReimportMesh=r.mesh;break;}stack.push(...node.children);}}")
             # Inject a server failure after staging; original scene and file stay intact.
-            page.evaluate("""()=>{const original=window.fetch;window.fetch=(u,o)=>{if(o.headers['X-WebGPU-Asset-Meta']&&JSON.parse(decodeURIComponent(o.headers['X-WebGPU-Asset-Meta'])).op==='modelReimport')return Promise.resolve(new Response(JSON.stringify({error:'Injected reimport failure'}),{status:400,headers:{'Content-Type':'application/json'}}));return original(u,o);};window.__restoreReimport=()=>window.fetch=original;}""")
+            page.evaluate("""()=>{const original=window.fetch;window.fetch=(u,o)=>{if(o.headers['X-WebGPU-Asset-Meta']&&JSON.parse(decodeURIComponent(o.headers['X-WebGPU-Asset-Meta'])).op==='modelReimport'&&!JSON.parse(decodeURIComponent(o.headers['X-WebGPU-Asset-Meta'])).data.preview)return Promise.resolve(new Response(JSON.stringify({error:'Injected reimport failure'}),{status:400,headers:{'Content-Type':'application/json'}}));return original(u,o);};window.__restoreReimport=()=>window.fetch=original;}""")
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'edited.glb','mimeType':'model/gltf-binary','buffer':bytes(edited)})
             page.wait_for_function("document.querySelector('#status').textContent.includes('Injected reimport failure')");assert model_file.read_bytes()==original;assert page.locator('#entityCount').inner_text()==count_before;assert page.evaluate('()=>__testEngine.renderer.meshes.has(window.__oldReimportMesh)');page.evaluate('()=>window.__restoreReimport()')
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'edited.glb','mimeType':'model/gltf-binary','buffer':bytes(edited)})
             page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert model_file.read_bytes()==edited;assert (project/'Test.xac').read_bytes()==registry_before;assert page.locator('#entityCount').inner_text()==count_before;assert 'lod-sample.glb' in page.locator('#tree').inner_text();assert reports[-1]['passed'] and reports[-1]['sceneRebuilt'];assert page.evaluate("()=>!__testEngine.renderer.meshes.has(window.__oldReimportMesh)&&[...__testEngine.renderer.meshes].some(m=>Math.abs(Math.abs(m.firstVertex-window.__oldReimportMesh.firstVertex)-.125)<1e-6)");assert page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)')==ids_before;print('Reimport regression JSON '+json.dumps(reports),flush=True)
-            page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto').click();page.locator('#modelDialog').wait_for(state='visible');assert page.locator('#modelChoice option').count()==1;page.locator('#loadModel').click();page.locator('#applyModel').wait_for();page.wait_for_function("!document.querySelector('#applyModel').disabled");page.locator('#applyModel').click();page.locator('#modelDialog').wait_for(state='hidden');assert page.locator('#inspector select').first.input_value().startswith('asset-')
+            page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
+            # Stress model catalogue before any GLB is loaded; filtering and cancel never import it.
+            page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='modelAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Model '+String(i).padStart(5,'0')+'.glb'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
+            model_picker=page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())==10000
+            model_rows=[]
+            for fraction in [0,.25,.5,.75,1]:
+                page.locator('#materialChoices').evaluate('(el,f)=>el.scrollTop=f*el.scrollHeight',fraction);page.wait_for_timeout(80);model_rows.append(page.locator('#materialChoices button').count())
+            assert max(model_rows)<100 and min(model_rows)>0,model_rows
+            page.locator('#materialChoices button').filter(has_text='Model 09999.glb').click();page.locator('#materialFilter').fill('Model 00001.glb');assert page.locator('#materialChoices button').count()==1 and page.locator('#applyMaterial').is_disabled()
+            page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.evaluate('()=>__restoreCatalogue()')
+            before_meshes=page.evaluate('()=>__testEngine.renderer.meshes.size');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices button').count()==1;page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')");assert page.locator('#materialChoices button').count()>0
+            page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.wait_for_function('n=>__testEngine.renderer.meshes.size===n',arg=before_meshes)
+            model_picker.click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')");page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector [data-mesh-id]').get_attribute('data-mesh-id').startswith('asset-')
+            page.locator('#inspector [data-mesh-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices [aria-pressed=true]').count()==1;page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
+            print('Model catalogue virtual DOM JSON '+json.dumps({'entries':10000,'mountedRows':model_rows,'cancelReleased':True}),flush=True)
             check_inspector('Render');print('Project model mesh picker applied a real GLB resource',flush=True)
 
             page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')")
@@ -485,8 +583,8 @@ with tempfile.TemporaryDirectory() as tmp:
             model_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v.endswith('/lod-sample.glb'));page.evaluate("async data=>{const r=await fetch('/__editor/project',{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1'},body:JSON.stringify({op:'assetMove',data})});if(!r.ok)throw Error(await r.text());}",{'project':str(project),'id':model_id,'folder':'','name':'renamed.glb'});assert not (project/'assets/lod-sample/lod-sample.glb').exists();assert (project/'assets/renamed.glb').exists()
             # Reopen the same persistent project via the UI (fresh page state).
             page=restart(page);page.locator('#assets .asset-item').filter(has_text='renamed.glb').wait_for();assert 'lod-sample.glb' in page.locator('#tree').inner_text()
-            page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.evaluate('()=>__testEngine.__previewCapture.subjects.join()==="Asset preview"');page.locator('#inspector fieldset').wait_for();page.locator('#inspector fieldset input').last.fill('.8');page.locator('#inspector fieldset input').last.press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();check_inspector('Material');print('Material 3D preview UI and thumbnail invalidation passed (simulated GPU)',flush=True)
-            page.locator('#inspector canvas.asset-preview').wait_for();page.locator('[data-preview-view=yaw]').wait_for();assert page.locator('#inspector button').count()==0;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
+            page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.locator('#inspector canvas.asset-preview').evaluate('el=>{const p=el.getContext("2d").getImageData(0,0,1,1).data,id=p[0]+256*p[1]+65536*p[2];return __testEngine.__previewCaptures[id-1]?.subjects.join()==="Asset preview"}');page.locator('#inspector fieldset').wait_for();page.locator('#assets .asset-item').filter(has_text='renamed.glb').locator('canvas.asset-preview-thumb').wait_for();page.evaluate("()=>{window.__independentThumb=[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')}");page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').fill('.8');page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();assert page.evaluate("()=>window.__independentThumb.isConnected&&[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')===window.__independentThumb");check_inspector('Material');print('Material 3D preview UI and selective thumbnail invalidation passed (simulated GPU)',flush=True)
+            page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('[data-preview-view]').count()==0;assert page.locator('#inspector button:not([data-material-map]):not([data-clear-material-map])').count()==0;assert page.locator('#inspector details.material-section').count()==7;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
             # Stress the real material picker with 10k synthetic catalogue metadata entries, no GPU loading.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='materialAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Material '+String(i).padStart(5,'0')+'.mat'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
             before=page.evaluate('()=>__testEngine.renderer.materials.size');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())>=10000
@@ -509,27 +607,56 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.wait_for_function("id=>document.querySelector('#inspector button[data-material-id]')?.dataset.materialId===id",arg=blue_id)
             print('Material catalogue: cold load, invalid rollback, cancel, manifest, undo/redo passed',flush=True)
             # Real PNG decode and mip generation through the same manager as runtime.
-            img=Path(tmp)/'color.png';img.write_bytes(png());page.locator('#assetFiles').set_input_files(str(img));page.locator('#assets .asset-item').filter(has_text='color.png').wait_for();page.locator('#assets .asset-item').filter(has_text='color.png').click();thumb=page.locator('#assets .asset-item').filter(has_text='color.png').locator('canvas.asset-preview-thumb');thumb.wait_for();assert thumb.evaluate("el=>el.width===2&&el.height===2&&el.getContext('2d').getImageData(0,0,1,1).data[0]===255");page.locator('#inspector button').filter(has_text='Previsualizar textura').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>el.width===2&&el.height===2&&el.getContext('2d').getImageData(0,0,1,1).data[0]===255");assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingDecodedBytes')==0;check_inspector('Texture');print('Real texture preview: 2x2 red pixels, zero engine texture residency or pending reservations',flush=True)
+            img=Path(tmp)/'color.png';img.write_bytes(png());page.locator('#assetFiles').set_input_files(str(img));page.locator('#assets .asset-item').filter(has_text='color.png').wait_for();page.locator('#assets .asset-item').filter(has_text='color.png').click();thumb=page.locator('#assets .asset-item').filter(has_text='color.png').locator('canvas.asset-preview-thumb');thumb.wait_for();assert thumb.evaluate("el=>el.width===2&&el.height===2&&el.getContext('2d').getImageData(0,0,1,1).data[0]===255");page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>el.width===2&&el.height===2&&el.getContext('2d').getImageData(0,0,1,1).data[0]===255");assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingDecodedBytes')==0;assert page.locator('#inspector button').count()==0;check_inspector('Texture');print('Real texture preview: 2x2 red pixels, zero engine texture residency or pending reservations',flush=True)
             # A 1024×512 image is downscaled to 256×128; repeat actual decoding, track elapsed time and reservations.
             def bigpng(w,h):
                 def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
                 return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress((b'\x00'+bytes([32,128,240,255])*w)*h))+chunk(b'IEND',b'')
             big=Path(tmp)/'preview.png';big.write_bytes(bigpng(1024,512));page.locator('#assetFiles').set_input_files(str(big));page.locator('#assets .asset-item').filter(has_text='preview.png').wait_for();page.locator('#assets .asset-item').filter(has_text='preview.png').click()
-            thumb=page.locator('#assets .asset-item').filter(has_text='preview.png').locator('canvas.asset-preview-thumb');thumb.wait_for();assert thumb.evaluate('el=>el.width===64&&el.height===32');preview=page.locator('#inspector button').filter(has_text='Previsualizar textura');preview.click();page.locator('#inspector canvas').wait_for();assert page.locator('#inspector canvas').evaluate('el=>el.width===256&&el.height===128');assert '1024 × 512 px' in page.locator('#inspector').inner_text()
-            times=page.evaluate("""async()=>{const button=[...document.querySelectorAll('#inspector button')].find(b=>b.textContent==='Previsualizar textura'),times=[];for(let i=0;i<20;i++){const old=document.querySelector('#inspector canvas'),start=performance.now();await button.onclick();const next=document.querySelector('#inspector canvas');if(next===old||next.width!==256||next.height!==128)throw Error('Preview not refreshed');times.push(performance.now()-start);}return times;}""")
+            thumb=page.locator('#assets .asset-item').filter(has_text='preview.png').locator('canvas.asset-preview-thumb');thumb.wait_for();assert thumb.evaluate('el=>el.width===64&&el.height===32');page.locator('#inspector canvas').wait_for();assert page.locator('#inspector canvas').evaluate('el=>el.width===256&&el.height===128');assert '1024 × 512 px' in page.locator('#inspector').inner_text()
+            surface=page.locator('#inspector .preview-surface');surface.scroll_into_view_if_needed();surface.hover();page.mouse.wheel(0,-300);page.wait_for_function("document.querySelector('#inspector canvas.asset-preview').style.transform.includes('scale(1.82')");box=surface.bounding_box();page.mouse.move(box['x']+box['width']/2,box['y']+box['height']/2);page.mouse.down();page.mouse.move(box['x']+box['width']/2+15,box['y']+box['height']/2+10);page.mouse.up();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>!el.style.transform.startsWith('translate(0px, 0px)')");surface.dblclick();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>el.style.transform==='translate(0px, 0px) scale(1)'");print('Raster preview: mouse zoom/pan/reset; no new GPU texture',flush=True)
+            times=page.evaluate("""async()=>{const button=[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('preview.png')),times=[];for(let i=0;i<20;i++){const old=document.querySelector('#inspector canvas'),start=performance.now();button.click();let next;while(!(next=document.querySelector('#inspector canvas'))||next===old){if(performance.now()-start>5000)throw Error('Preview not refreshed');await new Promise(r=>setTimeout(r,10));}if(next.width!==256||next.height!==128)throw Error('Preview size');times.push(performance.now()-start);}return times;}""")
             assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingDecodedBytes')==0;assert page.evaluate('()=>__testEngine.renderer.resourcePolicy.pendingImportBytes')==0
             times.sort();print('Preview benchmark JSON '+json.dumps({'width':1024,'height':512,'previewWidth':256,'previewHeight':128,'samples':20,'p50Ms':times[9],'p95Ms':times[18],'p99Ms':times[19],'encodedBytes':big.stat().st_size,'rgbaSourceBytes':1024*512*4,'rgbaPreviewBytes':256*128*4,'engineTextureResidentBytes':0,'pendingImportBytes':0,'pendingDecodedBytes':0}),flush=True)
-            page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector fieldset').wait_for();page.wait_for_function("document.querySelector('#inspector select option[value^=asset-]')!==null")
+            page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector fieldset').wait_for()
             manifest=json.loads((project/'Test.xac').read_text());image_id=next(k for k,v in manifest['assets'].items() if v=='color.png')
-            page.locator('#inspector fieldset select').nth(0).select_option(image_id);page.locator('#inspector fieldset select').nth(1).select_option(image_id)
+            page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='textureAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Texture '+String(i).padStart(5,'0')+'.png'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
+            page.locator('#inspector [data-material-map=texture]').click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())==10000
+            texture_rows=[]
+            for fraction in [0,.25,.5,.75,1]:
+                page.locator('#materialChoices').evaluate('(el,f)=>el.scrollTop=f*el.scrollHeight',fraction);page.wait_for_timeout(80);texture_rows.append(page.locator('#materialChoices button').count())
+            assert max(texture_rows)<100 and min(texture_rows)>0,texture_rows
+            page.locator('#materialChoices button').filter(has_text='Texture 09999.png').click();page.locator('#materialFilter').fill('Texture 00001.png');assert page.locator('#materialChoices button').count()==1 and page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.evaluate('()=>__restoreCatalogue()')
+            print('Texture catalogue virtual DOM JSON '+json.dumps({'entries':10000,'mountedRows':texture_rows}),flush=True)
+            for slot in ['texture','normalMap']:
+                page.locator(f'#inspector [data-material-map={slot}]').click();page.locator('#materialChoices button').filter(has_text='color.png').click();page.locator('#applyMaterial').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
             page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
             saved=json.loads((project/'assets/Blue.mat').read_text());assert saved['maps']=={'texture':image_id,'normalMap':image_id}
+            for slot in ['texture','normalMap']:
+                swatch=page.locator(f'#inspector [data-material-map={slot}] canvas.material-texture-swatch');swatch.wait_for();assert swatch.evaluate('el=>el.width>0&&el.height>0&&Math.max(el.width,el.height)<=64')
+            assert page.locator('#inspector .material-color-swatch').count()==3
+            picker=page.locator('#inspector .material-color-swatch input[type=color]').first
+            old_color=json.loads((project/'assets/Blue.mat').read_text())['baseColor'];old_hex=picker.input_value()
+            picker.evaluate("el=>{el.value='#804020';el.dispatchEvent(new Event('change',{bubbles:true}));}");page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            edited=json.loads((project/'assets/Blue.mat').read_text())['baseColor'];assert abs(edited[0]-.2158605001)<1e-7 and edited[3]==old_color[3],edited
+            picker.evaluate("(el,hex)=>{el.value=hex;el.dispatchEvent(new Event('change',{bubbles:true}));}",old_hex);page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            print('Native color picker: linear values and alpha persisted',flush=True)
+            material_file=project/'assets/Blue.mat';before_stat=material_file.stat();before_bytes=material_file.read_bytes()
+            # Confirm the same native picker value and same texture, without rewriting authoritative .mat.
+            picker.evaluate("el=>el.dispatchEvent(new Event('change',{bubbles:true}))")
+            page.locator('#inspector [data-material-map=texture]').click();page.locator('#materialChoices button').filter(has_text='color.png').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.wait_for_timeout(200)
+            assert material_file.stat().st_mtime_ns==before_stat.st_mtime_ns and material_file.read_bytes()==before_bytes
+            print('Unchanged material confirmations: no .mat rewrite',flush=True)
+
+            assert page.locator('#inspector [data-material-map=texture] canvas').evaluate("el=>Array.from(el.getContext('2d').getImageData(0,0,1,1).data)")==page.locator('#inspector [data-material-map=normalMap] canvas').evaluate("el=>Array.from(el.getContext('2d').getImageData(0,0,1,1).data)")
+
             report=page.evaluate('()=>__testEngine.renderer.textureManager.report()');assert report['textures']==2 and report['residentBytes']==40 and report['sourceBytes']==40,report
             assert sorted(page.evaluate('()=>[...__testEngine.renderer.textureManager.handles].map(h=>h.format)'))==['rgba8unorm','rgba8unorm-srgb']
-            page.locator('#assets .asset-item').filter(has_text='color.png').click();page.once('dialog',lambda d:d.accept('renamed.png'));page.locator('#inspector button').filter(has_text='Mover o renombrar').click();page.locator('#assets .asset-item').filter(has_text='renamed.png').wait_for()
+            page.locator('#assets .asset-item').filter(has_text='color.png').click(button='right');page.once('dialog',lambda d:d.accept('renamed.png'));page.locator('#actantContextMenu button').filter(has_text='Mover o renombrar').click();page.locator('#assets .asset-item').filter(has_text='renamed.png').wait_for()
             page=restart(page);page.locator('#assets .asset-item').filter(has_text='renamed.png').wait_for()
             assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==40
-            page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector fieldset').wait_for();page.locator('#inspector fieldset select').nth(0).select_option('');page.locator('#inspector fieldset select').nth(1).select_option('');page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector fieldset').wait_for();page.locator('#inspector [data-clear-material-map=texture]').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled");page.locator('#inspector [data-clear-material-map=normalMap]').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            assert page.locator('#inspector canvas.material-texture-swatch').count()==0
             assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0
             # Import actual GLBs with images, animations and skeleton in an existing destination.
             page.locator('#assets .asset-item').filter(has_text='nested').dblclick();page.wait_for_function("document.querySelector('#assetPath').title==='Assets / nested'")
@@ -561,6 +688,34 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_function("__testEngine.renderer.skinning.assets.size===0")
             assert len(history_reports)>=2,history_reports
             print('History resource eviction JSON '+json.dumps(history_reports),flush=True)
+            # Repeated edits, Undo/Redo and disk writes after the history has saturated.
+            # Test-only explicit GC: retained heap observations, not a leak threshold.
+            if os.environ.get('XE_HISTORY_STRESS')=='1':
+                cdp=page.context.new_cdp_session(page)
+                def history_sample():
+                    page.locator('#savingIndicator').wait_for(state='hidden')
+                    cdp.send('HeapProfiler.collectGarbage')
+                    heap=cdp.send('Runtime.getHeapUsage')
+                    live=page.evaluate("()=>({entities:__testEngine.world.entities.size,guids:__testEngine.world.guids.size,meshes:__testEngine.renderer.meshes.size,materials:__testEngine.renderer.materials.size,skinAssets:__testEngine.renderer.skinning.assets.size})")
+                    return {'heapUsedBytes':heap['usedSize'],'live':live}
+                measurements=[history_sample()]
+                for cycle in range(int(os.environ.get('XE_HISTORY_STRESS_CYCLES','4'))):
+                    last=None
+                    for step in range(4):
+                        last='History cycle %d step %d'%(cycle,step)
+                        name=page.locator('#inspector [data-section=Actante] input[type=text]').first
+                        name.fill(last);name.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+                        page.wait_for_function("n=>[...__testEngine.world.entities.values()].some(e=>e.name===n)",arg=last)
+                    for command in ['undo','redo']:
+                        for step in range(4):
+                            page.locator('#menubar summary').nth(1).click();page.locator('#'+command).click()
+                            page.locator('#savingIndicator').wait_for(state='hidden')
+                    page.wait_for_function("n=>[...__testEngine.world.entities.values()].some(e=>e.name===n)",arg=last)
+                    assert any(e['name']==last for e in json.loads((project/'scenes/Main.json').read_text())['entities'].values())
+                    measurements.append(history_sample())
+                    assert measurements[-1]['live']==measurements[0]['live'],measurements
+                print('History repeated residency JSON '+json.dumps(measurements),flush=True)
+                cdp.detach()
             robot.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.locator('#tree .tree-label').filter(has_text='animated-robot.glb').wait_for();page.locator('#inspector [data-section=Animación]').wait_for()
             assert page.locator('#inspector').locator('summary').all_text_contents()==['Actante','Transform','Animación']
             page.locator('#inspector select').select_option('1');page.wait_for_function("document.querySelector('#inspector select').value==='1'")
@@ -593,34 +748,43 @@ with tempfile.TemporaryDirectory() as tmp:
 
 
             page.locator('#assetUp').dblclick();page.locator('#assets .asset-item').filter(has_text='material-emissive').dblclick()
-            texture=page.locator('#assets .asset-item').filter(has_text='texture_0');texture.wait_for();texture.click();page.locator('#inspector button').filter(has_text='Previsualizar textura').click();page.locator('#inspector canvas.asset-preview').wait_for()
-            mat=page.locator('#assets .asset-item').filter(has_text='material_0');mat.click();page.locator('#inspector fieldset').wait_for();page.locator('#inspector fieldset').wait_for();assert page.locator('#inspector fieldset select').count()==6
+            texture=page.locator('#assets .asset-item').filter(has_text='texture_0');texture.wait_for();texture.click();page.locator('#inspector canvas.asset-preview').wait_for()
+            mat=page.locator('#assets .asset-item').filter(has_text='material_0');mat.click();page.locator('#inspector fieldset').wait_for();page.locator('#inspector fieldset').wait_for();assert page.locator('#inspector fieldset select').count()==1 and page.locator('#inspector [data-material-map]').count()==7
             assert mat.locator('.asset-linked').count()==1
+            original_mat=json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text());assert original_mat['guid'] and original_mat['gltf']['material']['extensions']['KHR_materials_emissive_strength']['emissiveStrength']==4
+            provenance=page.locator('#inspector details').filter(has_text='Datos GLB originales');provenance.locator('summary').click();page.wait_for_function("Array.from(document.querySelectorAll('#inspector textarea')).some(el=>el.readOnly&&el.value.includes('KHR_materials_emissive_strength'))");assert json.loads(provenance.locator('textarea').input_value())==original_mat['gltf'];provenance.locator('summary').click()
             assert texture.locator('.asset-linked').count()==1
             glb=page.locator('#assets .asset-item').filter(has_text='material-emissive.glb');glb.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Asset aplicado')")
             glb.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Asset aplicado')")
             mat.click();page.locator('#inspector fieldset').wait_for()
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o.body==='string'&&JSON.parse(o.body).op==='materialSave')await new Promise(r=>window.__releaseMaterialSave=r);return original(u,o);};window.__restoreMaterialSave=()=>window.fetch=original;}""")
-            page.locator('#inspector fieldset input').last.fill('.37');page.locator('#inspector fieldset input').last.press('Tab');page.wait_for_function("typeof window.__releaseMaterialSave==='function'");assert page.locator('#savingIndicator').is_visible()
+            page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').fill('.37');page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').press('Tab');page.wait_for_function("typeof window.__releaseMaterialSave==='function'");assert page.locator('#savingIndicator').is_visible()
             page.evaluate('()=>window.__releaseMaterialSave()');page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')");page.evaluate('()=>window.__restoreMaterialSave()')
             assert abs(json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text())['metallic']-.37)<1e-5
-            page.locator('#savingIndicator').wait_for(state='hidden');saved=json.loads((project/'scenes/Main.json').read_text());matdoc=json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text());material_entry=next(a for a in saved['assets'] if a['path'].startswith('nested/material-emissive/material_0'));assert material_entry['document']==matdoc;assert set(matdoc.get('maps',{}).values())<=set(a['id'] for a in saved['assets']);assert not any(a['path']=='pending.txt' for a in saved['assets']);print('Material save: scene manifest synchronized without manual save',flush=True)
+            page.locator('#savingIndicator').wait_for(state='hidden');saved=json.loads((project/'scenes/Main.json').read_text());matdoc=json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text());material_entry=next(a for a in saved['assets'] if a['path'].startswith('nested/material-emissive/material_0'));assert material_entry['document']=={k:v for k,v in matdoc.items() if k!='gltf'};assert matdoc['guid']==original_mat['guid'] and matdoc['gltf']==original_mat['gltf'];assert set(matdoc.get('maps',{}).values())<=set(a['id'] for a in saved['assets']);assert not any(a['path']=='pending.txt' for a in saved['assets']);print('Material save: scene manifest synchronized without manual save',flush=True)
             assert page.evaluate("()=>{const a=[...__testEngine.world.entities.values()].filter(e=>e.active&&e.getComponent('render')?.material?.data?.[4]===.37);return a.length>=2&&a.every(e=>e.getComponent('render').material===a[0].getComponent('render').material)}")
             texture.click();newpng=bigpng(2,2)
-            with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reemplazar textura').click()
+            texture.click(button='right')
+            with page.expect_file_chooser() as chooser:page.locator('#actantContextMenu button').filter(has_text='Reemplazar textura').click()
             chooser.value.set_files({'name':'new.png','mimeType':'image/png','buffer':newpng});page.wait_for_function("document.querySelector('#status').textContent.includes('Textura actualizada')")
             assert next((project/'assets/nested/material-emissive').glob('texture_0*.png')).read_bytes()==newpng
             page.wait_for_function("[...document.querySelectorAll('#assets .asset-item')].find(el=>el.textContent.includes('texture_0'))?.querySelector('canvas')?.getContext('2d').getImageData(0,0,1,1).data[0]===32");assert texture.locator('.asset-linked').count()==1
-            page.locator('#inspector button').filter(has_text='Previsualizar textura').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>el.getContext('2d').getImageData(0,0,1,1).data[0]===32")
+            page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate("el=>el.getContext('2d').getImageData(0,0,1,1).data[0]===32")
             print('Linked model DOM: two active instances share edited .mat; texture replacement preserved disk path and changed real decoded pixels; linked badges visible',flush=True)
             # Real scene transition must evict previous scene resources without changing disk assets.
             counts=page.evaluate("()=>({meshes:__testEngine.renderer.meshes.size,materials:__testEngine.renderer.materials.size,skins:__testEngine.renderer.skinning.assets.size,textures:__testEngine.renderer.textureManager.report().residentBytes})")
             residency=[];page.on('console',lambda msg:residency.append(json.loads(msg.text.removeprefix('Editor scene resources JSON '))) if msg.text.startswith('Editor scene resources JSON ') else None)
+            main_pose=page.evaluate(pose_js)
             page.evaluate("window.prompt=()=> 'Empty'");page.locator('[data-tree-tab=scenes]').click();page.locator('#addScene').click()
             page.wait_for_function("localStorage.getItem('xeProjectScene')==='Empty.json'")
             assert json.loads((project/'scenes/Empty.json').read_text())['root']!=json.loads((project/'scenes/Main.json').read_text())['root'];assert residency[-1]['after']==0 and residency[-1]['released']>0,residency
+            assert page.evaluate(pose_js)==default_pose
             empty=page.evaluate("()=>({meshes:__testEngine.renderer.meshes.size,materials:__testEngine.renderer.materials.size,skins:__testEngine.renderer.skinning.assets.size,textures:__testEngine.renderer.textureManager.report().residentBytes})")
             assert empty=={'meshes':2,'materials':1,'skins':0,'textures':0},empty
+            # A second scene can have an independent view without changing the first.
+            page.locator('#sceneCanvas').evaluate("c=>c.dispatchEvent(new WheelEvent('wheel',{deltaY:-30,cancelable:true}))")
+            page.wait_for_timeout(400);page.locator('#savingIndicator').wait_for(state='hidden');empty_pose=page.evaluate(pose_js)
+            assert empty_pose!=default_pose and json.loads((project/'scenes/Empty.json').read_text())['editorViewport']==empty_pose
             # No camera in the empty scene: Play must leave editing intact.
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('necesita una cámara')")
             assert page.evaluate("()=>__testEngine.running&&!__testEngine.simulationEnabled&&document.querySelector('#viewport').dataset.game==='editing'")
@@ -632,6 +796,8 @@ with tempfile.TemporaryDirectory() as tmp:
             try:page.wait_for_function("localStorage.getItem('xeProjectScene')==='Main.json'")
             except Exception:
                 print('Scene open diagnostic',page.evaluate("()=>({status:document.querySelector('#status').textContent,game:document.querySelector('#viewport').dataset.game,storage:__storageSnapshot(),rows:[...document.querySelectorAll('#sceneList button')].map(b=>b.textContent),saving:!document.querySelector('#savingIndicator').hidden})"),errors,flush=True);raise
+            assert page.evaluate(pose_js)==main_pose
+            assert json.loads((project/'scenes/Empty.json').read_text())['editorViewport']==empty_pose
             assert page.evaluate("()=>__testEngine.renderer.skinning.assets.size") == counts['skins']
             assert page.evaluate("()=>__testEngine.renderer.textureManager.report().residentBytes") == counts['textures']
             page.locator('[data-tree-tab=hierarchy]').click();print('Scene resource eviction JSON '+json.dumps({'before':counts,'empty':empty,'reports':residency}),flush=True)

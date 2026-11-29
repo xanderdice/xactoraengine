@@ -31,10 +31,12 @@ export function previewBounds(root,animation){
     return {center,radius};
 }
 export function previewPixels(raw,width,height,row,bgra){
-    const result=new Uint8ClampedArray(width*height*4);
-    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-        const src=y*row+x*4,dst=(y*width+x)*4;
-        result[dst]=raw[src+(bgra?2:0)];result[dst+1]=raw[src+1];result[dst+2]=raw[src+(bgra?0:2)];result[dst+3]=255;
+    const stride=width*4,result=new Uint8ClampedArray(stride*height);
+    if(row===stride)result.set(raw.subarray(0,result.length));
+    else for(let y=0;y<height;y++)result.set(raw.subarray(y*row,y*row+stride),y*stride);
+    for(let i=0;i<result.length;i+=4){
+        if(bgra){const red=result[i];result[i]=result[i+2];result[i+2]=red;}
+        result[i+3]=255;
     }
     return result;
 }
@@ -153,6 +155,8 @@ export class PreviewQueue {
     }
     kick(){
         if(!this.pending.size||this.active||this.timer!==null||!this.canRun())return;
+        let delay=Math.max(0,this.readyAt-performance.now());
+        for(const job of this.pending.values())if(job.priority===2){delay=0;break;}
         this.timer=setTimeout(()=>{
             this.timer=null;if(!this.pending.size||this.active||!this.canRun())return;
             let job=this.pending.values().next().value;
@@ -166,6 +170,6 @@ export class PreviewQueue {
             Promise.resolve().then(()=>job.run(job.controller.signal,{queueMs:performance.now()-job.queuedAt,priority:job.priority})).then(value=>{
                 finish(value?.metrics?.cached===true&&!job.controller.signal.aborted);if(job.controller.signal.aborted)job.reject(job.controller.signal.reason);else job.resolve(value);
             },error=>{finish();job.reject(error);});
-        },[...this.pending.values()].some(job=>job.priority===2)?0:Math.max(0,this.readyAt-performance.now()));
+        },delay);
     }
 }

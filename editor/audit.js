@@ -44,7 +44,7 @@ function auditManagedScenes(engine,temp,actant){
 }
 async function auditOverlay(renderer,gizmos,selection,cursor){
     const d=renderer.device,res=renderer.resources,size=256,row=size*4,owned=[];
-    const oldDepth=renderer.depthView,oldGrid=gizmos.grid,oldIcons=gizmos.icons,oldSelection=gizmos.selected,oldCursor=gizmos.cursor,oldCursorVisible=gizmos.cursorVisible;
+    const oldDepth=renderer.depthView,oldGrid=gizmos.grid,oldIcons=gizmos.icons,oldSelection=gizmos.selected,oldGroup=gizmos.selectionGroup,oldCursor=gizmos.cursor,oldCursorVisible=gizmos.cursorVisible;
     try{
         const output=res.texture('Gizmo audit output',{size:[size,size],format:renderer.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC},size*size*4);owned.push(output);
         const depth=res.texture('Gizmo audit depth',{size:[size,size],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING},size*size*4);owned.push(depth);
@@ -67,7 +67,7 @@ async function auditOverlay(renderer,gizmos,selection,cursor){
         gizmos.cursor=cursor;gizmos.cursorVisible=true;result.cursorVisiblePixels=await sample(0,false,null);
         gizmos.cursorVisible=false;result.cursorHiddenPixels=await sample(0,false,cursor);return result;
     }finally{
-        renderer.depthView=oldDepth;gizmos.cursor=oldCursor;gizmos.cursorVisible=oldCursorVisible;gizmos.grid=oldGrid;gizmos.icons=oldIcons;gizmos.setSelection(oldSelection);
+        renderer.depthView=oldDepth;gizmos.cursor=oldCursor;gizmos.cursorVisible=oldCursorVisible;gizmos.grid=oldGrid;gizmos.icons=oldIcons;gizmos.setSelection(oldSelection,oldGroup);
         // Drop stale bind group before releasing its test depth texture.
         gizmos.group=null;gizmos.depthView=null;for(const asset of owned)res.release(asset);
     }
@@ -127,6 +127,14 @@ async function auditPreview3D(engine,session,gizmos){
         const alternate=await previewAsset3D(resources,modelId,session.root,gizmos,{view:{yaw:90,pitch:15,zoom:1.5}});
         const animated=await previewAsset3D(resources,animatedId,session.root,gizmos),clip=await previewAsset3D(resources,clipId,session.root,gizmos,{clip:true});
         const pixels=result=>result.canvas.getContext('2d').getImageData(0,0,result.width,result.height).data;
+        const specBase={...initial,baseColor:[0,0,0,1],roughness:.3,specularFactor:0};
+        document=specBase;const noSpec=pixels(await previewAsset3D(resources,materialId,session.root,gizmos));
+        document={...specBase,specularFactor:1};const spec=pixels(await previewAsset3D(resources,materialId,session.root,gizmos));
+        document={...specBase,workflow:'specularGlossiness',specularFactor:1,specularColor:[.8,.2,.1]};const gloss=pixels(await previewAsset3D(resources,materialId,session.root,gizmos));
+        let specularChangedPixels=0,glossinessChangedPixels=0;
+        for(let i=0;i<noSpec.length;i+=4){if(noSpec[i]!==spec[i]||noSpec[i+1]!==spec[i+1]||noSpec[i+2]!==spec[i+2])specularChangedPixels++;if(spec[i]!==gloss[i]||spec[i+1]!==gloss[i+1]||spec[i+2]!==gloss[i+2])glossinessChangedPixels++;}
+        const specularVisual={specularChangedPixels,glossinessChangedPixels,passed:specularChangedPixels>0&&glossinessChangedPixels>0};
+
         const a=pixels(red),b=pixels(blue),c=pixels(model),m=pixels(mesh);const idle=pixels(animated),walk=pixels(clip);let changedPixels=0,modelForegroundPixels=0,meshForegroundPixels=0,animatedForegroundPixels=0,clipForegroundPixels=0,clipChangedPixels=0;
         for(let i=0;i<a.length;i+=4){if(a[i]!==b[i]||a[i+1]!==b[i+1]||a[i+2]!==b[i+2])changedPixels++;if(c[i]!==c[0]||c[i+1]!==c[1]||c[i+2]!==c[2])modelForegroundPixels++;if(m[i]!==m[0]||m[i+1]!==m[1]||m[i+2]!==m[2])meshForegroundPixels++;if(idle[i]!==idle[0]||idle[i+1]!==idle[1]||idle[i+2]!==idle[2])animatedForegroundPixels++;if(walk[i]!==walk[0]||walk[i+1]!==walk[1]||walk[i+2]!==walk[2])clipForegroundPixels++;if(idle[i]!==walk[i]||idle[i+1]!==walk[i+1]||idle[i+2]!==walk[i+2])clipChangedPixels++;}
         const rotated=pixels(alternate);let viewChangedPixels=0,viewForegroundPixels=0;
@@ -205,7 +213,7 @@ async function auditPreview3D(engine,session,gizmos){
         for(let i=0;i<restored.length;i++)if(restored[i]!==baseline[i])restoredChangedChannels++;
         const released=r.skinning.assets.size===before.skins&&r.skinning.meshes.size===before.skinMeshes&&r.skinning.slots.size===before.slots&&resources.loaded.size===0&&engine.world.entities.size===before.entities&&r.meshes.size===before.meshes&&r.materials.size===before.materials&&!r.resources.report().byLabel.some(x=>x.label==='asset preview output'||x.label==='asset preview readback');
         const unchanged=JSON.stringify(session.document())===before.scene&&r.canvas.width===before.width&&r.canvas.height===before.height;
-        return {changedPixels,modelForegroundPixels,meshForegroundPixels,animatedForegroundPixels,clipForegroundPixels,clipChangedPixels,instanceLifecycle,sceneRoundtrip,clipControls,seekControls,viewControls,sceneResidency,historyResidency,restoredChangedChannels,width:red.width,height:red.height,released,unchanged,red:red.metrics,blue:blue.metrics,model:model.metrics,mesh:mesh.metrics,animated:animated.metrics,clip:clip.metrics,passed:changedPixels>0&&modelForegroundPixels>0&&meshForegroundPixels>0&&animatedForegroundPixels>0&&clipForegroundPixels>0&&clipChangedPixels>0&&instanceLifecycle.passed&&sceneRoundtrip.passed&&clipControls.passed&&seekControls.passed&&viewControls.passed&&sceneResidency.passed&&historyResidency.passed&&restoredChangedChannels===0&&released&&unchanged};
+        return {specularVisual,changedPixels,modelForegroundPixels,meshForegroundPixels,animatedForegroundPixels,clipForegroundPixels,clipChangedPixels,instanceLifecycle,sceneRoundtrip,clipControls,seekControls,viewControls,sceneResidency,historyResidency,restoredChangedChannels,width:red.width,height:red.height,released,unchanged,red:red.metrics,blue:blue.metrics,model:model.metrics,mesh:mesh.metrics,animated:animated.metrics,clip:clip.metrics,passed:specularVisual.passed&&changedPixels>0&&modelForegroundPixels>0&&meshForegroundPixels>0&&animatedForegroundPixels>0&&clipForegroundPixels>0&&clipChangedPixels>0&&instanceLifecycle.passed&&sceneRoundtrip.passed&&clipControls.passed&&seekControls.passed&&viewControls.passed&&sceneResidency.passed&&historyResidency.passed&&restoredChangedChannels===0&&released&&unchanged};
     }finally{resources.dispose();}
 }
 // One on-demand sample of the authored scene. GPU timing must match the geometry frame.
@@ -236,7 +244,7 @@ export async function captureScenePerformance(r,camera,frameTimeMs){
 export async function runEditorAudit(engine,session,gizmos,viewCamera){
     const wasRunning=engine.running;engine.stop();const r=engine.renderer,d=engine.device;
     const before=engine.world.entities.size,guidCount=engine.world.guids.size,meshCount=r.meshes.size,materialCount=r.materials.size,temp=new SceneSession(engine,session.assets,{cursor:true});
-    const original={root:gizmos.root,cursor:gizmos.cursor,selection:gizmos.selected,enabled:gizmos.enabled,grid:gizmos.grid,icons:gizmos.icons,mode:gizmos.mode,space:gizmos.space,camera:engine.camera,sceneEnabled:session.root.enabled,position:Array.from(viewCamera.transform.position),rotation:Array.from(viewCamera.transform.rotation)};
+    const original={root:gizmos.root,cursor:gizmos.cursor,selection:gizmos.selected,selectionGroup:gizmos.selectionGroup,enabled:gizmos.enabled,grid:gizmos.grid,icons:gizmos.icons,mode:gizmos.mode,space:gizmos.space,camera:engine.camera,sceneEnabled:session.root.enabled,position:Array.from(viewCamera.transform.position),rotation:Array.from(viewCamera.transform.rotation)};
     let result,scriptAsset=null;const profileInterval=r.profiler.interval;
     try{
         const scenePerformance=await captureScenePerformance(r,original.camera??viewCamera,engine.frameTimeMs);
@@ -346,7 +354,7 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
     }finally{
         try{if(scriptAsset!==null){try{engine.scripts.clear();}finally{engine.scripts.unregister(scriptAsset);}}}
         finally{r.profiler.interval=profileInterval;temp.root.destroy();engine.physics.releaseDestroyed();session.root.setEnabled(original.sceneEnabled);viewCamera.transform.setPosition(...original.position).setRotation(...original.rotation);
-        gizmos.root=original.root;gizmos.cursor=original.cursor;gizmos.setMode(original.mode);gizmos.setSpace(original.space);gizmos.setSelection(original.selection);gizmos.grid=original.grid;gizmos.icons=original.icons;gizmos.enabled=original.enabled;engine.camera=original.camera;
+        gizmos.root=original.root;gizmos.cursor=original.cursor;gizmos.setMode(original.mode);gizmos.setSpace(original.space);gizmos.setSelection(original.selection,original.selectionGroup);gizmos.grid=original.grid;gizmos.icons=original.icons;gizmos.enabled=original.enabled;engine.camera=original.camera;
         if(wasRunning&&!engine.disposed&&!engine.deviceLoss)engine.start();}
     }
     result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.entities.size;

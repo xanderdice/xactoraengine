@@ -1,0 +1,3 @@
+# Continuidad 0.9.87
+
+Leer AGENTS.md (solo lectura), CODING_RULES.md, COORDINATES.md, EDITOR_0987.md, ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md, README y CHANGELOG. Base 0.9.86 aprobada físicamente. 0.9.87 evita cálculos de dirección de luces descartadas y reutiliza planos/posición sin alterar buffers ni sombras. Benchmark y límites en EDITOR_0987.md. Pendiente GPU física 0.9.87 (START.bat 8918, Ayuda → Auditar editor). ZIP sin validation/, AGENTS.md byte por byte. Backlog general abierto: procesamiento de instancias, consolidación semántica/UI, residencia/streaming CPU/GPU, gameplay/API, integración de juego y gates móviles. No iniciar cambios sujetos a autorización específica sin cumplir AGENTS.md.

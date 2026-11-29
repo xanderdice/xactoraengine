@@ -59,16 +59,16 @@ function validateRGBA(width,height,rgba,colorSpace,normal){
 }
 function* rgbaMipSteps(width,height,rgba,{colorSpace='srgb',mipmaps=true,normal=false}={}) {
     validateRGBA(width,height,rgba,colorSpace,normal);
-    const levels=[{width,height,data:rgba.slice()}],srgb=colorSpace==='srgb';
+    const levels=[{width,height,data:new Uint8Array(rgba)}],srgb=colorSpace==='srgb',sum=[0,0,0,0];
     while(mipmaps&&(width>1||height>1)){
         const prev=levels.at(-1),w=mipSize(width,1),h=mipSize(height,1),data=new Uint8Array(w*h*4);
         for(let y=0;y<h;y++){for(let x=0;x<w;x++){
-            const sum=[0,0,0,0];let n=0;
+            sum.fill(0);let n=0;
             for(let sy=Math.floor(y*height/h);sy<Math.floor((y+1)*height/h);sy++)for(let sx=Math.floor(x*width/w);sx<Math.floor((x+1)*width/w);sx++){
                 const k=(sy*width+sx)*4;n++;for(let c=0;c<4;c++){const v=prev.data[k+c]/255;sum[c]+=srgb&&c<3?linear8[prev.data[k+c]]:v;}
             }
             const k=(y*w+x)*4;for(let c=0;c<4;c++)sum[c]/=n;
-            if(normal){const a=sum.slice(0,3).map(v=>v*2-1),l=Math.hypot(...a);for(let c=0;c<3;c++)sum[c]=l>1e-8?a[c]/l*.5+.5:c===2?1:.5;}
+            if(normal){const l=Math.hypot(sum[0]*2-1,sum[1]*2-1,sum[2]*2-1);for(let c=0;c<3;c++)sum[c]=l>1e-8?(sum[c]*2-1)/l*.5+.5:c===2?1:.5;}
             for(let c=0;c<4;c++)data[k+c]=Math.round(255*(srgb&&c<3?toSRGB(sum[c]):sum[c]));
         }
         yield; }
@@ -162,10 +162,18 @@ function bytesEqual(a,b){
     for(;i<a.length;i++)if(a[i]!==b[i])return false;
     return true;
 }
-function equal(a,b){return a===b||a.format.name===b.format.name&&a.levels.length===b.levels.length&&a.levels.every((l,i)=>{
-    const other=b.levels[i];if(l.width!==other.width||l.height!==other.height||l.archived||other.archived)return false;if(l.mask===other.mask&&l.mask!==undefined)return bytesEqual(l.constants,other.constants)&&bytesEqual(l.data,other.data);
-    return bytesEqual(unpackMip(l),unpackMip(other));
-});}
+// Compare exact canonical pixels without expanding compact backing into a new array.
+function equalMip(a,b){
+    if(a.width!==b.width||a.height!==b.height||a.archived||b.archived)return false;
+    if(a.mask===b.mask)return bytesEqual(a.data,b.data)&&(a.mask===undefined||bytesEqual(a.constants,b.constants));
+    const am=a.mask??15,bm=b.mask??15;let ai=0,bi=0;
+    for(let i=0;i<a.width*a.height;i++)for(let c=0;c<4;c++){
+        const bit=1<<c,av=am&bit?a.data[ai++]:a.constants[c],bv=bm&bit?b.data[bi++]:b.constants[c];
+        if(av!==bv)return false;
+    }
+    return true;
+}
+function equal(a,b){return a===b||a.format.name===b.format.name&&a.levels.length===b.levels.length&&a.levels.every((l,i)=>equalMip(l,b.levels[i]));}
 // A sampled base-image key is only a cheap candidate selector. The full base
 // bytes and the mip recipe must match before skipping preparation entirely.
 function rgbaRecipeKey(w,h,data,{colorSpace='srgb',mipmaps=true,normal=false}={}){
@@ -178,7 +186,8 @@ export class TextureManager {
     constructor(device,resources,onChange=()=>{}){this.device=device;this.resources=resources;this.onChange=onChange;this.handles=new Set();this.cache=new Map();this.rgbaCache=new Map();this.budgetBytes=128*1048576;this.basis=null;this.jobs=null;this.closed=false;this.streamingChanges=0;this.streamingError=null;this.compactSources=false;this.uploadedBytes=0;this.copiedBytes=0;this.copySubmissions=0;this.backingJob=null;this.archivedBytes=0;this.restoredBytes=0;this.autoBackingEnabled=false;this.backingStableSince=null;this.backingLastTick=null;this.backingDemand=null;this.backingRejected=new WeakSet();this.autoBackingJobs=0;this.backingError=null;}
     get bytes(){let n=0;for(const h of this.handles)n+=h.bytes;return n;}
     report(){let sourceBytes=0,baseline=0,fullBytes=0,compactLevels=0,archivedLevels=0,archivedSourceBytes=0;const residentMips={},sources=new Set();for(const h of this.handles){residentMips[h.baseMip]=(residentMips[h.baseMip]??0)+1;fullBytes+=this.sizeAt(h,0);if(!sources.has(h.source)){sources.add(h.source);for(const l of h.source.levels){sourceBytes+=l.data.byteLength+(l.constants?.byteLength??0);if(l.mask!==undefined)compactLevels++;if(l.archived){archivedLevels++;archivedSourceBytes+=l.data.byteLength;}}}baseline+=h.source.levels.reduce((n,l)=>n+l.width*l.height*4,0);}return {textures:this.handles.size,uniqueSources:sources.size,residentBytes:this.bytes,sourceBytes,fullBytes,compactLevels,archivedLevels,archivedSourceBytes,backingPending:!!this.backingJob,autoBackingEnabled:this.autoBackingEnabled,autoBackingJobs:this.autoBackingJobs,backingError:this.backingError,archivedBytes:this.archivedBytes,restoredBytes:this.restoredBytes,compactSources:this.compactSources,residentMips,rgba8BaselineBytes:baseline,budgetBytes:this.budgetBytes,formats:supportedTextureFormats(this.device.features),basisReady:!!this.basis,preparationWorker:this.jobs?.report()??null,streamingChanges:this.streamingChanges,streamingError:this.streamingError,uploadedBytes:this.uploadedBytes,copiedBytes:this.copiedBytes,copySubmissions:this.copySubmissions};}
-    rgba(w,h,data,options={}){return this.create(rgbaMipChain(w,h,data,options),options);}
+    // rgbaMipChain owns its arrays, including a defensive copy of the input.
+    rgba(w,h,data,options={}){return this._create(rgbaMipChain(w,h,data,options),options,undefined,true);}
     async rgbaAsync(w,h,data,options={},work){
         work.check();if(this.closed)throw Error('Texture manager disposed');
         const {colorSpace='srgb',normal=false}=options;validateRGBA(w,h,data,colorSpace,normal);
@@ -186,7 +195,7 @@ export class TextureManager {
         // Packed backing is intentionally not expanded for this fast path.
         const recipe=data.byteLength>=262144&&data.byteLength<=16*1048576?rgbaRecipeKey(w,h,data,options):null;
         if(recipe){
-            const cached=work.run('textureBaseLookup',()=>{for(const h of this.rgbaCache.get(recipe)??[])if(!h.source.levels.some(l=>l.archived)&&bytesEqual(h.source.levels[0].data,data))return h;});
+            const cached=work.run('textureBaseLookup',()=>{for(const candidate of this.rgbaCache.get(recipe)??[])if(!candidate.source.levels.some(l=>l.archived)&&equalMip(candidate.source.levels[0],{width:w,height:h,data}))return candidate;});
             if(cached){work.texturePreparation.reusedSources++;return this.rememberRGBA(this._create(cached.source,options,cached.key,true,work),recipe);}
         }
         let prepared;const compact=this.compactSources;
@@ -214,7 +223,7 @@ export class TextureManager {
         return this.rememberRGBA(this._create(prepared.source,options,prepared.key,true,work),recipe);
     }
     rememberRGBA(h,recipe){
-        if(recipe&&!h.rgbaKey&&h.source.levels[0].mask===undefined){let bucket=this.rgbaCache.get(recipe);if(!bucket)this.rgbaCache.set(recipe,bucket=new Set());bucket.add(h);h.rgbaKey=recipe;}
+        if(recipe&&!h.rgbaKey){let bucket=this.rgbaCache.get(recipe);if(!bucket)this.rgbaCache.set(recipe,bucket=new Set());bucket.add(h);h.rgbaKey=recipe;}
         return h;
     }
     async enableBasis(path='/vendor/basis/'){

@@ -4,11 +4,11 @@ import {multiply} from '../core/math.js';
 const rigs=new WeakMap(), clips=new WeakMap(), plans=new WeakMap();
 function vector(v,n,label){if(v?.length!==n||!Array.from(v).every(x=>Number.isFinite(x)&&Number.isFinite(Math.fround(x))))throw Error(`Invalid ${label}`);return Array.from(v);}
 function unit(q){const n=Math.hypot(...q);if(n<1e-8)throw Error('Zero quaternion');return q.map(x=>x/n);}
-function matrix(p,q,s,out){const [x,y,z,w]=q,xx=x*x,yy=y*y,zz=z*z,xy=x*y,xz=x*z,yz=y*z,wx=w*x,wy=w*y,wz=w*z;
-    out[0]=(1-2*(yy+zz))*s[0];out[1]=2*(xy+wz)*s[0];out[2]=2*(xz-wy)*s[0];out[3]=0;
-    out[4]=2*(xy-wz)*s[1];out[5]=(1-2*(xx+zz))*s[1];out[6]=2*(yz+wx)*s[1];out[7]=0;
-    out[8]=2*(xz+wy)*s[2];out[9]=2*(yz-wx)*s[2];out[10]=(1-2*(xx+yy))*s[2];out[11]=0;
-    out[12]=p[0];out[13]=p[1];out[14]=p[2];out[15]=1;return out;
+function matrix(trs,k,out){const x=trs[k+3],y=trs[k+4],z=trs[k+5],w=trs[k+6],xx=x*x,yy=y*y,zz=z*z,xy=x*y,xz=x*z,yz=y*z,wx=w*x,wy=w*y,wz=w*z;
+    out[0]=(1-2*(yy+zz))*trs[k+7];out[1]=2*(xy+wz)*trs[k+7];out[2]=2*(xz-wy)*trs[k+7];out[3]=0;
+    out[4]=2*(xy-wz)*trs[k+8];out[5]=(1-2*(xx+zz))*trs[k+8];out[6]=2*(yz+wx)*trs[k+8];out[7]=0;
+    out[8]=2*(xz+wy)*trs[k+9];out[9]=2*(yz-wx)*trs[k+9];out[10]=(1-2*(xx+yy))*trs[k+9];out[11]=0;
+    out[12]=trs[k];out[13]=trs[k+1];out[14]=trs[k+2];out[15]=1;return out;
 }
 function inverseAffine(m,out){const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=m[2],h=m[6],i=m[10],det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
     if(!Number.isFinite(det)||Math.abs(det)<1e-12)throw Error('Singular bind matrix');const k=1/det;
@@ -17,7 +17,7 @@ function inverseAffine(m,out){const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=
     if(!out.every(Number.isFinite))throw Error('Invalid inverse bind matrix');
 }
 function modelMatrices(r,trs){const out=new Float32Array(r.count*16),local=new Float32Array(16);
-    for(let j=0;j<r.count;j++){const k=j*10,dst=out.subarray(j*16,j*16+16);matrix(trs.subarray(k,k+3),trs.subarray(k+3,k+7),trs.subarray(k+7,k+10),local);const parent=r.parents[j];if(parent<0)dst.set(local);else multiply(out.subarray(parent*16,parent*16+16),local,dst);}return out;
+    for(let j=0;j<r.count;j++){const k=j*10,dst=out.subarray(j*16,j*16+16);matrix(trs,k,local);const parent=r.parents[j];if(parent<0)dst.set(local);else multiply(out.subarray(parent*16,parent*16+16),local,dst);}return out;
 }
 export function createSkeleton(joints,{inverseBindMatrices}={}){if(!Array.isArray(joints)||!joints.length||joints.length>256)throw Error('Skeleton needs 1–256 joints');const count=joints.length,parents=new Int16Array(count),rest=new Float32Array(count*10),names=new Set();
     for(let j=0;j<count;j++){const b=joints[j],parent=b.parent??-1,name=b.name??`joint${j}`;if(!Number.isInteger(parent)||parent< -1||parent>=j||typeof name!=='string'||!name||names.has(name))throw Error('Invalid skeleton hierarchy/name');names.add(name);parents[j]=parent;rest.set(vector(b.translation??[0,0,0],3,'translation'),j*10);rest.set(unit(vector(b.rotation??[0,0,0,1],4,'rotation')),j*10+3);rest.set(vector(b.scale??[1,1,1],3,'scale'),j*10+7);}
@@ -50,15 +50,15 @@ function blendQuaternion(dst,src,k,w){if(dst[k]===src[k]&&dst[k+1]===src[k+1]&&d
 function sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend,depth=0){
  if(depth>3||clip&&(!clips.has(clip)||clip.skeleton!==skeleton))throw Error('Invalid animation motion');
  if(blend){if(!clip||!clips.has(blend.fromClip)||blend.fromClip.skeleton!==skeleton||!Number.isFinite(blend.fromTime)||!Number.isFinite(blend.weight)||blend.weight<0||blend.weight>1)throw Error('Invalid animation blend');if(blend.weight===0)return sampleLocal(r,skeleton,blend.fromClip,blend.fromTime,false,jointPlan,blend.fromBlend,depth+1);if(blend.weight===1)return sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend.toBlend,depth+1);}
- const work=clipWork(clip,jointPlan);let trs=r.rest.slice(),moving=work?.moving,tracksEvaluated=0;
+ let trs,moving,tracksEvaluated=0;
  if(blend?.toBlend){({trs,moving,tracksEvaluated}=sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend.toBlend,depth+1));}
- else if(work){const t=clipTime(clip,time,loop);for(const track of work.data){trackSample(track,t,trs);tracksEvaluated++;}}
+ else {const work=clipWork(clip,jointPlan);trs=r.rest.slice();moving=work?.moving;if(work){const t=clipTime(clip,time,loop);for(const track of work.data){trackSample(track,t,trs);tracksEvaluated++;}}}
  if(blend){const source=sampleLocal(r,skeleton,blend.fromClip,blend.fromTime,false,jointPlan,blend.fromBlend,depth+1),src=source.trs,w=blend.weight;tracksEvaluated+=source.tracksEvaluated;const mask=new Uint8Array(r.count);for(const j of source.moving??[])mask[j]=1;for(const j of moving??[])mask[j]=1;moving=[];for(let j=0;j<r.count;j++)if(mask[j]){moving.push(j);const k=j*10;for(let i=0;i<3;i++){trs[k+i]=src[k+i]*(1-w)+trs[k+i]*w;trs[k+7+i]=src[k+7+i]*(1-w)+trs[k+7+i]*w;}blendQuaternion(trs,src,k+3,w);}}
  return {trs,moving,tracksEvaluated};
 }
 export function samplePose(skeleton,clip=null,time=0,{loop=true,jointPlan=null,blend=null}={}){const r=rigs.get(skeleton);if(!r||clip&&(!clips.has(clip)||clip.skeleton!==skeleton)||jointPlan&&(!plans.has(jointPlan)||jointPlan.skeleton!==skeleton))throw Error('Incompatible skeleton/clip/plan');
     const {trs,moving,tracksEvaluated}=sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend),model=r.bind.slice(),palette=r.bindPalette.slice(),local=new Float32Array(16);let bonesEvaluated=0;
-    for(const j of moving??[]){const k=j*10,a=j*16,dst=model.subarray(a,a+16),parent=r.parents[j];matrix(trs.subarray(k,k+3),trs.subarray(k+3,k+7),trs.subarray(k+7,k+10),local);if(parent<0)dst.set(local);else multiply(model.subarray(parent*16,parent*16+16),local,dst);multiply(dst,r.inverse.subarray(a,a+16),palette.subarray(a,a+16));bonesEvaluated++;}
+    for(const j of moving??[]){const k=j*10,a=j*16,dst=model.subarray(a,a+16),parent=r.parents[j];matrix(trs,k,local);if(parent<0)dst.set(local);else multiply(model.subarray(parent*16,parent*16+16),local,dst);multiply(dst,r.inverse.subarray(a,a+16),palette.subarray(a,a+16));bonesEvaluated++;}
     return Object.freeze({model,palette,byteLength:model.byteLength+palette.byteLength,bonesEvaluated,tracksEvaluated});}
 
 // Conservative origin-centered envelope for all times of a clip. Translation

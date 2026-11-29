@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { World } from '../src/core/world.js';
-import { loadGLB } from '../src/assets/glb.js';
+import { loadGLB, parseGLB } from '../src/assets/glb.js';
 import { SceneSession } from '../editor/session.js';
 import { ProjectResources, referencedAssets, encodeAsset, decodeAsset } from '../editor/project-resources.js';
 
@@ -42,7 +42,7 @@ import { TextureManager, textureFormat, levelBytes } from '../src/gpu/textures.j
 import { Resources } from '../src/gpu/resources.js';
 import { ResourcePolicy } from '../src/gpu/resource-policy.js';
 import { Renderer } from '../src/renderer/renderer.js';
-import { materialDocument, textureMime } from '../editor/material.js';
+import { materialDocument, materialSnapshot, mergeMaterialDocument, textureMime } from '../editor/material.js';
 const imageId='asset-00000000-0000-4000-8000-000000000001',linearId='asset-00000000-0000-4000-8000-000000000002';
 const basic={version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0};
 function ktx(vk){
@@ -224,4 +224,148 @@ test('authored script references are retained in the manifest without reading or
     assert.notEqual(copy.guid,actor.guid);assert.equal(copy.getComponent('script').asset,id);session.remove(actor);const doc=session.document();
     assert.deepEqual([...referencedAssets(doc)],[id]);await resources.prepare(doc);assert.equal(resources.loaded.size,0);
     session.replace(doc);assert.deepEqual(session.document(),doc);
+});
+
+
+test('implicit GLB material uses its persistent extracted material, not a second renderer material',async()=>{
+    const a=parseGLB(await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)));
+    delete a.json.meshes[0].primitives[0].material;
+    const raw=Buffer.from(JSON.stringify(a.json)),n=(raw.length+3)&~3,b=(a.bin.length+3)&~3,bytes=Buffer.alloc(28+n+b);
+    [0x46546c67,2,bytes.length,n,0x4e4f534a].forEach((v,i)=>bytes.writeUInt32LE(v,i*4));bytes.fill(32,20,20+n);raw.copy(bytes,20);bytes.writeUInt32LE(b,20+n);bytes.writeUInt32LE(0x004e4942,24+n);bytes.set(a.bin,28+n);
+    const guid='asset-00000000-0000-4000-8000-000000000003';
+    const {resources,renderer,session}=fixture({[modelId]:file('model.glb',bytes),[materialId]:file('material_default.mat',JSON.stringify({...basic,guid}))});
+    resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
+    const model=await resources.load(modelId),mat=await resources.load(materialId);assert.equal(model.model.materials[0],mat.material);assert.equal(renderer.materials.size,1);
+    await resources.saveMaterial(materialId,{...basic,roughness:.2},async doc=>assert.equal(doc.guid,guid),session);
+    assert.equal(mat.document.guid,guid);assert.equal(renderer.materials.size,1);assert.equal(model.model.materials[0],mat.material);
+    session.root.destroy();resources.dispose();assert.equal(renderer.materials.size,0);
+});
+
+
+test('opening a scene refreshes stale resident material using the derived snapshot, with shared identity',async()=>{
+    const first={...basic,roughness:.2},next={...basic,roughness:.9};
+    const files={[materialId]:file('m.mat',JSON.stringify(first))},{resources,session,renderer}=fixture(files);
+    const item=await resources.load(materialId),old=item.material;const mesh={};renderer.meshes.add(mesh);resources.assets.set('mesh',mesh);
+    const a=session.add(session.root,'A',[{type:'render',data:{enabled:true,mesh:'mesh',material:materialId}}]);const b=session.duplicate(a),document=session.document();
+    files[materialId]=file('m.mat',JSON.stringify(next));document.assets=[{id:materialId,path:'m.mat',document:next}];
+    await resources.prepare(document,session);assert.notEqual(item.material,old);assert.equal(item.material.roughness,.9);assert.equal(a.getComponent('render').material,item.material);assert.equal(b.getComponent('render').material,item.material);assert.equal(renderer.materials.size,1);
+    const same=item.material;await resources.prepare(document,session);assert.equal(item.material,same);
+    files[materialId]=file('m.mat','invalid');document.assets[0].document={...next,roughness:.1};await assert.rejects(resources.prepare(document,session));assert.equal(item.material,same);assert.equal(renderer.materials.size,1);
+    session.root.destroy();resources.dispose();
+});
+
+test('Specular and Specular Glossiness use shared material ABI and texture color spaces',async()=>{
+    const {glbMaterialRecipe}=await import('../src/assets/glb.js');
+    const sg={extensions:{KHR_materials_pbrSpecularGlossiness:{diffuseFactor:[.3,.4,.5,1],glossinessFactor:.75,specularFactor:[.2,.3,.4],specularGlossinessTexture:{index:1}}}};
+    const mr={extensions:{KHR_materials_specular:{specularFactor:.2,specularColorFactor:[2,1,.5],specularTexture:{index:0},specularColorTexture:{index:1}}}};
+    const asset={json:{materials:[sg,mr]}};const a=glbMaterialRecipe(asset,0),b=glbMaterialRecipe(asset,1);
+    assert.equal(a.properties.workflow,'specularGlossiness');assert.equal(a.properties.roughness,.25);assert.equal(a.properties.metallic,0);assert.deepEqual(a.properties.specularColor,[.2,.3,.4]);assert.equal(a.maps.specularColorMap.index,1);assert.equal(b.properties.specularFactor,.2);assert.equal(b.maps.specularMap.index,0);
+    const doc={...basic,workflow:'specularGlossiness',roughness:.25,specularColor:[.2,.3,.4],maps:{specularColorMap:imageId}};
+    const other='asset-other',files={[materialId]:file('sg.mat',JSON.stringify(doc)),[other]:file('mr.mat',JSON.stringify({...basic,specularFactor:.2,specularColor:[2,1,.5],maps:{specularMap:linearId,specularColorMap:imageId}})),[imageId]:file('color.ktx2',ktx(43)),[linearId]:file('factor.ktx2',ktx(37))};
+    const {resources,renderer:r,session}=texturedFixture(files),x=await resources.load(materialId),y=await resources.load(other);
+    assert.deepEqual([...x.material.data.slice(24,27)],[2,0,1]);assert.deepEqual([...y.material.data.slice(24,27)],[1,1,1]);assert.equal(y.material.data[23],Math.fround(.2));assert.equal(x.material.specularColorMap,y.material.specularColorMap);assert.equal(y.material.specularMap.format,'rgba8unorm');assert.equal(x.material.specularColorMap.format,'rgba8unorm-srgb');assert.equal(r.textureManager.handles.size,2);
+    assert.throws(()=>materialDocument({...doc,metallic:.5}),/workflow/);assert.throws(()=>materialDocument({...doc,specularColor:[2,1,1]}),/specular/);
+    session.root.destroy();resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+
+test('resident materials discard GLB provenance; edit and repeated unload preserve disk metadata and identity',async()=>{
+    const guid='material-original',gltf={model:imageId,index:0,material:{extras:{large:Array.from({length:4096},(_,i)=>({key:i,value:'original '+i}))}},presentExtensions:[],textures:{}};
+    const original={...basic,guid,gltf},files={[materialId]:file('m.mat',JSON.stringify(original))};
+    const {resources,renderer,session}=fixture(files);
+    for(let i=0;i<12;i++){
+        const item=await resources.load(materialId);assert.deepEqual(item.document,materialSnapshot(original));assert.equal(item.document.gltf,undefined);
+        await resources.saveMaterial(materialId,{...basic,roughness:.25},async recipe=>{assert.equal(recipe.guid,guid);assert.equal(recipe.gltf,undefined);const doc=mergeMaterialDocument(JSON.parse(new TextDecoder().decode(decodeAsset(files[materialId].base64))),recipe);assert.deepEqual(doc.gltf,gltf);files[materialId]=file('m.mat',JSON.stringify(doc));},session);
+        assert.equal(item.document.gltf,undefined);assert.equal(item.document.roughness,.25);
+        resources.dispose();assert.equal(resources.loaded.size,0);assert.equal(renderer.materials.size,0);
+        files[materialId]=file('m.mat',JSON.stringify(original));
+    }
+    // No cloning of metadata just to derive a render recipe.
+    assert.deepEqual(materialSnapshot(original),{...basic,guid});
+    assert.throws(()=>materialSnapshot({...original,gltf:{...gltf,index:-1}}),/provenance/);
+    session.root.destroy();
+});
+
+test('material authoring rejects the same incompatible specular modes as renderer',()=>{
+    const {renderer:r}=texturedFixture({});
+    for(const properties of [{unlit:true,workflow:'specularGlossiness'},{unlit:true,specularFactor:.3},{unlit:true,specularColor:[1,.5,1]},{unlit:true,maps:{specularMap:imageId}}]){
+        assert.throws(()=>materialDocument({...basic,...properties}),/lit PBR/);
+        const {maps,...pbr}=properties;assert.throws(()=>r.createMaterial({...pbr,...(maps?{specularMap:{}}:{})}),/lit PBR/);
+    }
+    const unlit=r.createMaterial({unlit:true});assert.throws(()=>Renderer.prototype.setMaterialTextures.call(r,unlit,{specularMap:{}}),/lit PBR/);assert.equal(unlit.specularMap,undefined);assert.equal(r.materials.size,1);
+    assert.doesNotThrow(()=>materialDocument({...basic,unlit:true,specularColor:[1,1,1],specularFactor:1}));
+    r.resources.dispose();
+});
+
+test('release skips an empty registry and preserves model-first eviction order without touching retained entries',()=>{
+    const {resources,renderer}=fixture({}),events=[];
+    const document={get version(){throw Error('Empty registry must not traverse scene');}};
+    assert.deepEqual(resources.releaseUnused(document),{before:0,after:0,released:0});
+    const register=(id,kind)=>{
+        const item=kind==='model'?{kind,keys:[id,id+':mesh:0'],model:{destroy(){events.push(id);}}}:{kind,material:{buffer:id}};
+        resources.loaded.set(id,item);resources.assets.set(id,item);
+        if(kind==='model')resources.assets.set(id+':mesh:0',{});
+        return item;
+    };
+    renderer.resources.release=id=>events.push(id);
+    register('asset-mat1','material');register('asset-model1','model');
+    const kept=register('asset-keep','material');register('asset-mat2','material');register('asset-model2','model');
+    resources.releaseExcept(new Set(['asset-keep']));
+    assert.deepEqual(events,['asset-model1','asset-model2','asset-mat1','asset-mat2']);
+    assert.deepEqual([...resources.loaded],[['asset-keep',kept]]);
+    assert.deepEqual([...resources.assets],[['asset-keep',kept]]);
+    resources.releaseExcept(new Set(['asset-keep']));assert.equal(events.length,4);
+    resources.dispose();assert.deepEqual(events,['asset-model1','asset-model2','asset-mat1','asset-mat2','asset-keep']);
+    assert.equal(resources.assets.size,0);assert.equal(resources.loaded.size,0);
+});
+
+// The real GLB loader owns parsing and source admission, including material link resolution.
+test('project GLB parses once under source admission and releases reservations on success, denial and cancellation',async()=>{
+    const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
+    const files={[modelId]:file('model.glb',bytes),[materialId]:file('surface.mat',JSON.stringify(basic))};
+    const {resources,engine,renderer:r,world}=fixture(files),policy=r.resourcePolicy=new ResourcePolicy({bytes:0,optionalLODBytes:0});
+    engine._activeGLBImports=new Set();
+    let links=0,parses=0;
+    resources.modelLinks=async()=>{links++;assert.equal(policy.pendingImportBytes,bytes.length);assert.equal(engine._activeGLBImports.size,1);return [{index:0,primitives:[{material:materialId}]}];};
+    const parse=JSON.parse;JSON.parse=function(text,...args){const value=parse.call(this,text,...args);if(value?.asset?.version==='2.0')parses++;return value;};
+    try{
+        const model=await resources.load(modelId);assert.equal(parses,1);assert.equal(links,1);assert.equal(model.model.importPerformance.stages.parseGLB.calls,1);assert.equal(r.materials.size,1);
+        assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(engine._activeGLBImports.size,0);
+        resources.dispose();assert.equal(world.entities.size,2); // world and empty authoring session
+        policy.plan.trackedTarget=(bytes.length-1)*4;
+        await assert.rejects(resources.load(modelId),/byte limit/);assert.equal(parses,1);assert.equal(links,1);assert.equal(policy.pendingImportBytes,0);
+        policy.plan.trackedTarget=bytes.length*8;
+        const controller=new AbortController();
+        resources.modelLinks=async(id,signal)=>{links++;assert.equal(policy.pendingImportBytes,bytes.length);controller.abort(Error('cancel preparation'));assert.equal(signal.aborted,true);return [];};
+        await assert.rejects(resources.load(modelId,{signal:controller.signal}),/cancel preparation/);
+        assert.equal(parses,2);assert.equal(links,2);assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(engine._activeGLBImports.size,0);assert.equal(r.meshes.size,0);assert.equal(r.materials.size,0);
+    }finally{JSON.parse=parse;resources.dispose();}
+});
+
+test('GLB source and linked texture share aggregate input budget during preparation',async()=>{
+    const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
+    const {resources,renderer:r,engine}=texturedFixture({[modelId]:file('model.glb',bytes),[materialId]:file('surface.mat',JSON.stringify({...basic,maps:{texture:imageId}})),[imageId]:file('base.ktx2',ktx(43))});
+    resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
+    r.resourcePolicy.plan.trackedTarget=(bytes.length+1)*4;
+    await assert.rejects(resources.load(modelId),/aggregate input budget/);
+    assert.equal(r.resourcePolicy.pendingImportBytes,0);assert.equal(r.resourcePolicy.pendingDecodedBytes,0);assert.equal(resources.loaded.size,0);assert.equal(r.materials.size,0);assert.equal(r.textureManager.handles.size,0);assert.equal(engine.lastGLBImport.success,false);
+});
+
+test('100 repeated shared model and texture load/release cycles keep exact resource accounting',async()=>{
+    const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),other='asset-other';
+    const doc={...basic,maps:{texture:imageId}},files={[modelId]:file('model.glb',bytes),[materialId]:file('surface.mat',JSON.stringify(doc)),[other]:file('other.mat',JSON.stringify(doc)),[imageId]:file('base.ktx2',ktx(43))};
+    const {resources,renderer:r,world,session}=texturedFixture(files);
+    resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
+    const retained=await resources.load(materialId),texture=retained.material.textures[0],keep=new Set(resources.loaded.keys());
+    const baseline={entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes};
+    for(let i=0;i<100;i++){
+        await resources.load(modelId,{forPreview:true});const second=await resources.load(other);
+        assert.equal(second.material.textures[0],texture);assert.equal(texture.owners.size,2);
+        resources.releaseExcept(keep);
+        assert.equal(resources.loaded.size,1);assert.equal(resources.loaded.get(materialId),retained);
+        assert.equal(r.meshes.size,0);assert.equal(r.materials.size,1);assert.equal(r.textureManager.handles.size,1);assert.equal(texture.owners.size,1);
+        assert.deepEqual({entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes},baseline);
+        assert.equal(r.resourcePolicy.pendingImportBytes,0);assert.equal(r.resourcePolicy.pendingDecodedBytes,0);
+    }
+    session.root.destroy();resources.dispose();assert.equal(world.entities.size,1);assert.equal(r.resources.bytes,0);assert.equal(r.textureManager.report().sourceBytes,0);
 });

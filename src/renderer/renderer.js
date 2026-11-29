@@ -5,7 +5,7 @@ import { SkinningManager } from './skinning.js';
 import { skinWorldScale } from './skin-lod-policy.js';
 import {windStrength,windLODFlag,windBatchBounds,windBatchMayDeform,windBatchOnlyImpostors} from './wind.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES, fogPreset, fogUniform, fogAmount } from './fog.js';
-import { alphaPolicy, materialBatch, canOcclude, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
+import { SPECULAR_COLOR, SPECULAR_FACTOR, SPECULAR_MODE, SPECULAR_MAP, SPECULAR_COLOR_MAP, specularPolicy, alphaPolicy, materialBatch, canOcclude, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
 import { TransparentOrder, useOrderedTransparency } from './transparent-order.js';
 import { PostProcessing } from './postprocessing.js';
 import { lodFlags,captureBakeLighting,matchesBakeLighting } from './mobility.js';
@@ -28,11 +28,13 @@ import { INDIRECT_BYTES, INDIRECT_FRUSTUM_OFFSET, indirectData, summarizeGeometr
 const STRIDE = 112, INITIAL_LIGHTS = 32;
 const bufferUsage = () => GPUBufferUsage;
 // The ordered texture list is also the ownership/residency dependency list.
-function materialTextures(fallback, texture, normal, orm, lightmap, ao, emission) {
+function materialTextures(fallback, texture, normal, orm, lightmap, ao, emission, specular, specularColor) {
     const textures = [texture, normal || fallback, orm || fallback];
     if (lightmap) textures.push(lightmap);
     if (ao) textures.push(ao);
     if (emission) textures.push(emission);
+    if (specular) textures.push(specular);
+    if (specularColor) textures.push(specularColor);
     return textures;
 }
 export class Renderer {
@@ -58,6 +60,7 @@ export class Renderer {
         this.meshes = new Set();
         this.materials = new Set();
         this.textureManager = new TextureManager(device,this.resources,h=>this.refreshTexture(h));
+        this.textureManager.compactSources=this.resourcePolicy.plan.tier==='small';
         this.textureStreamingEnabled=false;this.textureStreamingTime=-Infinity;this.textureStreamingScan=null;
         this.materialStreamingEnabled=false;this.textureIdleSince=null;
         this.nextId = 1;
@@ -238,11 +241,11 @@ export class Renderer {
     createLightmapVariant(base,atlas){
         if(!this.materials.has(base)||base.lightmap||base.water||base.customPipeline||base.alphaMode!=='opaque'||base.data[7]>.5)throw Error('Regional lightmap requires an opaque lit base material');
         const a=base.data,[texture,normal,orm]=base.textures;
-        return this.createMaterial({color:a.subarray(0,4),metallic:a[4],roughness:a[5],emissive:a[6],emissiveColor:a.subarray(16,19),emissiveMap:base.emissiveMap,weatherExposure:base.weatherExposure,lightingModel:a[7]<0?'lambert':'pbr',specularAA:a[7]===.25,texture,normalMap:a[8]?normal:null,ormMap:(a[9]&1)?orm:null,aoMap:base.aoMap,normalScale:a[10],aoStrength:a[11],alphaMode:base.alphaMode,alphaCutoff:base.alphaCutoff,lightmap:{texture:atlas,instanced:true}});
+        return this.createMaterial({color:a.subarray(0,4),metallic:a[4],roughness:a[5],emissive:a[6],emissiveColor:a.subarray(16,19),emissiveMap:base.emissiveMap,workflow:base.workflow,specularFactor:a[SPECULAR_FACTOR],specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),specularMap:base.specularMap,specularColorMap:base.specularColorMap,weatherExposure:base.weatherExposure,lightingModel:a[7]<0?'lambert':'pbr',specularAA:a[7]===.25,texture,normalMap:a[8]?normal:null,ormMap:(a[9]&1)?orm:null,aoMap:base.aoMap,normalScale:a[10],aoStrength:a[11],alphaMode:base.alphaMode,alphaCutoff:base.alphaCutoff,lightmap:{texture:atlas,instanced:true}});
     }
     bindMaterial(material,lightmapped=false,pipeline=lightmapped?this.lightmapPipeline:this.pipeline) {
         const [texture,normal,orm]=material.textures;
-        return makeGroup(this.device,pipeline,1,[buf(material.buffer),texture.createView(),this.sampler,normal.createView(),orm.createView(),(material.aoMap||this.whiteLinear).createView(),(material.emissiveMap||this.white).createView(),...(lightmapped?[material.lightmap.createView(),this.irradianceSampler]:[])]);
+        return makeGroup(this.device,pipeline,1,[buf(material.buffer),texture.createView(),this.sampler,normal.createView(),orm.createView(),(material.aoMap||this.whiteLinear).createView(),(material.emissiveMap||this.white).createView(),(material.specularMap||this.whiteLinear).createView(),(material.specularColorMap||this.white).createView(),...(lightmapped?[material.lightmap.createView(),this.irradianceSampler]:[])]);
     }
     // Stage every dependent group before publishing any: TextureManager can
     // roll back a failed texture replacement without leaving stale GPU views.
@@ -271,14 +274,18 @@ export class Renderer {
         normalMap = material.data[8] ? material.textures[1] : null,
         ormMap = (material.data[9] & 1) ? material.textures[2] : null,
         aoMap = material.aoMap,
-        emissiveMap = material.emissiveMap
+        emissiveMap = material.emissiveMap,
+        specularMap = material.specularMap,
+        specularColorMap = material.specularColorMap
     } = {}) {
         if (!this.materials.has(material)) throw Error('Material desconocido');
-        if (material.directBake && (normalMap || ormMap || aoMap)) throw Error('Direct bake cannot use normal/ORM/AO maps');
-        const old = { textures: material.textures, aoMap: material.aoMap, emissiveMap: material.emissiveMap };
+        const a=material.data,mode=specularPolicy({workflow:material.workflow,metallic:a[4],specularFactor:a[SPECULAR_FACTOR],specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),ormMap,specularMap,specularColorMap,unlit:a[7]>.5,lightingModel:a[7]<0?'lambert':'pbr',water:material.water});
+        if (material.directBake && (normalMap || ormMap || aoMap || specularMap || specularColorMap)) throw Error('Direct bake cannot use normal/ORM/AO maps');
+        const old = { textures: material.textures, aoMap: material.aoMap, emissiveMap: material.emissiveMap, specularMap:material.specularMap,specularColorMap:material.specularColorMap };
         material.aoMap = aoMap || undefined;
         material.emissiveMap = emissiveMap || undefined;
-        material.textures = materialTextures(this.whiteLinear, texture, normalMap, ormMap, material.lightmap, aoMap, emissiveMap);
+        material.specularMap=specularMap||undefined;material.specularColorMap=specularColorMap||undefined;
+        material.textures = materialTextures(this.whiteLinear, texture, normalMap, ormMap, material.lightmap, aoMap, emissiveMap,specularMap,specularColorMap);
         try {
             Object.assign(material, this.buildMaterialGroups(material));
         } catch (error) {
@@ -292,6 +299,10 @@ export class Renderer {
         if (material.data[19] !== emissionFlag) {
             material.data[19] = emissionFlag;
             this.device.queue.writeBuffer(material.buffer, 76, material.data.subarray(19, 20));
+        }
+        if(material.data[SPECULAR_MODE]!==mode||material.data[SPECULAR_MAP]!==Number(!!specularMap)||material.data[SPECULAR_COLOR_MAP]!==Number(!!specularColorMap)){
+            material.data.set([mode,Number(!!specularMap),Number(!!specularColorMap)],SPECULAR_MODE);
+            this.device.queue.writeBuffer(material.buffer,SPECULAR_MODE*4,material.data.subarray(SPECULAR_MODE,SPECULAR_COLOR_MAP+1));
         }
         this.impostors?.invalidate(material);
         if (material.alphaMode === 'mask') this.casterRevision++;
@@ -330,13 +341,14 @@ export class Renderer {
             catch(error){for(const m of meshes){releaseStaticMesh(this,m);}throw error;}
         }).finally(()=>{reservation?.close();delete mesh.lodJob;});return mesh.lodJob;
     }
-    createMaterial({ water = false, color = water ? [.015,.07,.09,1] : [1, 1, 1, 1], metallic = 0, roughness = water ? .12 : .65, emissive = 0, emissiveColor = [0,0,0], emissiveMap = null, weatherExposure = 0, unlit = false, lightingModel = 'pbr', texture = this.white, normalMap = null, ormMap = null, aoMap = null, specularAA = water || !!normalMap, normalScale = 1, aoStrength = 1, alphaMode = 'opaque', alphaCutoff = .5, textureStreaming = false, lightmap = null } = {}) {
+    createMaterial({ water = false, color = water ? [.015,.07,.09,1] : [1, 1, 1, 1], metallic = 0, roughness = water ? .12 : .65, emissive = 0, emissiveColor = [0,0,0], emissiveMap = null, workflow = 'metallicRoughness', specularFactor = 1, specularColor = [1,1,1], specularMap = null, specularColorMap = null, weatherExposure = 0, unlit = false, lightingModel = 'pbr', texture = this.white, normalMap = null, ormMap = null, aoMap = null, specularAA = water || !!normalMap, normalScale = 1, aoStrength = 1, alphaMode = 'opaque', alphaCutoff = .5, textureStreaming = false, lightmap = null } = {}) {
         const u = bufferUsage();
         const alpha=alphaPolicy(alphaMode,alphaCutoff);
         if(typeof water!=='boolean'||water&&(unlit||lightingModel!=='pbr'||metallic!==0||weatherExposure!==0||lightmap||alpha.mode!=='opaque'))throw Error('Water requires opaque nonmetallic realtime PBR without weather coating or lightmap');
         if(!Number.isFinite(weatherExposure)||weatherExposure<0||weatherExposure>1)throw Error('Invalid weather exposure');
         if(emissiveColor?.length!==3||!Array.from(emissiveColor).every(v=>Number.isFinite(v)&&v>=0&&v<=65504))throw Error('Invalid HDR emissive color');
         if(!['pbr','lambert'].includes(lightingModel)||lightingModel==='lambert'&&(unlit||metallic!==0))throw Error('Invalid lighting model');
+        const specMode=specularPolicy({workflow,metallic,specularFactor,specularColor,ormMap,specularMap,specularColorMap,unlit,lightingModel,water});
         let rect,lm,intensity=0,blend=0;
         if(lightmap){
             lm=lightmap.texture;intensity=lightmap.intensity??1;blend=lightmap.blend??1;
@@ -348,8 +360,8 @@ export class Renderer {
             if(lightmap.shadowMask===true&&(lightmap.direct===true||lm.format!=='rgba16float'||lightmap.instanced!==true||intensity!==1||blend!==1))throw Error('Shadow mask requires full-strength RGBA16F UV2 atlas');
             if(lightmap.direct===true&&(lightingModel!=='lambert'||normalMap||ormMap||aoMap||lightmap.instanced!==true||intensity!==1||blend!==1))throw Error('Direct lightmap requires Lambert, full strength, UV2 atlas and no normal/ORM/AO map');
         }
-        const data = new Float32Array([color[0], color[1], color[2], color[3] ?? 1, metallic, roughness, emissive, lightingModel==='lambert'?-1:unlit?1:water?(specularAA ? .375 : .125):specularAA ? .25 : 0, Number(!!normalMap), Number(!!ormMap)+2*Number(!!aoMap), normalScale, aoStrength,alpha.code,alpha.cutoff,intensity,lightmap?.shadowMask===true?-2:lightmap?.direct===true?-blend:blend,...emissiveColor,Number(!!emissiveMap)+weatherExposure*.25,...(rect??[])]);
-        const material = { id: this.nextId++, alphaMode:alpha.mode, alphaCutoff:alpha.cutoff, textureStreaming, weatherExposure, water, data, buffer: this.resources.buffer('material', data.byteLength, u.UNIFORM | u.COPY_DST, data) };
+        const data = new Float32Array([color[0], color[1], color[2], color[3] ?? 1, metallic, roughness, emissive, lightingModel==='lambert'?-1:unlit?1:water?(specularAA ? .375 : .125):specularAA ? .25 : 0, Number(!!normalMap), Number(!!ormMap)+2*Number(!!aoMap), normalScale, aoStrength,alpha.code,alpha.cutoff,intensity,lightmap?.shadowMask===true?-2:lightmap?.direct===true?-blend:blend,...emissiveColor,Number(!!emissiveMap)+weatherExposure*.25,...specularColor,specularFactor,specMode,Number(!!specularMap),Number(!!specularColorMap),0,...(rect??[])]);
+        const material = { id: this.nextId++, alphaMode:alpha.mode, alphaCutoff:alpha.cutoff, textureStreaming, weatherExposure, water, workflow, data, buffer: this.resources.buffer('material', data.byteLength, u.UNIFORM | u.COPY_DST, data) };
         if (lm) {
             material.lightmap = lm;
             material.directBake = lightmap.direct === true;
@@ -358,7 +370,9 @@ export class Renderer {
         }
         if (aoMap) material.aoMap = aoMap;
         if (emissiveMap) material.emissiveMap = emissiveMap;
-        material.textures = materialTextures(this.whiteLinear, texture, normalMap, ormMap, lm, aoMap, emissiveMap);
+        if(specularMap)material.specularMap=specularMap;
+        if(specularColorMap)material.specularColorMap=specularColorMap;
+        material.textures = materialTextures(this.whiteLinear, texture, normalMap, ormMap, lm, aoMap, emissiveMap,specularMap,specularColorMap);
         try {
             Object.assign(material, this.buildMaterialGroups(material));
         } catch (error) {
@@ -486,7 +500,7 @@ export class Renderer {
                 for(let i=0;i<count&&same;i++){
                     const c=g.items[i],j=i*(STRIDE/4),color=c.color,bend=g.wind?windStrength(c):0;
                     same=c===b.items[i]&&b.versions[i]>=0&&!c.mesh.skinAsset&&
-                        b.data[j+24]===Number(c.receiveShadows!==false)&&b.data[j+25]===(bend>0?Math.fround(-bend):Number(canOcclude(c)))&&
+                        b.data[j+24]===Number(c.receiveShadows!==false)&&b.data[j+25]===(bend>0?Math.fround(-bend):Number(canOcclude(c,bend)))&&
                         b.data[j+26]===Math.fround(windLODFlag(c,bend))&&b.data[j+27]===lodFlags(c);
                     for(let k=0;k<4&&same;k++)same=b.data[j+16+k]===Math.fround(color?color[k]:1);
                     if(same&&b.atlasBuffer){
@@ -530,8 +544,8 @@ export class Renderer {
             b.computeGroup = g.material.alphaMode==='blend'&&this.orderedTransparency?null:makeGroup(this.device, this.compute, 0, [buf(this.cameraBuffer), buf(b.instances, count * STRIDE), buf(b.visible), buf(b.args)]);
             b.renderGroup = this.lod.renderGroup(b);
         }
-        this.transparentBatches=[...this.batches.values()].filter(b=>b.material.alphaMode==='blend');
-        this.opaqueBatches=[...this.batches.values()].filter(b=>b.material.alphaMode!=='blend');
+        this.transparentBatches=[];this.opaqueBatches=[];
+        for(const b of this.batches.values())(b.material.alphaMode==='blend'?this.transparentBatches:this.opaqueBatches).push(b);
         this.transparentOrder??=new TransparentOrder();
         this.transparentOrder.reset(this.orderedTransparency?this.transparentBatches:[]);
         this.revision = this.world.revision;
@@ -587,14 +601,14 @@ export class Renderer {
                         }
                     }
                 }
-                if (canOcclude(c)) occluderChanged=true;
+                const bend=windStrength(c),occluder=canOcclude(c,bend);
+                occluderChanged||=occluder;
                 b.data[j + 24] = Number(c.receiveShadows !== false);
-                const bend=windStrength(c);
-                b.data[j + 25] = bend>0?-bend:Number(canOcclude(c));
+                b.data[j + 25] = bend>0?-bend:Number(occluder);
                 b.data[j + 26] = windLODFlag(c,bend);
                 b.data.set(m, j);
                 if(b.atlasBuffer)writeLightmapChart(c,m,b.atlasData,i*4);
-                b.data.set(c.color || [1, 1, 1, 1], j + 16);
+                if(c.color)b.data.set(c.color,j+16);else b.data.fill(1,j+16,j+20);
                 // Spatial pages keep original vertex positions, so their bounding
                 // sphere may be centered away from the model origin.
                 const center=b.mesh.boundsCenter;
@@ -692,7 +706,7 @@ export class Renderer {
         const f = this.cameraF;
         f.set(this.vp, 0);
         f.set([...eye, Number(!!this.lod?.debug)], 16);
-        frustumPlanes(this.vp, f.subarray(20, 44));
+        const planes=frustumPlanes(this.vp, f.subarray(20, 44));
         f.fill(0, 44, 60);
         const weather=this.environment.weather?.frame,ambientScale=weather?.ambientScale??1;
         f.set([.12*ambientScale, .14*ambientScale, .19*ambientScale, 0], 52);
@@ -705,13 +719,13 @@ export class Renderer {
         for (const light of this.world.query('light')) {
             const color = light.color || [1, 1, 1], intensity = light.intensity ?? 1;
             const mat = light.entity.transform.update();
-            const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
             if (light.type === 'ambient') {
                 f.set(color.map(x => x * intensity * ambientScale), 52);
                 continue;
             }
             if (light.type === 'directional') {
                 if (!sun) {
+                    const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
                     f.set([...direction, bake?.omitSun?0:intensity*(weather?.sunScale??1)], 44);
                     f.set([...color, 0], 48);
                     this.cameraU[58] = bake?.omitShadow?0:this.shadows.register(light, [mat[12],mat[13],mat[14]], direction,bake?.mask?this.directBake:null);
@@ -722,14 +736,16 @@ export class Renderer {
             if (light.type === 'point' || light.type === 'spot') {
                 localRegistered++;
                 const range = Number.isFinite(light.range) ? Math.max(.01,light.range) : 10;
+                if (!(intensity > 0)) { localCulled++; continue; }
                 const position = [mat[12], mat[13], mat[14]];
                 // Sphere encloses the entire point/spot influence, not merely its origin.
                 // Only direct lighting is culled here; future reflection/GI passes need their own lists.
-                if (!(intensity > 0) || (this.lightCulling && !sphereVisible(f.subarray(20,44),position,range+1e-4*(1+range)))) { localCulled++; continue; }
+                if (this.lightCulling && !sphereVisible(planes,position,range+1e-4*(1+range))) { localCulled++; continue; }
                 if (count >= this.lightLimit) { localOverflow++; continue; }
                 if(count>=this.lightData.length/16)this.ensureLightCapacity(count+1);
                 const j = count++ * 16;
-                const shadowSlot = this.shadows.register(light, [mat[12],mat[13],mat[14]], direction);
+                const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
+                const shadowSlot = this.shadows.register(light, position, direction);
                 this.lightData.set([mat[12], mat[13], mat[14], range, ...color, intensity, ...direction, Math.cos((light.outerAngle ?? 35) * Math.PI / 180), Number(light.type === 'spot'), Math.cos((light.innerAngle ?? 20) * Math.PI / 180), shadowSlot, 0], j);
             }
         }

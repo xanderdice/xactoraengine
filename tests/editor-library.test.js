@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World, Entity, Actant } from '../src/core/world.js';
 import { SceneSession } from '../editor/session.js';
-import { sceneCount } from '../editor/scenes.js';
+import { sceneCount, snapshotJSON, referencedAssets } from '../editor/scenes.js';
+import { SCENE_LIMIT } from '../editor/projects.js';
 import { describeAsset,formatBytes } from '../editor/assets.js';
 import { dropPlacement } from '../editor/hierarchy.js';
 import { normalizePreferences } from '../editor/preferences.js';
@@ -39,4 +40,32 @@ test('built-in folder names are invariant models and materials',()=>{
 test('scene cursor stays in authoring metadata and does not inflate scene counts',()=>{
     const {session:old}=fixture();old.root.destroy();const session=new SceneSession(old.engine,old.assets,{cursor:true});
     session.cursor.transform.setPosition(2,3,4);session.add(session.root,'One');const doc=session.document();assert.equal(sceneCount(doc),2);session.replace(doc);assert.deepEqual([...session.cursor.transform.position],[2,3,4]);
+});
+
+test('scene snapshot UTF-8 fast path preserves exact byte limit, including multibyte and surrogate pairs',()=>{
+    const threshold=Math.floor(SCENE_LIMIT/3);
+    for(const text of ['plain','ñ😀漢\ud800','漢'.repeat(threshold-11),'x'.repeat(SCENE_LIMIT-11),'漢'.repeat(Math.floor((SCENE_LIMIT-11)/3)),'😀'.repeat(Math.floor((SCENE_LIMIT-11)/4))]){
+        const doc={text},json=JSON.stringify(doc);assert.equal(snapshotJSON(doc),json);assert.ok(new Blob([json]).size<=SCENE_LIMIT);
+    }
+    for(const text of ['x'.repeat(SCENE_LIMIT-10),'漢'.repeat(Math.floor((SCENE_LIMIT-11)/3)+1),'😀'.repeat(Math.floor((SCENE_LIMIT-11)/4)+1)]){
+        const doc={text};assert.ok(new Blob([JSON.stringify(doc)]).size>SCENE_LIMIT);assert.throws(()=>snapshotJSON(doc),/8 MiB/);
+    }
+});
+
+
+test('history asset references preserve model-first discovery order and filter options in v1 and v2',()=>{
+    const nodes=[
+        {components:{render:{mesh:'asset-mesh:mesh:1',material:'asset-mat'},audioSource:{clip:'asset-audio'},script:{asset:'asset-script'}}},
+        {model:{asset:'asset-model'},components:{render:{mesh:'asset-model:mesh:0',material:'matte'},audioSource:{clip:'asset-audio'}}},
+        {components:{render:{mesh:'box',material:'asset-mat'},script:{asset:'asset-script-2'}}},
+        {},
+    ];
+    const flat={version:2,entities:Object.fromEntries(nodes.map((node,i)=>[i,node]))};
+    const legacy={version:1,nodes:nodes.map(node=>({...node,components:Object.entries(node.components??{}).map(([type,data])=>({type,data}))}))};
+    for(const document of [flat,legacy]){
+        assert.deepEqual([...referencedAssets(document)],['asset-model','asset-mesh','asset-mat','asset-audio','asset-script','asset-script-2']);
+        assert.deepEqual([...referencedAssets(document,{includeAudio:false,includeScripts:false})],['asset-model','asset-mesh','asset-mat']);
+        assert.deepEqual([...referencedAssets(document,{includeAudio:false})],['asset-model','asset-mesh','asset-mat','asset-script','asset-script-2']);
+        assert.deepEqual([...referencedAssets(document,{includeScripts:false})],['asset-model','asset-mesh','asset-mat','asset-audio']);
+    }
 });

@@ -1,9 +1,9 @@
 import { renderDocuments, referencedAssets } from './scenes.js';
 export { referencedAssets } from './scenes.js';
-import { parseGLB, decodeGLBImage } from '../src/assets/glb.js';
+import { decodeGLBImage, materialMapColorSpace } from '../src/assets/glb.js';
 import { releaseGLBResources } from '../src/assets/glb-instances.js';
 import { serializeScene, instantiateScene, sceneLimits, sceneEntityCount } from '../src/engine.js';
-import { materialDocument, createAuthoredMaterial, textureMime, isMaterialAsset, sameMaterialMaps } from './material.js';
+import { materialSnapshot, mergeMaterialDocument, createAuthoredMaterial, textureMime, isMaterialAsset, sameMaterialMaps } from './material.js';
 import { CooperativeWork } from '../src/core/cooperative-work.js';
 import { parseKTX2 } from '../src/gpu/textures.js';
 import { materialUsesTexture } from '../src/gpu/resources.js';
@@ -17,14 +17,22 @@ export const assetBytes=file=>file.bytes??decodeAsset(file.base64);
 // All authored instances reference the same engine-owned meshes and materials.
 export class ProjectResources {
     constructor(engine,builtins,read,modelLinks=async()=>[]){this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
-    async prepare(document){
-        const retained=new Set(this.loaded.keys());
+    async prepare(document,session=null){
+        const retained=new Set(this.loaded.keys()),staged=[];
         try{
+            if(session)for(const {id,document:recipe} of document.assets??[]){
+                const item=this.loaded.get(id);if(item?.kind!=='material'||!recipe||JSON.stringify(item.document)===JSON.stringify(recipe))continue;
+                const file=await this.read(id),next=materialSnapshot(JSON.parse(new TextDecoder().decode(assetBytes(file))));
+                if(JSON.stringify(next)!==JSON.stringify(recipe))throw Error('Material changed during scene load; reopen scene');
+                staged.push([id,item,await this.buildMaterial(next,item)]);
+            }
             const nodes=document.version===2?Object.values(document.entities??{}):document.nodes??[];
             const models=new Set(nodes.filter(n=>n.model).map(n=>n.model.asset));
             for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false}))await this.load(id,{forScene:models.has(id)});
-        }catch(error){this.releaseExcept(retained);throw error;}
+        }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
+        for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
         for(const render of renderDocuments(document))if(render?.material){const item=this.loaded.get(render.material.split(':')[0]);if(item?.aliases?.has(render.material))render.material=item.aliases.get(render.material);}
+        return staged.length;
     }
     // Audio references are authored metadata, not resident renderer resources.
     async playAudio(entity){
@@ -39,10 +47,11 @@ export class ProjectResources {
         if(entity.getComponent('audioSource')?.clip!==id||!entity.active)throw Error('Audio target changed during load');
         return audio.play(entity,buffer);
     }
-    async previewTexture(id,{maxEdge=256,maxBytes=Infinity}={}){
-        const file=await this.read(id,maxBytes),mime=textureMime(file.path);
+    async previewTexture(id,{maxEdge=256,maxBytes=Infinity,signal}={}){
+        signal?.throwIfAborted();const file=await this.read(id,maxBytes,signal),mime=textureMime(file.path);signal?.throwIfAborted();
         if(!mime||mime==='image/ktx2')throw Error('Expected a supported raster image');
-        const bytes=assetBytes(file),work=new CooperativeWork(this.engine),policy=this.engine.renderer.resourcePolicy;
+        const bytes=assetBytes(file),work=new CooperativeWork(this.engine),policy=this.engine.renderer.resourcePolicy,abort=()=>work.abort(signal.reason);
+        signal?.addEventListener('abort',abort,{once:true});
         try{
             work.adjustInputBytes(bytes.byteLength);work.check();
             const {width,height,data}=await decodeGLBImage(bytes,mime,{work,direct:true,maxBytes:Math.min(policy.decodedImportBudget(),16*1024*1024)});
@@ -53,10 +62,11 @@ export class ProjectResources {
             try{
                 work.check();const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;canvas.getContext('2d').drawImage(bitmap,0,0);return {canvas,width,height};
             }finally{bitmap.close();}
-        }finally{work.releaseInput();work.releaseDecoded();}
+        }finally{signal?.removeEventListener('abort',abort);work.releaseInput();work.releaseDecoded();}
     }
     async buildMaterial(document,previous=null,read=this.read,signal){
         signal?.throwIfAborted();
+        // Callers pass a validated render recipe, never a full authoring document.
         const r=this.engine.renderer,maps=document.maps??{},oldMaps=previous?.document.maps??{};
         // Parameter-only edits must not decode/upload unchanged maps again.
         if(previous&&sameMaterialMaps(maps,oldMaps)){
@@ -66,7 +76,7 @@ export class ProjectResources {
         signal?.addEventListener('abort',abort,{once:true});
         try{
             for(const [slot,id] of Object.entries(maps)){
-                const colorSpace=slot==='texture'||slot==='emissiveMap'?'srgb':'linear',normal=slot==='normalMap',key=`${id}:${colorSpace}:${normal}`;
+                const colorSpace=materialMapColorSpace(slot),normal=slot==='normalMap',key=`${id}:${colorSpace}:${normal}`;
                 if(!recipes.has(key)){
                     const file=await read(id),mime=textureMime(file.path);
                     if(!mime)throw Error('Expected a supported texture asset');
@@ -98,26 +108,30 @@ export class ProjectResources {
         }
         const file=await this.read(id,Infinity,signal),bytes=assetBytes(file);signal?.throwIfAborted();
         if(isMaterialAsset(file.path)){
-            const document=materialDocument(JSON.parse(new TextDecoder().decode(bytes))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
+            const document=materialSnapshot(JSON.parse(new TextDecoder().decode(bytes))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
             this.assets.set(id,item.material);this.loaded.set(id,item);return item;
         }
         if(!/\.glb$/i.test(file.path))throw Error('Expected GLB or material asset');
-        const {json}=parseGLB(bytes);
-        const animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
-        if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
-        const links=new Map();
-        for(const descriptor of await this.modelLinks(id,signal)){
-            const primitives=json.meshes?.[descriptor.index]?.primitives;
-            if(!primitives||primitives.length!==descriptor.primitives.length)throw Error('GLB mesh descriptor mismatch');
-            for(const [i,p] of primitives.entries()){
-                const materialId=descriptor.primitives[i].material;if(!materialId)continue;
-                if(!Number.isInteger(p.material)||links.has(p.material)&&links.get(p.material)!==materialId)throw Error('Conflicting GLB material link');
-                links.set(p.material,materialId);
-            }
-        }
-        const overrides=new Map(),canonical=new Map();
-        for(const [index,materialId] of links){const item=await this.load(materialId,{signal});if(item.kind!=='material')throw Error('Expected linked material');overrides.set(index,item.material);canonical.set(item.material,materialId);}
-        const model=await this.engine.loadGLB(bytes,{signal,materialOverrides:overrides.size?overrides:null,name:file.path.split('/').pop(),streaming:false,autoLOD:!animated&&!forPreview,autoImpostor:false});
+        let animated;
+        const canonical=new Map();
+        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:false,autoImpostor:false,
+            prepareImport:async(json,signal)=>{
+                animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
+                if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
+                const links=new Map();
+                for(const descriptor of await this.modelLinks(id,signal)){
+                    const primitives=json.meshes?.[descriptor.index]?.primitives;
+                    if(!primitives||primitives.length!==descriptor.primitives.length)throw Error('GLB mesh descriptor mismatch');
+                    for(const [i,p] of primitives.entries()){
+                        const materialId=descriptor.primitives[i].material;if(!materialId)continue;
+                        if(p.material!==undefined&&!Number.isInteger(p.material)||links.has(p.material)&&links.get(p.material)!==materialId)throw Error('Conflicting GLB material link');
+                        links.set(p.material,materialId);
+                    }
+                }
+                const overrides=new Map();
+                for(const [index,materialId] of links){const item=await this.load(materialId,{signal});if(item.kind!=='material')throw Error('Expected linked material');overrides.set(index,item.material);canonical.set(item.material,materialId);}
+                return {materialOverrides:overrides.size?overrides:null,autoLOD:!animated&&!forPreview};
+            }});
         const keys=[],aliases=new Map();
         try{
             if(animated){
@@ -147,7 +161,9 @@ export class ProjectResources {
     }
     async saveMaterial(id,document,save,session){
         const item=await this.load(id);if(item.kind!=='material')throw Error('Expected material asset');
-        const next=materialDocument(document),r=this.engine.renderer,replacement=await this.buildMaterial(next,item),{material}=replacement;
+        // The project service merges this recipe into the authoritative .mat.
+        // Do not reread, clone or transfer its immutable GLB provenance.
+        const next=mergeMaterialDocument(item.document,document,{includeProvenance:false}),r=this.engine.renderer,replacement=await this.buildMaterial(next,item),{material}=replacement;
         try{await save(next);}catch(error){releaseGLBResources(r,[],[material],[],replacement.owner===item.owner?null:replacement.owner);throw error;}
         this.commitMaterial(id,item,replacement,session);return item;
     }
@@ -179,13 +195,29 @@ export class ProjectResources {
     // Keep direct references from the active scene and surviving history, plus
     // materials borrowed by retained GLB templates.
     releaseUnused(document,history=[]){
+        const before=this.loaded.size;
+        if(!before)return {before,after:0,released:0};
         const retained=referencedAssets(document),borrowed=new Set();
         for(const ids of history)for(const id of ids)retained.add(id);
         for(const id of retained){const item=this.loaded.get(id);if(item?.kind==='model')for(const material of item.model.materials)borrowed.add(material);}
         for(const [id,item] of this.loaded)if(item.kind==='material'&&borrowed.has(item.material))retained.add(id);
-        const before=this.loaded.size;this.releaseExcept(retained);return {before,after:this.loaded.size,released:before-this.loaded.size};
+        this.releaseExcept(retained);return {before,after:this.loaded.size,released:before-this.loaded.size};
     }
     // Release preview-only imports (models before their borrowed materials).
-    releaseExcept(retained){const r=this.engine.renderer;for(const [id,item] of [...this.loaded].sort((a,b)=>Number(b[1].kind==='model')-Number(a[1].kind==='model'))){if(retained.has(id))continue;if(item.kind==='model'){item.model.destroy();for(const key of item.keys)this.assets.delete(key);}else{releaseGLBResources(r,[],[item.material],[],item.owner);this.assets.delete(id);}this.loaded.delete(id);}}
+    releaseExcept(retained){
+        const r=this.engine.renderer,models=[],materials=[];
+        // Snapshot only evictions, preserving insertion order within each kind.
+        // Templates must be destroyed before materials they may borrow.
+        for(const [id,item] of this.loaded){
+            if(retained.has(id))continue;
+            (item.kind==='model'?models:materials).push([id,item]);
+        }
+        for(const [id,item] of models){
+            item.model.destroy();for(const key of item.keys)this.assets.delete(key);this.loaded.delete(id);
+        }
+        for(const [id,item] of materials){
+            releaseGLBResources(r,[],[item.material],[],item.owner);this.assets.delete(id);this.loaded.delete(id);
+        }
+    }
     dispose(){this.releaseExcept(new Set());}
 }

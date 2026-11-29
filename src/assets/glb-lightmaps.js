@@ -1,5 +1,5 @@
 import {captureBakeLighting} from '../renderer/mobility.js';
-import {lightmapRect,LIGHTMAP_MATERIAL_BYTES} from '../renderer/material-policy.js';
+import {lightmapRect,LIGHTMAP_MATERIAL_BYTES,SPECULAR_MODE} from '../renderer/material-policy.js';
 import {releaseGLBResources} from './glb-instances.js';
 
 // Exact asset identity, shared by the offline producer and the import path.
@@ -104,7 +104,7 @@ export async function applyGLBLightmaps(r,prepared,entities,materials,owner,work
     let variant=byBase.get(base);if(!variant){if(!fits(LIGHTMAP_MATERIAL_BYTES))throw Error('GLB lightmap material budget exceeded');variant=work.run('lightmapMaterial',()=>r.createLightmapVariant(base,atlas));variant.bakeLighting=prepared.lighting;byBase.set(base,variant);variants.set(variant,variant);}
     changes.push({e,base,variant,rect:item.rect});
     // Only flat, untextured dielectric receivers can opt into automatic affine UV2 LOD.
-    if(uniform&&base.textures[0]===r.white&&base.data[4]===0&&!base.data[8]&&!base.data[9]&&!base.emissiveMap){
+    if(uniform&&!base.data[SPECULAR_MODE]&&base.textures[0]===r.white&&base.data[4]===0&&!base.data[8]&&!base.data[9]&&!base.emissiveMap){
      let allowed=lodMaterials.get(c.mesh);if(!allowed)lodMaterials.set(c.mesh,allowed=new Map());allowed.set(variant,variant.lightmap);
     }
    }

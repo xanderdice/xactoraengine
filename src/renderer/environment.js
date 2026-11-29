@@ -97,14 +97,20 @@ fn reflectionEnvironment(p:vec3f,dir:vec3f,lod:f32)->vec3f{
  }}}
  if(w>=1.0){return sum/w;}let skySpec=textureSampleLevel(environmentMap,environmentSampler,dir,0,lod).rgb;return skySpec*(1.0-w)+sum;
 }
-fn environmentLight(n:vec3f,v:vec3f,base:vec3f,metal:f32,rough:f32,ao:f32,p:vec3f,matte:bool${includeDiffuse?"":",diffuseWeight:f32"})->vec3f{
- let nv=clamp(dot(n,v),0.0,1.0);let f0=mix(vec3f(.04),base,metal);let f=f0+(max(vec3f(1.0-rough),f0)-f0)*pow(1.0-nv,5.0);
- ${includeDiffuse?"let incoming=diffuseEnvironment(n,p)*base;let diffuse=select(incoming*(1.0-f)*(1.0-metal),incoming,matte);":`var diffuse=vec3f(0.0);
- if(diffuseWeight>0.0){let incoming=diffuseEnvironment(n,p)*base;diffuse=select(incoming*(1.0-f)*(1.0-metal),incoming,matte)*diffuseWeight;}`}
+struct PBRReflectance { f0:vec3f, f90:f32, dielectricF0:vec3f, dielectricF90:f32, mode:f32 }
+fn maxChannel(c:vec3f)->f32{return max(c.r,max(c.g,c.b));}
+fn diffuseFresnel(r:PBRReflectance,w:f32,grazing:f32)->vec3f{
+ if(r.mode==1.0){let d=mix(r.dielectricF0,max(vec3f(r.dielectricF90*grazing),r.dielectricF0),w);return vec3f(1.0-maxChannel(d));}
+ return vec3f(1.0)-mix(r.f0,max(vec3f(r.f90*grazing),r.f0),w);
+}
+fn environmentLight(n:vec3f,v:vec3f,base:vec3f,metal:f32,rough:f32,ao:f32,p:vec3f,matte:bool,r:PBRReflectance${includeDiffuse?"":",diffuseWeight:f32"})->vec3f{
+ let nv=clamp(dot(n,v),0.0,1.0);let f0=r.f0;let diffuseEnergy=diffuseFresnel(r,pow(1.0-nv,5.0),1.0-rough);
+ ${includeDiffuse?"let incoming=diffuseEnvironment(n,p)*base;let diffuse=select(incoming*diffuseEnergy*(1.0-metal),incoming,matte);":`var diffuse=vec3f(0.0);
+ if(diffuseWeight>0.0){let incoming=diffuseEnvironment(n,p)*base;diffuse=select(incoming*diffuseEnergy*(1.0-metal),incoming,matte)*diffuseWeight;}`}
  if(matte){return diffuse*ao*environment.params.x;}
- let r=vec4f(-1.0,-.0275,-.572,.022)*rough+vec4f(1.0,.0425,1.04,-.04);
- let a004=min(r.x*r.x,exp2(-9.28*nv))*r.x+r.y;let ab=vec2f(-1.04,1.04)*a004+r.zw;
- let spec=reflectionEnvironment(p,reflect(-v,n),rough*environment.params.y)*max(f0*ab.x+ab.y,vec3f(0.0));
+ let coeff=vec4f(-1.0,-.0275,-.572,.022)*rough+vec4f(1.0,.0425,1.04,-.04);
+ let a004=min(coeff.x*coeff.x,exp2(-9.28*nv))*coeff.x+coeff.y;let ab=vec2f(-1.04,1.04)*a004+coeff.zw;
+ let spec=reflectionEnvironment(p,reflect(-v,n),rough*environment.params.y)*max(f0*ab.x+r.f90*ab.y,vec3f(0.0));
  return (diffuse+spec)*ao*environment.params.x;
 }`;
 export const environmentWGSL=environmentLightingWGSL();

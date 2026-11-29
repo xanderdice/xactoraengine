@@ -20,7 +20,7 @@ const triangleSurface=s=>s.heightfield||s.trimesh;
 const staticOnlyCollider=type=>type==='obb'||type==='trimesh'||type==='convex';
 function shape(c) {
     const m = c.entity.transform.update();
-    const center = [m[12], m[13], m[14]], scale = [Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]), Math.hypot(m[8], m[9], m[10])];
+    const center = [m[12], m[13], m[14]];
     if(c.type==='obb'){
         const rb=c.entity.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.entity.getComponent('character')?.enabled)throw Error('OBB collider must be static');
         return orientedBoxShape(m,c.halfExtents);
@@ -32,7 +32,7 @@ function shape(c) {
         return c.type==='convex'?convexShape(c.asset,center):meshShape(c.asset,center);
     }
     if (c.type === 'sphere') {
-        const radius = (c.radius ?? .5) * Math.max(...scale);
+        const radius = (c.radius ?? .5) * Math.max(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]), Math.hypot(m[8], m[9], m[10]));
         return { center, radius, half: [radius, radius, radius] };
     }
     const h = c.halfExtents || [.5, .5, .5];

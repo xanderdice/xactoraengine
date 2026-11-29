@@ -47,9 +47,11 @@ export class AssetBrowser {
     refresh(){return this.navigate(this.folder);}
     async refreshSelection(){if(!this.disk)return;const folder=this.folder,generation=++this.generation,items=await this.disk(folder);if(generation!==this.generation)return;this.invalidatePreviews();this.items=items;if(!items.some(a=>a.id===this.selected))this.selected=null;this.render();}
     get selection(){if(this.disk){const entry=this.items.find(a=>!a.folder&&a.id===this.selected);return entry?{...entry,disk:true}:null;}const asset=this.assets.get(this.selected);return asset?describeAsset(this.selected,asset,this.renderer):null;}
-    select(id){if(this.disk?!this.items.some(a=>!a.folder&&a.id===id):!this.assets.has(id))throw Error('Asset inexistente');this.selected=id;this.render();}
-    clear(){if(this.selected!==null){this.selected=null;this.render();}}
-    invalidatePreviews(){this.previewEpoch++;this.observer?.disconnect();this.previewQueue.clear();this.previewTargets.clear();this.visiblePreviews.clear();this.previews.clear();this.onPreviewInvalidated?.();}
+    select(id){if(this.disk?!this.items.some(a=>!a.folder&&a.id===id):!this.assets.has(id))throw Error('Asset inexistente');this.selected=id;this.updateSelection();}
+    clear(){if(this.selected!==null){this.selected=null;this.updateSelection();}}
+    updateSelection(){for(const row of this.virtual.window.children){const pressed=String(row.dataset.assetPath!==undefined&&row.dataset.assetPath===this.selected);if(row.getAttribute('aria-pressed')!==pressed)row.setAttribute('aria-pressed',pressed);}}
+    resetPreviewRows(){this.observer?.disconnect();this.previewQueue.clear();this.previewTargets.clear();this.visiblePreviews.clear();}
+    invalidatePreviews(){this.previewEpoch++;this.resetPreviewRows();this.previews.clear();this.onPreviewInvalidated?.();}
     async loadPreviews(){
         if(this.previewRunning)return;
         this.previewRunning=true;
@@ -77,7 +79,10 @@ export class AssetBrowser {
     cache3D(id,source){
         const canvas=document.createElement('canvas');canvas.width=canvas.height=64;canvas.dataset.previewKind='3d';canvas.getContext('2d').drawImage(source,0,0,64,64);this.cachePreview(id,canvas);
     }
-    invalidate3D(){for(const [id,canvas] of this.previews)if(canvas?.dataset.previewKind==='3d'){canvas.remove();this.previews.delete(id);}this.onPreviewInvalidated?.();}
+    invalidate3D(ids=null){
+        for(const [id,canvas] of this.previews)if(canvas?.dataset.previewKind==='3d'&&(ids===null||ids.has(id))){canvas.remove();this.previews.delete(id);}
+        this.onPreviewInvalidated?.(ids);
+    }
     detailHeader(){
         const head=document.createElement('div');head.className='asset-columns';
         for(const [index,title] of ['Nombre','Tipo','Tamaño'].entries()){
@@ -97,11 +102,12 @@ export class AssetBrowser {
         for(const col of head.children)col.lastChild.setAttribute('aria-valuenow',String(Math.round(col.getBoundingClientRect().width)));
     }
     render(){
-        this.observer?.disconnect();this.previewQueue.clear();this.previewTargets.clear();this.visiblePreviews.clear();
+        if(!this.list.isConnected)this.resetPreviewRows();
         const {scrollTop,scrollLeft}=this.list;
-        const entries=this.entries(),query=this.search.value.trim().toLowerCase();
-        const folders=this.disk?[]:[...new Set(entries.map(a=>a.kind))];
-        const items=this.disk?entries.filter(a=>!query||a.id.toLowerCase().includes(query)):(this.folder||query?entries.filter(a=>(!this.folder||a.kind===this.folder)&&(!query||a.id.toLowerCase().includes(query))):folders.map(kind=>({id:kind,kind:'Carpeta',icon:'folder',folder:true,bytes:null})));
+        const entries=this.entries(),query=this.search.value.trim().toLowerCase(),type=query.match(/^(?:tipo|type):(\S+)(?:\s+|$)/);
+        const name=type?query.slice(type[0].length):query;
+        const matches=a=>(!name||a.id.toLowerCase().includes(name))&&(!type||[a.kind,a.icon,t(a.kind)].some(value=>value?.toLowerCase()===type[1]));
+        const items=this.disk||this.folder||query?entries.filter(a=>(this.disk||!this.folder||a.kind===this.folder)&&matches(a)):[...new Set(entries.map(a=>a.kind))].map(kind=>({id:kind,kind:'Carpeta',icon:'folder',folder:true,bytes:null}));
         this.count.textContent=String(entries.length);this.path.hidden=!this.folder;this.path.replaceChildren();this.path.title=this.folder?'Assets / '+this.folder:'';
         if(this.folder){const parts=this.folder.split('/');for(const [i,part] of ['Assets',...parts].entries()){const destination=parts.slice(0,i).join('/'),b=document.createElement('button');b.type='button';b.textContent=part;b.ondblclick=()=>this.navigate(destination);b.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();this.navigate(destination);}};this.path.append(b);}}
         for(const b of this.buttons)b.setAttribute('aria-pressed',String(b.dataset.assetView===this.view));
@@ -109,8 +115,8 @@ export class AssetBrowser {
         if(this.view==='detail')this.detailHeader();
         const header=this.view==='detail'?this.list.firstElementChild:null;
         const visibleItems=this.folder?[{id:"..",kind:"Carpeta superior",icon:"parent",folder:true,parent:true,bytes:null},...items]:items;
-        this.virtual.set(visibleItems,{rowRem:this.view==='grid'?7:2.2,cellRem:this.view==='grid'?7:0,gap:this.view==='grid'?6:2,header,resetRows:()=>{this.observer?.disconnect();this.previewQueue.clear();this.previewTargets.clear();this.visiblePreviews.clear();},render:item=>{
-            const row=document.createElement('button');row.type='button';row.className='asset-item';row.setAttribute('aria-pressed',String(!item.folder&&item.id===this.selected));
+        this.virtual.set(visibleItems,{rowRem:this.view==='grid'?7:2.2,cellRem:this.view==='grid'?7:0,gap:this.view==='grid'?6:2,header,resetRows:()=>this.resetPreviewRows(),render:item=>{
+            const row=document.createElement('button');row.type='button';row.className='asset-item';if(item.assetId)row.dataset.assetId=item.assetId;if(!item.folder)row.dataset.assetPath=item.id;row.setAttribute('aria-pressed',String(!item.folder&&item.id===this.selected));
             const name=document.createElement('span');name.className='asset-name';const thumb=document.createElement('span');thumb.className='asset-thumb';thumb.dataset.icon=item.icon;thumb.setAttribute('aria-hidden','true');const label=document.createElement('span');label.textContent=item.id;name.append(thumb,label);
             const kind=document.createElement('span');kind.className='asset-kind';kind.textContent=t(item.kind);const size=document.createElement('span');size.className='asset-size';size.textContent=item.bytes===null?'—':formatBytes(item.bytes);row.append(name,kind,size);
             if(item.assetId&&(/\.glb$/i.test(item.id)||isPrefabAsset(item.id))){row.draggable=true;row.ondragstart=ev=>{ev.dataTransfer.setData('application/x-webgpu-asset',item.assetId);ev.dataTransfer.effectAllowed='copy';};}
@@ -134,11 +140,16 @@ export class AssetBrowser {
         this.list.scrollTop=scrollTop;this.list.scrollLeft=this.view==='detail'?scrollLeft:0;this.virtual.update();
     }
 }
-export function renderAssetInspector(container, asset){
-    container.replaceChildren();const heading=document.createElement('h3');heading.textContent=asset.id;container.append(heading);
+export function renderAssetProperties(container,title,properties){
+    const section=document.createElement('details');section.className='component';section.open=true;
+    const summary=document.createElement('summary');summary.textContent=t(title);section.append(summary);
     const list=document.createElement('dl');list.className='asset-properties';
-    for(const [name,value] of Object.entries({'Tipo':asset.kind,[asset.disk?'Tamaño':'Tamaño de buffers GPU']:formatBytes(asset.bytes),...(asset.assetId?{'ID':asset.assetId}:{}),...asset.properties})){
+    for(const [name,value] of Object.entries(properties)){
         if(value===undefined||Number.isNaN(value))continue;const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=t(name);dd.textContent=typeof value==='number'?Number(value.toFixed(4)):name==='Tipo'?t(value):value;list.append(dt,dd);
     }
-    container.append(list);
+    section.append(list);container.append(section);
+}
+export function renderAssetInspector(container, asset){
+    container.replaceChildren();const heading=document.createElement('h3');heading.textContent=asset.id;container.append(heading);
+    renderAssetProperties(container,'Asset',{'Tipo':asset.kind,[asset.disk?'Tamaño':'Tamaño de buffers GPU']:formatBytes(asset.bytes),...(asset.assetId?{'ID':asset.assetId}:{}),...asset.properties});
 }

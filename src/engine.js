@@ -285,6 +285,14 @@ export class xactoraengine {
         if(this.raf!=null)globalThis.cancelAnimationFrame?.(this.raf);
         this.raf=null;
     }
+    memoryReport() {
+        const r=this.renderer,t=r.textureManager.report(),heap=globalThis.performance?.memory;
+        return {heap:heap&&Number.isFinite(heap.usedJSHeapSize)?{usedBytes:heap.usedJSHeapSize,totalBytes:heap.totalJSHeapSize,limitBytes:heap.jsHeapSizeLimit}:null,
+            textureSourceBytes:t.sourceBytes,textureGPUBytes:t.residentBytes,compactTextureLevels:t.compactLevels,
+            staticGeometrySourceBytes:this.staticStreaming.sourceBytes,terrainSourceBytes:this.visualStreaming.sourceBytes,
+            audioPCMBytes:this.audio.activePCMBytes,importSourcePendingBytes:r.resourcePolicy.pendingImportBytes,importDecodedPendingBytes:r.resourcePolicy.pendingDecodedBytes,
+            gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak};
+    }
     audit() {
         return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this.clock.report(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.entities.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
     }

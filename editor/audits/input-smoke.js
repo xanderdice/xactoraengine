@@ -1,20 +1,5 @@
-import { Input } from '../../src/engine.js';
-const area = document.getElementById('area'), live = document.getElementById('live');
-const result = document.getElementById('result'), input = new Input(area);
-function show() {
-    live.textContent = JSON.stringify({keys:[...input.keys],pointers:[...input.pointers.values()]},null,2);
-}
-for (const type of ['keydown','keyup','pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','blur']) {
-    area.addEventListener(type,show);
-}
-window.addEventListener('blur',show);
-document.addEventListener('visibilitychange',show);
-show();
-document.getElementById('pad').onclick = () => {
-    const pad = input.getGamepad();
-    result.textContent = JSON.stringify(pad ? {id:pad.id,axes:[...pad.axes],buttons:pad.buttons.map(b=>b.value)} : {gamepad:null},null,2);
-};
-document.getElementById('audit').onclick = () => {
+import { Input } from '../../src/core/input.js';
+export function auditInput() {
     const canvas = document.createElement('canvas'), test = new Input(canvas);
     const check = (value,message) => {if(!value)throw Error(message);};
     const key = type => canvas.dispatchEvent(new KeyboardEvent(type,{code:'KeyW'}));
@@ -32,6 +17,24 @@ document.getElementById('audit').onclick = () => {
         report={passed:true,mode:'synthetic browser events; actual hardware input requires manual test',keys:0,pointers:0,disposed:true};
     } catch(error) {report={passed:false,error:String(error)};}
     finally {test.dispose();}
-    result.textContent=JSON.stringify(report,null,2);
-    console.info('Input browser audit JSON',JSON.stringify(report));
+    return report;
+}
+
+if(document.getElementById('area')){
+const area = document.getElementById('area'), live = document.getElementById('live');
+const result = document.getElementById('result'), input = new Input(area);
+function show() {
+    live.textContent = JSON.stringify({keys:[...input.keys],pointers:[...input.pointers.values()]},null,2);
+}
+for (const type of ['keydown','keyup','pointerdown','pointermove','pointerup','pointercancel','lostpointercapture','blur']) {
+    area.addEventListener(type,show);
+}
+window.addEventListener('blur',show);
+document.addEventListener('visibilitychange',show);
+show();
+document.getElementById('pad').onclick = () => {
+    const pad = input.getGamepad();
+    result.textContent = JSON.stringify(pad ? {id:pad.id,axes:[...pad.axes],buttons:pad.buttons.map(b=>b.value)} : {gamepad:null},null,2);
 };
+document.getElementById('audit').onclick=()=>{const report=auditInput();result.textContent=JSON.stringify(report,null,2);console.info('Input browser audit JSON',JSON.stringify(report));};
+}

@@ -2,11 +2,8 @@ import { AudioSystem } from '../../src/audio/audio.js';
 import { World } from '../../src/core/world.js';
 import { ResourcePolicy } from '../../src/gpu/resource-policy.js';
 
-const button = document.getElementById('run'), output = document.getElementById('result');
 const check = (condition, message) => { if (!condition) throw Error(message); };
-button.onclick = async () => {
-    button.disabled = true;
-    output.textContent = 'Ejecutando…';
+export async function auditAudio() {
     const world = new World(), audio = new AudioSystem(world, new ResourcePolicy({bytes:0, optionalLODBytes:0}, 2));
     let result;
     try {
@@ -44,8 +41,8 @@ button.onclick = async () => {
         result = {passed:false,error:String(error)};
     } finally {
         try {await audio.dispose();} catch(error) {result = {...result,passed:false,cleanupError:String(error)};}
-        output.textContent = JSON.stringify(result,null,2);
-        console.info('Audio native audit JSON',JSON.stringify(result));
-        button.disabled = false;
     }
-};
+    return result;
+}
+const button=document.getElementById('run'),output=document.getElementById('result');
+if(button&&output)button.onclick=async()=>{button.disabled=true;output.textContent='Ejecutando…';try{const result=await auditAudio();output.textContent=JSON.stringify(result,null,2);console.info('Audio native audit JSON',JSON.stringify(result));}finally{button.disabled=false;}};

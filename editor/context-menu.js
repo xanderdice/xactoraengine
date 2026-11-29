@@ -17,11 +17,11 @@ export class ContextMenu {
         this.opener=null;
     }
     trim(length){while(this.panels.length>length){const panel=this.panels.pop();panel.anchor?.setAttribute('aria-expanded','false');panel.element.remove();}}
-    open(items,x,y,opener){this.close();this.opener=opener;if(opener?.hasAttribute('aria-haspopup'))opener.setAttribute('aria-expanded','true');this.host.hidden=false;this.panel(items,0,x,y);this.focus(0,0);}
+    open(items,x,y,opener,label=t('Menú de actantes')){this.close();this.label=label;this.opener=opener;if(opener?.hasAttribute('aria-haspopup'))opener.setAttribute('aria-expanded','true');this.host.hidden=false;this.panel(items,0,x,y);this.focus(0,0);}
     panel(items,level,x,y,anchor=null){
         if(this.panels[level]?.anchor===anchor&&anchor)return;
         this.trim(level);
-        const element=document.createElement('div');element.className='hierarchy-menu-panel';element.setAttribute('role','menu');element.setAttribute('aria-label',anchor?.textContent??t('Menú de actantes'));
+        const element=document.createElement('div');element.className='hierarchy-menu-panel';element.setAttribute('role','menu');element.setAttribute('aria-label',anchor?.textContent??this.label);
         const panel={element,anchor};this.panels.push(panel);this.host.append(element);
         for(const item of items){
             if(!item){const line=document.createElement('hr');line.setAttribute('role','separator');element.append(line);continue;}

@@ -218,3 +218,13 @@ test('native HDR KTX2 formats preserve payload sizes and capability checks',asyn
  }
  await assert.rejects(()=>mock().tm.ktx2(fixture(143),{colorSpace:'linear'}),/no soporta/);tm.dispose();
 });
+
+test('synchronous RGBA owns generated mips without aliasing caller data, including Buffer views',()=>{
+ const {tm,resources,writes}=mock(),input=Buffer.from([1,2,3,255,5,6,7,255,9,10,11,255,13,14,15,255]);
+ const expected=rgbaMipChain(2,2,new Uint8Array(input)),h=tm.rgba(2,2,input);
+ assert.deepEqual(h.source,expected);assert.equal(writes.length,2);
+ input.fill(0);assert.deepEqual(h.source,expected);
+ tm.setMip(h,1);tm.setMip(h,0);assert.deepEqual(h.source,expected);
+ assert.equal(tm.rgba(2,2,expected.levels[0].data),h);
+ tm.dispose();assert.equal(resources.bytes,0);assert.equal(tm.report().sourceBytes,0);
+});

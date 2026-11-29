@@ -1,4 +1,5 @@
 import { t as translate } from './i18n.js';
+import { labelControl, selectControl, componentSection } from './fields.js';
 import { defaultFollowOffset, cameraControllerDefaults } from '../src/core/camera.js';
 import { physicsComponentError } from '../src/physics/physics.js';
 import { toLinear, toSRGB } from '../src/gpu/textures.js';
@@ -63,32 +64,47 @@ export function componentDefaults(type,assets,renderer){
 export const componentLabel=type=>type==='npc'?'NPC':type==='character'?'Character Controller':type==='cameraController'?'Camera Controller':type[0].toUpperCase()+type.slice(1);
 export const availableComponents=e=>Object.keys(sceneComponentSchemas).filter(type=>!e.components.has(type)&&(type!=='cameraController'||e.components.has('camera')));
 const labelFor=key=>key==='playerInput'?translate('Control del jugador'):key==='cameraRelative'?translate('Movimiento relativo a cámara'):key==='followPlayer'?translate('Seguir al jugador'):key==='followOffset'?translate('Desplazamiento de seguimiento · m'):key.replace(/([a-z])([A-Z])/g,'$1 $2');
-export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,cursor=null,cursorVisible=true,onCursorVisibility=null,chooseModel=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change}){
+export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change}){
     const openStates=new Map([...form.querySelectorAll('details[data-section]')].map(el=>[el.dataset.section,el.open]));
     form.replaceChildren();transformInputs.length=0;
-    const labelled=(parent,label,control)=>{const wrap=document.createElement('label'),name=document.createElement('span');name.textContent=translate(label);wrap.append(name,control);parent.append(wrap);return wrap;};
+    const labelled=(parent,label,control)=>labelControl(parent,translate(label),control);
     const field=(parent,label,value,kind,setter,options,commit=change)=>{
         let input;
-        if(options){input=document.createElement('select');for(const [val,text] of options){const o=document.createElement('option');o.value=val;o.textContent=text;input.append(o);}input.value=value??'';}
-        else{input=document.createElement('input');input.type=kind==='boolean'?'checkbox':kind==='number'?'number':'text';if(kind==='boolean')input.checked=value;else input.value=value??'';if(kind==='number')input.step='any';}
-        labelled(parent,label,input);input.onchange=()=>{const next=kind==='boolean'?input.checked:kind==='number'?input.valueAsNumber:input.value;if(kind==='number'&&!Number.isFinite(Math.fround(next))){input.value=value;return;}commit(()=>setter(next));};return input;
+        if(options)input=selectControl(parent.ownerDocument,options,value??'');
+        else{input=document.createElement('input');input.type=kind==='boolean'?'checkbox':kind==='number'?'number':'text';if(kind==='boolean')input.checked=value;else input.value=value??'';if(kind==='number'){input.step='any';input.defaultValue=input.value;}}
+        labelled(parent,label,input);input.onchange=()=>{const next=kind==='boolean'?input.checked:kind==='number'?input.valueAsNumber:input.value;if(kind==='number'&&!Number.isFinite(Math.fround(next))){input.value=input.defaultValue;return;}commit(()=>setter(next));};return input;
     };
-    const section=(title,open=true)=>{const details=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('div');details.className='component';details.dataset.section=title;details.open=openStates.get(title)??open;summary.textContent=translate(title);body.className='component-body';details.append(summary,body);form.append(details);return body;};
+    const section=(title,open=true)=>{const body=componentSection(form,translate(title),openStates.get(title)??open);body.parentElement.dataset.section=title;return body;};
     const vector=(parent,label,values,setter,tracked)=>{
         const name=document.createElement('span'),row=document.createElement('div');name.className='property-label';name.textContent=translate(label);row.className='vector';row.setAttribute('role','group');row.setAttribute('aria-label',translate(label));row.style.gridTemplateColumns=`repeat(${values.length},minmax(0,1fr))`;parent.append(name,row);
-        Array.from(values).forEach((value,i)=>{const input=field(row,['X','Y','Z','W'][i],value,'number',v=>{const next=Array.from(values);next[i]=v;setter(next);});if(tracked)transformInputs.push({input,read:()=>tracked()[i]});});
+        Array.from(values).forEach((value,i)=>{const input=field(row,['X','Y','Z','W'][i],value,'number',v=>{const next=Array.from(tracked?tracked():values);next[i]=v;setter(next,i);},undefined,tracked?fn=>change(fn,true):change);if(tracked)transformInputs.push({input,read:()=>tracked()[i]});});
     };
-    const info=section('Actante');const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';
-    if(e===cursor){name.disabled=true;if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());}else {field(info,'Activa',e.enabled,'boolean',v=>{onCameraChange();e.setEnabled(v);});const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'Tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}
-    const t=e.transform,trans=section('Transform');
-    if(t.matrixOverride){const p=document.createElement('p');p.textContent=translate('Matriz local authored · TRS y gizmos bloqueados para conservar la matriz.');trans.append(p);}
-    else{
-        const degrees=()=>Array.from(t.rotation,v=>v*180/Math.PI);
-        vector(trans,'Posición · m',t.position,v=>t.setPosition(...v),()=>t.position);
-        if(e===cursor)return;
-        vector(trans,'Rotación · °',degrees(),v=>t.setRotation(...v.map(x=>x*Math.PI/180)),degrees);
-        vector(trans,'Escala',t.scale,v=>t.setScale(...v),()=>t.scale);
+    const info=section('Actante'),entities=selection?.size>1?[...selection]:[e],multi=entities.length>1;
+    if(multi){
+        const count=document.createElement('div');count.className='readonly';count.textContent=entities.length+' '+translate('actantes seleccionados');info.append(count);
+    }else{
+        const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';name.disabled=e===cursor;
     }
+    if(e===cursor){if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());}
+    else{
+        const enabled=entities.every(node=>node.enabled),active=field(info,'Activa',enabled,'boolean',v=>{onCameraChange();for(const node of entities)node.setEnabled(v);});active.indeterminate=!enabled&&entities.some(node=>node.enabled);
+        if(!multi){const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'Tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}
+    }
+    const trans=section('Transform');
+    if(entities.some(node=>node.transform.matrixOverride)){
+        const note=document.createElement('p');note.textContent=translate(multi?'La selección contiene matrices locales; TRS bloqueado.':'Matriz local authored · TRS y gizmos bloqueados para conservar la matriz.');trans.append(note);
+    }else{
+        for(const [key,label,setter] of [['position','Posición · m','setPosition'],['rotation','Rotación · °','setRotation'],['scale','Escala','setScale']]){
+            if(e===cursor&&key!=='position')break;
+            const read=()=>key==='rotation'?Array.from(e.transform.rotation,v=>v*180/Math.PI):e.transform[key];
+            const values=multi?Array.from(read(),(v,i)=>entities.every(node=>node.transform[key][i]===e.transform[key][i])?v:null):read();
+            vector(trans,label,values,(next,i)=>{
+                if(multi)for(const node of entities){const values=Array.from(node.transform[key]);values[i]=key==='rotation'?next[i]*Math.PI/180:next[i];node.transform[setter](...values);}
+                else e.transform[setter](...(key==='rotation'?next.map(v=>v*Math.PI/180):next));
+            },multi?undefined:read);
+        }
+    }
+    if(multi||e===cursor)return;
     if(sceneModelRoot(e)===e){
         const state=sceneModelAnimation(e,renderer.animation);
         if(state.clips.length){
@@ -147,8 +163,12 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                     const b=document.createElement('button');b.type='button';b.dataset.icon='material';b.dataset.materialId=current??'';b.textContent=translate('Elegir material…');b.title=current??'';b.onclick=()=>chooseMaterial(e,current);labelled(body,label,b);
                     const value=document.createElement('div');value.className='readonly';value.textContent=current??'—';body.append(value);continue;
                 }
-                const owner=p.key==='mesh'?renderer.meshes:renderer.materials,opts=[...assets].filter(([,a])=>owner.has(a)).map(([id])=>[id,id]);
-                field(body,label,current,'string',v=>update(p.key,assets.get(v)),opts);
+                if(p.key==='mesh'&&chooseMesh){
+                    const b=document.createElement('button');b.type='button';b.dataset.meshId=current??'';b.textContent=current??translate('Elegir malla…');b.title=b.textContent;b.onclick=()=>chooseMesh(e,current);labelled(body,label,b);
+                }else{
+                    const owner=p.key==='mesh'?renderer.meshes:renderer.materials,opts=[...assets].filter(([,a])=>owner.has(a)).map(([id])=>[id,id]);
+                    field(body,label,current,'string',v=>update(p.key,assets.get(v)),opts);
+                }
                 if(type==='render'&&p.key==='mesh'&&chooseModel){const b=document.createElement('button');b.type='button';b.dataset.icon='mesh';b.textContent=translate('Elegir modelo del proyecto…');b.onclick=()=>chooseModel(e);body.append(b);}
                 continue;
             }
@@ -173,5 +193,5 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         else {const note=document.createElement('p');note.textContent=translate('Sin contrato de autoría: no se puede guardar este componente todavía.');body.append(note);}
     }
     const available=availableComponents(e);
-    if(available.length){const body=section('Añadir componente',false),select=document.createElement('select'),button=document.createElement('button');for(const type of available){const option=document.createElement('option');option.value=type;option.textContent=['character','cameraController','npc'].includes(type)?componentLabel(type):type;select.append(option);}button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>e.addComponent(select.value,componentDefaults(select.value,assets,renderer)));body.append(select,button);}
+    if(available.length){const body=section('Añadir componente',false),select=selectControl(body.ownerDocument,available.map(type=>[type,['character','cameraController','npc'].includes(type)?componentLabel(type):type])),button=document.createElement('button');button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>e.addComponent(select.value,componentDefaults(select.value,assets,renderer)));body.append(select,button);}
 }

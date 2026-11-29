@@ -44,19 +44,19 @@ export class Transform {
         this.clearLocalMatrix();
         const precise=this.position.BYTES_PER_ELEMENT===8;
         if (this.position[0] === (precise?x:Math.fround(x)) && this.position[1] === (precise?y:Math.fround(y)) && this.position[2] === (precise?z:Math.fround(z))) return this;
-        this.position.set([x, y, z]);
+        this.position[0] = x; this.position[1] = y; this.position[2] = z;
         return this.markDirty();
     }
     setRotation(x, y, z) {
         this.clearLocalMatrix();
         if (this.rotation[0] === Math.fround(x) && this.rotation[1] === Math.fround(y) && this.rotation[2] === Math.fround(z)) return this;
-        this.rotation.set([x, y, z]);
+        this.rotation[0] = x; this.rotation[1] = y; this.rotation[2] = z;
         return this.markDirty();
     }
     setScale(x, y = x, z = x) {
         this.clearLocalMatrix();
         if (this.scale[0] === Math.fround(x) && this.scale[1] === Math.fround(y) && this.scale[2] === Math.fround(z)) return this;
-        this.scale.set([x, y, z]);
+        this.scale[0] = x; this.scale[1] = y; this.scale[2] = z;
         return this.markDirty();
     }
     markDirty() {

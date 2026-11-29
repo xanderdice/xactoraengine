@@ -27,3 +27,21 @@ test('GLB cubic translations and rotations use the same reflection as rest pose'
  const rig=prepareGLBSkins({json,bin},scene).rigs.get(0),rest=samplePose(rig.skeleton).model,mid=samplePose(rig.skeleton,rig.clips[0],.5,{loop:false}).model,end=samplePose(rig.skeleton,rig.clips[0],1,{loop:false}).model;
  assert.equal(rest[12],-1);assert.equal(mid[12],-2.25);assert.equal(end[12],-3);assert.ok(Math.abs(end[8]+1)<1e-6);assert.deepEqual(json.nodes[0].translation,[1,2,3]);
 });
+test('GLB packs interleaved authored attributes without changing handedness, indices or source',()=>{
+    const data=new Float32Array([0,0,0,.5,.25,.75,.125,.25,1,0,0,-.5,.25,.75,.5,.75,0,1,0,0,0,1,1,0]);
+    const bin=new Uint8Array(data.buffer),json={buffers:[{byteLength:bin.length}],bufferViews:[{buffer:0,byteLength:bin.length,byteStride:32}],accessors:[{bufferView:0,componentType:5126,type:'VEC3',count:3},{bufferView:0,byteOffset:12,componentType:5126,type:'VEC3',count:3},{bufferView:0,byteOffset:24,componentType:5126,type:'VEC2',count:3}]};
+    const asset={json,bin},p={attributes:{POSITION:0,NORMAL:1,TEXCOORD_0:2}},source=bin.slice(),g=primitiveGeometry(asset,p);
+    assert.deepEqual(g.vertices,new Float32Array([-0,0,0,-.5,.25,.75,.125,.25,-1,0,0,.5,.25,.75,.5,.75,-0,1,0,-0,0,1,1,0]));
+    assert.deepEqual([...g.indices],[0,2,1]);assert.equal(g.radius,1);assert.deepEqual(bin,source);
+    data[0]=NaN;assert.throws(()=>primitiveGeometry(asset,p),/posición inválida/);
+});
+test('GLB accumulates generated normals in winding order including shared and degenerate triangles',()=>{
+    const positions=new Float32Array([0,0,0,1,0,0,0,1,0,0,0,1,2,2,2]);
+    const indices=new Uint16Array([0,1,2,0,2,3,4,4,4]);
+    const bin=new Uint8Array(positions.byteLength+indices.byteLength);bin.set(new Uint8Array(positions.buffer));bin.set(new Uint8Array(indices.buffer),positions.byteLength);
+    const json={buffers:[{byteLength:bin.length}],bufferViews:[{buffer:0,byteLength:positions.byteLength},{buffer:0,byteOffset:positions.byteLength,byteLength:indices.byteLength}],accessors:[{bufferView:0,componentType:5126,type:'VEC3',count:5},{bufferView:1,componentType:5123,type:'SCALAR',count:9}]};
+    const g=primitiveGeometry({json,bin},{attributes:{POSITION:0},indices:1});
+    assert.deepEqual([...g.indices],[0,2,1,0,3,2,4,4,4]);
+    const normals=Array.from({length:5},(_,i)=>Array.from(g.vertices.slice(i*8+3,i*8+6))),d=Math.fround(Math.SQRT1_2);
+    assert.deepEqual(normals,[[-d,0,d],[0,0,1],[-d,0,d],[-1,0,0],[0,1,0]]);
+});

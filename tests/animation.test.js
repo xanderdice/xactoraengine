@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../src/core/world.js';
 import {identity} from '../src/core/math.js';
-import {createSkeleton,createAnimationClip,samplePose,clipTime} from '../src/animation/pose.js';
+import {createSkeleton,createAnimationClip,createJointPlan,samplePose,clipTime} from '../src/animation/pose.js';
 import {AnimationSystem} from '../src/animation/animator.js';
 import {auditAnimation} from '../editor/audits/animation-audit.js';
 const close=(a,b,eps=1e-5)=>{assert.equal(a.length,b.length);for(let i=0;i<a.length;i++)assert.ok(Math.abs(a[i]-b[i])<eps,`${i}: ${a[i]} != ${b[i]}`);};
@@ -16,3 +16,30 @@ test('animators share poses, update rigid attachments and keep distinct world tr
 test('distance LOD reduces evaluation rate, phase advances and clip change invalidates cached pose',()=>{const w=new World(),sys=new AnimationSystem(w),a=createSkeleton([{}]),clip=createAnimationClip(a,{duration:2,tracks:[{joint:0,path:'translation',times:[0,2],values:[0,0,0,2,0,0]}]}),camera=w.createEntity(),near=w.createEntity(),far=w.createEntity();far.transform.setPosition(100,0,0);for(const e of [near,far])e.addComponent('animator',{skeleton:a,clip});sys.update(0,camera);let n=0,f=0;for(let i=0;i<60;i++){let np=sys.getPose(near),fp=sys.getPose(far);sys.update(1/60,camera);if(np!==sys.getPose(near))n++;if(fp!==sys.getPose(far))f++;}assert.equal(n,60);assert.equal(f,10);close([sys.getPose(far).model[12]],[1]);far.updateComponent('animator',{clip:null});sys.update(0,camera);assert.equal(sys.getPose(far).model[12],0);far.destroy();near.destroy();assert.equal(sys.update(0).poseBytes,0);});
 test('nonloop playback stops at end and pause preserves phase',()=>{const w=new World(),sys=new AnimationSystem(w),a=createSkeleton([{}]),clip=createAnimationClip(a,{duration:.95,tracks:[{joint:0,path:'translation',times:[0,.95],values:[0,0,0,1,0,0]}]}),e=w.createEntity();e.addComponent('animator',{skeleton:a,clip,loop:false,updateHz:10});sys.update(.3);const before=sys.getPose(e);e.updateComponent('animator',{playing:false});sys.update(.5);assert.equal(sys.getPose(e),before);e.updateComponent('animator',{playing:true});sys.update(1);assert.ok(sys.getPose(e).model[12]>.9999);});
 test('256 actor animation audit shares matrices without retaining active payload after release',()=>{const r=auditAnimation();assert.equal(r.uniquePoses,1);assert.equal(r.afterReleaseBytes,0);assert.ok(r.poseBytesSavedPercent>99);});
+
+test('packed joint TRS preserves independent roots, joint subsets and detached pose snapshots',()=>{
+    const skeleton=createSkeleton([
+        {translation:[1,2,3],rotation:q(Math.PI/2),scale:[2,3,4]},
+        {parent:0,translation:[1,0,0]},
+        {translation:[7,8,9],scale:[-2,1,1]}
+    ]);
+    const clip=createAnimationClip(skeleton,{duration:1,tracks:[
+        {joint:1,path:'translation',interpolation:'STEP',times:[0,1],values:[1,0,0,2,0,0]},
+        {joint:2,path:'scale',times:[0,1],values:[-2,1,1,-4,2,3]}
+    ]});
+    const pose=samplePose(skeleton,clip,1,{loop:false});
+    close(pose.model.subarray(28,31),[1,6,3]);
+    close(pose.model.subarray(32,35),[-4,0,0]);
+    close(pose.model.subarray(44,47),[7,8,9]);
+    assert.equal(pose.bonesEvaluated,2);
+    const plan=createJointPlan(skeleton,[1]);
+    const subset=samplePose(skeleton,clip,1,{loop:false,jointPlan:plan});
+    assert.deepEqual(subset.palette.subarray(0,32),pose.palette.subarray(0,32));
+    assert.equal(subset.bonesEvaluated,1);
+    const saved=pose.palette.slice();
+    const next=samplePose(skeleton,clip,0,{loop:false});
+    assert.notDeepEqual(next.palette,saved);
+    next.model.fill(0);next.palette.fill(0);
+    assert.deepEqual(pose.palette,saved);
+    assert.deepEqual(samplePose(skeleton,clip,1,{loop:false}).palette,saved);
+});

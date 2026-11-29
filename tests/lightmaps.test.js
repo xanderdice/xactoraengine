@@ -45,12 +45,12 @@ test('HDR lightmap shares normal texture manager, exact half bytes, lifetime and
 });
 
 test('lightmap pipeline is lazy, shared and preserves group layouts; no mandatory resource growth',async()=>{
- const {r,descriptors}=renderer(),ordinary=r.createMaterial(),atlas=r.createLightmap(2,1,fixture());assert.equal(ordinary.buffer.size,80);assert.equal(ordinary.group.entries.length,7);assert.equal(descriptors.length,0);
+ const {r,descriptors}=renderer(),ordinary=r.createMaterial(),atlas=r.createLightmap(2,1,fixture());assert.equal(ordinary.buffer.size,112);assert.equal(ordinary.group.entries.length,9);assert.equal(descriptors.length,0);
  const [a,b]=await Promise.all([r.createLightmappedMaterial({lightmap:{texture:atlas}}),r.createLightmappedMaterial({lightmap:{texture:atlas,rect:[.5,1,.5,0]}})]);
  assert.equal(descriptors.length,1);assert.equal(descriptors[0].vertex.buffers[0].arrayStride,32);assert.equal(descriptors[0].vertex.buffers[1].arrayStride,8);assert.equal(descriptors[0].vertex.buffers[1].attributes[0].shaderLocation,3);
  for(const i of [0,2,3])assert.equal(r.lightmapPipeline.getBindGroupLayout(i),r.pipeline.getBindGroupLayout(i));
- assert.equal(a.buffer.size,96);assert.equal(a.group.entries.length,7);assert.equal(a.lightmapGroup.entries.length,9);assert.deepEqual([...b.data.slice(20)],[.5,1,.5,0]);assert.equal(r.releaseTexture(atlas),false);
- const old=a.lightmapGroup,base=a.group;r.setMaterialTextures(a,{texture:r.whiteLinear});assert.notEqual(a.group,base);assert.notEqual(a.lightmapGroup,old);assert.equal(a.textures[3],atlas);assert.equal(a.lightmapGroup.entries[7].resource.texture,atlas.texture);assert.equal(a.lightmapGroup.entries[8].resource.maxAnisotropy,1);assert.equal(a.lightmapGroup.entries[8].resource.addressModeU,"clamp-to-edge");
+ assert.equal(a.buffer.size,128);assert.equal(a.group.entries.length,9);assert.equal(a.lightmapGroup.entries.length,11);assert.deepEqual([...b.data.slice(28)],[.5,1,.5,0]);assert.equal(r.releaseTexture(atlas),false);
+ const old=a.lightmapGroup,base=a.group;r.setMaterialTextures(a,{texture:r.whiteLinear});assert.notEqual(a.group,base);assert.notEqual(a.lightmapGroup,old);assert.equal(a.textures[3],atlas);assert.equal(a.lightmapGroup.entries[9].resource.texture,atlas.texture);assert.equal(a.lightmapGroup.entries[10].resource.maxAnisotropy,1);assert.equal(a.lightmapGroup.entries[10].resource.addressModeU,"clamp-to-edge");
  const newGroup=a.lightmapGroup;r.refreshTexture(r.whiteLinear);assert.notEqual(a.lightmapGroup,newGroup);
  const n=r.resources.bytes;for(const options of [{alphaMode:'blend'},{alphaMode:'mask'},{unlit:true},{lightmap:{texture:r.white}},{lightmap:{texture:atlas,rect:[.2,1,0,0]}},{lightmap:{texture:atlas,rect:[1,1,.5,0]}}])await assert.rejects(r.createLightmappedMaterial({lightmap:{texture:atlas},...options}),/Lightmap/);assert.equal(r.resources.bytes,n);
  releaseMat(r,a);assert.equal(r.releaseTexture(atlas),false);releaseMat(r,b);assert.equal(r.releaseTexture(atlas),true);
@@ -62,7 +62,7 @@ test('failed lazy compilation can retry and disposed renderer does not create a 
 });
 
 test('PBR lightmap is a specialization of shared direct, fog and alpha code, not an extra pass',()=>{
- const source=pbrShader(true);assert.equal(pbrShader(false),renderWGSL);assert.doesNotMatch(renderWGSL,/irradianceMap|lightmapRect|uv2/);assert.match(source,/@location\(3\) uv2:vec2f/);assert.match(source,/o\.uv2=v\.uv2/);assert.match(source,/textureSampleLevel\(irradianceMap,irradianceSampler,lmUV,0\.0\)/);assert.match(source,/base\*\(1\.0-metal\)\*irradiance\*\(ao\/PI\)/);assert.match(source,/var diffuse=vec3f\(0\.0\)/);assert.match(source,/diffuse=select\(incoming\*\(1\.0-f\)\*\(1\.0-metal\),incoming,matte\)\*diffuseWeight/);assert.match(source,/base\*camera\.ambient\.rgb.*\(1\.0-weight\)/);assert.match(source,/let spec=reflectionEnvironment/);
+ const source=pbrShader(true);assert.equal(pbrShader(false),renderWGSL);assert.doesNotMatch(renderWGSL,/irradianceMap|lightmapRect|uv2/);assert.match(source,/@location\(3\) uv2:vec2f/);assert.match(source,/o\.uv2=v\.uv2/);assert.match(source,/textureSampleLevel\(irradianceMap,irradianceSampler,lmUV,0\.0\)/);assert.match(source,/base\*\(1\.0-metal\)\*irradiance\*\(ao\/PI\)/);assert.match(source,/var diffuse=vec3f\(0\.0\)/);assert.match(source,/diffuse=select\(incoming\*diffuseEnergy\*\(1\.0-metal\),incoming,matte\)\*diffuseWeight/);assert.match(source,/base\*camera\.ambient\.rgb.*\(1\.0-weight\)/);assert.match(source,/let spec=reflectionEnvironment/);
  assert.equal(source.slice(source.indexOf('if(camera.sun.w>0.0 && !bakedSun)')).replace('*staticVisibility',''),renderWGSL.slice(renderWGSL.indexOf('if(camera.sun.w>0.0 && !bakedSun)')));
 });
 
@@ -97,7 +97,7 @@ test('GLB TEXCOORD_1 opt-in validates normalized accessors and preserves data ac
 });
 
 test('lightmap intensity uses an existing slot, validates ownership, writes only one float and rolls back',async()=>{
- const {r}=renderer(),atlas=r.createLightmap(2,1,fixture()),ordinary=r.createMaterial(),m=await r.createLightmappedMaterial({lightmap:{texture:atlas,intensity:.3}});assert.equal(m.data[14],Math.fround(.3));assert.equal(ordinary.data[14],0);assert.equal(m.buffer.size,96);const bytes=r.resources.bytes,group=m.lightmapGroup,writes=[];r.device.queue.writeBuffer=(b,o,d)=>writes.push([b,o,[...d]]);
+ const {r}=renderer(),atlas=r.createLightmap(2,1,fixture()),ordinary=r.createMaterial(),m=await r.createLightmappedMaterial({lightmap:{texture:atlas,intensity:.3}});assert.equal(m.data[14],Math.fround(.3));assert.equal(ordinary.data[14],0);assert.equal(m.buffer.size,128);const bytes=r.resources.bytes,group=m.lightmapGroup,writes=[];r.device.queue.writeBuffer=(b,o,d)=>writes.push([b,o,[...d]]);
  assert.equal(r.setLightmapIntensity(m,.3),false);assert.equal(r.setLightmapIntensity(m,.5),true);assert.deepEqual(writes,[[m.buffer,56,[.5]]]);assert.equal(m.lightmapGroup,group);assert.equal(r.resources.bytes,bytes);
  for(const value of [-1,Infinity,17,NaN])assert.throws(()=>r.setLightmapIntensity(m,value),/intensity/);assert.throws(()=>r.setLightmapIntensity(ordinary,1),/material/);await assert.rejects(r.createLightmappedMaterial({lightmap:{texture:atlas,intensity:-1}}),/intensity/);
  r.device.queue.writeBuffer=()=>{throw Error('write failed');};assert.throws(()=>r.setLightmapIntensity(m,1),/write failed/);assert.equal(m.data[14],.5);
@@ -107,11 +107,11 @@ test('lightmap intensity uses an existing slot, validates ownership, writes only
 
 test('lightmap blend uses last reserved float, preserves API default and validates changes',async()=>{
  const {r}=renderer(),atlas=r.createLightmap(2,1,fixture()),legacy=r.createMaterial(),full=await r.createLightmappedMaterial({lightmap:{texture:atlas}}),mixed=await r.createLightmappedMaterial({lightmap:{texture:atlas,blend:.8,intensity:1}});
- assert.equal(legacy.data[15],0);assert.equal(full.data[15],1);assert.equal(mixed.data[15],Math.fround(.8));assert.equal(mixed.buffer.size,96);const bytes=r.resources.bytes,group=mixed.lightmapGroup,writes=[];r.device.queue.writeBuffer=(b,o,d)=>writes.push([b,o,[...d]]);
+ assert.equal(legacy.data[15],0);assert.equal(full.data[15],1);assert.equal(mixed.data[15],Math.fround(.8));assert.equal(mixed.buffer.size,128);const bytes=r.resources.bytes,group=mixed.lightmapGroup,writes=[];r.device.queue.writeBuffer=(b,o,d)=>writes.push([b,o,[...d]]);
  assert.equal(r.setLightmapBlend(mixed,.8),false);assert.equal(r.setLightmapBlend(mixed,0),true);assert.deepEqual(writes,[[mixed.buffer,60,[0]]]);assert.equal(mixed.data[14],1);assert.equal(mixed.lightmapGroup,group);assert.equal(r.resources.bytes,bytes);
  for(const v of [-1,1.1,NaN,Infinity]){assert.throws(()=>r.setLightmapBlend(mixed,v),/blend/);await assert.rejects(r.createLightmappedMaterial({lightmap:{texture:atlas,blend:v}}),/blend/);}
  assert.throws(()=>r.setLightmapBlend(legacy,1),/material/);r.device.queue.writeBuffer=()=>{throw Error('write failed');};assert.throws(()=>r.setLightmapBlend(mixed,1),/write failed/);assert.equal(mixed.data[15],0);
- assert.match(pbrShader(true),/if\(weight>0\.0\)/);assert.match(pbrShader(true),/ao,v\.pos,material\.surface\.w<0\.0,1\.0-weight/);assert.doesNotMatch(renderWGSL,/diffuseWeight/);
+ assert.match(pbrShader(true),/if\(weight>0\.0\)/);assert.match(pbrShader(true),/ao,v\.pos,material\.surface\.w<0\.0,reflectance,1\.0-weight/);assert.doesNotMatch(renderWGSL,/diffuseWeight/);
 });
 
 test('AutoBake instanced atlas: same material and mesh, independent charts, movement fallback, no idle uploads, off releases',async()=>{
@@ -359,7 +359,7 @@ test('optional static visibility uses the existing RGBA16F alpha without increas
 test('explicit static mask coverage permits moving casters, rejects uncovered receivers and stale geometry',async()=>{
  const {r}=renderer();r.environment={enabled:false,intensity:1};r.shadows.enabled=true;r.shadows.strength=1;
  const mesh=r.createMesh(uvGeometry()),tex=r.createLightmap(2,1,fixture(),{shadowMask:new Uint8Array([0,1])}),mat=await r.createLightmappedMaterial({lightmap:{texture:tex,instanced:true,shadowMask:true}}),plain=r.createMaterial({unlit:true}),movingMat=r.createMaterial({unlit:true}),lit=r.createMaterial();
- assert.equal(mat.data[15],-2);assert.equal(mat.buffer.size,96);assert.equal(r.setLightmapBlend(mat,1),false);assert.throws(()=>r.setLightmapIntensity(mat,.5));
+ assert.equal(mat.data[15],-2);assert.equal(mat.buffer.size,128);assert.equal(r.setLightmapBlend(mat,1),false);assert.throws(()=>r.setLightmapIntensity(mat,.5));
  const e=r.world.createEntity(),receiver=e.addComponent('render',{mesh,material:mat,castShadows:false,lod:false});r.setLightmapChart(e,[1,1,0,0]);
  const wall=r.world.createEntity(),caster=wall.addComponent('render',{mesh,material:plain});
  const light=r.world.createEntity().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:2,castShadows:true,bakeMode:'mixed'});
@@ -538,9 +538,9 @@ test('specular AA uses existing PBR material word and preserves regional variant
  const normal=r.createTexture(1,1,new Uint8Array([128,128,255,255]),{colorSpace:'linear'});
  const ordinary=r.createMaterial(),mapped=r.createMaterial({normalMap:normal}),disabled=r.createMaterial({normalMap:normal,specularAA:false}),smooth=r.createMaterial({specularAA:true}),unlit=r.createMaterial({unlit:true,specularAA:true}),matte=r.createMaterial({lightingModel:'lambert',specularAA:true});
  assert.deepEqual([ordinary,mapped,disabled,smooth,unlit,matte].map(m=>m.data[7]),[0,.25,0,.25,1,-1]);
- for(const m of [ordinary,mapped,disabled,smooth,unlit,matte])assert.equal(m.buffer.size,80);
+ for(const m of [ordinary,mapped,disabled,smooth,unlit,matte])assert.equal(m.buffer.size,112);
  await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture()),variant=r.createLightmapVariant(mapped,atlas);
- assert.equal(variant.data[7],.25);assert.equal(variant.buffer.size,96);assert.throws(()=>r.createLightmapVariant(unlit,atlas));
+ assert.equal(variant.data[7],.25);assert.equal(variant.buffer.size,128);assert.throws(()=>r.createLightmapVariant(unlit,atlas));
  for(const m of [ordinary,mapped,disabled,smooth,unlit,matte,variant])releaseMat(r,m);
  r.releaseTexture(atlas);r.releaseTexture(normal);assert.equal(r.resources.bytes,baseline);
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
@@ -551,8 +551,8 @@ test('independent AO shares material ABI, survives variants and texture replacem
  const {r}=renderer(),baseline=r.resources.bytes;
  const orm=r.createTexture(1,1,new Uint8Array([255,128,0,255]),{colorSpace:'linear'}),ao=r.createTexture(1,1,new Uint8Array([64,255,255,255]),{colorSpace:'linear'});
  const m=r.createMaterial({ormMap:orm,aoMap:ao,aoStrength:.5}),only=r.createMaterial({aoMap:ao});
- assert.equal(m.data[9],3);assert.equal(only.data[9],2);assert.equal(m.buffer.size,80);assert.equal(m.group.entries[5].resource.texture,ao.texture);assert.equal(r.releaseTexture(ao),false);
- await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture()),v=r.createLightmapVariant(m,atlas);assert.equal(v.data[9],3);assert.equal(v.aoMap,ao);assert.equal(v.buffer.size,96);assert.equal(v.lightmapGroup.entries[5].resource.texture,ao.texture);assert.equal(v.lightmapGroup.entries[7].resource.texture,atlas.texture);
+ assert.equal(m.data[9],3);assert.equal(only.data[9],2);assert.equal(m.buffer.size,112);assert.equal(m.group.entries[5].resource.texture,ao.texture);assert.equal(r.releaseTexture(ao),false);
+ await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture()),v=r.createLightmapVariant(m,atlas);assert.equal(v.data[9],3);assert.equal(v.aoMap,ao);assert.equal(v.buffer.size,128);assert.equal(v.lightmapGroup.entries[5].resource.texture,ao.texture);assert.equal(v.lightmapGroup.entries[9].resource.texture,atlas.texture);
  const old=v.lightmapGroup;r.refreshTexture(ao);assert.notEqual(v.lightmapGroup,old);r.setMaterialTextures(v,{aoMap:null});assert.equal(v.data[9],1);assert.ok(!v.textures.includes(ao));assert.equal(v.textures[3],atlas);r.setMaterialTextures(v,{aoMap:ao,ormMap:null});assert.equal(v.data[9],2);
  assert.throws(()=>r.createMaterial({lightingModel:'lambert',aoMap:ao,lightmap:{texture:atlas,instanced:true,direct:true}}),/Direct lightmap/);
  for(const a of [m,only,v])releaseMat(r,a);for(const t of [orm,ao,atlas])assert.ok(r.releaseTexture(t));assert.equal(r.resources.bytes,baseline);
@@ -588,10 +588,10 @@ test('HDR RGB emission uses shared material layout, survives lightmaps and textu
  const {r}=renderer(),baseline=r.resources.bytes;
  const tex=r.createTexture(1,1,new Uint8Array([255,0,255,255]));
  const plain=r.createMaterial({emissive:2}),m=r.createMaterial({emissiveColor:[2,1,.5],emissiveMap:tex});
- assert.deepEqual([...plain.data.slice(16)],[0,0,0,0]);assert.equal(plain.data[6],2);
- assert.deepEqual([...m.data.slice(16)],[2,1,.5,1]);assert.equal(m.buffer.size,80);assert.equal(m.group.entries[6].resource.texture,tex.texture);assert.equal(r.releaseTexture(tex),false);
+ assert.deepEqual([...plain.data.slice(16,20)],[0,0,0,0]);assert.equal(plain.data[6],2);
+ assert.deepEqual([...m.data.slice(16,20)],[2,1,.5,1]);assert.equal(m.buffer.size,112);assert.equal(m.group.entries[6].resource.texture,tex.texture);assert.equal(r.releaseTexture(tex),false);
  for(const bad of [[NaN,0,0],[-1,0,0],[65505,0,0],[1,2]])assert.throws(()=>r.createMaterial({emissiveColor:bad}),/emissive/);
- await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture()),v=r.createLightmapVariant(m,atlas);assert.equal(v.buffer.size,96);assert.deepEqual([...v.data.slice(16)],[2,1,.5,1,1,1,0,0]);assert.equal(v.lightmapGroup.entries[7].resource.texture,atlas.texture);
+ await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture()),v=r.createLightmapVariant(m,atlas);assert.equal(v.buffer.size,128);assert.deepEqual([...v.data.slice(16,20),...v.data.slice(28)],[2,1,.5,1,1,1,0,0]);assert.equal(v.lightmapGroup.entries[9].resource.texture,atlas.texture);
  const old=v.lightmapGroup;r.refreshTexture(tex);assert.notEqual(v.lightmapGroup,old);r.setMaterialTextures(v,{emissiveMap:null});assert.equal(v.data[19],0);assert.ok(!v.textures.includes(tex));r.setMaterialTextures(v,{emissiveMap:tex});assert.equal(v.data[19],1);
  const mesh=r.createMesh(boxGeometry()),im=new ImpostorManager(r);assert.equal(im.request(mesh,m),false);assert.equal(im.request(mesh,plain),true);assert.match(renderWGSL,/var result=base\*material.surface.z\+emission/);
  releaseStaticMesh(r,mesh);for(const a of [plain,m,v])releaseMat(r,a);for(const t of [tex,atlas])assert.ok(r.releaseTexture(t));assert.equal(r.resources.bytes,baseline);
@@ -603,7 +603,7 @@ test('GLB emissive strength, sRGB texture and shared clone ownership',async()=>{
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0;
  globalThis.createImageBitmap=async()=>{decodes++;return {width:1,height:1,close(){}};};globalThis.OffscreenCanvas=class{getContext(){return {drawImage(){},getImageData(){return {data:Uint8ClampedArray.from([255,0,255,255])};}};}};
  try{const model=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false,streaming:false});assert.deepEqual(model.warnings,[]);const [mapped,constant,off]=model.materials;
- assert.deepEqual([mapped,constant,off].map(m=>[...m.data.slice(16)]),[[2,1,.5,1],[2,0,.5,0],[0,0,0,0]]);assert.equal(decodes,1);assert.equal(mapped.emissiveMap.format,'rgba8unorm-srgb');const clone=model.instantiate();model.destroy();assert.ok(r.textureManager.handles.has(mapped.emissiveMap));clone.destroy();assert.equal(r.resources.bytes,baseline);assert.equal(r.textureManager.handles.size,2);
+ assert.deepEqual([mapped,constant,off].map(m=>[...m.data.slice(16,20)]),[[2,1,.5,1],[2,0,.5,0],[0,0,0,0]]);assert.equal(decodes,1);assert.equal(mapped.emissiveMap.format,'rgba8unorm-srgb');const clone=model.instantiate();model.destroy();assert.ok(r.textureManager.handles.has(mapped.emissiveMap));clone.destroy();assert.equal(r.resources.bytes,baseline);assert.equal(r.textureManager.handles.size,2);
  }finally{globalThis.createImageBitmap=bitmap;globalThis.OffscreenCanvas=canvas;}
 });
 

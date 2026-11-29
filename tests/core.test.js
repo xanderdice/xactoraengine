@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../src/core/world.js';
 import { Clock } from '../src/core/clock.js';
-import { perspective, lookAt, multiply, frustumPlanes, sphereVisible, cross3, cross, finite3, dot, add3, sub3, multiplyQuat } from '../src/core/math.js';
+import { compose, perspective, lookAt, multiply, frustumPlanes, sphereVisible, cross3, cross, finite3, dot, add3, sub3, multiplyQuat } from '../src/core/math.js';
 import { RenderGraph } from '../src/renderer/graph.js';
 import { Resources, releaseStaticMesh } from '../src/gpu/resources.js';
 import { boxGeometry, sphereGeometry } from '../src/renderer/geometry.js';
@@ -160,4 +160,28 @@ test('Unity axes: +Z forward, +X screen right, +Y screen up and WebGPU depth',()
 test('Unity axes: physics rays in native world +Z and gravity in -Y',()=>{
  const w=new World(),p=new Physics(w),e=w.createEntity();e.transform.setPosition(0,2,5);e.addComponent('collider',{type:'box',halfExtents:[1,1,1]});
  const hit=p.raycast([0,2,0],[0,0,1],{maxDistance:10});assert.equal(hit.entity,e);close(hit.distance,4);close(hit.normal[2],-1);assert.equal(p.raycast([0,2,0],[0,0,-1],{maxDistance:10}),null);
+});
+
+test('compose preserves Euler XYZ, typed output, aliases and short-buffer rejection',()=>{
+    const p=[1.25,-2.5,3],r=[.3,-.8,1.1],scale=[2,-3,.5];
+    const [x,y,z]=r,cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);
+    const expected=[cz*cy*scale[0],sz*cy*scale[0],-sy*scale[0],0,(cz*sy*sx-sz*cx)*scale[1],(sz*sy*sx+cz*cx)*scale[1],cy*sx*scale[1],0,(cz*sy*cx+sz*sx)*scale[2],(sz*sy*cx-cz*sx)*scale[2],cy*cx*scale[2],0,...p,1];
+    for(const Type of [Float32Array,Float64Array]){
+        const out=new Type(20);out.fill(77);out.set(p,0);out.set(r,4);out.set(scale,8);
+        const expectedTyped=new Type(expected);
+        // Compute expected from the rounded inputs, as in the former set(array) route.
+        const rounded=compose(out.subarray(0,3),out.subarray(4,7),out.subarray(8,11),new Type(16));
+        assert.equal(compose(out.subarray(0,3),out.subarray(4,7),out.subarray(8,11),out),out);
+        assert.deepEqual(out.subarray(0,16),rounded);assert.deepEqual([...out.subarray(16)],[77,77,77,77]);
+        assert.deepEqual(compose(p,r,scale,new Type(16)),expectedTyped);
+    }
+    assert.throws(()=>compose(p,r,scale,new Float32Array(15)),RangeError);
+});
+test('TRS setters retain float rounding, cached version and precise position after origin shift',()=>{
+    const w=new World(),t=w.createEntity('TRS').transform;
+    t.setPosition(.1,.2,.3).setRotation(.4,.5,.6).setScale(2);
+    assert.deepEqual(t.position,new Float32Array([.1,.2,.3]));assert.deepEqual(t.rotation,new Float32Array([.4,.5,.6]));assert.deepEqual(t.scale,new Float32Array([2,2,2]));
+    t.update();const v=t.version;t.setPosition(.1,.2,.3).setRotation(.4,.5,.6).setScale(2).update();assert.equal(t.version,v);
+    w.rebaseOrigin(64,0);t.setPosition(1e9+.125,2,3);assert.equal(t.position[0],1e9+.125);
+    const m=t.update().slice();t.setLocalMatrix(m);t.setPosition(1,2,3);assert.equal(t.matrixOverride,null);assert.equal(t.update()[12],1);
 });

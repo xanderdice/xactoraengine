@@ -39,6 +39,10 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 
 ### Render e iluminación escalables
 
+El editor conserva recursos referenciados por la escena activa y el historial acotado, y libera los que ya no se utilizan, preservando los materiales compartidos. La política de recursos habilita backing de texturas compactado sin pérdida en el perfil pequeño cuando es compatible. `xactora.memoryReport()` ofrece métricas de memoria explícita y heap cuando el navegador lo expone; el editor dispone de diagnóstico bajo demanda en Ayuda → Auditar editor. Las métricas no representan la RAM física total.
+
+La preparación de luces locales reutiliza los planos del frustum por cámara y calcula la dirección sólo para luces admitidas; se conserva el orden de admisión y el layout GPU.
+
 El renderer agrupa geometría compatible por malla, material y estado de render. Las copias de un asset pueden compartir geometría y texturas: esto reduce memoria duplicada y draw calls, pero el trabajo geométrico y de píxeles de las instancias visibles no desaparece. Los LOD, culling e impostores reducen ese trabajo cuando la política de calidad los considera adecuados.
 
 La iluminación interna utiliza HDR lineal y presentación SDR con tone mapping. Los lightmaps HDR y probes son mecanismos de iluminación estática/mixta con validación de dependencias y atlas compartidos; se evita la contribución duplicada sólo en los casos soportados. El runtime usa `bakingLights:'autobake'` por defecto, y el editor emplea su configuración de autoría. La generación UV2, simplificación de geometría lightmapped e impostores tienen restricciones y controles experimentales. No se promete GI dinámica general ni un baker de path tracing.
@@ -76,11 +80,13 @@ El editor es una aplicación de autoría separada del runtime. Trabaja sobre el 
 - Jerarquía de actantes con menú contextual en cascada (crear hijos por categoría, expandir/contraer ramas, copiar/pegar dentro del proyecto, duplicar y eliminar), mismo menú de creación desde el botón +; búsqueda inteligente configurable por nombre, tipo de componente, nombre de script, tags y GUID con menú flotante que conserva el espacio del árbol; pestaña Escenas con proyecto padre, escenas hijas e Inspector de propiedades con autoguardado e indicador de disco; virtualización de listas; Inspector de componentes con catálogos virtualizados, edición de propiedades, reparentado, duplicación y eliminación.
 - Viewport 3D con navegación RMB+WASD, gizmos, selección AABB, grilla métrica, cursor de autoría ocultable, maximización y HUD de rendimiento recuperable desde Ver.
 - Interfaz adaptable, temas Ice/Matrix/Graphite, tipografía del sistema, halo CSS, interruptores booleanos nativos con estilo compartido, español/inglés y preferencias locales.
+- Selección incremental de filas de jerarquía y assets, edición TRS sin reconstruir paneles, selector virtualizado compartido de texturas, materiales, modelos GLB, mallas, audio, scripts, prefabs y actantes, muestras de texturas asignadas y selectores cuadrados de color sRGB con edición lineal numérica y HDR, y cola acotada de previsualizaciones de fondo.
 - Biblioteca de assets con carpetas, vistas de iconos/detalle, previews PBR y animados, caché binaria; importación de GLB rígidos y animados, mallas, materiales, texturas, audio y scripts vinculables. Conservación del original GLB y extracción referenciada de subassets, sin duplicar binarios innecesariamente.
-- Materiales `.mat` persistentes, mapas PBR y edición compartida, gestión de referencias y recursos; reimportación GLB compatible con estructura existente.
+- Materiales `.mat` persistentes, mapas PBR y edición compartida, gestión de referencias y recursos; reimportación GLB compatible con estructura existente. Al importar GLB, se conserva el GUID/identificador authored si existe, o el ID persistente de asset si no existe; los descriptores vinculan las primitivas a los `.mat`. Se extraen valores por defecto, propiedades glTF, extensiones y metadatos de texturas en una sección de procedencia independiente de los valores PBR activos. Specular (KHR_materials_specular) y Specular Glossiness (KHR_materials_pbrSpecularGlossiness) comparten el PBR WGSL; otras extensiones y configuraciones UV/sampler no soportadas se conservan como datos. El .mat es la autoridad: al abrir una escena se resuelven sus materiales por ID y se actualiza su manifest derivado únicamente si cambió. Las escenas cerradas se sincronizan al abrirlas. El Inspector evita guardados de material sin cambios efectivos. Los materiales residentes sólo conservan la receta gráfica; la procedencia GLB se conserva en disco y se consulta al inspeccionar el archivo. La reimportación GLB explícita y compatible restablece los .mat conservando identidades.
 - Selección y transporte de clips, play/pause/restart/stop, seek y navegación de preview; estados temporales de animación no se escriben como configuración authored.
 - Prefabs como plantillas de jerarquías independientes, creación de nuevas copias con GUIDs propios, edición explícita de plantillas. Prefabs vinculados y overrides pospuestos.
-- Autoguardado FIFO, historial Undo/Redo, escritura de escena atómica por archivo, indicadores de guardado y validación de documentos antes de reconstruir.
+- Vista de autoría independiente por escena: posición y rotación del viewport en `editorViewport` dentro del JSON de escena; recuperación al abrir, guardado automático por gesto o ráfaga de rueda, sin historial ni cámara runtime. Escenas antiguas sin metadata usan la vista predeterminada.
+- Autoguardado FIFO, historial Undo/Redo acotado, generación directa de la escena v2 sin construir un documento v1 intermedio, reutilización del JSON de transacción en la solicitud de guardado, comprobación de tamaño UTF-8 sin asignación de Blob cuando el límite está garantizado, escritura de escena atómica por archivo, indicadores de guardado y validación de documentos antes de reconstruir.
 - Play/Pause/Resume/Stop con checkpoint de escena, física y scripts registrados sólo durante simulación, restauración de la jerarquía authored y GUIDs al detener. No es un sandbox de scripts ni una transacción global de todo el runtime.
 - Auditorías centralizadas en Ayuda, incluida validación WebGPU nativa en equipos compatibles.
 
@@ -96,7 +102,7 @@ En cualquier plataforma, desde la carpeta del motor:
 node tools/server.js --open
 ```
 
-Alternativamente, `npm start` utiliza el puerto 8080 sin apertura automática; abrir `http://127.0.0.1:8080/editor/`. Los diagnósticos técnicos se abren desde Ayuda → Auditar editor y residen en `/editor/audits/` (rutas antiguas `/examples/` redirigidas). El puerto puede configurarse mediante `PORT`, pero las preferencias de LocalStorage corresponden al origen de cada puerto. Si el puerto habitual está ocupado, detener el servidor anterior antes de abrir la versión nueva. Crear o abrir un proyecto válido para iniciar la autoría. Los proyectos no deben almacenarse dentro de los archivos de distribución del motor.
+Alternativamente, `npm start` utiliza el puerto 8080 sin apertura automática; abrir `http://127.0.0.1:8080/editor/`. Ayuda → Auditar editor ejecuta en un clic la auditoría nativa, memoria antes/después, Web Audio e input sintético y registra el JSON en la consola. Los laboratorios técnicos independientes siguen accesibles directamente en `/editor/audits/` (rutas antiguas `/examples/` redirigidas). El puerto puede configurarse mediante `PORT`, pero las preferencias de LocalStorage corresponden al origen de cada puerto. Si el puerto habitual está ocupado, detener el servidor anterior antes de abrir la versión nueva. Crear o abrir un proyecto válido para iniciar la autoría. Los proyectos no deben almacenarse dentro de los archivos de distribución del motor.
 
 ### Uso del runtime desde JavaScript
 
@@ -240,6 +246,24 @@ Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-a
 - [LOD e impostores](docs/LOD_IMPOSTORS.md), [world streaming](docs/WORLD_STREAMING_ARCHITECTURE.md), [física regional](docs/PHYSICS_STREAMING.md), [lightmaps](docs/LIGHTMAPS.md) y [postprocesado](docs/POSTPROCESSING.md): diseño, API y restricciones por subsistema.
 - [Controladores de cámara](docs/EDITOR_0958.md) y [colisiones de cámara](docs/EDITOR_0959.md): contrato de gameplay.
 - [Autoguardado de proyecto y menú de jerarquía](docs/EDITOR_0963.md), [búsqueda](docs/EDITOR_0964.md) y [controles y ramas](docs/EDITOR_0965.md): contratos de autoría.
+- [Checkpoint 0.9.90](docs/EDITOR_0990.md): selección múltiple, TRS común, filtro de assets y diagnóstico de rendimiento.
+- [Checkpoint 0.9.89](docs/EDITOR_0989.md): consolidación de inspectores y documentación.
+- [Checkpoint 0.9.88](docs/EDITOR_0988.md): consolidación del empaquetado de instancias; benchmark, equivalencia y limitaciones.
 - [Roadmap de cierre 1.0](docs/ROADMAP_1_0.md) y [plan maestro](docs/MASTER_PLAN.md): entregables y objetivos pendientes.
+- [Transacciones e historial](docs/EDITOR_0971.md): contrato de autoguardado y alcance de las mediciones.
+- [Invalidación selectiva de previews](docs/EDITOR_0972.md): dependencias de materiales, caché y límites.
+- [Muestras de materiales y capturas](docs/EDITOR_0973.md): reutilización raster, colores lineales y comprobación de tamaño JSON.
+- [Confirmaciones de materiales y previews](docs/EDITOR_0975.md): no-op de autoría y prioridad visible.
+- [Residencia e historial repetido](docs/EDITOR_0977.md): contrato de liberación, prueba de memoria y alcance de las mediciones.
+- [Readback de previews y consolidación](docs/EDITOR_0979.md): conversión de píxeles, ownership de filas virtuales y medición de código.
+- [Capturas interactivas sin cambios](docs/EDITOR_0980.md): eliminación de capturas redundantes y límites de medición.
+- [Carga GLB de análisis único](docs/EDITOR_0981.md): admisión de fuente, preparación de materiales compartidos y límites de medición.
+- [Descriptores y propiedad de mips](docs/EDITOR_0982.md): consolidación de lecturas y copias temporales, pruebas sostenidas y límites.
+- [Empaquetado GLB y streaming repetido](docs/EDITOR_0983.md): eliminación de temporales, benchmark y prueba de residencia.
+- [Transform y asignaciones temporales](docs/EDITOR_0984.md): matrices, benchmark y regresión de previews.
+- [Cálculo de poses esqueléticas](docs/EDITOR_0985.md): TRS interleaved, mezclas anidadas y benchmark.
+- [Eficiencia y robustez de física](docs/EDITOR_0986.md): impulsos, formas y grilla espacial, benchmark y límites.
 - [CHANGELOG.md](CHANGELOG.md): historial de modificaciones y resultados de las versiones. Los checkpoints históricos pueden describir comportamientos ya superados; aplicar siempre el contrato vigente.
 - [Terceros y atribuciones](docs/THIRD_PARTY.md).
+
+El Inspector de assets organiza los materiales en secciones plegables, muestra metadatos de geometría fuente e imágenes automáticamente y permite orbitar/zoom con el mouse (doble clic restablece). Las acciones de recarga, reemplazo y movimiento de texturas están en el menú contextual Assets, no en el Inspector. No hay controles ficticios de sampler por textura.

@@ -31,6 +31,17 @@ test('renderer excludes out-of-frustum and inactive lights before shadow registr
     assert.deepEqual([...r.cameraF.subarray(68,72)],[2,.5,3,.75]);
     assert.equal(r.stats.localLightsRegistered,3);assert.equal(r.stats.localLights,1);assert.equal(r.stats.localLightsCulled,2);assert.equal(registered.length,1);assert.equal(registered[0].range,7);assert.equal(r.cameraF[64],0);assert.equal(r.cameraF[63],0);r.fog.enabled=true;Renderer.prototype.updateCamera.call(r,camera);assert.ok(Math.abs(r.cameraF[63]-.006)<1e-7);
     r.lightCulling=false;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);assert.equal(r.stats.localLights,2);assert.equal(registered.length,2);
+    const reads=new Map(),track=l=>{const direction=l.direction;reads.set(l,0);Object.defineProperty(l,'direction',{get(){reads.set(l,reads.get(l)+1);return direction;}});return l;};
+    const locals=[...world.query('light')].map(track);
+    const add=(type,direction)=>{const e=world.createEntity();e.addComponent('light',{type,direction,color:[.25,.5,.75],intensity:2});return track(e.getComponent('light'));};
+    const ambient=add('ambient',[0,1,0]),sun=add('directional',[3,0,4]),extra=add('directional',[0,1,0]);
+    r.lightCulling=true;r.maxLocalLights=0;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);
+    assert.equal(r.stats.localLights,0);assert.equal(r.stats.localLightsOverflow,1);assert.equal(r.stats.localLightsCulled,2);
+    assert.deepEqual([...r.cameraF.subarray(44,48)],[Math.fround(.6),0,Math.fround(.8),2]);assert.deepEqual([...r.cameraF.subarray(52,55)],[.5,1,1.5]);
+    assert.deepEqual(registered,[sun]);assert.equal(reads.get(sun),1);for(const l of [...locals,ambient,extra])assert.equal(reads.get(l),0);
+    r.maxLocalLights=1;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);
+    assert.equal(r.stats.localLights,1);assert.equal(reads.get(locals[1]),1);assert.equal(reads.get(locals[0]),0);assert.equal(reads.get(locals[2]),0);
+    assert.deepEqual([...r.lightData.subarray(0,4)],[8,0,-5,7]);assert.deepEqual([...r.lightData.subarray(8,11)],[0,0,1]);
 });
 test('texture color space and material bindings keep data maps linear and optional',()=>{
     globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};
@@ -40,7 +51,7 @@ test('texture color space and material bindings keep data maps linear and option
     const tex=Renderer.prototype.createTexture.bind(r);r.white=tex(1,1,new Uint8Array(4));r.whiteLinear=tex(1,1,new Uint8Array(4),{colorSpace:'linear'});
     assert.equal(descriptors[0].format,'rgba8unorm-srgb');assert.equal(descriptors[1].format,'rgba8unorm');
     Renderer.prototype.createMaterial.call(r,{normalMap:r.whiteLinear,ormMap:r.whiteLinear,normalScale:.5});
-    assert.equal(buffers[0].n,80);assert.deepEqual([...buffers[0].data.slice(8,12)],[1,1,.5,1]);assert.equal(groups[0].entries.length,7);
+    assert.equal(buffers[0].n,112);assert.deepEqual([...buffers[0].data.slice(8,12)],[1,1,.5,1]);assert.equal(groups[0].entries.length,9);
     Renderer.prototype.createMaterial.call(r);assert.deepEqual([...buffers[1].data.slice(8,12)],[0,0,1,1]);
 });
 

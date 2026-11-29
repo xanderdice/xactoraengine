@@ -32,7 +32,12 @@ export function multiply(a, b, out = new Float32Array(16)) {
 // XYZ Euler angles in radians, Rz * Ry * Rx, column-major.
 export function compose(p, r, s, out = new Float32Array(16)) {
     const [x, y, z] = r, cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
-    out.set([cz * cy * s[0], sz * cy * s[0], -sy * s[0], 0, (cz * sy * sx - sz * cx) * s[1], (sz * sy * sx + cz * cx) * s[1], cy * sx * s[1], 0, (cz * sy * cx + sz * sx) * s[2], (sz * sy * cx - cz * sx) * s[2], cy * cx * s[2], 0, p[0], p[1], p[2], 1]);
+    if (out.length < 16) throw new RangeError('Transform matrix requires 16 elements');
+    const a = s[0], b = s[1], c = s[2], px = p[0], py = p[1], pz = p[2];
+    out[0] = cz * cy * a; out[1] = sz * cy * a; out[2] = -sy * a; out[3] = 0;
+    out[4] = (cz * sy * sx - sz * cx) * b; out[5] = (sz * sy * sx + cz * cx) * b; out[6] = cy * sx * b; out[7] = 0;
+    out[8] = (cz * sy * cx + sz * sx) * c; out[9] = (sz * sy * cx - cz * sx) * c; out[10] = cy * cx * c; out[11] = 0;
+    out[12] = px; out[13] = py; out[14] = pz; out[15] = 1;
     return out;
 }
 export function perspective(fov, aspect, near, far, out = new Float32Array(16)) {

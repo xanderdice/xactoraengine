@@ -184,3 +184,8 @@ test('new then init and static create use identical setup and dispose lifecycle'
   Renderer.prototype.init=async()=>{throw Error('injected init failure');};const failed=new xactoraengine();await assert.rejects(failed.init(canvas),/injected init failure/);assert.equal(failed.disposed,true);await failed.dispose();assert.equal(devices.at(-1).destroyCount,1);
  }finally{Renderer.prototype.init=init;xactoraengine.prototype.setQuality=quality;if(old)Object.defineProperty(globalThis,'navigator',old);else delete globalThis.navigator;if(ratio)Object.defineProperty(globalThis,'devicePixelRatio',ratio);else delete globalThis.devicePixelRatio;}
 });
+
+test('on-demand memory report separates CPU source and GPU logical counters',()=>{
+ const engine={renderer:{textureManager:{report:()=>({sourceBytes:123,residentBytes:456,compactLevels:2})},resourcePolicy:{pendingImportBytes:7,pendingDecodedBytes:8},resources:{bytes:900,peak:1200}},staticStreaming:{sourceBytes:10},visualStreaming:{sourceBytes:11},audio:{activePCMBytes:12}};
+ const report=xactoraengine.prototype.memoryReport.call(engine);assert.equal(report.heap,null);assert.equal(report.textureSourceBytes,123);assert.equal(report.textureGPUBytes,456);assert.equal(report.staticGeometrySourceBytes,10);assert.equal(report.terrainSourceBytes,11);assert.equal(report.audioPCMBytes,12);assert.equal(report.gpuTrackedBytes,900);assert.equal(report.gpuTrackedPeakBytes,1200);assert.equal(report.importSourcePendingBytes,7);assert.equal(report.importDecodedPendingBytes,8);
+});
