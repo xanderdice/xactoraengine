@@ -1,10 +1,20 @@
-import { compose, cross3, dot, normalize, worldBounds, parentLocalDelta, add3 as add, sub3 as subtract } from '../core/math.js';
+import { compose, fromEuler, quatToEuler, rotateVectorQuat, multiplyQuat, cross3, dot, normalize, worldBounds, parentLocalDelta, add3 as add, sub3 as subtract } from '../core/math.js';
 
 const axes=[[1,0,0],[0,1,0],[0,0,1]], colors=[[1,.25,.25,1],[.28,.9,.38,1],[.3,.57,1,1]];
 const yellow=[1,.86,.32,1], gridColor=[.48,.57,.63,.32], gridMajor=[.57,.67,.73,.5];
 const MAX_VERTICES=16384, STRIDE=8;
+export const gizmoSnapDefaults=Object.freeze({snapPosition:1,snapRotation:15,snapScale:.1});
 const origin=m=>[m[12],m[13],m[14]];
 const direction=(m,v)=>[m[0]*v[0]+m[4]*v[1]+m[8]*v[2],m[1]*v[0]+m[5]*v[1]+m[9]*v[2],m[2]*v[0]+m[6]*v[1]+m[10]*v[2]];
+// TRS orientation is independent of scale; authored matrices have no such contract.
+function orientation(e){
+    let q=[0,0,0,1];for(;e;e=e.parent){if(e.transform.matrixOverride)return null;q=multiplyQuat(fromEuler(e.transform.rotation),q);}return q;
+}
+const inverseQuat=q=>[-q[0],-q[1],-q[2],q[3]];
+const finite=v=>v.every(n=>Number.isFinite(Math.fround(n)));
+function dragTarget(actant){
+    const t=actant.transform;return {actant,parent:actant.parent?.transform.update().slice(),world:origin(t.update()),position:Array.from(t.position),rotation:Array.from(t.rotation),scale:Array.from(t.scale)};
+}
 export { parentLocalDelta } from '../core/math.js';
 function clip(m,p){return [0,1,2,3].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);}
 const planes=[p=>p[3]+p[0],p=>p[3]-p[0],p=>p[3]+p[1],p=>p[3]-p[1],p=>p[2],p=>p[3]-p[2],p=>p[3]-1e-6];
@@ -45,7 +55,7 @@ function insidePolygon(x,y,points){
     }return sign!==0;
 }
 function closest(x,y,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],l=dx*dx+dy*dy,t=l?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/l)):0;return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t);}
-function* hierarchy(root){if(!root)return;const stack=[root];while(stack.length){const e=stack.pop();if(e.destroyed||!e.active)continue;yield e;for(const c of e.children)stack.push(c);}}
+function* hierarchy(root,filter){if(!root)return;const stack=[root];while(stack.length){const e=stack.pop();if(e.destroyed||!e.active||filter&&!filter(e))continue;yield e;for(const c of e.children)stack.push(c);}}
 const shader=`
 @group(0) @binding(0) var sceneDepth: texture_depth_2d;
 struct VertexOut { @builtin(position) pos:vec4f, @location(0) color:vec4f, @location(1) uv:vec2f, @location(2) @interpolate(flat) depthTest:f32 };
@@ -66,12 +76,13 @@ export class Gizmos {
         renderer.gizmos=g;return g;
     }
     constructor(renderer){
-        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.selectionGroup=null;this.hover=null;this.drag=null;
+        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.selectionGroup=null;this.pivot='center';this.hover=null;this.drag=null;Object.assign(this,gizmoSnapDefaults);
         this.data=new Float32Array(MAX_VERTICES*STRIDE);this.count=0;this.handles=[];this.targets=[];this.stats={draws:0,vertices:0,uploadedBytes:0,bufferBytes:0};
     }
-    setSelection(entity,group=null){if(this.selected!==entity||this.selectionGroup!==group){this.cancel();this.selected=entity;this.selectionGroup=group;this.hover=null;this.handles.length=0;}}
+    setSelection(actant,group=null){if(this.selected!==actant||this.selectionGroup!==group){this.cancel();this.selected=actant;this.selectionGroup=group;this.hover=null;this.handles.length=0;}}
     setMode(mode){if(!['translate','rotate','scale'].includes(mode))throw Error('Invalid gizmo mode');this.cancel();this.mode=mode;this.hover=null;}
     setSpace(space){if(!['world','local'].includes(space))throw Error('Invalid gizmo space');this.cancel();this.space=space;this.hover=null;}
+    setPivot(pivot){if(!['center','active'].includes(pivot))throw Error('Invalid gizmo pivot');this.cancel();this.pivot=pivot;this.hover=null;}
     vertex(p,color,depth){if(this.count>=MAX_VERTICES)return;this.data.set([p[0]*2/this.w-1,1-p[1]*2/this.h,Math.max(0,Math.min(1,p[2])),depth?1:0,...color],this.count++*STRIDE);}
     line(a,b,color,width=1,depth=false){
         if(!a||!b||this.count+6>MAX_VERTICES)return;const dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy);if(l<.001)return;
@@ -110,7 +121,7 @@ export class Gizmos {
         for(const e of entities){
             let found=false;
             // A selected model/group includes its active render descendants, in world axes.
-            for(const child of hierarchy(e)){
+            for(const child of hierarchy(e,this.renderer.renderFilter)){
                 if(child===this.cursor)continue;
                 const render=child.getComponent('render'),mesh=render?.mesh;if(!render?.enabled||!mesh)continue;
                 let bounds=mesh.bounds;
@@ -128,22 +139,26 @@ export class Gizmos {
         }
         return {low,high};
     }
-    drawSelection(e){
+    drawSelection(e,bounds){
         if(!this.selectionGroup&&(!e.active||e===this.cursor))return;
-        const {low,high}=this.selectionBounds(this.selectionGroup??[e]);
+        const {low,high}=bounds??this.selectionBounds(this.selectionGroup??[e]);
         const vertices=Array.from({length:8},(_,i)=>axes.map((_,j)=>(i&(1<<j))?high[j]:low[j]));
         const color=[1,.74,.25,.9];
         for(let i=0;i<8;i++)for(let j=0;j<3;j++)if(!(i&(1<<j)))this.worldLine(vertices[i],vertices[i|(1<<j)],color,1.25);
     }
-    drawHandles(e){
-        const t=e.transform;if(t.matrixOverride||e.destroyed||!e.active)return;
-        const m=t.update(),center=origin(m),p=projectPoint(this.vp,center,this.w,this.h);if(!p)return;
+    drawHandles(e,bounds){
+        const group=this.selectionGroup,t=e.transform;
+        if(group?group.some(node=>node.destroyed||node.transform.matrixOverride):t.matrixOverride||e.destroyed||!e.active)return;
+        const q=group&&this.space==='local'?(this.drag?.group?this.drag.orientation:orientation(e)):null;
+        if(group&&this.space==='local'&&!q)return;
+        const center=group?(this.drag?.group&&this.mode!=='translate'?this.drag.center:this.pivot==='active'?origin(t.update()):bounds.low.map((v,i)=>(v+bounds.high[i])*.5)):origin(t.update()),p=projectPoint(this.vp,center,this.w,this.h);if(!p)return;
         // Constant apparent size at the selected depth, using the actual projection.
         const clipW=clip(this.vp,center)[3],size=82*2*clipW/(this.h*Math.abs(this.renderer.proj[5]));if(!Number.isFinite(size)||size<=0)return;
-        const parent=e.parent?.transform.update(),basis=[];
+        const parent=group?null:e.parent?.transform.update(),basis=[];
         for(let i=0;i<3;i++){
             let axis=axes[i],axisLocal=axis;
-            if(this.mode==='rotate'){
+            if(group){if(q)axis=axisLocal=rotateVectorQuat(q,axis);}
+            else if(this.mode==='rotate'){
                 // Rz*Ry*Rx: the selected Euler degree of freedom uses its prefix.
                 const r=t.rotation,prefix=compose([0,0,0],[0,i===0?r[1]:0,i<2?r[2]:0],[1,1,1]);
                 axisLocal=normalize(direction(prefix,axis));axis=normalize(parent?direction(parent,axisLocal):axisLocal);
@@ -184,7 +199,7 @@ export class Gizmos {
         if(this.mode==='scale'){
             const points=[[-6,-6],[6,-6],[6,6],[-6,6]].map(([x,y])=>[p[0]+x,p[1]+y,p[2]]),color=this.hover?.axisIndex===-1||this.drag?.axisIndex===-1?yellow:[.9,.9,.9,1];
             if(this.count+6<=MAX_VERTICES)for(const j of [0,1,2,0,2,3])this.vertex(points[j],color,false);
-            this.handles.push({axisIndex:-1,points,mode:'scale',uniform:true});
+            this.handles.push({axisIndex:-1,center,points,mode:'scale',uniform:true});
         }
     }
     build(){
@@ -194,13 +209,13 @@ export class Gizmos {
         if(this.grid)this.drawGrid(r.cameraF.subarray(16,19));
         if(this.cursorVisible&&this.cursor?.active&&!this.cursor.destroyed){
             const p=projectPoint(this.vp,origin(this.cursor.transform.update()),this.w,this.h);
-            if(p){const q=(x,y)=>[p[0]+x,p[1]+y,p[2]],color=[1,.35,.18,1];this.screenCircle(p,10,color,2,24);this.line(q(-15,0),q(15,0),[1,1,1,1],1.5);this.line(q(0,-15),q(0,15),[1,1,1,1],1.5);this.targets.push({entity:this.cursor,p,radius:15});}
+            if(p){const q=(x,y)=>[p[0]+x,p[1]+y,p[2]],color=[1,.35,.18,1];this.screenCircle(p,10,color,2,24);this.line(q(-15,0),q(15,0),[1,1,1,1],1.5);this.line(q(0,-15),q(0,15),[1,1,1,1],1.5);this.targets.push({actant:this.cursor,p,radius:15});}
         }
-        if(this.icons)for(const e of hierarchy(this.root)){
+        if(this.icons)for(const e of hierarchy(this.root,this.renderer.renderFilter)){
             if(this.count+2400>=MAX_VERTICES)break;
-            const m=e.transform.update(),p=projectPoint(this.vp,origin(m),this.w,this.h);if(p&&this.drawIcon(e,p))this.targets.push({entity:e,p,radius:15});
+            const m=e.transform.update(),p=projectPoint(this.vp,origin(m),this.w,this.h);if(p&&this.drawIcon(e,p))this.targets.push({actant:e,p,radius:15});
         }
-        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||this.cursorVisible)){this.drawSelection(this.selected);if(!this.selectionGroup)this.drawHandles(this.selected);}
+        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||this.cursorVisible)){const bounds=this.selectionGroup?this.selectionBounds(this.selectionGroup):null;this.drawSelection(this.selected,bounds);this.drawHandles(this.selected,bounds);}
     }
     hit(x,y){
         if(!this.enabled)return null;let best=null,distance=8;
@@ -211,11 +226,12 @@ export class Gizmos {
     }
     pick(x,y){
         if(!this.enabled||!this.vp||!this.w||!this.h)return null;
-        let best=null,depth=Infinity;for(const t of this.targets)if(Math.hypot(x-t.p[0],y-t.p[1])<=t.radius&&t.p[2]<depth){best=t.entity;depth=t.p[2];}
+        let best=null,depth=Infinity;for(const t of this.targets)if((!this.pickFilter||this.pickFilter(t.actant))&&(!this.renderer.renderFilter||this.renderer.renderFilter(t.actant))&&Math.hypot(x-t.p[0],y-t.p[1])<=t.radius&&t.p[2]<depth){best=t.actant;depth=t.p[2];}
         // Deliberate overlay icon priority; mesh selection uses local shape bounds.
         if(best)return best;
         const r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);let nearest=Infinity;
-        for(const e of hierarchy(this.root)){
+        for(const e of hierarchy(this.root,this.renderer.renderFilter)){
+            if(this.pickFilter&&!this.pickFilter(e))continue;
             const c=e.getComponent('render'),mesh=c?.mesh;if(!c?.enabled||!mesh)continue;
             const d=meshRayDistance(e.transform.update(),mesh,eye,ray);
             if(d<nearest&&projectPoint(this.vp,add(eye,ray,d),this.w,this.h)){nearest=d;best=e;}
@@ -223,9 +239,20 @@ export class Gizmos {
         return best;
     }
     begin(x,y){
-        const h=this.hit(x,y),e=this.selected;if(!h||!e||this.selectionGroup||e.destroyed||e.transform.matrixOverride)return false;
-        const t=e.transform,parent=e.parent?.transform.update(),r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);
-        const d={...h,entity:e,x,y,eye,parent:parent?.slice(),position:Array.from(t.position),rotation:Array.from(t.rotation),scale:Array.from(t.scale)};
+        const h=this.hit(x,y),e=this.selected,group=this.selectionGroup;if(!h||!e)return false;
+        const entities=group??[e];if(entities.some(node=>node.destroyed||node.transform.matrixOverride))return false;
+        const targets=entities.map(dragTarget),r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);
+        const d={...h,...targets[0],x,y,eye,group:group?targets:null};
+        if(group){
+            d.orientation=this.space==='local'?orientation(e):null;
+            d.parent=null; // Gesture is solved in the shared world basis, not the primary local space.
+            for(const target of targets){
+                if(!parentLocalDelta(target.parent,[1,0,0]))return false;
+                if(h.mode==='rotate'){const q=orientation(target.actant.parent);if(!q)return false;target.axisLocal=rotateVectorQuat(inverseQuat(q),h.axis);}
+                if(h.mode==='scale'&&!h.uniform)target.axes=axes.map(axis=>normalize(direction(target.actant.transform.update(),axis)));
+            }
+        }
+        const parent=d.parent;
         if(h.uniform){this.drag=d;return true;}
         if(h.normal){
             d.planeStart=planePoint(eye,ray,h.center,h.normal);if(!d.planeStart||!parentLocalDelta(parent,h.u)||!parentLocalDelta(parent,h.v))return false;
@@ -242,12 +269,13 @@ export class Gizmos {
     }
     move(x,y,snap=false){
         if(!this.drag){this.hover=this.hit(x,y);return false;}
-        const d=this.drag,t=d.entity.transform;if(d.entity.destroyed||t.matrixOverride){this.drag=null;return false;}
+        const d=this.drag,t=d.actant.transform;if(d.group?d.group.some(target=>target.actant.destroyed||target.actant.transform.matrixOverride):d.actant.destroyed||t.matrixOverride){this.cancel();return false;}
         const ray=rayAt(this.renderer,x,y,this.w,this.h);
         if(d.normal){
             const p=planePoint(d.eye,ray,d.center,d.normal);if(!p)return false;let delta=subtract(p,d.planeStart);
-            if(snap){const uv=dot(d.u,d.v),denom=1-uv*uv;if(denom<1e-6)return false;const a=(dot(delta,d.u)-uv*dot(delta,d.v))/denom,b=(dot(delta,d.v)-uv*dot(delta,d.u))/denom;delta=add(d.u.map(v=>v*Math.round(a)),d.v,Math.round(b));}
-            const local=parentLocalDelta(d.parent,delta);if(!local)return false;const v=add(d.position,local);if(!v.every(n=>Number.isFinite(Math.fround(n))))return false;t.setPosition(...v);return true;
+            if(snap){const uv=dot(d.u,d.v),denom=1-uv*uv;if(denom<1e-6)return false;const a=(dot(delta,d.u)-uv*dot(delta,d.v))/denom,b=(dot(delta,d.v)-uv*dot(delta,d.u))/denom;const step=this.snapPosition;delta=add(d.u.map(v=>v*Math.round(a/step)*step),d.v,Math.round(b/step)*step);}
+            if(d.group)return this.moveGroup(d,delta);
+            const local=parentLocalDelta(d.parent,delta);if(!local)return false;const v=add(d.position,local);if(!finite(v))return false;t.setPosition(...v);return true;
         }
         let delta=d.uniform?((x-d.x)-(y-d.y))/100:((x-d.x)*d.dx+(y-d.y)*d.dy)/d.l*d.unit;
         if(d.mode==='rotate'&&d.rotateStart){
@@ -256,17 +284,35 @@ export class Gizmos {
         }else if(!d.uniform&&d.axisStart!==null&&d.axisStart!==undefined){
             const parameter=axisParameter(d.eye,ray,d.center,d.axis);if(parameter!==null)delta=(parameter-d.axisStart)/(d.mode==='scale'?d.size:1);
         }
-        if(snap){const step=d.mode==='rotate'?Math.PI/12:d.mode==='scale'?.1:1;delta=Math.round(delta/step)*step;}
+        if(snap){const step=d.mode==='rotate'?this.snapRotation*Math.PI/180:d.mode==='scale'?this.snapScale:this.snapPosition;delta=Math.round(delta/step)*step;}
         if(!Number.isFinite(delta))return false;
+        if(d.group)return this.moveGroup(d,d.mode==='translate'?d.axis.map(v=>v*delta):delta);
         const v=d.mode==='translate'?add(d.position,d.localAxis,delta):d.mode==='rotate'?d.rotation.slice():d.scale.slice();
         if(d.mode==='rotate')v[d.axisIndex]+=delta;
         else if(d.mode==='scale'){const k=Math.max(.001,1+delta);if(d.uniform)for(let i=0;i<3;i++)v[i]*=k;else v[d.axisIndex]*=k;}
-        if(!v.every(n=>Number.isFinite(Math.fround(n))))return false;
+        if(!finite(v))return false;
         if(d.mode==='translate')t.setPosition(...v);else if(d.mode==='rotate')t.setRotation(...v);else t.setScale(...v);
         return true;
     }
+    moveGroup(d,delta){
+        const rotate=d.mode==='rotate',scale=d.mode==='scale',k=scale?Math.max(.001,1+delta):1;
+        const quaternion=axis=>[...axis.map(v=>v*Math.sin(delta*.5)),Math.cos(delta*.5)];
+        const q=rotate?quaternion(d.axis):null;
+        // Compute every result before mutating anything. Keep local TRS (never bake shear).
+        const values=[];
+        for(const target of d.group){
+            const offset=subtract(target.world,d.center);let worldDelta=delta,rotation=target.rotation,dimensions=target.scale;
+            if(rotate){worldDelta=subtract(rotateVectorQuat(q,offset),offset);if(delta!==0)rotation=quatToEuler(multiplyQuat(quaternion(target.axisLocal),fromEuler(rotation)));}
+            if(scale){worldDelta=d.uniform?offset.map(v=>v*(k-1)):d.axis.map(v=>v*dot(offset,d.axis)*(k-1));dimensions=dimensions.map((v,i)=>v*(d.uniform?k:Math.sqrt(Math.max(0,1+(k*k-1)*Math.min(1,dot(target.axes[i],d.axis)**2)))));}
+            const local=parentLocalDelta(target.parent,worldDelta);if(!local)return false;
+            const position=add(target.position,local);if(![position,rotation,dimensions].every(finite))return false;
+            values.push({position,rotation,dimensions});
+        }
+        for(let i=0;i<values.length;i++){const {position,rotation,dimensions}=values[i];d.group[i].actant.transform.setPosition(...position).setRotation(...rotation).setScale(...dimensions);}
+        return true;
+    }
     end(){const active=!!this.drag;this.drag=null;return active;}
-    cancel(){const d=this.drag;this.drag=null;if(d&&!d.entity.destroyed){d.entity.transform.setPosition(...d.position).setRotation(...d.rotation).setScale(...d.scale);return true;}return false;}
+    cancel(){const d=this.drag;this.drag=null;if(!d)return false;for(const target of d.group??[d])if(!target.actant.destroyed&&!target.actant.transform.matrixOverride)target.actant.transform.setPosition(...target.position).setRotation(...target.rotation).setScale(...target.scale);return true;}
     encode(encoder,output){
         this.stats.draws=this.stats.vertices=this.stats.uploadedBytes=0;if(!this.enabled){this.handles.length=this.targets.length=0;return;}
         this.build();if(!this.count)return;const r=this.renderer,d=r.device,bytes=this.count*32;
@@ -276,5 +322,5 @@ export class Gizmos {
         const pass=encoder.beginRenderPass({label:'Gizmo overlay',colorAttachments:[{view:output,loadOp:'load',storeOp:'store'}]});pass.setPipeline(this.pipeline);pass.setBindGroup(0,this.group);pass.setVertexBuffer(0,this.buffer);pass.draw(this.count);pass.end();
         Object.assign(this.stats,{draws:1,vertices:this.count,uploadedBytes:bytes});
     }
-    dispose(){this.cancel();this.renderer.resources.release(this.buffer);this.buffer=null;this.group=null;this.depthView=null;this.pipeline=null;this.enabled=false;this.stats.bufferBytes=0;this.selected=this.root=this.cursor=null;this.handles.length=this.targets.length=0;if(this.renderer.gizmos===this)this.renderer.gizmos=null;}
+    dispose(){this.cancel();this.renderer.resources.release(this.buffer);this.buffer=null;this.group=null;this.depthView=null;this.pipeline=null;this.enabled=false;this.stats.bufferBytes=0;this.selected=this.root=this.cursor=this.selectionGroup=this.pickFilter=null;this.handles.length=this.targets.length=0;if(this.renderer.gizmos===this)this.renderer.gizmos=null;}
 }

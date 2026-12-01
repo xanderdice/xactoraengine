@@ -1,4 +1,4 @@
-export { assetIdValid } from '../src/assets/asset-input.js';
+export { assetIdValid, LEGACY_ASSET_LIMIT } from '../src/assets/asset-input.js';
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
 // Scene-specific budget, independent of ordinary JSON and binary assets.
@@ -6,10 +6,10 @@ export const SCENE_LIMIT=8*1024*1024;
 export const sceneWriteOperation=op=>op==='create'||op==='sceneCreate'||op==='sceneSave';
 export const ASSET_LIMIT=256*1024*1024;
 // The legacy JSON transport remains bounded; new clients send binary files.
-export const LEGACY_ASSET_LIMIT=16*1024*1024;
+
 // Local project service; the engine never performs disk I/O. Requests are explicit.
 export async function projectRequest(op,data={},signal,sceneJSON){
-    const upload=['assetImport','textureReplace','modelReimport'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
+    const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
     const {file,...metadata}=data;
     const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
     if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));

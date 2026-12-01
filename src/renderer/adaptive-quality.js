@@ -10,7 +10,7 @@ export const QUALITY_LEVELS=Object.freeze([
 const POST_SIGNATURE_EFFECTS=['ao','bloom','streak','flare','vignette','autoExposure','grading','lut','aa','sharpen'];
 const POST_SIGNATURE_FIELDS=['enabled','preset','quality','intensity','strength','resolution','radius','length','threshold','mode','look'];
 const SIGNATURE_GROUPS=[['canvas',['clientWidth','clientHeight']],['shadows',['enabled','resolution','softness']],['lod',['mode','profile']],['postprocessing',['enabled']]];
-const SIGNATURE_ROOT=['pixelRatio','resolutionScale'];
+const SIGNATURE_ROOT=['pixelRatio','resolutionScale','canvasResolution'];
 const valid=v=>Number.isFinite(v)&&v>0;
 export class QualityPolicy {
  constructor(){this.level=0;this.lastChange=-Infinity;this.reset();}

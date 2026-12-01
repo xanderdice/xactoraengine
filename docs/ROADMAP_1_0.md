@@ -1,3 +1,55 @@
+# Xactora Engine 0.9.108 — Candidata
+
+- [Checkpoint](EDITOR_09108.md): exportación inicial, HUD 2D/táctil, backup de escenas, recuperación controlada y juego de referencia. Mantener A–J y gates físicos; scripts exportados de confianza, UI 3D, baking persistente, robustez integral, estabilidad prolongada, móvil y API aún abiertos. DDGI no autorizado; vistas ortográficas, timeline y Path Tracing Baker pospuestos. No declarar 1.0 estable.
+
+# Xactora Engine 0.9.107 — Candidata
+
+- [Checkpoint vigente](EDITOR_09107.md): ciclo de vida de raíces gestionadas y recuperación de cámara. Mantener A–J, integración gameplay/juego completo, consolidación y estabilización física/móvil. Vistas ortográficas, timeline/keyframes/curvas y Path Tracing Baker pospuestos. No declarar estable. Comparación con Orillusion requiere benchmark externo equivalente, sin dependencia del motor.
+
+# Xactora Engine 0.9.106 — Candidata
+
+- [Checkpoint vigente](EDITOR_09106.md): evitar serializaciones redundantes en apertura de escenas. Mantener A–J, integración gameplay/juego completo y estabilización física/móvil. Vistas ortográficas, timeline/keyframes/curvas y Path Tracing Baker pospuestos. No declarar estable. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.105 — Candidata
+
+- [Checkpoint](EDITOR_09105.md): consolidación del registro de assets por petición; mantener A–J y gates físicos. Vistas ortográficas y timeline/keyframes/curvas pospuestos por el operador. Prioridad: consolidación, integración gameplay/juego completo y estabilización. No declarar 1.0 estable. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.99 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0999.md): informe de referencias de assets, mantener A–J y pendientes de autoría. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.98 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0998.md): selección múltiple y movimiento colectivo de assets; mantener A–J y pendientes de autoría. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.97 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0997.md): arrastre de referencias y restablecimiento de propiedades; mantener A–J y pendientes de autoría. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.96 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0996.md): asignación colectiva de referencias; mantener A–J y pendientes de autoría. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.95 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0995.md): visibilidad por rama y bloqueo de picking; bloqueo integral y vistas ortográficas pendientes. Mantener A–J y AGENTS.md. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.94 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0994.md): portapapeles de componentes y pegado colectivo; mantener A–J, pendientes y AGENTS.md. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.93 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0993.md): componentes comunes y validación por lotes; mantener A–J, pendientes y AGENTS.md. Historial en CHANGELOG y checkpoints.
+
+# Xactora Engine 0.9.92 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0992.md): avance de frames y resolución de juego; pendientes y límites. Historial en CHANGELOG y checkpoints. Mantener A–J y AGENTS.md.
+
+# Xactora Engine 0.9.91 — Editor profesional
+
+- [Checkpoint vigente](EDITOR_0991.md): gizmos colectivos, arrastre y profiler; backlog restante y límites. Mantener A–J y AGENTS.md.
+
 # Xactora Engine 0.9.90 — Editor profesional
 
 - [Checkpoint vigente](EDITOR_0990.md): alcance implementado y backlog profesional autorizado pendiente. Mantener bloques A–J y AGENTS.md; no duplicar funcionalidades existentes. Historial en CHANGELOG.

@@ -8,8 +8,8 @@ import {staticWorldGLB} from './static-streaming-audit.js';
 // Same core import and residency code as applications, native buffer allocation
 // in browser. Render-component counts are not GPU draw/triangle timings.
 export async function auditHierarchicalStreaming(renderer){
- const world=new World(),manager=new StaticAssetStreaming(renderer,world),engine={world,renderer,staticStreaming:manager,createEntity:n=>world.createEntity(n)},baseline=renderer.resources.bytes,cam=world.createEntity('Audit camera'),distance=Math.max(2500,(renderer.height||480)*12),samples=[];
- cam.addComponent('camera',{far:distance*4,fov:60,target:[384,0,384]});cam.transform.setPosition(384,distance,-distance);const collider=world.createEntity('Independent physics');collider.addComponent('collider',{type:'box'});let model,clone,wall,mesh,material,proc;
+ const world=new World(),manager=new StaticAssetStreaming(renderer,world),engine={world,renderer,staticStreaming:manager,createActant:n=>world.createActant(n)},baseline=renderer.resources.bytes,cam=world.createActant('Audit camera'),distance=Math.max(2500,(renderer.height||480)*12),samples=[];
+ cam.addComponent('camera',{far:distance*4,fov:60,target:[384,0,384]});cam.transform.setPosition(384,distance,-distance);const collider=world.createActant('Independent physics');collider.addComponent('collider',{type:'box'});let model,clone,wall,mesh,material,proc;
  const activeTriangles=()=>model.meshes.reduce((n,m)=>n+m.indexCount/3,0);
  const settle=(exact=false)=>{for(let i=0;i<1024;i++){const t=performance.now();manager.update(cam);samples.push(performance.now()-t);if(exact&&activeTriangles()!==18432)throw Error('HLOD replacement lost or duplicated triangle coverage');if(manager.failures)throw Error(manager.lastError??'HLOD upload failed');if(!manager.dirty&&manager.cursor>=manager.candidates.length){const s=manager.report();if(s.residentPages===s.desiredPages&&!s.hlod.transitionBlocked)return s;}}throw Error('HLOD did not settle: '+JSON.stringify(manager.report()));};
  const box=(x,z)=>({low:[x-1,-1,z-1],high:[x+1,1,z+1]});
@@ -20,7 +20,7 @@ export async function auditHierarchicalStreaming(renderer){
   manager.hlodEnabled=false;const refined=settle(true);if(refined.hlod.activeProxyInstances||refined.hlod.activeRenderPages!==36)throw Error('HLOD refinement incomplete');model.destroy();model=null;
   // Certified solid box only. Isolate the scheduler's settings from the demo UI.
   const viewRenderer={width:Math.max(renderer.width||640,renderer.height||480),height:renderer.height||480,culling:true,occlusion:{enabled:true},meshes:renderer.meshes,materials:renderer.materials};
-  mesh=renderer.createMesh(boxGeometry());material=renderer.createMaterial({alphaMode:'opaque'});wall=world.createEntity('Verified occluder');wall.transform.setPosition(0,0,-10).setScale(12,12,2);wall.addComponent('render',{mesh,material,occluder:true});
+  mesh=renderer.createMesh(boxGeometry());material=renderer.createMaterial({alphaMode:'opaque'});wall=world.createActant('Verified occluder');wall.transform.setPosition(0,0,-10).setScale(12,12,2);wall.addComponent('render',{mesh,material,occluder:true});
   cam.transform.setPosition(0,0,0);cam.updateComponent('camera',{target:[0,0,-1],fov:90,far:100});const visibility=new StreamingVisibility(viewRenderer,world),snapshot=visibility.snapshot(cam,0),hidden=classifyStreamingBounds(snapshot,box(0,-24)),visible=classifyStreamingBounds(snapshot,box(20,-24));
   if(hidden!==2||visible!==0)throw Error('Streaming occlusion priority fixture mismatch');
   // Same scheduler prioritizes both sources; all chunks must still load.

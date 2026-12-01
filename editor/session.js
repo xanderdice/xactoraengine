@@ -1,4 +1,4 @@
-import { serializeScene, instantiateScene, sceneNodeDocument, sceneLimits, sceneModelRoot, sceneEntityCount } from '../src/engine.js';
+import { serializeScene, instantiateScene, sceneNodeDocument, sceneLimits, sceneModelRoot, sceneActantCount } from '../src/engine.js';
 
 import { prefabDocument } from './scenes.js';
 import { parentLocalDelta } from '../src/core/math.js';
@@ -8,11 +8,11 @@ export class SceneSession {
     constructor(engine, assets, {cursor=false}={}) {
         this.engine = engine;
         this.assets = assets;
-        this.root = engine.createEntity('Scene');
+        this.root = engine.createActant('Scene');
         this.cursor = cursor?this.createCursor(this.root,[0,0,0]):null;
     }
     createCursor(root,position){
-        const cursor=this.engine.createEntity('Cursor');
+        const cursor=this.engine.createActant('Cursor');
         cursor.transform.setPosition(...position);root.addChild(cursor,[...root.children][0]??null);return cursor;
     }
     spawnPosition(parent=this.root){
@@ -21,30 +21,30 @@ export class SceneSession {
         const local=parentLocalDelta(m,[p[12]-m[12],p[13]-m[13],p[14]-m[14]]);
         if(!local)throw Error('Cannot place at cursor under a singular transform');return local;
     }
-    contains(entity) {
-        if (!entity || entity.destroyed) return false;
-        for (let p = entity; p; p = p.parent) if (p === this.root) return true;
+    contains(actant) {
+        if (!actant || actant.destroyed) return false;
+        for (let p = actant; p; p = p.parent) if (p === this.root) return true;
         return false;
     }
-    require(entity) {
-        if (!this.contains(entity)) throw Error('Entity outside authored scene');
-        const model=sceneModelRoot(entity);if(model&&model!==entity)throw Error('Generated model descendant is not authored');
+    require(actant) {
+        if (!this.contains(actant)) throw Error('Actant outside authored scene');
+        const model=sceneModelRoot(actant);if(model&&model!==actant)throw Error('Generated model descendant is not authored');
     }
-    snapshot(entity = this.root) {
-        this.require(entity);
-        return serializeScene(entity, { assets: this.assets, exclude:this.cursor });
+    snapshot(actant = this.root) {
+        this.require(actant);
+        return serializeScene(actant, { assets: this.assets, exclude:this.cursor });
     }
-    document(entity = this.root) {
-        this.require(entity);
-        const doc=serializeScene(entity, { assets: this.assets, format: 'entities',exclude:this.cursor });
-        if(entity===this.root&&this.cursor)doc.editorCursor=Array.from(this.cursor.transform.position);return doc;
+    document(actant = this.root) {
+        this.require(actant);
+        const doc=serializeScene(actant, { assets: this.assets, format: 'entities',exclude:this.cursor });
+        if(actant===this.root&&this.cursor)doc.editorCursor=Array.from(this.cursor.transform.position);return doc;
     }
-    reparent(entity,parent,before=null) {
-        this.require(entity);this.require(parent);
-        if(entity===this.root||entity===this.cursor||parent===this.cursor||sceneModelRoot(parent)||(this.cursor&&before===this.cursor))throw Error('Cannot reparent scene root or cursor');
+    reparent(actant,parent,before=null) {
+        this.require(actant);this.require(parent);
+        if(actant===this.root||actant===this.cursor||parent===this.cursor||sceneModelRoot(parent)||(this.cursor&&before===this.cursor))throw Error('Cannot reparent scene root or cursor');
         let parentDepth=0;for(let p=parent;p.parent;p=p.parent)parentDepth++;
-        const stack=[[entity,1]];while(stack.length){const [e,depth]=stack.pop();if(parentDepth+depth>sceneLimits.maxDepth)throw Error('Scene hierarchy limit');for(const c of e.children)stack.push([c,depth+1]);}
-        return parent.addChild(entity,before);
+        const stack=[[actant,1]];while(stack.length){const [e,depth]=stack.pop();if(parentDepth+depth>sceneLimits.maxDepth)throw Error('Scene hierarchy limit');for(const c of e.children)stack.push([c,depth+1]);}
+        return parent.addChild(actant,before);
     }
     replace(descriptor, assets=this.assets, replaceRoot=this.root) {
         // Do not destroy the current scene until validation and reconstruction succeed.
@@ -60,28 +60,28 @@ export class SceneSession {
     childCapacity(parent) {
         this.require(parent);
         if(parent===this.cursor||sceneModelRoot(parent))throw Error('Cannot add children to cursor or native model');
-        const maxEntities=sceneLimits.maxEntities-sceneEntityCount(this.root,this.cursor);
-        if(maxEntities<1)throw Error('Scene node limit');
-        return maxEntities;
+        const maxActants=sceneLimits.maxActants-sceneActantCount(this.root,this.cursor);
+        if(maxActants<1)throw Error('Scene node limit');
+        return maxActants;
     }
     add(parent, name, components = [], transform = {}, model=null) {
         // Use the existing scene validator rather than defining another component schema.
-        const maxEntities=this.childCapacity(parent);
+        const maxActants=this.childCapacity(parent);
         const descriptor = sceneNodeDocument(this.engine.world,[{ parent: -1, name, enabled: true, transform: {
             position: transform.position??this.spawnPosition(parent), rotation: [0,0,0], scale: [1,1,1], ...transform
         }, components,...(model?{model}:{}) }]);
-        return instantiateScene(this.engine, descriptor, { assets: this.assets, parent,maxEntities });
+        return instantiateScene(this.engine, descriptor, { assets: this.assets, parent,maxActants });
     }
-    prefab(entity){
-        this.require(entity);
-        if(entity===this.root||entity===this.cursor)throw Error('Cannot save scene root or cursor as prefab');
-        return this.snapshot(entity);
+    prefab(actant){
+        this.require(actant);
+        if(actant===this.root||actant===this.cursor)throw Error('Cannot save scene root or cursor as prefab');
+        return this.snapshot(actant);
     }
     placePrefab(document,parent=this.root){
-        const maxEntities=this.childCapacity(parent);
+        const maxActants=this.childCapacity(parent);
         const template=prefabDocument(document);
         const position=this.spawnPosition(parent);
-        const root=instantiateScene(this.engine,template,{assets:this.assets,parent,maxEntities});
+        const root=instantiateScene(this.engine,template,{assets:this.assets,parent,maxActants});
         // The codec validates every authored value first, then placement changes only translation.
         try{
             const transform=root.transform;
@@ -90,22 +90,22 @@ export class SceneSession {
             return root;
         }catch(error){root.destroy();throw error;}
     }
-    duplicate(entity) {
-        this.require(entity);
-        if (entity === this.root||entity===this.cursor) throw Error('Cannot duplicate scene root or cursor');
-        const descriptor = this.snapshot(entity);
+    duplicate(actant) {
+        this.require(actant);
+        if (actant === this.root||actant===this.cursor) throw Error('Cannot duplicate scene root or cursor');
+        const descriptor = this.snapshot(actant);
         descriptor.nodes[0].name += ' copy';
-        return this.paste(descriptor,entity.parent);
+        return this.paste(descriptor,actant.parent);
     }
     paste(descriptor,parent){
-        const maxEntities=this.childCapacity(parent);
-        return instantiateScene(this.engine,prefabDocument(descriptor),{assets:this.assets,parent,maxEntities});
+        const maxActants=this.childCapacity(parent);
+        return instantiateScene(this.engine,prefabDocument(descriptor),{assets:this.assets,parent,maxActants});
     }
-    remove(entity) {
-        this.require(entity);
-        if (entity === this.root||entity===this.cursor) throw Error('Cannot delete scene root or cursor');
-        const parent = entity.parent;
-        entity.destroy();
+    remove(actant) {
+        this.require(actant);
+        if (actant === this.root||actant===this.cursor) throw Error('Cannot delete scene root or cursor');
+        const parent = actant.parent;
+        actant.destroy();
         return parent;
     }
 }

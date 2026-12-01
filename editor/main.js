@@ -1,15 +1,19 @@
-import { ProjectResources, referencedAssets, assetBytes } from './project-resources.js';
+import {scriptBindings} from '../src/core/scripts.js';
+import { hudImage } from '../src/assets/project-resources.js';
+import { gameHUD, mountGameHUD, hudTypes, hudAnchors, hudActions } from '../src/core/game-ui.js';
+import { touchLayout } from '../src/core/input.js';
+import { ProjectResources, createBuiltinAssets, referencedAssets, assetBytes, readModelDescriptor } from './project-resources.js';
 import { renderMaterialFields, materialDocument, textureMime, isMaterialAsset, sameMaterialMaps } from './material.js';
 import { ProjectSession, readProject, writeProject, clearProject, ASSET_LIMIT, JSON_LIMIT, SCENE_LIMIT } from './projects.js';
 import { setLanguage, t } from './i18n.js';
-import { sceneModelRoot, xactoraengine, Gizmos, boxGeometry, sphereGeometry } from '../src/engine.js';
+import { sceneModelRoot, sceneNodeDocument, captureSceneComponent, xactoraengine, Gizmos } from '../src/engine.js';
 import { AssetBrowser, renderAssetInspector, renderAssetProperties, formatBytes, isPreview3D } from './assets.js';
 import { ContextMenu } from './context-menu.js';
-import { renderHierarchy, selectHierarchy, hierarchyRange, isHierarchyBranch, setHierarchyCollapsed } from './hierarchy.js';
+import { renderHierarchy, selectHierarchy, hierarchyRange, isHierarchyBranch, setHierarchyCollapsed, branchMarked } from './hierarchy.js';
 import { VirtualRows } from './virtual-rows.js';
 import { SceneSession } from './session.js';
 import { isPrefabAsset, prefabDocument, snapshotJSON } from './scenes.js';
-import { renderInspector, componentPatch, componentDefaults, componentLabel } from './inspector.js';
+import { renderInspector, patchCommonComponent, componentDefaults, componentLabel, pasteCommonComponent, setScriptBindings } from './inspector.js';
 import { labelControl, selectControl } from './fields.js';
 import { auditAudio } from './audits/audio-smoke.js';
 import { previewAsset3D, previewCanvas, PREVIEW_SIZE, PreviewQueue } from './preview.js';
@@ -20,9 +24,10 @@ const $=id=>document.getElementById(id), canvas=$('sceneCanvas');
 document.addEventListener('contextmenu',ev=>ev.preventDefault());
 const MAX_FILE=JSON_LIMIT, HISTORY_LIMIT=24, HISTORY_CHARS=8*1024*1024;
 const status=(text,error=false)=>{const el=$('status'),message=t(text);el.textContent=el.title=message;el.className=error?'error':'';const dialog=document.querySelector('dialog[open] .dialog-error');if(dialog)dialog.textContent=error?message:'';};
-let engine,session,gizmos,selected,viewCamera,starter,assetBrowser,busy=false,layer='viewport';
+let engine,session,gizmos,selected,viewCamera,starter,assetBrowser,busy=false,layer='viewport',scriptDocument=null;
 const project=new ProjectSession(undefined,saving=>{$('savingIndicator').hidden=!saving;}),previewQueue=new PreviewQueue(()=>!game&&!busy&&!actionDepth&&!fly&&dragPointer===null&&layer==='viewport'&&!document.hidden&&!document.querySelector('dialog[open]')&&!!project.current&&!engine.disposed&&!engine.deviceLoss);
-let actionDepth=0,game=null,actantMenu,actantClipboard=null;
+let gameHUDOverlay=null;
+let actionDepth=0,game=null,actantMenu,actantClipboard=null,componentClipboard=null;
 const previewDone=new Map(),warmAssets=new Map();
 let previewSources=[];
 const storage=(()=>{try{return window.localStorage;}catch{return null;}})();
@@ -37,9 +42,37 @@ let viewportTimer=null,lastViewport=null;
 let revealSelection=false,scriptNames=new Map(),scriptSearchSerial=0;
 const collapsed=new Set(),transformInputs=[],undo=[],redo=[];
 let selection=new Set(),selectionAnchor=null;
+const hiddenBranches=new Set(),lockedBranches=new Set();
+const visibleInView=e=>!branchMarked(e,hiddenBranches),selectableInView=e=>!branchMarked(e,lockedBranches);
+// Protect both a marked branch and ancestors whose mutation would affect it.
+function editBlocked(nodes,descendants=true){
+    if(!lockedBranches.size)return false;
+    const targets=nodes instanceof Set?nodes:new Set(nodes);
+    for(const node of targets)if(!selectableInView(node))return true;
+    if(descendants)for(const id of lockedBranches)for(let p=engine.world.guids.get(id)?.parent;p;p=p.parent)if(targets.has(p))return true;
+    return false;
+}
+function requireEditable(nodes,descendants=true){if(editBlocked(nodes,descendants))throw Error(t('Edición bloqueada en la selección'));}
 const selectedRoots=()=>[...selection].filter(e=>{for(let p=e.parent;p;p=p.parent)if(selection.has(p))return false;return true;});
 const selectedGuids=()=>selection.size>1?new Set([...selection].map(e=>e.guid)):null;
-const syncGizmoSelection=()=>gizmos.setSelection(selected,selection.size>1?selectedRoots():null);
+function syncGizmoSelection(){
+    if(editBlocked(selection)){gizmos.setSelection(null);return;}
+    if(!hiddenBranches.size&&!lockedBranches.size){gizmos.setSelection(selected,selection.size>1?selectedRoots():null);return;}
+    const roots=selectedRoots().filter(e=>visibleInView(e)&&selectableInView(e));
+    const primary=visibleInView(selected)&&selectableInView(selected)?selected:roots.at(-1);
+    gizmos.setSelection(primary??null,selection.size>1&&roots.length?roots:null);
+}
+function applyViewFilters(enabled=true,visibilityChanged=false){
+    const r=engine.renderer,filter=enabled&&hiddenBranches.size?visibleInView:null;
+    if(visibilityChanged||(r.renderFilter??null)!==filter)r.setRenderFilter(filter);
+    gizmos.pickFilter=enabled&&lockedBranches.size?selectableInView:null;
+}
+function toggleBranchMarks(marks){
+    cancelPointer();editorView();
+    const roots=selectedRoots(),clear=roots.every(e=>marks.has(e.guid));
+    for(const e of roots)if(clear)marks.delete(e.guid);else marks.add(e.guid);
+    applyViewFilters(true,marks===hiddenBranches);syncGizmoSelection();refreshTree();refreshInspector();
+}
 const action=(fn,gameControl=false)=>async(...args)=>{
     if((game&&!gameControl)||(gameControl&&actionDepth)||busy||!session||!project.current||engine.disposed||engine.deviceLoss)return;
     actionDepth++;
@@ -131,7 +164,8 @@ function historyMove(from,to){
     if(boundedPush(to,current))pruneHistoryResources(document);
     autoSave(next.json);refresh();
 }
-function edit(fn,transformOnly=false){
+function edit(fn,transformOnly=false,targets=selection,descendants=true){
+    requireEditable(targets,descendants);
     const before=capture();
     try{fn();record(before);if(transformOnly){refreshTransform(true);historyButtons();}else refresh();}
     catch(error){try{if(snapshotJSON(session.document())!==before.json)restore(before);}catch{restore(before);}refresh();throw error;}
@@ -163,11 +197,15 @@ function groupSelection(){
     select(group,false);
 }
 function refreshTree(){
-    $('entityCount').textContent=renderHierarchy($('tree'),session.root,{
+    // Do not retain IDs of deleted actants. Undo restores authored data, not UI flags.
+    for(const marks of [hiddenBranches,lockedBranches])for(const id of marks)if(!engine.world.guids.has(id))marks.delete(id);
+    if(!hiddenBranches.size&&engine.renderer.renderFilter||!lockedBranches.size&&gizmos.pickFilter)applyViewFilters();
+    $('actantCount').textContent=renderHierarchy($('tree'),session.root,{
         filter:$('filter').value,search:{fields:searchFields(),smart:$('smartSearch').checked,scriptNames},collapsed,reveal:revealSelection,cursor:session.cursor,selected:externalSelection()?null:selected,selection:externalSelection()?null:selectedGuids(),
+        hidden:hiddenBranches,locked:lockedBranches,
         context:action((e,ev)=>{if(externalSelection()||!selection.has(e))select(e);openPrimitiveMenu(ev);}),
         select:action((e,ev)=>selectGesture(e,ev,true)),frame:action(e=>{select(e);frameSelection();}),
-        move:action((child,parent,before)=>edit(()=>{session.reparent(child,parent,before);select(child,false);status('Jerarquía actualizada · TRS local conservado');}))
+        dragRoots:selectedRoots,move:action((children,parent,before)=>{const nodes=Array.isArray(children)?children:[children];requireEditable([parent],false);edit(()=>{const keep=nodes.length>1||selection.has(nodes[0])&&selection.size>1;for(const child of nodes)session.reparent(child,parent,before);select(keep?[...selection]:nodes,false);status('Jerarquía actualizada · TRS local conservado');},false,nodes);})
     });
     revealSelection=false;
 }
@@ -185,7 +223,7 @@ function refreshScenes(){
     const children=document.createElement('div');children.className='project-scenes';children.setAttribute('role','group');children.setAttribute('aria-label',t('Escenas'));
     const entries=current.scenes.map(e=>({...e,id:e.name,active:e.name===current.scene}));
     for(const entry of entries){
-        const b=document.createElement('button');b.type='button';b.dataset.icon='scene';b.dataset.sceneNode=entry.name;b.textContent=entry.name;const count=document.createElement('span');count.className='count';count.textContent=entry.active?$('entityCount').textContent:entry.count??'—';b.append(count);
+        const b=document.createElement('button');b.type='button';b.dataset.icon='scene';b.dataset.sceneNode=entry.name;b.textContent=entry.name;const count=document.createElement('span');count.className='count';count.textContent=entry.active?$('actantCount').textContent:entry.count??'—';b.append(count);
         b.onclick=()=>{
             if(game||busy||project.current!==current||engine.disposed||engine.deviceLoss)return;
             // Selection is metadata-only. Don't lock out the following dblclick while a preview drains.
@@ -242,7 +280,7 @@ async function adoptProject(result){
         if(!committed){if(resources!==previous)resources.dispose();else resources.releaseExcept(retained);}
         throw error;
     }
-    if(previous!==resources){actantClipboard=null;engine.scripts.clearRegistrations();warmAssets.clear();previewDone.clear();if(previous)previous.dispose();}
+    if(previous!==resources){actantClipboard=componentClipboard=null;engine.scripts.clearRegistrations();warmAssets.clear();previewDone.clear();if(previous)previous.dispose();}
     pruneSceneResources(document);
     refreshScriptSearch();
     if(document.version!==2||Object.keys(document.entities).some(id=>!session.contains(engine.world.guids.get(id))))await queueSceneSave(session.document());
@@ -291,10 +329,41 @@ function copyActant(){
 }
 async function pasteActant(){
     if(externalSelection()||selection.size>1||selected===session.cursor||sceneModelRoot(selected)||actantClipboard?.path!==project.current.path)return;
-    const parent=selected,document=structuredClone(actantClipboard.document);
+    const parent=selected,document=structuredClone(actantClipboard.document);requireEditable([parent],false);
     await withProject(async()=>{
-        try{await projectResources.prepare(document);edit(()=>select(session.paste(document,parent),false));}
+        try{await projectResources.prepare(document);edit(()=>select(session.paste(document,parent),false),false,[parent],false);}
         catch(error){pruneHistoryResources(session.document());throw error;}
+    });
+}
+function copyComponent(actant,type){
+    session.require(actant);
+    componentClipboard={path:project.current.path,type,data:captureSceneComponent(type,actant.getComponent(type),session.assets)};
+    refreshInspector();status('Componente copiado');
+}
+function validateCameraTarget(actant,id){
+    const target=engine.world.guids.get(id);if(!session.contains(target)||target===session.cursor||sceneModelRoot(target)&&sceneModelRoot(target)!==target)throw Error('Target unavailable');
+    for(let p=target;p;p=p.parent)if(p===actant)throw Error('Camera cannot follow itself or its descendants');
+}
+async function pasteComponent(entities){
+    if(componentClipboard?.path!==project.current.path)return;
+    const {type,data}=structuredClone(componentClipboard),resources=projectResources;
+    await withProject(async()=>{
+        requireEditable(entities);for(const actant of entities)session.require(actant);
+        if(type==='cameraController'&&data.target)for(const actant of entities)validateCameraTarget(actant,data.target);
+        const references=type==='script'?scriptBindings(data).map(b=>b.asset):type==='audioSource'&&data.clip?[data.clip]:[];
+        if(references.length){const ids=new Set((await project.call(type==='script'?'scriptAssets':'audioAssets')).map(item=>item.id));if(references.some(id=>!ids.has(id)))throw Error('Asset target unavailable');}
+        const retained=new Set(resources.loaded.keys());let committed=false;
+        try{
+            if(type==='render'&&(!resources.assets.has(data.mesh)||!resources.assets.has(data.material))){
+                // Reuse the existing dependency preparation (including GLB material aliases).
+                await resources.prepare(sceneNodeDocument(engine.world,[{parent:-1,name:'Component',enabled:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:[{type,data}]}]));
+            }
+            edit(()=>{
+                if(type==='camera'||type==='cameraController')editorView();
+                pasteCommonComponent(entities,type,data,{assets:session.assets,renderer:engine.renderer});
+                if(type==='audioSource')for(const actant of entities)engine.audio.stop(actant);
+            },false,entities);committed=true;
+        }finally{if(!committed)resources.releaseExcept(retained);}
     });
 }
 const searchFields=()=>[...$('hierarchySearchOptions').querySelectorAll('[data-search-field]:checked')].map(input=>input.dataset.searchField);
@@ -319,32 +388,37 @@ function bindHierarchySearch(){
 function openPrimitiveMenu(ev,creationOnly=false){
     closeSearchOptions();
     const e=creationOnly&&(externalSelection()||selected===session.cursor)?session.root:selected;
-    const multi=selection.size>1&&!externalSelection(),protectedEntity=e===session.root||e===session.cursor,canChild=!multi&&e!==session.cursor&&!sceneModelRoot(e);
+    const multi=selection.size>1&&!externalSelection(),protectedActant=e===session.root||e===session.cursor,blocked=editBlocked(selection),canChild=!multi&&e!==session.cursor&&!sceneModelRoot(e)&&!editBlocked([e],false);
     const command=(id,label,icon,run,disabled=false,shortcut,danger=false)=>({id,label,icon,run,disabled,shortcut,danger});
     const group=(label,icon,children,disabled=false)=>({label,icon,children,disabled});
-    const create=(kind,label,icon)=>command('create-'+kind,label,icon,action(()=>edit(()=>select(add(kind,e),false))),!canChild);
-    const newComponent=type=>command('create-'+type,componentLabel(type),'group',action(()=>edit(()=>select(session.add(e,componentLabel(type),[component(type,componentDefaults(type,session.assets,engine.renderer))]),false))),!canChild);
+    const create=(kind,label,icon)=>command('create-'+kind,label,icon,action(()=>edit(()=>select(add(kind,e),false),false,[e],false)),!canChild);
+    const newComponent=type=>command('create-'+type,componentLabel(type),'group',action(()=>edit(()=>select(session.add(e,componentLabel(type),[component(type,componentDefaults(type,session.assets,engine.renderer))]),false),false,[e],false)),!canChild);
     const creation=[create('group','Grupo vacío','group'),group('3D','box',[create('box','Cubo','box'),create('sphere','Esfera','sphere')],!canChild),group('Audio','group',[newComponent('audioSource'),newComponent('audioListener')],!canChild),create('camera','Cámara','camera'),group('Luz','sun',[create('directional','Luz direccional','sun'),create('point','Luz puntual','light'),create('spot','Luz spot','spot'),create('ambient','Luz ambiente','sun')],!canChild)];
     const roots=multi?selectedRoots():[];
     const canFold=!multi&&isHierarchyBranch(e)&&!$('filter').value.trim();
     const fold=collapse=>()=>{setHierarchyCollapsed(e,collapsed,collapse);refreshTree();};
     const items=creationOnly?creation:[
         group('Nuevo actante','add',creation,!canChild),null,
-        command('contextRename','Renombrar','file',()=>{const input=$('inspector').querySelector('[data-actant-name]');input?.focus();input?.select();},multi||e===session.cursor),
-        command('contextEnabled',e.enabled?'Desactivar actante':'Activar actante','eye',action(()=>edit(()=>{const enabled=!e.enabled;for(const node of selection)node.setEnabled(enabled);})),protectedEntity),
+        command('contextRename','Renombrar','file',()=>{const input=$('inspector').querySelector('[data-actant-name]');input?.focus();input?.select();},multi||e===session.cursor||blocked),
+        command('contextEnabled',e.enabled?'Desactivar actante':'Activar actante','eye',action(()=>edit(()=>{const enabled=!e.enabled;for(const node of selection)node.setEnabled(enabled);})),protectedActant||blocked),
+        group('Estado del viewport','eye',[
+            command('contextHide',selectedRoots().every(node=>hiddenBranches.has(node.guid))?'Mostrar rama':'Ocultar rama','eye',action(()=>toggleBranchMarks(hiddenBranches)),protectedActant),
+            command('contextLock',selectedRoots().every(node=>lockedBranches.has(node.guid))?'Desbloquear edición':'Bloquear edición','eye',action(()=>toggleBranchMarks(lockedBranches)),protectedActant),
+            command('contextClearView','Restaurar visibilidad y selección','eye',action(()=>{cancelPointer();hiddenBranches.clear();lockedBranches.clear();applyViewFilters();syncGizmoSelection();refreshTree();refreshInspector();}),!hiddenBranches.size&&!lockedBranches.size)
+        ]),
         command('contextFrame','Encuadrar selección','frame',()=>$('frame').click()),
         command('contextExpand','Expandir rama','down',fold(false),!canFold),
         command('contextCollapse','Contraer rama','chevron',fold(true),!canFold),null,
-        command('contextCopy','Copiar','copy',action(copyActant),multi||protectedEntity,'Ctrl+C'),
+        command('contextCopy','Copiar','copy',action(copyActant),multi||protectedActant,'Ctrl+C'),
         command('contextPaste','Pegar como hijo','copy',action(pasteActant),!canChild||actantClipboard?.path!==project.current.path,'Ctrl+V'),
-        ...(multi?[command('contextGroup','Agrupar selección','group',action(()=>edit(groupSelection)),roots.length<2||!roots.every(node=>node.parent===roots[0].parent))]:[]),
-        command('contextDuplicate','Duplicar','copy',()=>$('duplicate').click(),protectedEntity,'Ctrl+D'),null,
-        command('contextRemove','Eliminar','trash',()=>$('remove').click(),protectedEntity,'Delete',true)
+        ...(multi?[command('contextGroup','Agrupar selección','group',action(()=>edit(groupSelection)),blocked||roots.length<2||!roots.every(node=>node.parent===roots[0].parent))]:[]),
+        command('contextDuplicate','Duplicar','copy',()=>$('duplicate').click(),protectedActant||blocked,'Ctrl+D'),null,
+        command('contextRemove','Eliminar','trash',()=>$('remove').click(),protectedActant||blocked,'Delete',true)
     ];
     actantMenu.open(items,ev.clientX,ev.clientY,creationOnly?$('primitiveMenu'):$('tree').querySelector('.tree-row.selected .tree-label'));
 }
 function switchScene(load){
-    actantMenu?.close();closeSearchOptions();cancelPointer();const root=load();editorView();gizmos.root=root;gizmos.cursor=session.cursor;collapsed.clear();undo.length=redo.length=0;select(root,false);refresh();status(t('Escena activa · ')+root.name);
+    actantMenu?.close();closeSearchOptions();cancelPointer();const root=load();hiddenBranches.clear();lockedBranches.clear();applyViewFilters();editorView();gizmos.root=root;gizmos.cursor=session.cursor;collapsed.clear();undo.length=redo.length=0;select(root,false);refresh();status(t('Escena activa · ')+root.name);
 }
 async function savePrefab(){
     const document=session.prefab(selected),name=prompt(t('Nombre del prefab'),selected.name);
@@ -366,7 +440,7 @@ async function placePrefab(id){
         if(!isPrefabAsset(file.path))throw Error('Expected a prefab asset');
         const document=prefabDocument(JSON.parse(new TextDecoder().decode(assetBytes(file))));
         await resources.prepare(document);
-        edit(()=>select(session.placePrefab(document),false));committed=true;
+        edit(()=>select(session.placePrefab(document),false),false,[session.root],false);committed=true;
     }finally{if(!committed)resources.releaseExcept(retained);}
 }
 async function placeAsset(id){
@@ -378,7 +452,7 @@ async function placeAsset(id){
         const item=await projectResources.load(id,{forScene:true});
         if(item.kind!=='model')throw Error('Expected a model asset');
         const position=session.spawnPosition();
-        edit(()=>select(projectResources.place(item,session,position),false));
+        edit(()=>select(projectResources.place(item,session,position),false),false,[session.root],false);
         status('Asset aplicado');
     });
 }
@@ -501,6 +575,7 @@ function assetActions(asset){
         info=document.createElement('p');info.className='asset-preview-info';previewHost.append(info);form.prepend(previewHost);
     }
     const button=(label,icon,fn)=>{const b=document.createElement('button');b.type='button';b.dataset.icon=icon;b.textContent=t(label);b.onclick=action(fn);form.append(b);};
+    if(/\.js$/i.test(asset.id))button('Editar script','code',()=>openProjectScript(id));
     if(isPrefabAsset(asset.id)||/\.glb$/i.test(asset.id))button('Añadir a escena','add',()=>placeAsset(id));
     if(/\.glb$/i.test(asset.id)){
         const picker=document.createElement('input');picker.type='file';picker.hidden=true;picker.accept='.glb';form.append(picker);
@@ -600,14 +675,14 @@ function assetActions(asset){
                     });
                     if(current())automaticPreview();status('Material guardado');return true;
                 }catch(error){if(current())refreshInspector();throw error;}
-            }),t,(current,apply)=>openAssetPicker(apply,current,'texture'),async textureId=>{
+            }),t,(current,apply,dropped)=>openAssetPicker(apply,current,'texture',dropped),async textureId=>{
                 if(!current())return null;
                 // Reuse the Assets raster canvas when available; otherwise read
                 // through the existing bounded texture preview path, not WebGPU.
                 const cached=assetBrowser.previews.get(textureId);
                 if(cached&&cached.dataset.previewKind!=='3d')return cached;
                 return (await resources.previewTexture(textureId,{maxEdge:64,maxBytes:ASSET_LIMIT})).canvas;
-            });
+            },bindPropertyReset);
         }).catch(error=>{if(current()){note.textContent=error.message;reportError(error);}});
     }
 }
@@ -622,9 +697,14 @@ function bindPreviewPointer(surface,drag,zoom,reset){
     surface.ondblclick=reset;
     surface.onkeydown=ev=>{const moves={ArrowLeft:[-20,0],ArrowRight:[20,0],ArrowUp:[0,-20],ArrowDown:[0,20]};if(moves[ev.key])drag(...moves[ev.key]);else if(ev.key==='+'||ev.key==='=')zoom(-100);else if(ev.key==='-')zoom(100);else if(ev.key==='0')reset();else return;ev.preventDefault();ev.stopPropagation();};
 }
-async function moveSelectedAsset(asset){
-    const path=prompt(t('Ruta relativa a assets'),[assetBrowser.folder,asset.id].filter(Boolean).join('/'));if(path===null)return;
-    const parts=path.split('/'),name=parts.pop();await withProject(async()=>{await project.call('assetMove',{id:asset.assetId,folder:parts.join('/'),name});await assetBrowser.navigate(parts.join('/'));assetBrowser.select(name);refreshInspector();if(/\.js$/i.test(name))await refreshScriptSearch();});
+const movableAsset=asset=>!/\.(glb|mesh\.json)$/i.test(asset.id)&&!isMaterialAsset(asset.id);
+async function moveSelectedAssets(assets){
+    const multiple=assets.length>1,source=assetBrowser.folder;
+    const path=prompt(multiple?`${t('Carpeta de destino relativa a assets')} · ${assets.length}`:t('Ruta relativa a assets'),multiple?source:[source,assets[0].id].filter(Boolean).join('/'));if(path===null)return;
+    const parts=path.split('/'),name=multiple?null:parts.pop(),folder=multiple?path:parts.join('/');
+    await withProject(async()=>{await project.call('assetMove',multiple?{ids:assets.map(asset=>asset.assetId),folder}:{id:assets[0].assetId,folder,name});
+        if(!await assetBrowser.navigate(folder))throw Error('Asset list could not be refreshed');
+        assetBrowser.select(multiple?assets.map(asset=>asset.id):name);refreshInspector();if(assets.some(asset=>/\.js$/i.test(asset.id)))await refreshScriptSearch();});
 }
 async function refreshSelectedTexture(asset,source=null){
     const id=asset.assetId,mime=textureMime(asset.id);let options;
@@ -634,13 +714,26 @@ async function refreshSelectedTexture(asset,source=null){
     const count=await withProject(async()=>{const value=await projectResources.refreshTexture(id,session,options);await assetBrowser.refreshSelection();return value;});
     refreshInspector();status(`${t('Textura actualizada')} · ${count}`);
 }
+async function showAssetReferences(assets){
+    const report=await withProject(async()=>{
+        await project.writes;
+        if(project.unsaved)throw Error(t('Guardá la escena antes de consultar referencias'));
+        return project.call('assetReferences',{ids:assets.map(asset=>asset.assetId)});
+    });
+    const lines=(count,rows)=>[...rows,...(count>rows.length?[`… (+${count-rows.length})`]:[])].join('\n')||'—';
+    $('assetReferenceReport').textContent=[`${t('Assets registrados')} · ${report.registered} | ${t('Escenas')} · ${report.scenes}`,
+        `${t('Referencias de la selección')} · ${report.referenceCount}\n${lines(report.referenceCount,report.references.map(ref=>`${ref.from} → ${ref.to}`))}`,
+        `${t('Sin referencias detectadas')} · ${report.unreferencedCount}\n${lines(report.unreferencedCount,report.unreferenced)}`].join('\n\n');
+    const dialog=$('assetReferenceDialog');dialog.onclose=()=>{$('assetReferenceReport').textContent='';};dialog.showModal();
+}
 function openAssetContext(asset,ev,opener){
-    const items=[];
+    const assets=assetBrowser.selectedEntries,items=[{label:'Consultar referencias',icon:'eye',run:action(()=>showAssetReferences(assets))}];
+    if(assets.length>1){items.push({label:'Mover selección',icon:'move',disabled:!assets.every(movableAsset),run:action(()=>moveSelectedAssets(assets))});actantMenu.open(items,ev.clientX,ev.clientY,opener,t('Menú de assets'));return;}
     if(textureMime(asset.id))items.push({label:'Recargar textura',icon:'refresh',run:action(()=>refreshSelectedTexture(asset))},{label:'Reemplazar textura',icon:'asset-import',run:()=>{
         const picker=document.createElement('input');picker.type='file';picker.accept=asset.id.slice(asset.id.lastIndexOf('.'));
         const resources=projectResources;picker.onchange=action(()=>{if(picker.files[0]&&resources===projectResources)return refreshSelectedTexture(asset,picker.files[0]);});picker.click();
     }});
-    if(!/\.(glb|mesh\.json)$/i.test(asset.id)&&!isMaterialAsset(asset.id))items.push({label:'Mover o renombrar',icon:'move',run:action(()=>moveSelectedAsset(asset))});
+    if(movableAsset(asset))items.push({label:'Mover o renombrar',icon:'move',run:action(()=>moveSelectedAssets([asset]))});
     if(items.length)actantMenu.open(items,ev.clientX,ev.clientY,opener,t('Menú de assets'));
 }
 
@@ -656,7 +749,36 @@ function bindAssetPicker(){
         prefab:{catalog:'prefabAssets',title:'Elegir prefab…',icon:'group'},
         actant:{title:'Elegir actante…',icon:'group',component:'cameraController'}
     };
-    let items=[],target=null,choice=null,kind='material',stagedModel=null;
+    let items=[],targets=[],choice=null,kind='material',stagedModel=null,scriptIndex;
+    const validTargets=()=>targets.length>0&&targets.every(node=>session.contains(node)&&node.getComponent(types[kind].component));
+    // One commit path for the picker and property drops; never retain a second registry.
+    const assignReference=async(entities,kind,id,valid)=>{
+        const resources=projectResources;
+        const patch=(type,key,value)=>patchCommonComponent(entities,type,key,value,{assets:session.assets,renderer:engine.renderer});
+        if(!valid())throw Error('Asset target unavailable');requireEditable(entities);
+        if(kind==='mesh'){
+            const mesh=session.assets.get(id);if(!engine.renderer.meshes.has(mesh))throw Error('Invalid mesh');
+            edit(()=>{patch('render','mesh',mesh);select(entities,false);},false,entities);return true;
+        }
+        if(kind==='actant'){
+            for(const node of entities)validateCameraTarget(node,id);
+            edit(()=>patch('cameraController','target',id),false,entities);return true;
+        }
+        if(kind==='script'){
+            edit(()=>{
+                if(scriptIndex===undefined&&entities.every(a=>a.getComponent('script').bindings===undefined))patch('script','asset',id);
+                else for(const a of entities){const bindings=scriptBindings(a.getComponent('script')),index=scriptIndex??-1;if(index<0)bindings.push({asset:id,enabled:true,attributes:{}});else {if(!bindings[index])throw Error('Script binding unavailable');bindings[index]={asset:id,enabled:bindings[index].enabled,attributes:{}};}setScriptBindings(a,bindings);}
+            },false,entities);return true;
+        }
+        if(kind==='audio'){edit(()=>{patch('audioSource','clip',id);for(const node of entities)engine.audio.stop(node);},false,entities);return true;}
+        const retained=new Set(resources.loaded.keys());let committed=false;
+        try{
+            let material=resources.assets.get(id);
+            if(!material){const item=await resources.load(id);if(item.kind!=='material')throw Error('Expected material asset');material=item.material;}
+            if(projectResources!==resources||!valid())return false;
+            edit(()=>{patch('render','material',material);select(entities,false);},false,entities);committed=true;return true;
+        }finally{if(!committed)resources.releaseExcept(retained);}
+    };
     const releaseStaged=()=>{if(stagedModel){const {resources,retained}=stagedModel;stagedModel=null;if(resources===projectResources)resources.releaseExcept(retained);}};
     const choose=id=>{choice=id;apply.disabled=!choice;for(const row of rows.window.children)row.setAttribute('aria-pressed',String(row.dataset.id===id));};
     const render=(reveal=false)=>{
@@ -665,36 +787,42 @@ function bindAssetPicker(){
         rows.set(visible,{rowRem:2,render:item=>{const b=document.createElement('button');b.type='button';b.dataset.id=item.id;b.dataset.icon=types[kind].icon;b.textContent=item.path;b.title=item.path;b.setAttribute('aria-pressed',String(item.id===choice));b.onclick=()=>choose(item.id);return b;},reveal:reveal?visible.findIndex(a=>a.id===choice):-1});
         $('materialCount').textContent=String(visible.length);
     };
+    const openChoices=(entities,available,current)=>{
+        items=available;targets=entities;choice=current??(kind==='model'?items[0]?.id??null:null);filter.value='';panel.scrollTop=0;
+        const searchLabel=kind==='actant'?'Buscar actantes':'Buscar assets';filter.parentElement.dataset.i18n=searchLabel;filter.parentElement.firstChild.textContent=t(searchLabel)+' ';
+        const title=types[kind].title;dialog.querySelector('h2').dataset.i18n=title;dialog.querySelector('h2').textContent=t(title);panel.setAttribute('aria-label',t(title));
+        apply.dataset.i18n=kind==='model'?'Cargar mallas':'Aplicar';apply.textContent=t(apply.dataset.i18n);dialog.querySelector('.dialog-error').textContent='';if(!dialog.open)dialog.showModal();render(true);choose(choice);
+    };
+    const loadMeshes=async(id,entities,valid,descriptor=null)=>{
+        const resources=projectResources,retained=new Set(resources.loaded.keys());let ready=false;
+        try{
+            const item=await resources.load(id);
+            if(item.kind!=='model')throw Error('Expected a model');
+            if(projectResources!==resources||!valid())return;
+            let keys=item.keys.filter(key=>key.startsWith(id+':mesh:'));
+            if(descriptor){
+                const byMesh=new Map(keys.map(key=>[resources.assets.get(key),key]));
+                keys=descriptor.primitives.map((_,i)=>byMesh.get(item.model.getStaticMesh(descriptor.index,i)));
+                if(keys.some(key=>!key)||item.model.getStaticMesh(descriptor.index,keys.length))throw Error('Invalid mesh descriptor');
+            }
+            if(!keys.length)throw Error('Model has no selectable meshes');
+            if(descriptor&&keys.length===1){ready=await assignReference(entities,'mesh',keys[0],valid);return;}
+            const meshes=keys.map(key=>({id:key,path:'Mesh '+key.split(':').at(-1)}));
+            kind='mesh';openChoices(entities,meshes,meshes[0].id);stagedModel={resources,retained};ready=true;
+        }finally{if(!ready)resources.releaseExcept(retained);}
+    };
     filter.oninput=()=>{panel.scrollTop=0;render();};
     $('cancelMaterial').onclick=()=>dialog.close();
-    dialog.onclose=()=>{releaseStaged();items=[];target=null;choice=null;rows.set([],{rowRem:2,render:()=>document.createElement('div')});};
+    dialog.onclose=()=>{releaseStaged();items=[];targets=[];choice=null;rows.set([],{rowRem:2,render:()=>document.createElement('div')});};
     $('materialForm').onsubmit=ev=>{ev.preventDefault();return action(async()=>{
-        const entity=target,id=choice,resources=projectResources;
-        if(kind==='texture'){const item=items.find(item=>item.id===id);if(!item||typeof entity!=='function')throw Error('Asset target unavailable');dialog.close();await entity(id,item.path);return;}
-        if(!id||!session.contains(entity))throw Error('Asset target unavailable');
+        const entities=targets,actant=entities.at(-1),id=choice,resources=projectResources;
+        if(kind==='texture'){const item=items.find(item=>item.id===id);if(!item||typeof actant!=='function')throw Error('Asset target unavailable');dialog.close();await actant(id,item.path);return;}
+        if(!id||!session.contains(actant)||types[kind].component&&!validTargets())throw Error('Asset target unavailable');
         if(kind==='model'){
-            if(!entity.getComponent('render'))throw Error('Render target unavailable');
-            await withProject(async()=>{
-                const retained=new Set(resources.loaded.keys());let ready=false;
-                try{
-                    const item=await resources.load(id);
-                    if(item.kind!=='model')throw Error('Expected a model');
-                    if(!dialog.open||target!==entity||choice!==id||projectResources!==resources)return;
-                    const meshes=item.keys.filter(key=>key.startsWith(id+':mesh:')).map(key=>({id:key,path:'Mesh '+key.split(':').at(-1)}));
-                    if(!meshes.length)throw Error('Model has no selectable meshes');
-                    stagedModel={resources,retained};kind='mesh';items=meshes;filter.value='';panel.scrollTop=0;
-                    dialog.querySelector('h2').dataset.i18n=types.mesh.title;dialog.querySelector('h2').textContent=t(types.mesh.title);panel.setAttribute('aria-label',t(types.mesh.title));
-                    apply.dataset.i18n='Aplicar';apply.textContent=t('Aplicar');choice=meshes[0].id;render(true);choose(choice);ready=true;
-                }finally{if(!ready)resources.releaseExcept(retained);}
-            });return;
-        }
-        if(kind==='mesh'){
-            const mesh=session.assets.get(id);if(!entity.getComponent('render')||!engine.renderer.meshes.has(mesh))throw Error('Invalid mesh');
-            edit(()=>{componentPatch(entity,'render','mesh',mesh,{assets:session.assets,renderer:engine.renderer});select(entity,false);});
-            stagedModel=null;dialog.close();return;
+            await withProject(()=>loadMeshes(id,entities,()=>dialog.open&&targets===entities&&choice===id&&validTargets()));return;
         }
         if(kind==='prefab'){
-            const document=session.prefab(entity),path=items.find(item=>item.id===id)?.path;
+            const document=session.prefab(actant),path=items.find(item=>item.id===id)?.path;
             if(!path)throw Error('Prefab target unavailable');
             if(!confirm(t('¿Actualizar esta plantilla? Las copias existentes no cambiarán.')+'\n'+path))return;
             await withProject(async()=>{
@@ -703,77 +831,90 @@ function bindAssetPicker(){
                 dialog.close();status('Prefab actualizado');
             });return;
         }
-        if(!entity.getComponent(types[kind].component))throw Error('Asset target unavailable');
-        if(kind==='actant'){
-            const actant=engine.world.guids.get(id);if(!session.contains(actant)||actant===session.cursor||sceneModelRoot(actant)&&sceneModelRoot(actant)!==actant)throw Error('Target unavailable');
-            for(let p=actant;p;p=p.parent)if(p===entity)throw Error('Camera cannot follow itself or its descendants');
-            edit(()=>componentPatch(entity,'cameraController','target',id,{assets:session.assets,renderer:engine.renderer}));dialog.close();return;
-        }
-        if(kind==='script'){edit(()=>componentPatch(entity,'script','asset',id,{assets:session.assets,renderer:engine.renderer}));dialog.close();return;}
-        if(kind==='audio'){
-            engine.audio.stop(entity);edit(()=>componentPatch(entity,'audioSource','clip',id,{assets:session.assets,renderer:engine.renderer}));dialog.close();return;
-        }
-        await withProject(async()=>{
-            const retained=new Set(resources.loaded.keys());let committed=false;
-            try{
-                let material=resources.assets.get(id);
-                if(!material){const item=await resources.load(id);if(item.kind!=='material')throw Error('Expected material asset');material=item.material;}
-                if(!dialog.open||target!==entity||choice!==id||!session.contains(entity)||projectResources!==resources)return;
-                edit(()=>{componentPatch(entity,'render','material',material,{assets:session.assets,renderer:engine.renderer});select(entity,false);});committed=true;dialog.close();
-            }finally{if(!committed)resources.releaseExcept(retained);}
-        });
+        const valid=()=>dialog.open&&targets===entities&&choice===id&&projectResources===resources&&validTargets();
+        const assign=()=>assignReference(entities,kind,id,valid);
+        if(await (kind==='material'?withProject(assign):assign())){stagedModel=null;dialog.close();}
     })();};
-    return action(async(entity,current,assetKind='material')=>{
+    return action(async(actant,current,assetKind='material',dropped=false,bindingIndex)=>{
+        scriptIndex=bindingIndex;
+        if(dropped&&assetKind==='texture'){
+            const [item]=await withProject(()=>project.call('textureAssets',{ids:[current]}));
+            if(!item||typeof actant!=='function')throw Error('Asset target unavailable');
+            await actant(item.id,item.path);return;
+        }
         await withProject(async()=>{
-            kind=assetKind;let catalog;
+            if(dropped&&assetKind==='meshdescriptor'){
+                const resources=projectResources,entities=selection.has(actant)?[...selection]:[actant];
+                const valid=()=>projectResources===resources&&entities.every(node=>session.contains(node)&&node.getComponent('render'));
+                requireEditable(entities);const descriptor=await readModelDescriptor(resources,current,true);
+                if(!valid())throw Error('Asset target unavailable');
+                await loadMeshes(descriptor.source,entities,valid,descriptor);return;
+            }
+            kind=assetKind;const entities=types[kind].component&&selection.has(actant)?[...selection]:[actant];if(types[kind].component)requireEditable(entities);let catalog;
             if(kind==='actant'){
-                catalog=[];const stack=[{e:session.root,path:''}];while(stack.length){const {e,path}=stack.pop();if(e===session.cursor||e===entity)continue;const name=path?path+' / '+e.name:e.name;catalog.push({id:e.guid,path:name});if(!sceneModelRoot(e))for(const child of e.children)stack.push({e:child,path:name});}
+                catalog=[];const excluded=new Set(entities),stack=[{e:session.root,path:''}];while(stack.length){const {e,path}=stack.pop();if(e===session.cursor||excluded.has(e))continue;const name=path?path+' / '+e.name:e.name;catalog.push({id:e.guid,path:name});if(!sceneModelRoot(e))for(const child of e.children)stack.push({e:child,path:name});}
             }else if(kind==='mesh'){catalog=[];for(const [id,mesh] of session.assets)if(engine.renderer.meshes.has(mesh))catalog.push({id,path:id});}
             else{catalog=await project.call(types[kind].catalog);if(kind==='script'){scriptSearchSerial++;scriptNames=new Map(catalog.map(({id,path})=>[id,path]));}}
             const byId=new Map(catalog.map(item=>[item.id,item]));
             if(kind==='material')for(const [id,material] of session.assets)if(engine.renderer.materials.has(material)&&!byId.has(id))byId.set(id,{id,path:id});
-            items=[...byId.values()].sort((a,b)=>a.path.localeCompare(b.path));target=entity;choice=byId.has(current)?current:kind==='model'?items[0]?.id??null:null;filter.value='';panel.scrollTop=0;
-            const searchLabel=kind==='actant'?'Buscar actantes':'Buscar assets';filter.parentElement.dataset.i18n=searchLabel;filter.parentElement.firstChild.textContent=t(searchLabel)+' ';
-            const title=types[kind].title;dialog.querySelector('h2').dataset.i18n=title;dialog.querySelector('h2').textContent=t(title);panel.setAttribute('aria-label',t(title));
-            apply.dataset.i18n=kind==='model'?'Cargar mallas':'Aplicar';apply.textContent=t(apply.dataset.i18n);dialog.querySelector('.dialog-error').textContent='';dialog.showModal();render(true);choose(choice);
+            if(dropped){
+                if(!byId.has(current))throw Error('Asset target unavailable');
+                const valid=()=>entities.every(node=>session.contains(node)&&node.getComponent(types[assetKind].component));
+                if(kind!=='model'){await assignReference(entities,kind,current,valid);return;}
+                if(!valid())throw Error('Asset target unavailable');
+            }
+            openChoices(entities,[...byId.values()].sort((a,b)=>a.path.localeCompare(b.path)),byId.has(current)?current:null);
         });
     });
 }
 let openAssetPicker;
+function bindPropertyReset(wrap,input,run,blocked=()=>false){
+    wrap.title=t('Restablecer valor sugerido');
+    const allowed=()=>!game&&!busy&&input.isConnected&&!input.matches(':disabled')&&!blocked();
+    wrap.oncontextmenu=ev=>{
+        ev.preventDefault();if(!allowed())return;
+        const r=input.getBoundingClientRect();actantMenu.open([{label:'Restablecer valor sugerido',run:()=>{if(allowed())run();}}],ev.clientX||r.left,ev.clientY||r.bottom,input,t('Propiedad'));
+    };
+}
 function refreshInspector(){
     retryPreview=null;interactivePreviewKey=null;
     refreshModeButtons();
-    const selectedAsset=activeAsset();
-    $('duplicate').disabled=$('remove').disabled=!!externalSelection()||selected===session.root||selected===session.cursor;
+    const selectedAsset=activeAsset(),blocked=!externalSelection()&&editBlocked(selection);
+    $('duplicate').disabled=$('remove').disabled=!!externalSelection()||selected===session.root||selected===session.cursor||blocked;
     $('updatePrefab').disabled=$('savePrefab').disabled=$('duplicate').disabled||selection.size>1;
-    $('space').disabled=selection.size>1||gizmos.mode!=='translate';
+    $('space').disabled=selection.size===1&&gizmos.mode!=='translate';updateSpaceIcon();updatePivotButton();
     $('preview').disabled=!!externalSelection()||selection.size>1||!selected.getComponent('camera')?.enabled||!selected.active;
+    if(selectedAsset?.multiple){transformInputs.length=0;const assets=assetBrowser.selectedEntries;renderAssetInspector($('inspector'),{id:`${t('Assets seleccionados')} (${assets.length})`,kind:'Assets',disk:true,bytes:assets.reduce((sum,a)=>sum+a.bytes,0)});return;}
     if(selectedAsset){transformInputs.length=0;renderAssetInspector($('inspector'),selectedAsset);if(selectedAsset.disk)assetActions(selectedAsset);return;}
     if(selectedScene?.project){transformInputs.length=0;renderProjectInspector($('inspector'),project.current);return;}
     if(selectedScene){transformInputs.length=0;const entry=selectedScene,form=$('inspector');renderAssetInspector(form,{id:entry.name,kind:'Escena',disk:!!project.current,bytes:entry.bytes??0,properties:{'Escena activa':entry.active?'✓':'—','Archivo de escena':project.current?'scenes/'+entry.name:undefined,'Modificado':entry.modified}});const button=document.createElement('button');button.type='button';button.dataset.icon='scene';button.textContent=t('Abrir escena');button.disabled=entry.active;button.onclick=action(()=>openSceneEntry(entry));form.append(button);return;}
-    renderInspector($('inspector'),selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly)),playback:action(fn=>{fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,cursor:session.cursor,cursorVisible:preferences.cursorVisible,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id)=>openAssetPicker(e,id,'script'):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});
+    const form=$('inspector'),targets=selection;
+    renderInspector(form,selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly,targets)),playback:action(fn=>{requireEditable(targets);fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,clipboard:componentClipboard?.path===project.current?.path?componentClipboard:null,copyComponent:action(copyComponent),pasteComponent:action(pasteComponent),resetProperty:(wrap,input,run)=>bindPropertyReset(wrap,input,run,()=>editBlocked(targets)),cursor:session.cursor,cursorVisible:preferences.cursorVisible,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id,index)=>openAssetPicker(e,id,'script',false,index):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{requireEditable([e]);if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});
+    if(blocked){const note=document.createElement('p');note.className='readonly';note.textContent=t('Edición bloqueada en la selección');form.prepend(note);for(const control of form.querySelectorAll('input,select,textarea,button'))control.disabled=true;}
 }
 function refresh(){
     if(!session.contains(selected))select(session.root,false);
     refreshTree();refreshScenes();refreshInspector();historyButtons();
 }
-function refreshTransform(force=false){for(const {input,read} of transformInputs){const value=Number(read().toFixed(5));if(force)input.defaultValue=value;if(force||document.activeElement!==input)input.value=value;}}
-function download(text,name,type){const blob=new Blob([text],{type});if(blob.size>MAX_FILE)throw Error('Archivo supera 2 MiB');const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return blob.size;}
+function refreshTransform(force=false){for(const {input,read} of transformInputs){const n=read(),value=n===null?'':Number(n.toFixed(5));if(force)input.defaultValue=value;if(force||document.activeElement!==input)input.value=value;}}
+function download(text,name,type,limit=MAX_FILE){const blob=new Blob([text],{type});if(blob.size>limit)throw Error('Archivo supera el límite de tamaño');const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);return blob.size;}
 function refreshModeButtons(){
     for(const b of document.querySelectorAll('[data-mode]')){
         const active=b.dataset.mode===gizmos.mode;
         b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));
-        b.disabled=selection.size>1||selected===session.cursor&&b.dataset.mode!=='translate';
+        b.disabled=selected===session.cursor&&b.dataset.mode!=='translate';
     }
 }
 function setMode(mode){
-    if(selection.size>1||selected===session.cursor&&mode!=='translate')return;
+    if(selected===session.cursor&&mode!=='translate')return;cancelPointer();
     gizmos.setMode(mode);refreshModeButtons();
-    $('space').disabled=mode!=='translate';updateSpaceIcon();
-    if(mode==='rotate'||mode==='scale')status(mode==='rotate'?'Rotación Euler local (orden XYZ)':'Escala local');
+    $('space').disabled=selection.size===1&&mode!=='translate';updateSpaceIcon();
+    if(selection.size>1)status(t('Transformación de selección · ')+t(mode==='translate'?'Mover':mode==='rotate'?'Rotar':'Escalar'));else if(mode==='rotate'||mode==='scale')status(mode==='rotate'?'Rotación Euler local (orden XYZ)':'Escala local');
 }
-function updateSpaceIcon(){const local=gizmos.mode!=='translate'||gizmos.space==='local';const b=$('space');b.dataset.icon=local?'local':'global';b.setAttribute('aria-pressed',String(local));b.title=t(local?'Espacio local':'Espacio global');}
-function changeSpace(){if(selection.size>1||gizmos.mode!=='translate')return;gizmos.setSpace(gizmos.space==='world'?'local':'world');updateSpaceIcon();}
+function updateSpaceIcon(){const local=selection.size===1&&gizmos.mode!=='translate'||gizmos.space==='local';const b=$('space');b.dataset.icon=local?'local':'global';b.setAttribute('aria-pressed',String(local));b.title=t(local?'Espacio local':'Espacio global');}
+function changeSpace(){if(selection.size===1&&gizmos.mode!=='translate')return;cancelPointer();gizmos.setSpace(gizmos.space==='world'?'local':'world');updateSpaceIcon();}
+function updatePivotButton(){const b=$('pivot'),active=gizmos.pivot==='active';b.disabled=selection.size<2||!!externalSelection();b.setAttribute('aria-pressed',String(active));b.title=t(active?'Pivote del actante activo':'Centro de selección');b.setAttribute('aria-label',b.title);}
+function changePivot(){if(selection.size<2||externalSelection())return;cancelPointer();gizmos.setPivot(gizmos.pivot==='center'?'active':'center');updatePivotButton();}
 function cancelPointer(){const moved=!!fly;fly=null;if(moved||viewportTimer!==null)flushViewport();if(dragPointer!==null){gizmos.cancel();dragPointer=null;dragState=null;refreshTransform(true);}gizmos.hover=null;previewQueue.kick();}
 function bindViewport(){
     const input=engine.input; // input owns keyboard and pointer capture; editor owns authoring gestures.
@@ -786,7 +927,7 @@ function bindViewport(){
         if(ev.button!==0||fly||dragPointer!==null)return;
         const [x,y]=local(ev);
         // Capture once per gesture; no scene serialization while moving.
-        if(selection.size===1&&gizmos.hit(x,y)){const before=capture();if(gizmos.begin(x,y)){dragState=before;dragPointer=ev.pointerId;return;}}
+        if(gizmos.hit(x,y)){requireEditable(selection);if(gizmos.begin(x,y)){try{dragState=capture();dragPointer=ev.pointerId;}catch(error){gizmos.cancel();throw error;}}else status("Transformación no disponible para esta selección",true);return;}
         const e=gizmos.pick(x,y);selectGesture(e??session.root,ev);
     }));
     canvas.addEventListener('pointermove',ev=>{
@@ -819,13 +960,13 @@ function bindViewport(){
         else if(ctrl&&ev.code==='KeyD'){ev.preventDefault();$('duplicate').click();}
         else if(ev.code==='Delete'&&selected!==session.root){ev.preventDefault();$('remove').click();}
         else if(!ctrl&&ev.code==='KeyF'&&ev.target.closest('#tree')){ev.preventDefault();frameSelection();}
-        else if(ev.target===canvas&&!ctrl){const mode={KeyW:'translate',KeyE:'rotate',KeyR:'scale'}[ev.code];if(mode)setMode(mode);else if(ev.code==='KeyX')changeSpace();else if(ev.code==='KeyF')frameSelection();}
+        else if(ev.target===canvas&&!ctrl){const mode={KeyW:'translate',KeyE:'rotate',KeyR:'scale'}[ev.code];if(mode)setMode(mode);else if(ev.code==='KeyX')changeSpace();else if(ev.code==='KeyP')changePivot();else if(ev.code==='KeyF')frameSelection();}
     });
 }
 function bindSplitters(){
     const root=$('viewport'),setters=[];
-    for(const [id,side,otherId] of [['splitLeft','left','panelatributes'],['splitRight','right','panelentity']]){
-        const el=$(id),panel=$(side==='left'?'panelentity':'panelatributes');let pointer=null;
+    for(const [id,side,otherId] of [['splitLeft','left','panelatributes'],['splitRight','right','panelactant']]){
+        const el=$(id),panel=$(side==='left'?'panelactant':'panelatributes');let pointer=null;
         const set=requested=>{if(root.clientWidth<=620||root.classList.contains('expanded')||layer!=='viewport')return;const w=panelWidth(side,requested,root.clientWidth,$(otherId).clientWidth);root.style.setProperty('--'+side,w+'px');el.setAttribute('aria-valuenow',String(w));};
         setters.push(()=>set(panel.clientWidth));
         el.onpointerdown=ev=>{if(ev.button!==0)return;pointer=ev.pointerId;el.setPointerCapture(pointer);el.classList.add('dragging');ev.preventDefault();};
@@ -842,16 +983,35 @@ function bindSplitters(){
     const resize=()=>{for(const set of setters)set();};
     if(typeof ResizeObserver==='function')new ResizeObserver(resize).observe(root);else window.addEventListener('resize',resize);
 }
+function switchLayer(next){
+    if(next===layer)return;actantMenu.close();closeSearchOptions();cancelPointer();layer=next;
+    for(const name of ['viewport','scripteditor','settings'])$(name).hidden=name!==layer;
+    for(const tab of document.querySelectorAll('.workspaces [data-layer]'))tab.classList.toggle('active',tab.dataset.layer===layer);
+    $('audit').disabled=layer!=='viewport';if(layer==='viewport'){engine.start();canvas.focus({preventScroll:true});}else engine.stop();
+}
+const scriptHash=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+function canReplaceScript(){return !scriptDocument||$('scriptText').value===scriptDocument.source||confirm('¿Descartar los cambios del script sin guardar?');}
+async function openProjectScript(id){
+    if(!canReplaceScript())return;
+    const path=project.current.path,file=await project.call('assetRead',{id,maxBytes:MAX_FILE}),bytes=assetBytes(file);
+    if(project.current.path!==path||!/\.js$/i.test(file.path))throw Error('Script unavailable');
+    const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes),hash=await scriptHash(bytes);
+    scriptDocument={id,path,hash,source};$('scriptName').value=file.path;$('scriptText').value=source;switchLayer('scripteditor');$('scriptText').focus();
+}
+async function saveScriptDocument(){
+    const source=$('scriptText').value;
+    if(!scriptDocument){const name=$('scriptName').value.trim();if(!/^[^/\\]+\.js$/i.test(name))throw Error('Nombre .js inválido');download(source,name,'text/javascript');status('Script descargado · no ejecutado');return;}
+    const doc=scriptDocument;if(project.current.path!==doc.path)throw Error('Script belongs to another project; reopen it');
+    const file=new Blob([source],{type:'text/javascript'});if(file.size>MAX_FILE)throw Error('Script supera 2 MiB');
+    const saved=await project.enqueueWrite(()=>project.request('scriptSave',{project:doc.path,id:doc.id,expectedHash:doc.hash,file}));
+    doc.hash=saved.hash;doc.source=source;if(scriptDocument===doc)$('scriptName').value=saved.path;status('Script guardado · no ejecutado');
+}
 function bindLayers(){
-    for(const b of document.querySelectorAll('[data-layer]'))b.onclick=action(()=>{
-        const next=b.dataset.layer;if(next===layer)return;actantMenu.close();closeSearchOptions();cancelPointer();layer=next;
-        for(const name of ['viewport','scripteditor','settings'])$(name).hidden=name!==layer;
-        for(const tab of document.querySelectorAll('.workspaces [data-layer]'))tab.classList.toggle('active',tab.dataset.layer===layer);
-        $('audit').disabled=layer!=='viewport';if(layer==='viewport'){engine.start();canvas.focus({preventScroll:true});}else engine.stop();
-    });
-    $('scriptOpen').onchange=action(async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file)return;if(file.size>MAX_FILE)throw Error('Script supera 2 MiB');$('scriptText').value=await file.text();$('scriptName').value=file.name;});
-    $('scriptSave').onclick=action(()=>{const name=$('scriptName').value.trim();if(!/^[^/\\]+\.js$/i.test(name))throw Error('Nombre .js inválido');download($('scriptText').value,name,'text/javascript');status('Script descargado · no ejecutado');});
-    $('scriptText').onkeydown=ev=>{if(ev.key==='Tab'){ev.preventDefault();ev.target.setRangeText('    ',ev.target.selectionStart,ev.target.selectionEnd,'end');}};
+    for(const b of document.querySelectorAll('[data-layer]'))b.onclick=action(()=>switchLayer(b.dataset.layer));
+    $('scriptOpen').onchange=action(async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file||!canReplaceScript())return;if(file.size>MAX_FILE)throw Error('Script supera 2 MiB');scriptDocument=null;$('scriptText').value=await file.text();$('scriptName').value=file.name;});
+    $('scriptSave').onclick=action(saveScriptDocument);
+    $('scriptText').onkeydown=ev=>{if((ev.ctrlKey||ev.metaKey)&&ev.key.toLowerCase()==='s'){ev.preventDefault();ev.stopPropagation();$('scriptSave').click();}else if(ev.key==='Tab'){ev.preventDefault();ev.target.setRangeText('    ',ev.target.selectionStart,ev.target.selectionEnd,'end');}};
+    window.addEventListener('beforeunload',ev=>{if(scriptDocument&&$('scriptText').value!==scriptDocument.source){ev.preventDefault();ev.returnValue='';}});
 }
 function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
     const before=preferences.language,oldCursor=preferences.cursorVisible;preferences=normalizePreferences(next);
@@ -864,6 +1024,7 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
         $(key).setAttribute('aria-pressed',String(preferences[key]));
     }
     gizmos.cursorVisible=preferences.cursorVisible;
+    for(const key of ['snapPosition','snapRotation','snapScale'])gizmos[key]=preferences[key];
     if(oldCursor!==preferences.cursorVisible&&selected===session?.cursor)refreshInspector();
     $('viewStats').hidden=!preferences.stats;
     engine.renderer.profiler.interval=preferences.stats&&engine.renderer.profiler.supported?600:0;
@@ -894,7 +1055,110 @@ function bindPreferences(){
     preferences=readPreferences(storage);
     applyPreferences(preferences,{persist:false,resetSpeed:true});
 }
+// Device loss is terminal for this engine instance. Disk operations remain
+// available, but never serialize the transient gameplay world.
+function recoverySceneJSON(){
+    if(!session||!project.current)throw Error('No hay escena para recuperar');
+    return game?.checkpoint.json??dragState?.json??snapshotJSON(session.document());
+}
+function bindBackups(){
+    const dialog=$('backupDialog'),form=$('backupForm');
+    async function refreshList(){
+        const files=await project.call('sceneBackups'),select=form.elements.backup;select.replaceChildren();
+        for(const file of files){const option=document.createElement('option');option.value=file.name;option.textContent=file.name+' · '+formatBytes(file.bytes);select.append(option);}
+        $('recoverBackup').disabled=!files.length;
+    }
+    $('sceneBackups').onclick=action(async()=>{await project.writes;await refreshList();form.elements.name.value='Recovered.json';dialog.querySelector('.dialog-error').textContent='';dialog.showModal();});
+    $('createBackup').onclick=action(()=>withProject(async()=>{
+        await queueSceneSave(session.document());const result=await project.call('sceneBackup',{name:project.current.scene});await refreshList();status(t('Copia de escena creada')+' · '+result.name);
+    }));
+    form.onsubmit=ev=>{ev.preventDefault();return action(()=>withProject(async()=>{
+        await project.writes;const name=form.elements.name.value;project.current.scenes=await project.call('sceneRecover',{backup:form.elements.backup.value,name});refreshScenes();dialog.close();status(t('Escena recuperada')+' · '+name);
+    }))();};
+    $('backupCancel').onclick=()=>{if(!busy)dialog.close();};dialog.addEventListener('cancel',ev=>{if(busy)ev.preventDefault();});
+}
+function bindRecovery(){
+    const dialog=$('deviceLossDialog');
+    const recover=()=>download(recoverySceneJSON(),project.current.scene,'application/json',SCENE_LIMIT);
+    $('downloadRecovery').onclick=()=>{try{recover();}catch(error){reportError(error);}};
+    $('retryRecoverySave').onclick=async()=>{
+        if(busy||actionDepth||!project.current){reportError(Error(t('Hay una operación en curso')));return;}
+        busy=true;$('retryRecoverySave').disabled=true;
+        try{
+            await project.writes;
+            if(game){if(project.unsaved)throw Error('Gameplay checkpoint is not saved');}
+            else await queueSceneSave(recoverySceneJSON(),{serialized:true});
+            status(t('Guardado')+' · '+project.current.scene);
+        }catch(error){reportError(error);}finally{busy=false;$('retryRecoverySave').disabled=false;}
+    };
+    $('reloadEditor').onclick=async()=>{
+        if(busy||actionDepth){reportError(Error(t('Hay una operación en curso')));return;}
+        await project.writes;
+        if(project.unsaved){reportError(Error(t('Guardá la escena antes de recargar')));return;}
+        window.location.reload();
+    };
+    dialog.addEventListener('cancel',ev=>ev.preventDefault());
+}
+function handleEngineError(error){
+    reportError(error);
+    if(!engine.deviceLoss)return;
+    clearViewportTimer();previewQueue.cancel()?.catch(console.error);gameHUDOverlay?.dispose();gameHUDOverlay=null;
+    const dialog=$('deviceLossDialog');
+    $('downloadRecovery').disabled=$('retryRecoverySave').disabled=!project.current;
+    if(!dialog.open)dialog.showModal();
+    dialog.querySelector('.dialog-error').textContent=error.message??String(error);
+}
+function bindGameExport(){
+    const dialog=$('exportDialog'),form=$('exportForm'),fields=form.elements;
+    $('exportGame').onclick=action(async()=>{
+        await project.writes;
+        if(project.unsaved)throw Error(t('Guardá la escena antes de exportar'));
+        const scenes=await project.call('scenes');
+        fields.name.value='Game';fields.trustedScripts.checked=false;fields.startScene.replaceChildren();fields.scenes.replaceChildren();
+        for(const entry of scenes){
+            for(const select of [fields.startScene,fields.scenes]){const option=document.createElement('option');option.value=option.textContent=entry.name;option.selected=select===fields.scenes||entry.name===project.current.info.startScene;select.append(option);}
+        }
+        fields.startScene.value=project.current.info.startScene;fields.resolution.value=$('gameAspect').value;
+        dialog.querySelector('.dialog-error').textContent='';dialog.showModal();
+    });
+    $('exportCancel').onclick=()=>dialog.close();
+    form.onsubmit=ev=>{ev.preventDefault();return action(async()=>{
+        const data={name:fields.name.value,trustedScripts:fields.trustedScripts.checked,startScene:fields.startScene.value,scenes:Array.from(fields.scenes.selectedOptions,option=>option.value),settings:{quality:fields.quality.value,fps:Number(fields.fps.value),resolution:fields.resolution.value==='auto'?null:fields.resolution.value.split('x').map(Number),touch:fields.touch.checked}};
+        await withProject(async()=>{
+            await project.writes;if(project.unsaved)throw Error(t('Guardá la escena antes de exportar'));
+            $('exportConfirm').disabled=$('exportCancel').disabled=true;
+            try{const result=await project.call('gameExport',data);dialog.close();status(t('Juego exportado')+' · '+result.path);}
+            finally{$('exportConfirm').disabled=$('exportCancel').disabled=false;}
+        });
+    })();};
+    dialog.addEventListener('cancel',ev=>{if(busy)ev.preventDefault();});
+}
+function bindGameInterface(){
+    const dialog=$('gameInterfaceDialog'),panel=$('hudFields'),preview=$('hudPreview'),select=$('hudSelect'),layoutForm=$('touchFields');
+    let draft=[],layout,overlay=null,serial=0;
+    const number=(parent,label,obj,key,min,max,step)=>{const input=document.createElement('input');input.type='number';input.min=min;input.max=max;input.step=step;input.value=obj[key];input.required=true;input.oninput=()=>obj[key]=input.valueAsNumber;labelControl(parent,label,input);};
+    const options=(parent,label,obj,key,values,change)=>{const input=selectControl(document,values.map(v=>[v,t(v)]),obj[key]);input.onchange=()=>{obj[key]=input.value;change?.();};labelControl(parent,label,input);};
+    function render(id=select.value){
+        select.replaceChildren();for(const widget of draft){const option=document.createElement('option');option.value=widget.id;option.textContent=widget.id+' · '+widget.type;select.append(option);}
+        if(draft.some(w=>w.id===id))select.value=id;
+        panel.replaceChildren();const item=draft.find(w=>w.id===select.value);$('hudRemove').disabled=!item;$('hudAdd').disabled=draft.length>=32;if(!item)return;
+        options(panel,t('Tipo'),item,'type',hudTypes,()=>render(item.id));
+        const input=document.createElement('input');input.maxLength=256;input.value=item.text;input.oninput=()=>item.text=input.value;labelControl(panel,t('Texto'),input);
+        options(panel,t('Anclaje'),item,'anchor',hudAnchors);
+        number(panel,'X (0–1)',item,'x',0,1,.01);number(panel,'Y (0–1)',item,'y',0,1,.01);number(panel,t('Ancho (0–1)'),item,'width',.05,1,.01);
+        if(item.type==='progress')number(panel,t('Progreso'),item,'value',0,1,.01);
+        if(item.type==='button')options(panel,t('Acción'),item,'action',hudActions);
+        if(item.type==='image'){const button=document.createElement('button');button.type='button';button.textContent=item.asset||t('Elegir textura…');button.onclick=()=>openAssetPicker((id,path)=>{if(!dialog.open||!draft.includes(item))return;if(!textureMime(path)||textureMime(path)==='image/ktx2')throw Error('HUD requires a raster image');item.asset=id;render(item.id);},item.asset,'texture');labelControl(panel,t('Imagen'),button);}
+    }
+    function showPreview(){const widgets=gameHUD(draft),config=touchLayout(layout);overlay?.dispose();overlay=mountGameHUD(preview,widgets,{interactive:false,resolveImage:(id,signal)=>hudImage(projectResources.read,id,signal),onError:reportError});preview.style.setProperty('--move-end',config.moveEnd*100+'%');preview.style.setProperty('--jump-start',config.jumpStart*100+'%');preview.style.setProperty('--jump-top',config.jumpTop*100+'%');}
+    $('gameInterface').onclick=action(()=>{draft=gameHUD(project.current.info.hud).map(w=>({asset:'',action:'event',value:0,...w}));layout=touchLayout(project.current.info.touchLayout);layoutForm.replaceChildren();for(const [key,label,min,max,step] of [['moveEnd','Mover hasta X',.15,.75,.01],['jumpStart','Salto desde X',.15,.95,.01],['jumpTop','Salto desde Y',.25,.95,.01],['radius','Radio del joystick (px)',12,128,1]])number(layoutForm,t(label),layout,key,min,max,step);render();dialog.showModal();showPreview();});
+    select.onchange=()=>render();$('hudAdd').onclick=()=>{if(draft.length>=32)return;let id;do{id='widget-'+(++serial);}while(draft.some(w=>w.id===id));draft.push({id,type:'text',text:'Texto',anchor:'top-left',x:.04,y:.04,width:.3,action:'event',value:0,asset:''});render(id);};
+    $('hudRemove').onclick=()=>{draft=draft.filter(w=>w.id!==select.value);render();};$('hudRefresh').onclick=action(showPreview);
+    $('hudCancel').onclick=()=>{if(!busy)dialog.close();};dialog.addEventListener('cancel',ev=>{if(busy)ev.preventDefault();});dialog.onclose=()=>{overlay?.dispose();overlay=null;draft=[];layout=null;panel.replaceChildren();layoutForm.replaceChildren();select.replaceChildren();};
+    $('hudForm').onsubmit=ev=>{ev.preventDefault();return action(()=>withProject(async()=>{await project.saveSettings({hud:gameHUD(draft),touchLayout:touchLayout(layout)});dialog.close();status('Interfaz de juego guardada');}))();};
+}
 function bindMenus(){
+    bindGameExport();bindRecovery();bindBackups();bindGameInterface();
     const bar=$('menubar'),menus=[...bar.querySelectorAll('details')];
     const close=except=>{for(const menu of menus)if(menu!==except)menu.open=false;};
     for(const menu of menus)menu.addEventListener('toggle',()=>{if(menu.open)close(menu);});
@@ -906,7 +1170,7 @@ function bindMenus(){
     document.addEventListener('pointerdown',ev=>{if(!bar.contains(ev.target))close();});
     document.addEventListener('keydown',ev=>{if(ev.key==='Escape')close();});
     $('openScene').onclick=()=> $('open').click();
-    $('help').onclick=()=>$('helpDialog').showModal();$('profiler').onclick=action(showProfiler);
+    $('unifiedLab').onclick=()=>window.open('./audits/unified-update.html','_blank','noopener');$('help').onclick=()=>$('helpDialog').showModal();$('profiler').onclick=$('gameProfiler').onclick=action(showProfiler,true);$('cpuProfileCapture').onclick=action(toggleCpuProfile,true);
 }
 // Explicit samples only. Heap is browser-reported (when available); other
 // categories are logical counters, not additive physical RAM measurements.
@@ -914,6 +1178,19 @@ function memoryReport(){
     return {...engine.memoryReport(),editor:{residentAssets:projectResources?.loaded.size??0,
         undoStates:undo.length,redoStates:redo.length,historyJSONChars:[...undo,...redo].reduce((n,state)=>n+state.json.length,0),
         thumbnailEntries:assetBrowser.previews.size,pendingWrites:project.pendingWrites}};
+}
+function renderCpuProfile(report){
+    const panel=$('cpuProfileReport'),button=$('cpuProfileCapture'),profile=engine.renderer.cpuProfiler;panel.replaceChildren();
+    button.disabled=!profile;button.textContent=t(profile?.enabled?'Detener registro CPU':'Iniciar registro CPU');
+    if(!report?.enabled)return;
+    renderAssetProperties(panel,'Registro CPU',{'Muestras':report.samples,'Capacidad':report.capacity,'Buffer CPU':formatBytes(report.bufferBytes)});
+    const metrics=Object.fromEntries(Object.entries(report.metrics).filter(([key])=>!['rafCallbacks'].includes(key)).map(([key,m])=>[key,[m.p50,m.p95,m.p99,m.max].map(v=>v==null?'—':v.toFixed(3)).join(' / ')]));
+    renderAssetProperties(panel,'CPU P50 / P95 / P99 / Máx · ms',metrics);
+}
+function toggleCpuProfile(){
+    const profile=engine.renderer.cpuProfiler;if(!profile)return;
+    if(profile.enabled){const report=profile.report();profile.configure(false);renderCpuProfile(report);}
+    else{profile.configure(true);$('profilerDialog').close();}
 }
 async function showProfiler(){
     busy=true;
@@ -927,22 +1204,25 @@ async function showProfiler(){
         renderAssetProperties(stat,'Memoria',{'Heap JS':bytes(memory.heap?.usedBytes),'GPU contabilizada':bytes(memory.gpuTrackedBytes),'Pico GPU contabilizado':bytes(memory.gpuTrackedPeakBytes),'Fuentes de textura':bytes(memory.textureSourceBytes),'Texturas GPU':bytes(memory.textureGPUBytes),'Fuentes de geometría':bytes(memory.staticGeometrySourceBytes),'Fuentes de terreno':bytes(memory.terrainSourceBytes),'Recursos residentes':memory.editor.residentAssets});
         const pages=engine.staticStreaming?.report(),chunks=engine.visualStreaming?.report();
         if(pages&&chunks)renderAssetProperties(stat,'Streaming',{'Páginas residentes':pages.residentPages,'Chunks residentes':chunks.residentChunks,'Chunks pendientes':chunks.pendingChunks,'Geometría de páginas':bytes(pages.geometryBytes),'Geometría de chunks':bytes(chunks.geometryBytes)});
+        renderCpuProfile(r.cpuProfiler?.report());
+        if(game){engine.input.exitPointerLock();engine.input.clear();}
         $('profilerDialog').showModal();
     }finally{busy=false;}
 }
 async function auditEditor(){
-    busy=true;cancelPointer();status('Ejecutando auditoría…');
+    busy=true;cancelPointer();applyViewFilters(false);status('Ejecutando auditoría…');
     const version=$('engineVersion').textContent,adapter=engine.adapter?.info?.description??null;
     try{
         const memoryBefore=memoryReport();console.info('Editor memory JSON '+JSON.stringify(memoryBefore));
         // Unlock audio before waiting on model jobs, while the user's gesture is recent.
         const audio=await auditAudio(),{auditInput}=await import('./audits/input-smoke.js'),input=auditInput();
+        const {auditUnifiedUpdate}=await import('./audits/unified-update-audit.js'),unifiedUpdate=auditUnifiedUpdate();
         let result;try{await Promise.all([...projectResources.loaded.values()].map(item=>item.model?.lodReady));const {runEditorAudit}=await import('./audit.js');result=await runEditorAudit(engine,session,gizmos,viewCamera);}catch(error){result={passed:false,error:error.message??String(error)};}
-        const passed=result.passed&&audio.passed&&input.passed;
-        console.info('Editor native audit JSON '+JSON.stringify({version,adapter,...result,audio,input,passed,memoryBefore,memoryReport:memoryReport()}));
+        const passed=result.passed&&audio.passed&&input.passed&&unifiedUpdate.passed;
+        console.info('Editor native audit JSON '+JSON.stringify({version,adapter,...result,audio,input,unifiedUpdate,passed,memoryBefore,memoryReport:memoryReport()}));
         status(passed?'Auditoría de editor aprobada':'Auditoría de editor fallida',!passed);
     }catch(error){console.error('Editor native audit JSON '+JSON.stringify({version,adapter,passed:false,error:error.message??String(error),memoryReport:memoryReport()}));throw error;}
-    finally{busy=false;}
+    finally{applyViewFilters();busy=false;}
 }
 function toggleExpand(){
     cancelPointer();const expanded=$('viewport').classList.toggle('expanded'),b=$('expandView');b.dataset.icon=expanded?'collapse':'expand';b.setAttribute('aria-pressed',String(expanded));b.title=t(expanded?'Restaurar viewport':'Expandir viewport');b.setAttribute('aria-label',b.title);
@@ -985,25 +1265,45 @@ async function importFiles(files){
 }
 // Gameplay borrows the existing world and renderer; authored data is a detached
 // checkpoint. No authoring event or autosave may operate until it is restored.
+function gameResolution(){
+    const viewport=$('viewport'),preset=$('gameAspect').value;
+    const fixed=!!game&&preset!=='auto';
+    if(fixed){
+        const [width,height]=preset.split('x').map(Number);
+        engine.renderer.setCanvasResolution(width,height);
+        viewport.style.setProperty('--game-aspect',width/height);
+    }else{
+        engine.renderer.setCanvasResolution();viewport.style.removeProperty('--game-aspect');
+    }
+    viewport.toggleAttribute('data-aspect',fixed);
+}
 function gameUI(){
     const active=!!game;if(active){actantMenu?.close();closeSearchOptions();}
-    for(const el of document.querySelectorAll('body > header, #panelentity, #panelatributes, #assetPanel, #splitLeft, #splitRight, #splitAssets, .viewtools > button:not([data-game])'))if(project.current)el.inert=active;
+    for(const el of document.querySelectorAll('body > header, #panelactant, #panelatributes, #assetPanel, #splitLeft, #splitRight, #splitAssets, .viewtools > button:not([data-game])'))if(project.current)el.inert=active;
     $('gamePlay').disabled=active&&(!game.paused||game.stopping);
     $('gamePause').disabled=!active||game.paused;
     $('gameStop').disabled=!active;
+    $('gameStep').disabled=!active||!game.paused||game.stopping;
+    $('gameAspect').disabled=active&&game.paused;
     $('gamePointerLock').disabled=!active||game.paused||typeof canvas.requestPointerLock!=='function';
-    $('viewport').dataset.game=active?(game.paused?'paused':'playing'):'editing';
+    $('viewport').dataset.game=active?(game.paused?'paused':'playing'):'editing';gameResolution();
+    if(!active){gameHUDOverlay?.dispose();gameHUDOverlay=null;}
+    else if(!gameHUDOverlay&&project.current.info.hud?.length)gameHUDOverlay=mountGameHUD(canvas.parentElement,project.current.info.hud,{resolveImage:(id,signal)=>hudImage(projectResources.read,id,signal),onError:reportError,onAction:item=>{
+        if(item.action==='play')action(playGame,true)();else if(item.action==='pause')action(pauseGame,true)();else if(item.action==='restart')action(async()=>{await stopGame();await playGame();},true)();else canvas.dispatchEvent(new CustomEvent('xactora-ui',{detail:{id:item.id}}));
+    }});
+    if(active){const layout=touchLayout(project.current.info.touchLayout),[move,look,jump]=canvas.parentElement.querySelectorAll('.touch-hints span');move.style.left=`${layout.moveEnd*50}%`;look.style.left=`${(layout.moveEnd+1)*50}%`;jump.style.left=`${(layout.jumpStart+1)*50}%`;jump.style.top=`${(layout.jumpTop+1)*50}%`;}
+
 }
-function stopVoices(){for(const entity of engine.audio.active.keys())engine.audio.stop(entity);}
+function stopVoices(){for(const actant of engine.audio.active.keys())engine.audio.stop(actant);}
 async function playGame(){
     if(game){
         if(!game.paused||game.stopping)return;
         if(game.suspendedAudio){await engine.audio.context.resume();game.suspendedAudio=false;}
-        engine.simulationEnabled=true;engine.input.setTouchControls(true);engine.start();game.paused=false;gameUI();canvas.focus({preventScroll:true});status('Juego en ejecución');return;
+        engine.simulationEnabled=true;engine.input.setTouchControls(true,project.current.info.touchLayout);engine.start();game.paused=false;gameUI();canvas.focus({preventScroll:true});status('Juego en ejecución');return;
     }
     cancelPointer();
     const validCamera=e=>session.contains(e)&&!sceneModelRoot(e)&&e.active&&e.getComponent('camera')?.enabled;
-    const camera=validCamera(selected)?selected:[...engine.world.query('camera')].map(c=>c.entity).find(validCamera);
+    const camera=validCamera(selected)?selected:[...engine.world.query('camera')].map(c=>c.actant).find(validCamera);
     if(!camera)throw Error(t('La escena necesita una cámara activa'));
     engine.physics.validateGameplay(session.root);
     engine.scripts.prepare(session.root,{validateOnly:true});
@@ -1015,9 +1315,9 @@ async function playGame(){
         engine.stop();stopVoices();
         // Start from authored values, not from a temporary animation pose.
         try{restore(checkpoint);engine.scripts.prepare(session.root);}catch(error){engine.start();throw error;}
-        game={checkpoint,paused:false,suspendedAudio:false};
+        game={checkpoint,paused:false,suspendedAudio:false};applyViewFilters(false);
         engine.camera=engine.world.guids.get(cameraGuid);gizmos.enabled=false;
-        engine.clock.reset();engine.simulationEnabled=true;engine.input.setTouchControls(true);gameUI();engine.start();canvas.focus({preventScroll:true});status('Juego en ejecución');
+        engine.physicsPresentation?.reset();engine.clock.reset();engine.simulationEnabled=true;engine.input.setTouchControls(true,project.current.info.touchLayout);gameUI();engine.start();canvas.focus({preventScroll:true});status('Juego en ejecución');
     }finally{busy=false;}
 }
 async function pauseGame(){
@@ -1034,13 +1334,15 @@ function stopGame(){
     let scriptError;try{engine.scenes?.clear();}catch(error){scriptError=error;}
     try{engine.scripts.clear({detach:true});}catch(error){scriptError=scriptError?new AggregateError([scriptError,error],'Gameplay cleanup failed'):error;}
     stopVoices();
-    restore(game.checkpoint);game=null;engine.clock.reset();gameUI();refresh();engine.start();status('Edición restaurada');if(scriptError)throw scriptError;
+    restore(game.checkpoint);game=null;applyViewFilters();engine.physicsPresentation?.reset();engine.clock.reset();gameUI();refresh();engine.start();status('Edición restaurada');if(scriptError)throw scriptError;
 }
 function bind(){
     $('gamePointerLock').onclick=()=>{if(!game||game.paused)return;if(engine.input.pointerLocked())engine.input.exitPointerLock();else engine.input.requestPointerLock().catch(error=>{if(error.name!=='AbortError')reportError(error);});};
-    document.addEventListener('pointerlockchange',()=>{$('gamePointerLock').setAttribute('aria-pressed',String(engine.input.pointerLocked()));});
+    document.addEventListener('pointerlockchange',()=>{$('gamePointerLock').setAttribute('aria-pressed',String(!engine.deviceLoss&&engine.input.pointerLocked()));});
     document.addEventListener('pointerlockerror',()=>{if(game)status('No se pudo bloquear el puntero',true);});
-    $('gamePlay').onclick=action(playGame,true);$('gamePause').onclick=action(pauseGame,true);$('gameStop').onclick=action(stopGame,true);gameUI();
+    $('gamePlay').onclick=action(playGame,true);$('gamePause').onclick=action(pauseGame,true);$('gameStop').onclick=action(stopGame,true);
+    $('gameStep').onclick=action(()=>{if(game?.paused&&!game.stopping)engine.start({singleFrame:true});},true);
+    $('gameAspect').onchange=gameResolution;gameUI();
     $('inspector').onsubmit=ev=>ev.preventDefault();$('filter').oninput=refreshTree;
     for(const tab of document.querySelectorAll('[data-tree-tab]'))tab.onclick=()=>{actantMenu.close();closeSearchOptions();for(const b of document.querySelectorAll('[data-tree-tab]')){const active=b===tab;b.setAttribute('aria-pressed',String(active));$(b.dataset.treeTab).hidden=!active;}};
     $('addScene').onclick=action(createProjectScene);$('expandView').onclick=action(toggleExpand);
@@ -1049,9 +1351,9 @@ function bind(){
     $('duplicate').onclick=action(()=>edit(()=>select(selectedRoots().map(e=>session.duplicate(e)),false)));$('remove').onclick=action(()=>edit(()=>{editorView();const parents=selectedRoots().map(e=>session.remove(e));select(parents.at(-1),false);}));
     $('new').onclick=action(createProjectScene);
     $('save').onclick=action(async()=>{await withProject(()=>queueSceneSave(session.document()));refreshScenes();status(t('Guardado')+' · '+project.current.scene);});
-    $('open').onchange=action(async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file)return;if(file.size>SCENE_LIMIT)throw Error('Escena supera 8 MiB');busy=true;try{const text=await file.text(),document=JSON.parse(text);if(projectResources)await projectResources.prepare(document);edit(()=>restore({json:text}));loadViewport(document.editorViewport);lastViewport=null;flushViewport();status('Escena cargada · formato v1/v2 compatible');}finally{busy=false;}});
+    $('open').onchange=action(async ev=>{const file=ev.target.files[0];ev.target.value='';if(!file)return;if(file.size>SCENE_LIMIT)throw Error('Escena supera 8 MiB');requireEditable([session.root]);busy=true;try{const text=await file.text(),document=JSON.parse(text);if(projectResources)await projectResources.prepare(document);edit(()=>restore({json:text}),false,[session.root]);loadViewport(document.editorViewport);lastViewport=null;flushViewport();status('Escena cargada · formato v1/v2 compatible');}finally{busy=false;}});
     $('undo').onclick=action(()=>historyMove(undo,redo));$('redo').onclick=action(()=>historyMove(redo,undo));
-    for(const b of document.querySelectorAll('[data-mode]'))b.onclick=action(()=>setMode(b.dataset.mode));$('space').onclick=action(changeSpace);
+    for(const b of document.querySelectorAll('[data-mode]'))b.onclick=action(()=>setMode(b.dataset.mode));$('space').onclick=action(changeSpace);$('pivot').onclick=action(changePivot);
     $('frame').onclick=action(frameSelection);$('resetView').onclick=action(()=>resetView());$('preview').onclick=action(()=>{if(externalSelection()||!selected.active||!selected.getComponent('camera')?.enabled)throw Error('Cámara inactiva');cancelPointer();gizmos.enabled=false;engine.camera=selected;$('preview').setAttribute('aria-pressed','true');status('Previsualización de cámara');});
     $('newProject').onclick=action(()=>showProjectDialog('create'));$('openProject').onclick=action(()=>showProjectDialog('open'));
     $('projectCreateMode').onclick=()=>{if(!busy)showProjectDialog('create');};$('projectOpenMode').onclick=()=>{if(!busy)showProjectDialog('open');};
@@ -1080,22 +1382,35 @@ function bind(){
     assetPanel.addEventListener('drop',ev=>{if(ev.dataTransfer?.types.includes('Files')){ev.preventDefault();importFiles([...ev.dataTransfer.files]).catch(reportError);}});
     canvas.addEventListener('dragover',ev=>{if(ev.dataTransfer?.types.includes('application/x-webgpu-asset')){ev.preventDefault();ev.dataTransfer.dropEffect='copy';}});
     canvas.addEventListener('drop',action(async ev=>{const id=ev.dataTransfer?.getData('application/x-webgpu-asset');if(!id)return;ev.preventDefault();await placeAsset(id);}));
+    const propertyDropKind=ev=>{
+        if(game||busy||externalSelection())return null;
+        const button=ev.target.closest('[data-material-id],[data-mesh-id],[data-audio-id],[data-script-id]');
+        if(!button)return null;
+        const kind=button.hasAttribute('data-mesh-id')?(ev.dataTransfer?.types.includes('application/x-webgpu-meshdescriptor')?'meshdescriptor':'model'):button.hasAttribute('data-material-id')?'material':button.hasAttribute('data-audio-id')?'audio':'script';
+        return ev.dataTransfer?.types.includes('application/x-webgpu-'+kind)?kind:null;
+    };
+    $('inspector').addEventListener('dragover',ev=>{if(propertyDropKind(ev)){ev.preventDefault();ev.dataTransfer.dropEffect='copy';}});
+    $('inspector').addEventListener('drop',ev=>{
+        const kind=propertyDropKind(ev);if(!kind)return;
+        ev.preventDefault();const id=ev.dataTransfer.getData('application/x-webgpu-'+kind);if(id)openAssetPicker(selected,id,kind,true);
+    });
     $('refreshAssets').onclick=action(async()=>{await assetBrowser.refresh();await refreshScriptSearch();});
-    $('assetPanel').oncontextmenu=ev=>{if(!project.current||game||busy)return;const row=ev.target.closest('.asset-item');if(row){const item=assetBrowser.items.find(a=>a.assetId&&a.assetId===row.dataset.assetId);if(item){if(assetBrowser.selected!==item.id)row.click();openAssetContext(item,ev,$('assets').querySelector(`[data-asset-id="${item.assetId}"]`));}}else if(!ev.target.closest('input,button,nav'))$('newAsset').click();};
+    $('assetPanel').oncontextmenu=ev=>{if(!project.current||game||busy)return;const row=ev.target.closest('.asset-item');if(row){const item=assetBrowser.items.find(a=>a.assetId&&a.assetId===row.dataset.assetId);if(item){if(!assetBrowser.selectedIds.has(item.id))row.click();openAssetContext(item,ev,$('assets').querySelector(`[data-asset-id="${item.assetId}"]`));}}else if(!ev.target.closest('input,button,nav'))$('newAsset').click();};
     $('hierarchy').oncontextmenu=action(ev=>{if(ev.target.closest('.hierarchy-tools,#hierarchySearchOptions'))return;ev.preventDefault();select(session.root);openPrimitiveMenu(ev);});
     const primitive=$('primitiveMenu');actantMenu=new ContextMenu($('actantContextMenu'));
     primitive.onclick=action(()=>{if(primitive.getAttribute('aria-expanded')==='true'){actantMenu.close(true);return;}const r=primitive.getBoundingClientRect();openPrimitiveMenu({clientX:r.left,clientY:r.bottom},true);});bindHierarchySearch();
     openAssetPicker=bindAssetPicker();$('audit').onclick=action(auditEditor);bindViewport();bindSplitters();bindLayers();bindPreferences();bindMenus();
 }
 async function main(){
-    engine=await xactoraengine.create(canvas,{bakingLights:'off',simulationEnabled:false});engine.onError=error=>{status(error.message??String(error),true);console.error(error);};
+    engine=await xactoraengine.create(canvas,{bakingLights:'off',simulationEnabled:false,interpolatePhysics:true});engine.onError=handleEngineError;
     try{
-        const r=engine.renderer,assets=new Map([['box',r.createMesh(boxGeometry())],['sphere',r.createMesh(sphereGeometry())],['matte',r.createMaterial({roughness:.65})]]);
+        const r=engine.renderer,assets=createBuiltinAssets(r);
         builtinAssets=assets;session=new SceneSession(engine,assets,{cursor:true});defaultScene();starter=JSON.stringify(session.snapshot());
-        viewCamera=engine.createEntity('Editor camera');viewCamera.addComponent('camera',{fov:60,near:.05,far:2000});
+        viewCamera=engine.createActant('Editor camera');viewCamera.addComponent('camera',{fov:60,near:.05,far:2000});
         gizmos=await Gizmos.create(r);gizmos.root=session.root;gizmos.cursor=session.cursor;resetView();select(session.root);bind();
-        assetBrowser=new AssetBrowser($('assetPanel'),assets,r,id=>{if(game||busy||!project.current||engine.disposed||engine.deviceLoss)return;cancelPointer();assetBrowser.select(id);selectedScene=null;gizmos.setSelection(null);
+        assetBrowser=new AssetBrowser($('assetPanel'),assets,r,(id,ev)=>{if(game||busy||!project.current||engine.disposed||engine.deviceLoss)return;cancelPointer();assetBrowser.select(id,ev);selectedScene=null;gizmos.setSelection(null);
             const active=previewQueue.active;if(active){const update=()=>{if(!game&&activeAsset()&&!busy){editorView();selectHierarchy($('tree'),null);}};active.task.then(update,update);}else{editorView();selectHierarchy($('tree'),null);}refreshInspector();},(id,options)=>projectResources.previewTexture(id,options));
+        assetBrowser.onOpenScript=action(openProjectScript);
         assetBrowser.beforeNavigate=()=>{retryPreview=null;interactivePreviewKey=null;};
         assetBrowser.onPreviewInvalidated=ids=>{if(ids==null)previewDone.clear();else for(const id of ids)previewDone.delete(id);previewSources=[];};
         assetBrowser.onPreviewVisible=id=>{
@@ -1115,7 +1430,7 @@ async function main(){
         const statFields=['statFPS','statDraws','statGPU','statCPU','statFrame'].map($);
         const ms=value=>Number.isFinite(value)?value.toFixed(2)+' ms':'—';
         let last=0;engine.frameSystems.add(()=>{const now=performance.now();if(!preferences.stats||layer!=='viewport'||now-last<250)return;last=now;const s=r.stats,frame=engine.frameTimeMs;const values=[frame>0?Math.round(1000/frame):'—',s.drawCalls??'—',ms(s.gpuTiming&&now-s.gpuTiming.timestamp<=2500?s.gpuMs:null),ms(s.cpuSubmitMs),ms(frame>0?frame:null)];for(let i=0;i<values.length;i++){const value=String(values[i]);if(statFields[i].textContent!==value)statFields[i].textContent=value;}});
-        window.addEventListener('beforeunload',ev=>{if(!game&&project.current&&(fly||viewportTimer!==null||lastViewport===null))flushViewport();if(project.pendingWrites||project.unsaved||(!game&&project.current&&lastViewport===null)){ev.preventDefault();ev.returnValue='';}});
+        window.addEventListener('beforeunload',ev=>{if(!engine.deviceLoss&&!game&&project.current&&(fly||viewportTimer!==null||lastViewport===null))flushViewport();if(project.pendingWrites||project.unsaved||(!engine.deviceLoss&&!game&&project.current&&lastViewport===null)){ev.preventDefault();ev.returnValue='';}});
         window.addEventListener('pagehide',ev=>{if(!ev.persisted){const draining=previewQueue.cancel();Promise.resolve(draining).catch(()=>{}).then(()=>engine.dispose()).catch(console.error);}});
     }catch(error){await engine.dispose();throw error;}
 }

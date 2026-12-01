@@ -1,0 +1,18 @@
+# 0.9.94 — Component Clipboard (candidata)
+
+Base 0.9.93 SHA-256 `e66453767dc1800d7dc1252a2006a8f6ebd161c79dfc67803f52aff05c71ae4f`. Dos auditorías físicas del operador: passed true, validationError null en ambas; 799858 triángulos, 23 draws, viewport 1061×464, CPU submit 0.445/0.430 ms, GPU instrumentada 0.32768/1.114112 ms, frame 16.590/16.755 ms. Heap final 37762509/34103854 B; GPU contabilizada final 35782756 B en ambas, sin reservas pendientes. Redo 0/3, conservado durante cada auditoría. Muestras puntuales.
+
+## Contrato
+
+- Portapapeles de un componente por sesión de proyecto, independiente de la copia de actantes. Copia desde una selección individual normal; pega desde la sección Actante en uno o varios actantes normales. Reusa schema, captura y validación del codec, con resolución de recursos por ID y carga bajo demanda a través de ProjectResources.prepare. No conserva referencias a recursos GPU, entidades, estado transitorio de física o scripts ejecutados. Se mantiene al cambiar de escena del mismo proyecto y se limpia al cambiar de proyecto; no persiste al recargar el navegador. Copiar no escribe ni crea historial.
+- Pegar agrega el componente donde falta y actualiza sus propiedades copiadas donde existe; conserva propiedades opcionales del destinatario no presentes en la copia. Todas las recetas y restricciones físicas se validan antes de mutar; un Undo/Redo por operación. Camera Controller requiere Camera, y referencias explícitas de cámara se validan con la misma función que el picker. Referencias de audio/script se comprueban en catálogos existentes; pegar audio detiene su preview actual. Modelos nativos y cursor no son destinos. No ejecuta scripts ni modifica archivos de assets. No cambia el formato de escena. No añade trabajo por frame.
+- El codec comparte captura de componentes con serializeScene; inspector comparte comprobación de lotes entre edición, alta y pegado. Se reusa el flujo de recursos, historial y formularios. Sin dependencias, módulos productivos nuevos ni shaders. AGENTS.md intacto.
+
+## Evidencia
+
+- 906/906 Node, 266/266 sintaxis, 8/8 pruebas focalizadas de inspector. Nuevas unitarias: IDs y vectores independientes, resolución de propietario actual tras sustituir malla, propiedades opcionales conservadas, rechazo de ID ausente y de segundo destinatario incompatible, exclusión de velocidad/sleep y requisito Camera. Chromium DOM completo, Assets Layout y Virtual Layout código 0. DOM: copia sin escritura, alta colectiva, actualización y alta en selección mixta, Undo byte-idéntico y selección restaurada. Prueba focalizada adicional `XE_COMPONENT_CLIPBOARD_ONLY=1 python tests/editor-dom.py` código 0: cambio de escena, liberación del material anterior, recarga por ID, escena origen intacta y Undo byte-idéntico en destino. GPU simulada, sin certificación física. No repetido estrés opcional prolongado de historial. No se afirma mejora de FPS: es funcionalidad nueva.
+- JS productivo sin editor/audits: src 832893→833159 (+266 B), editor 274214→278107 (+3893 B), tools 111776 sin cambios. Total 1218883→1223042 (+4159 B, +0.341%). Suma gzip9 por archivo src 282850→282899 (+49 B), editor 84616→85460 (+844 B). No se eliminan funcionalidades ni cobertura existente.
+
+## Pendientes
+
+Continuar visibilidad y bloqueo independientes de runtime, vistas ortográficas reales (proyección/LOD/clusters/post), asignación colectiva directa mediante pickers, reset/drop de propiedades, operaciones múltiples y referencias de assets, timeline editable/keyframes/curvas/eventos, instrumentación temporal por sistema, integración gameplay/juego completo, gestos grandes y gates físicos/móviles. Mantener A–J y AGENTS.md; no declarar estable 1.0.

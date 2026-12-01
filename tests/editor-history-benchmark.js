@@ -21,8 +21,8 @@ globalThis.fetch=async(path,options)=>{
 };
 try{
     for(const count of [100,1000,5000,10000]){
-        const world=new World(),root=world.createEntity('Escena');
-        for(let i=1;i<count;i++)root.addChild(world.createEntity('Áctante '+i));
+        const world=new World(),root=world.createActant('Escena');
+        for(let i=1;i<count;i++)root.addChild(world.createActant('Áctante '+i));
         const document=serializeScene(root,{format:'entities'}),json=JSON.stringify(document);
         const clients=[new BaselineSession(),new ProjectSession()];
         for(const client of clients)client.adopt({path:'C:\\Projects\\Test',scene:'Main.json',scenes:[]});

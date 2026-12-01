@@ -33,7 +33,7 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 | Gameplay | Character Controller independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado, gamepad estándar y gestos multitouch opt-in, movimiento relativo a cámara opcional y componente NPC para excluir input humano. |
 | Cámaras | Camera para proyección; Camera Controller independiente con ocho modos, target explícito por GUID, control táctil de vista/vuelo, Pointer Lock opt-in y prevención opcional de obstáculos en tercera persona y órbita. |
 | Audio | Web Audio nativo, AudioSource/AudioListener, audio espacial, volumen, loop, buses master/music/sfx/voice y presupuesto acumulativo de voces y PCM activo. |
-| Scripts | Clases de confianza registradas explícitamente, hooks initialize/onEnable/fixedUpdate/update/onDisable/destroy; vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
+| Scripts | Clases de confianza registradas explícitamente; Unified Update experimental: `onUpdate()` sin argumentos, `this.dt`, `this.actant`, `onInitialize/onEnable/onDisable/onDestroy`, frecuencia individual opcional. Compatibilidad legacy temporal. Vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
 | Recursos | Ownership de buffers/texturas, reutilización de mallas y materiales, admisión de importaciones, mips y residencia de texturas, formatos GPU según soporte, liberación y cancelación. |
 | Diagnóstico | Estadísticas CPU/GPU, timestamps según capacidades, métricas de culling/LOD/triángulos/sombras/instancias, presupuestos y auditorías funcionales y de ciclo de vida. |
 
@@ -246,6 +246,25 @@ Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-a
 - [LOD e impostores](docs/LOD_IMPOSTORS.md), [world streaming](docs/WORLD_STREAMING_ARCHITECTURE.md), [física regional](docs/PHYSICS_STREAMING.md), [lightmaps](docs/LIGHTMAPS.md) y [postprocesado](docs/POSTPROCESSING.md): diseño, API y restricciones por subsistema.
 - [Controladores de cámara](docs/EDITOR_0958.md) y [colisiones de cámara](docs/EDITOR_0959.md): contrato de gameplay.
 - [Autoguardado de proyecto y menú de jerarquía](docs/EDITOR_0963.md), [búsqueda](docs/EDITOR_0964.md) y [controles y ramas](docs/EDITOR_0965.md): contratos de autoría.
+- [Checkpoint 0.9.93](docs/EDITOR_0993.md): edición común de componentes y validación por lotes.
+- [Checkpoint 0.9.99](docs/EDITOR_0999.md): consulta de referencias declaradas y recursos sin referencias detectadas.
+- [Checkpoint vigente 0.9.111](docs/EDITOR_09111.md): laboratorio Unified Update con cadencias independientes y auditoría cruzada.
+- [Continuidad 0.9.111](docs/CONTINUITY_09111.md).
+- [Checkpoint 0.9.110](docs/EDITOR_09110.md): API Actant, tasas de Transform, autoría de scripts y exportación autorizada.
+- [Checkpoint 0.9.108](docs/EDITOR_09108.md): exportación web autónoma inicial, HUD 2D, configuración táctil, recuperación de escenas y juego Crystal Run; limitaciones y procedimiento.
+- [Checkpoint 0.9.107](docs/EDITOR_09107.md): liberar raíces gestionadas destruidas directamente y recuperar cámara de escena superviviente.
+- [Checkpoint 0.9.106](docs/EDITOR_09106.md): comparar únicamente recetas derivadas al abrir escenas; conservar validación y sincronización.
+- [Checkpoint 0.9.105](docs/EDITOR_09105.md): validación del registro de assets compartida por petición, sin caché persistente.
+- [0.9.104](docs/EDITOR_09104.md): restablecimiento individual de propiedades PBR y menú contextual compartido.
+- [Checkpoint 0.9.103](docs/EDITOR_09103.md): profiler CPU por sistema.
+- [Checkpoint 0.9.102](docs/EDITOR_09102.md): bloqueo de autoría por rama.
+- [Checkpoint 0.9.100](docs/EDITOR_09100.md): arrastre directo de texturas a mapas de materiales.
+- [Checkpoint 0.9.97](docs/EDITOR_0997.md): arrastre a propiedades y restablecimiento de valores sugeridos.
+- [Checkpoint 0.9.96](docs/EDITOR_0996.md): asignación colectiva de referencias mediante el selector existente.
+- [Checkpoint 0.9.95](docs/EDITOR_0995.md): ocultación de ramas y bloqueo de selección en viewport.
+- [Checkpoint 0.9.94](docs/EDITOR_0994.md): portapapeles de componentes y pegado colectivo.
+- [Checkpoint 0.9.92](docs/EDITOR_0992.md): avance individual de frames y resolución de juego fija.
+- [Checkpoint 0.9.91](docs/EDITOR_0991.md): gizmos colectivos, jerarquía, snapping y registro CPU.
 - [Checkpoint 0.9.90](docs/EDITOR_0990.md): selección múltiple, TRS común, filtro de assets y diagnóstico de rendimiento.
 - [Checkpoint 0.9.89](docs/EDITOR_0989.md): consolidación de inspectores y documentación.
 - [Checkpoint 0.9.88](docs/EDITOR_0988.md): consolidación del empaquetado de instancias; benchmark, equivalencia y limitaciones.

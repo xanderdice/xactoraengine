@@ -3,7 +3,7 @@ import {Physics} from '../../src/physics/physics.js';
 import {rotateOffset} from '../../src/physics/angular.js';
 export function auditHinge(){
     const w=new World(),p=new Physics(w);p.gravity=[0,0,0];
-    const anchor=w.createEntity(),bob=w.createEntity();bob.transform.setPosition(1,0,0);
+    const anchor=w.createActant(),bob=w.createActant();bob.transform.setPosition(1,0,0);
     bob.addComponent('collider',{type:'sphere',radius:.3});bob.addComponent('rigidbody',{type:'dynamic',mass:1,angular:true,angularDamping:0});
     bob.addComponent('joint',{type:'hinge',connected:anchor,anchor:[-1,0,0],axis:[0,0,1],minAngle:-.6,maxAngle:.6});
     let maxAxisError=0,maxLimitError=0,maxAnchorError=0,minAngle=Infinity,maxAngle=-Infinity;const times=[];

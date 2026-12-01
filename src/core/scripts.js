@@ -1,9 +1,27 @@
 import { assetIdValid } from '../assets/asset-input.js';
+// Legacy single-asset documents remain readable. New authored bindings carry
+// independent parameters and enable flags without serializing executable classes.
+export function scriptBindings(component){
+    if(!component)return [];
+    if(component.bindings!==undefined)return validateScriptBindings(component.bindings);
+    return component.asset?[{asset:component.asset,enabled:true,attributes:{}}]:[];
+}
+export function validateScriptBindings(value){
+    if(!Array.isArray(value)||value.length>64)throw Error('Invalid script bindings');
+    return value.map(binding=>{
+        if(!binding||Object.getPrototypeOf(binding)!==Object.prototype||Object.keys(binding).some(k=>!['asset','enabled','attributes'].includes(k))||!assetIdValid(binding.asset)||typeof binding.enabled!=='boolean')throw Error('Invalid script binding');
+        const attrs=binding.attributes??{};
+        if(!attrs||Object.getPrototypeOf(attrs)!==Object.prototype||Object.keys(attrs).length>64)throw Error('Invalid script attributes');
+        const entries=Object.entries(attrs);
+        for(const [key,v] of entries)if(!/^[A-Za-z_$][\w$]{0,63}$/.test(key)||['__proto__','constructor','prototype'].includes(key)||!(typeof v==='boolean'||typeof v==='string'&&v.length<=4096||typeof v==='number'&&Number.isFinite(v)))throw Error('Invalid script attribute: '+key);
+        return {asset:binding.asset,enabled:binding.enabled,attributes:Object.fromEntries(entries)};
+    });
+}
 // Scripts are explicit component entries; only script components are visited.
 export class Script {
-    constructor({ engine, entity, attributes }) {
+    constructor({ engine, actant, attributes }) {
         this.engine = engine;
-        this.entity = entity;
+        this.actant = actant;
         this.attributes = attributes;
     }
 }
@@ -26,47 +44,50 @@ export class ScriptSystem {
         if (this.disposed || root.destroyed || root.world !== this.engine.world) throw Error('Invalid script root');
         const plan = [];
         for (const c of this.engine.world.components.get('script') || []) {
-            if (!c.asset) continue;
-            let e=c.entity;while(e && e!==root)e=e.parent;
+            const bindings=scriptBindings(c);if(!bindings.length)continue;
+            let e=c.actant;while(e && e!==root)e=e.parent;
             if (!e) continue;
-            const Type=this.types.get(c.asset);
-            if (!Type) throw Error('Script no registrado: '+c.asset);
             if (c.scripts?.length) throw Error('Script already prepared');
-            plan.push([c.entity,Type]);
+            for(const binding of bindings){
+                const Type=this.types.get(binding.asset);
+                if(!Type)throw Error('Script no registrado: '+binding.asset);
+                plan.push([c.actant,Type,binding]);
+            }
         }
-        if (!validateOnly) for (const [entity,Type] of plan) this.add(entity,Type);
+        if (!validateOnly) for (const [actant,Type,binding] of plan) this.add(actant,Type,binding.attributes,binding.enabled);
         return plan.length;
     }
-    add(entity, Type, attributes = {}) {
-        if (this.disposed || entity.destroyed || entity.world !== this.engine.world)
-            throw Error('Invalid script entity');
+    add(actant, Type, attributes = {}, enabled = true) {
+        if (this.disposed || actant.destroyed || actant.world !== this.engine.world)
+            throw Error('Invalid script actant');
         if (typeof Type !== 'function') throw Error('Expected script class');
-        const component = entity.getComponent('script') || entity.addComponent('script', { scripts: [] });
-        const entry = { type: Type, attributes, enabled: true };
-        entity.updateComponent('script', { scripts: [...(component.scripts || []), entry] });
+        const component = actant.getComponent('script') || actant.addComponent('script', { scripts: [] });
+        const entry = { type: Type, attributes, enabled };
+        actant.updateComponent('script', { scripts: [...(component.scripts || []), entry] });
         return entry;
     }
-    remove(entity, entry) {
-        const component = entity.getComponent('script');
+    remove(actant, entry) {
+        const component = actant.getComponent('script');
         if (!component?.scripts?.includes(entry)) return false;
-        entity.updateComponent('script', { scripts: component.scripts.filter(s => s !== entry) });
+        actant.updateComponent('script', { scripts: component.scripts.filter(s => s !== entry) });
         return true;
     }
     attached(r) {
-        return !r.entity.destroyed && r.entity.getComponent('script') === r.component && r.component.scripts?.includes(r.entry);
+        return !r.actant.destroyed && r.actant.getComponent('script') === r.component && r.component.scripts?.includes(r.entry);
     }
     active(r) {
-        return this.attached(r) && r.entity.active && r.component.enabled && r.entry.enabled !== false;
+        return this.attached(r) && r.actant.active && r.component.enabled && r.entry.enabled !== false;
     }
     deactivate(r) {
         if (!r.active) return;
         r.active = false;
+        r.elapsed = r.phase = 0;
         r.instance.onDisable?.();
     }
     destroy(r) {
         this.records.delete(r.entry);
         try { this.deactivate(r); }
-        finally { r.instance.destroy?.(); }
+        finally { r.instance.onDestroy?.(); }
     }
     releaseDetached() {
         for (const r of this.records.values()) if (!this.attached(r)) this.destroy(r);
@@ -80,28 +101,49 @@ export class ScriptSystem {
                     if (existing.component !== c) throw Error('Script entries cannot be shared between entities');
                     continue;
                 }
-                if (!c.enabled || !c.entity.active || entry.enabled === false) continue;
+                if (!c.enabled || !c.actant.active || entry.enabled === false) continue;
                 if (typeof entry.type !== 'function') throw Error('Expected script class in script component');
-                const instance = new entry.type({ engine: this.engine, entity: c.entity, attributes: entry.attributes || {} });
-                this.records.set(entry, { entry, component: c, entity: c.entity, instance, initialized: false, active: false });
+                const instance = new entry.type({ engine: this.engine, actant: c.actant, attributes: entry.attributes || {} });
+                const updates = typeof instance.onUpdate === 'function';
+                if(['initialize','fixedUpdate','update','postUpdate','destroy'].some(name=>typeof instance[name]==='function'))throw Error('Legacy script callbacks unsupported; use onInitialize, onUpdate and onDestroy');
+                const hz = entry.type.updateHz;
+                if (hz !== undefined && (!updates || !Number.isFinite(hz) || hz <= 0 || hz > 1 / this.engine.clock.step + 1e-9)) throw Error('Invalid unified script updateHz');
+                const record = { entry, component: c, actant: c.actant, instance, updates, interval: hz === undefined ? 0 : 1/hz, elapsed: 0, phase: 0, dt: 0, initialized: false, active: false };
+                Object.defineProperty(instance, 'dt', { get: () => record.dt, enumerable: false });
+                this.records.set(entry, record);
             }
         }
     }
-    run(hook, ...args) {
+    step(dt) {
         if (this.disposed) return;
+        if(!Number.isFinite(dt)||dt<=0)throw Error('Invalid script simulation step');
         this.sync();
         for (const r of this.records.values()) {
             if (!this.active(r)) { this.deactivate(r); continue; }
             if (!r.initialized) {
                 r.initialized = true;
-                r.instance.initialize?.();
+                r.instance.onInitialize?.();
             }
             if (!this.active(r)) { this.deactivate(r); continue; }
             if (!r.active) {
                 r.active = true;
                 r.instance.onEnable?.();
             }
-            if (this.active(r)) r.instance[hook]?.(...args);
+            if (this.active(r)) {
+                if (r.updates) {
+                    r.elapsed += dt;
+                    r.phase += dt;
+                    if (r.phase + 1e-9 >= r.interval) {
+                        r.dt = r.elapsed;
+                        r.elapsed = 0;
+                        r.phase = r.interval ? Math.max(0, r.phase - r.interval) : 0;
+                        const world=this.engine.world,previous=world.scriptDelta;
+                        world.scriptDelta=r.dt;
+                        try { r.instance.onUpdate(); }
+                        finally { world.scriptDelta=previous; }
+                    }
+                }
+            }
             if (!this.active(r)) this.deactivate(r);
         }
         this.releaseDetached();
@@ -113,7 +155,7 @@ export class ScriptSystem {
         }
         // Stop discards all runtime entries, including those reparented outside the checkpoint.
         if (detach) for (const c of this.engine.world.components.get('script') || []) {
-            if (c.scripts?.length) c.entity.updateComponent('script',{scripts:[]});
+            if (c.scripts?.length) c.actant.updateComponent('script',{scripts:[]});
         }
         if (errors.length) throw new AggregateError(errors, 'Script disposal failed');
     }

@@ -33,8 +33,8 @@ export class AudioSystem {
     #countPCMBytes(replacing = null, candidate = null) {
         const buffers = new Set();
         if (candidate !== null) buffers.add(candidate);
-        for (const [entity, voice] of this.active) {
-            if (entity !== replacing) buffers.add(voice.source.buffer);
+        for (const [actant, voice] of this.active) {
+            if (actant !== replacing) buffers.add(voice.source.buffer);
         }
         let bytes = 0;
         for (const buffer of buffers) bytes += pcmBytes(buffer);
@@ -82,18 +82,18 @@ export class AudioSystem {
         if (!Number.isFinite(volume) || volume < 0 || volume > 1) throw Error('Invalid audio bus volume');
         this.bus(name).gain.value = volume;
     }
-    play(entity, buffer, options = {}) {
+    play(actant, buffer, options = {}) {
         if (this.disposed || !this.context || this.context.state !== 'running')
             throw Error('Unlock audio from a user gesture first');
-        const c = entity.getComponent('audioSource');
-        if (entity.world !== this.world || !c?.enabled || !entity.active)
+        const c = actant.getComponent('audioSource');
+        if (actant.world !== this.world || !c?.enabled || !actant.active)
             throw Error('No active audioSource');
-        if (!this.active.has(entity) && this.active.size >= this.voiceLimit)
+        if (!this.active.has(actant) && this.active.size >= this.voiceLimit)
             throw Error('Audio voice budget exceeded');
         // Admit the resulting set of unique buffers before creating any audio nodes.
         // Keep the previous voice alive if admission or start fails.
         if (buffer == null) throw Error('Invalid audio buffer');
-        if (this.#countPCMBytes(entity, buffer) > this.pcmBudget)
+        if (this.#countPCMBytes(actant, buffer) > this.pcmBudget)
             throw Error('Audio aggregate decoded budget exceeded');
         const output = this.bus(options.bus ?? c.bus ?? 'master');
         const ctx = this.context;
@@ -116,9 +116,9 @@ export class AudioSystem {
             } else {
                 voice.gain.connect(output);
             }
-            this.updateVoice(entity, voice);
+            this.updateVoice(actant, voice);
             voice.source.onended = () => {
-                if (this.active.get(entity) === voice) this.active.delete(entity);
+                if (this.active.get(actant) === voice) this.active.delete(actant);
                 this.disconnectVoice(voice);
             };
             voice.source.start();
@@ -126,8 +126,8 @@ export class AudioSystem {
             this.disconnectVoice(voice);
             throw error;
         }
-        this.stop(entity);
-        this.active.set(entity, voice);
+        this.stop(actant);
+        this.active.set(actant, voice);
         return voice;
     }
     disconnectVoice(voice) {
@@ -136,19 +136,19 @@ export class AudioSystem {
         voice.gain?.disconnect();
         voice.panner?.disconnect();
     }
-    stop(entity) {
-        const voice = this.active.get(entity);
+    stop(actant) {
+        const voice = this.active.get(actant);
         if (!voice) return;
-        this.active.delete(entity);
+        this.active.delete(actant);
         this.disconnectVoice(voice);
         try { voice.source.stop(); } catch {}
     }
-    updateVoice(entity, voice) {
-        const c = entity.getComponent('audioSource');
+    updateVoice(actant, voice) {
+        const c = actant.getComponent('audioSource');
         const volume = c?.volume ?? 1;
         if (voice.gain.gain.value !== volume) voice.gain.gain.value = volume;
         if (voice.panner) {
-            const m = entity.transform.update();
+            const m = actant.transform.update();
             voice.panner.positionX.value = m[12];
             voice.panner.positionY.value = m[13];
             voice.panner.positionZ.value = -m[14];
@@ -157,7 +157,7 @@ export class AudioSystem {
     update() {
         if (!this.context || this.disposed) return;
         for (const c of this.world.query('audioListener')) {
-            const m = c.entity.transform.update(), l = this.context.listener;
+            const m = c.actant.transform.update(), l = this.context.listener;
             const x = c.target ? c.target[0] - m[12] : m[8];
             const y = c.target ? c.target[1] - m[13] : m[9];
             const z = c.target ? c.target[2] - m[14] : m[10];

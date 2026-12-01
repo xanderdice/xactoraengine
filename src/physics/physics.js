@@ -19,15 +19,15 @@ export {cookTriangleMesh};
 const triangleSurface=s=>s.heightfield||s.trimesh;
 const staticOnlyCollider=type=>type==='obb'||type==='trimesh'||type==='convex';
 function shape(c) {
-    const m = c.entity.transform.update();
+    const m = c.actant.transform.updateSimulation();
     const center = [m[12], m[13], m[14]];
     if(c.type==='obb'){
-        const rb=c.entity.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.entity.getComponent('character')?.enabled)throw Error('OBB collider must be static');
+        const rb=c.actant.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.actant.getComponent('character')?.enabled)throw Error('OBB collider must be static');
         return orientedBoxShape(m,c.halfExtents);
     }
     if(c.type==='compound')return compoundShape(c.asset,m);
     if(c.type==='trimesh'||c.type==='convex'){
-        const rb=c.entity.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.entity.getComponent('character')?.enabled||c.trigger)throw Error('Triangle mesh colliders must be static and solid');
+        const rb=c.actant.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.actant.getComponent('character')?.enabled||c.trigger)throw Error('Triangle mesh colliders must be static and solid');
         if([0,1,2,4,5,6,8,9,10].some((k,i)=>Math.abs(m[k]-([0,4,8].includes(i)?1:0))>1e-6))throw Error('Triangle mesh collider requires translation only; bake rotation/scale into geometry');
         return c.type==='convex'?convexShape(c.asset,center):meshShape(c.asset,center);
     }
@@ -96,20 +96,20 @@ export class Physics {
     }
     // The existing solver integrates local TRS as world-space coordinates. An
     // identity authored container is safe; moving/transformed ancestors are not.
-    supportsMotion(entity){
-        if(!entity.parent||entity.transform.matrixOverride)return false;
-        if(entity.parent===this.world.root)return true;
-        for(let p=entity.parent;p&&p!==this.world.root;p=p.parent){
+    supportsMotion(actant){
+        if(!actant.parent||actant.transform.matrixOverride)return false;
+        if(actant.parent===this.world.root)return true;
+        for(let p=actant.parent;p&&p!==this.world.root;p=p.parent){
             const rb=p.getComponent('rigidbody');
             if(rb?.enabled&&rb.type==='dynamic'||p.getComponent('character')?.enabled)return false;
         }
-        return entity.parent.transform.update().every((v,i)=>v===(i%5===0?1:0));
+        return actant.parent.transform.updateSimulation().every((v,i)=>v===(i%5===0?1:0));
     }
     // Preflight for authored gameplay: a valid document can still have a
     // transformed parent unsupported by this solver. Fail before the first tick.
     validateGameplay(root){
         for(const type of ['rigidbody','character'])for(const c of this.world.query(type)){
-            const e=c.entity;let p=e;while(p&&p!==root)p=p.parent;if(!p)continue;
+            const e=c.actant;let p=e;while(p&&p!==root)p=p.parent;if(!p)continue;
             const rb=e.getComponent('rigidbody'),character=e.getComponent('character'),collider=e.getComponent('collider');
             const error=physicsComponentError(rb,character,collider);if(error)throw Error(e.name+': '+error);
             if((type==='character'||c.type==='dynamic')&&!this.supportsMotion(e))throw Error(e.name+': Physics requires local TRS and an identity, non-moving parent');
@@ -118,12 +118,12 @@ export class Physics {
     // Scene replacement is not a simulation tick. Release dead references without
     // emitting gameplay exit events or rebuilding collision shapes in edit mode.
     releaseDestroyed(){
-        const dead=p=>p.entity.destroyed||p.trigger.destroyed;
+        const dead=p=>p.actant.destroyed||p.trigger.destroyed;
         for(const [key,p] of this.triggerPairs)if(dead(p))this.triggerPairs.delete(key);
         if(this.nextPairs&&this.nextPairs!==this.triggerPairs)for(const [key,p] of this.nextPairs)if(dead(p))this.nextPairs.delete(key);
         this.triggerEvents=this.triggerEvents.filter(p=>!dead(p));
-        let invalid=this.dynamicQueryColliders.some(c=>c.entity.destroyed);
-        if(!invalid)for(const c of this.staticCache.keys())if(c.entity.destroyed){invalid=true;break;}
+        let invalid=this.dynamicQueryColliders.some(c=>c.actant.destroyed);
+        if(!invalid)for(const c of this.staticCache.keys())if(c.actant.destroyed){invalid=true;break;}
         if(invalid){
             this.grid.clear();this.staticCache.clear();this.dynamicQueryColliders.length=0;this.indexRevision=-1;
         }
@@ -131,9 +131,9 @@ export class Physics {
     refreshIndex(){
         const structural=this.indexRevision!==this.world.revision;let changed=structural;const next=new Map(),dynamic=[];
         for(const c of this.world.query('collider')){
-            const rb=c.entity.getComponent('rigidbody');
-            if(rb?.enabled&&rb.type!=='static'||c.entity.getComponent('character')?.enabled){if(staticOnlyCollider(c.type))throw Error('Collider must be static: '+c.type);dynamic.push(c);continue;}
-            c.entity.transform.update();const version=c.entity.transform.version,old=this.staticCache.get(c);
+            const rb=c.actant.getComponent('rigidbody');
+            if(rb?.enabled&&rb.type!=='static'||c.actant.getComponent('character')?.enabled){if(staticOnlyCollider(c.type))throw Error('Collider must be static: '+c.type);dynamic.push(c);continue;}
+            c.actant.transform.updateSimulation();const version=c.actant.transform.simulationVersion,old=this.staticCache.get(c);
             // Component edits should use updateComponent; transform edits use setters.
             if(!structural&&old?.version===version){next.set(c,old);continue;}
             const s=shape(c);next.set(c,{c,s,version,bounds:bounds(s.center,s.half)});changed=true;
@@ -143,18 +143,18 @@ export class Physics {
         return changed;
     }
     candidates(p,h,d){this.streaming.syncOrigin();const b=bounds(p,h,d),list=this.grid.query(b);return this.streaming.enabled?[...list,...this.streaming.grid.query(b)]:list;}
-    accepts(c,other){return other.entity!==c.entity&&!!((c.mask??0xffffffff)&(other.layer??1))&&!!((other.mask??0xffffffff)&(c.layer??1));}
+    accepts(c,other){return other.actant!==c.actant&&!!((c.mask??0xffffffff)&(other.layer??1))&&!!((other.mask??0xffffffff)&(c.layer??1));}
     castCharacter(c,cfg,p,d){let best=null;const h=[cfg.radius+cfg.skin,cfg.height/2+cfg.skin,cfg.radius+cfg.skin];
         for(const e of this.candidates(p,h,d)){if(e.c.trigger||!this.accepts(c,e.c))continue;this.stats.narrowTests++;const hit=(triangleSurface(e.s)?sweepHeightfieldCapsule:sweepCapsule)(p,cfg.radius,cfg.segment,d,e.s,cfg.skin);if(hit&&(!best||hit.fraction<best.fraction))best=hit;}return best;}
     characterOverlap(c,cfg,p){let best=null;const h=[cfg.radius+cfg.skin,cfg.height/2+cfg.skin,cfg.radius+cfg.skin];
         for(const e of this.candidates(p,h,[0,0,0])){if(e.c.trigger||!this.accepts(c,e.c))continue;const hit=(triangleSurface(e.s)?heightfieldDistance:capsuleDistance)(p,cfg.radius,cfg.segment,e.s,cfg.skin);if(hit.distance<cfg.skin-1e-6&&(!best||hit.distance<best.distance))best=hit;}return best;}
-    setCharacterMove(entity,x,z){const c=entity.getComponent('character');if(!c)throw Error('Missing character component');if(!Number.isFinite(x)||!Number.isFinite(z))throw Error('Invalid movement');c.moveInput=[x,z];}
-    jump(entity){const c=entity.getComponent('character');if(!c)throw Error('Missing character component');c.jumpRequested=true;}
-    wake(entity){const rb=entity.getComponent('rigidbody');if(rb){rb.sleeping=false;rb.sleepTime=0;}}
-    preserveTriggers(entity){for(const [key,pair] of this.triggerPairs)if(pair.entity===entity)this.nextPairs.set(key,pair);}
+    setCharacterMove(actant,x,z){const c=actant.getComponent('character');if(!c)throw Error('Missing character component');if(!Number.isFinite(x)||!Number.isFinite(z))throw Error('Invalid movement');c.moveInput=[x,z];}
+    jump(actant){const c=actant.getComponent('character');if(!c)throw Error('Missing character component');c.jumpRequested=true;}
+    wake(actant){const rb=actant.getComponent('rigidbody');if(rb){rb.sleeping=false;rb.sleepTime=0;}}
+    preserveTriggers(actant){for(const [key,pair] of this.triggerPairs)if(pair.actant===actant)this.nextPairs.set(key,pair);}
     trackTriggers(c,p,h,precise=null){for(const e of this.candidates(p,h,[0,0,0])){
         if(!e.c.trigger||!this.accepts(c,e.c)||precise&&!precise(e.s))continue;
-        const key=`${c.entity.id}:${e.c.entity.id}`,pair={entity:c.entity,trigger:e.c.entity};if(this.nextPairs.has(key))continue;this.nextPairs.set(key,pair);
+        const key=`${c.actant.id}:${e.c.actant.id}`,pair={actant:c.actant,trigger:e.c.actant};if(this.nextPairs.has(key))continue;this.nextPairs.set(key,pair);
         this.triggerEvents.push({...pair,type:this.triggerPairs.has(key)?'stay':'enter'});
     }}
     *queryShapes(b=null){
@@ -171,10 +171,10 @@ export class Physics {
         if(!Number.isFinite(radius)||radius<0||!Number.isFinite(maxDistance)||maxDistance<0||Math.hypot(...direction)<1e-9)return;
         const d=Array.from(normalize(direction)),delta=d.map(v=>v*maxDistance);
         for(const {c,s} of this.queryShapes(bounds(origin,[radius,radius,radius],delta))){
-            if(c.entity===exclude||(!includeTriggers&&c.trigger)||!((c.layer??1)&layerMask)||filter&&!filter(c.entity))continue;
+            if(c.actant===exclude||(!includeTriggers&&c.trigger)||!((c.layer??1)&layerMask)||filter&&!filter(c.actant))continue;
             const initial=(triangleSurface(s)?heightfieldDistance:capsuleDistance)(origin,radius,0,s);
             const h=initial.distance<=0?{fraction:0,normal:initial.normal}:(triangleSurface(s)?sweepHeightfieldCapsule:sweepCapsule)(origin,radius,0,delta,s);
-            if(h){const distance=h.fraction*maxDistance,center=add(origin,d,distance);yield {distance,normal:h.normal,point:add(center,h.normal,-radius),center,entity:c.entity,collider:c,...(s.partIndex!==undefined?{partIndex:s.partIndex}:{})};}
+            if(h){const distance=h.fraction*maxDistance,center=add(origin,d,distance);yield {distance,normal:h.normal,point:add(center,h.normal,-radius),center,actant:c.actant,collider:c,...(s.partIndex!==undefined?{partIndex:s.partIndex}:{})};}
         }
     }
     sphereCastAll(origin,radius,direction,options){return [...this.#sphereHits(origin,radius,direction,options)].sort((a,b)=>a.distance-b.distance);}
@@ -188,11 +188,11 @@ export class Physics {
             return [];
         const d = normalize(direction), hits = [];
         for (const {c,s} of this.queryShapes(Number.isFinite(maxDistance)?bounds(Array.from(origin),[0,0,0],Array.from(d,v=>v*maxDistance)):null)) {
-            if (c.entity === exclude || (!includeTriggers && c.trigger) || !((c.layer ?? 1) & layerMask))
+            if (c.actant === exclude || (!includeTriggers && c.trigger) || !((c.layer ?? 1) & layerMask))
                 continue;
             const h = s.convex ? rayConvex(origin,d,s,maxDistance) : triangleSurface(s) ? rayHeightfield(origin,d,s,maxDistance) : s.obb ? rayOBB(origin,d,s,maxDistance) : s.radius!=null ? intersectSphere(origin, d, s, maxDistance) : intersectBox(origin, d, s, maxDistance);
             if (h)
-                hits.push({ ...h, entity: c.entity, collider: c, ...(s.partIndex!==undefined?{partIndex:s.partIndex}:{}), point: Array.from(origin, (v, i) => v + d[i] * h.distance) });
+                hits.push({ ...h, actant: c.actant, collider: c, ...(s.partIndex!==undefined?{partIndex:s.partIndex}:{}), point: Array.from(origin, (v, i) => v + d[i] * h.distance) });
         }
         return hits.sort((a, b) => a.distance - b.distance);
     }
@@ -224,30 +224,30 @@ export class Physics {
         if(!this.streaming.ready(bounds(p,half,delta)))return;
         const fraction=this.sweepBody(c,s,p,delta)?.fraction??1;
         if(fraction<=0)return;
-        const next=add(p,delta,fraction);c.entity.transform.setPosition(...next);s.center=Array.from(c.entity.transform.position);
-        if(entry.rb.sleeping&&Math.hypot(...delta)*fraction>.001)this.wake(c.entity);
+        const next=add(p,delta,fraction);c.actant.transform.setPosition(...next);s.center=Array.from(c.actant.transform.position);
+        if(entry.rb.sleeping&&Math.hypot(...delta)*fraction>.001)this.wake(c.actant);
     }
-    angularBody(entity){const rb=entity.getComponent('rigidbody'),c=entity.getComponent('collider');if(entity.world!==this.world||!entity.active||!this.supportsMotion(entity)||!rb?.enabled||rb.type!=='dynamic'||rb.angular!==true||!c?.enabled||c.type!=='sphere'||c.trigger||entity.getComponent('character')?.enabled)throw Error('Angular motion requires an opted-in dynamic sphere');const radius=shape(c).radius;if(!(radius>0&&Number.isFinite(radius)))throw Error('Invalid sphere radius');return {rb,radius};}
-    applyTorque(entity,torque){const {rb,radius}=this.angularBody(entity);this.angular.apply(rb,radius,torque,false);this.wake(entity);}
-    applyAngularImpulse(entity,impulse){const {rb,radius}=this.angularBody(entity);this.angular.apply(rb,radius,impulse,true);this.wake(entity);}
+    angularBody(actant){const rb=actant.getComponent('rigidbody'),c=actant.getComponent('collider');if(actant.world!==this.world||!actant.active||!this.supportsMotion(actant)||!rb?.enabled||rb.type!=='dynamic'||rb.angular!==true||!c?.enabled||c.type!=='sphere'||c.trigger||actant.getComponent('character')?.enabled)throw Error('Angular motion requires an opted-in dynamic sphere');const radius=shape(c).radius;if(!(radius>0&&Number.isFinite(radius)))throw Error('Invalid sphere radius');return {rb,radius};}
+    applyTorque(actant,torque){const {rb,radius}=this.angularBody(actant);this.angular.apply(rb,radius,torque,false);this.wake(actant);}
+    applyAngularImpulse(actant,impulse){const {rb,radius}=this.angularBody(actant);this.angular.apply(rb,radius,impulse,true);this.wake(actant);}
     // Apply a world-space impulse to an opted-in sphere at a world-space point.
-    applyImpulseAtPoint(entity,impulse,point){
+    applyImpulseAtPoint(actant,impulse,point){
         if(!validVector(impulse)||!validVector(point))throw Error('Invalid point impulse');
-        const {rb,radius}=this.angularBody(entity),mass=Number.isFinite(rb.mass)?Math.max(.0001,rb.mass):1,center=entity.transform.position;
+        const {rb,radius}=this.angularBody(actant),mass=Number.isFinite(rb.mass)?Math.max(.0001,rb.mass):1,center=actant.transform.position;
         const v=rb.velocity??(rb.velocity=[0,0,0]);for(let i=0;i<3;i++)v[i]+=impulse[i]/mass;
-        this.angular.apply(rb,radius,cross3(Array.from(point,(x,i)=>x-center[i]),impulse),true);this.wake(entity);
+        this.angular.apply(rb,radius,cross3(Array.from(point,(x,i)=>x-center[i]),impulse),true);this.wake(actant);
     }
     step(dt, readPlayerInput, cameraRelativeMove) {
         if(!Number.isFinite(dt)||dt<=0)return;
         const start=performance.now();this.stats={staticColliders:0,gridCells:0,largeColliders:0,dynamicBodies:0,sleepingBodies:0,characters:0,narrowTests:0,indexRebuilt:false,stepMs:0,dynamicPairs:0,dynamicContacts:0,dynamicIterations:0,dynamicCandidateTests:0,joints:0,jointIterations:0,jointMaxError:0,jointsSkipped:0,angularBodies:0};
         this.triggerEvents=[];this.nextPairs=new Map();
         const bodies=[...this.world.query('rigidbody')].filter(c=>c.type==='dynamic'),chars=[...this.world.query('character')],joints=this.world.components.get('joint')?.size?[...this.world.query('joint')]:[];
-        const stream=this.streaming,oldStream=stream.revision;stream.update(chars.map(c=>c.entity));
+        const stream=this.streaming,oldStream=stream.revision;stream.update(chars.map(c=>c.actant));
         if(bodies.length||chars.length){
             this.refreshIndex();const rebuilt=this.indexGeneration!==this.lastStepIndexGeneration;this.lastStepIndexGeneration=this.indexGeneration;this.stats.indexRebuilt=rebuilt;this.stats.staticColliders=this.grid.entries.length+stream.grid.entries.length;this.stats.gridCells=this.grid.cells.size;this.stats.largeColliders=this.grid.large.length;
             const dynamic=[];
             for(const rb of bodies){
-                const e=rb.entity,t=e.transform,c=e.getComponent('collider');if(!this.supportsMotion(e)||e.getComponent('character')?.enabled)continue;
+                const e=rb.actant,t=e.transform,c=e.getComponent('collider');if(!this.supportsMotion(e)||e.getComponent('character')?.enabled)continue;
                 this.stats.dynamicBodies++;const v=rb.velocity??(rb.velocity=[0,0,0]);let p=Array.from(t.position);const bodyShape=c?.enabled?shape(c):null,half=bodyShape?.half??null;
                 const entry=bodyShape&&!c.trigger?{c,rb,s:bodyShape,grounded:false,blocked:false}:null;
                 if(entry)dynamic.push(entry);
@@ -273,15 +273,15 @@ export class Physics {
             this.jointSolver.solve(this,dynamic,joints,dt);
             for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
             let controls,relativeControls;
-            for(const c of chars){if(!this.supportsMotion(c.entity)||c.entity.getComponent('rigidbody')?.enabled)continue;this.stats.characters++;
-                const player=c.playerInput===true&&!c.entity.getComponent('npc')?.enabled&&readPlayerInput;
+            for(const c of chars){if(!this.supportsMotion(c.actant)||c.actant.getComponent('rigidbody')?.enabled)continue;this.stats.characters++;
+                const player=c.playerInput===true&&!c.actant.getComponent('npc')?.enabled&&readPlayerInput;
                 if(player)controls??=readPlayerInput();
-                if(stream.enabled){const cfg=characterConfig(c),p=Array.from(c.entity.transform.position),pad=cfg.radius+cfg.skin+cfg.radius*4+Math.abs(c.speed??4)*dt*4;
-                    if(!stream.ready(bounds(p,[pad,cfg.height,pad]))){stream.blockedActors++;this.preserveTriggers(c.entity);continue;}}
+                if(stream.enabled){const cfg=characterConfig(c),p=Array.from(c.actant.transform.position),pad=cfg.radius+cfg.skin+cfg.radius*4+Math.abs(c.speed??4)*dt*4;
+                    if(!stream.ready(bounds(p,[pad,cfg.height,pad]))){stream.blockedActors++;this.preserveTriggers(c.actant);continue;}}
                 if(player){
                     const move=c.cameraRelative===true&&cameraRelativeMove
                         ? (relativeControls??=cameraRelativeMove(controls.x,controls.z)) : controls;
-                    this.setCharacterMove(c.entity,move.x,move.z);if(controls.jump)this.jump(c.entity);
+                    this.setCharacterMove(c.actant,move.x,move.z);if(controls.jump)this.jump(c.actant);
                 }
                 stepCharacter(this,c,dt);}
         }

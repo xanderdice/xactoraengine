@@ -13,8 +13,8 @@ const {serializeScene}=await load(base,'src/core/scene.js');
 const root=await mkdtemp(join(tmpdir(),'xe-descriptor-'));
 const original=fs.promises.readFile;
 try{
- const service=new EditorProjects(root),world=new World(),entity=world.createEntity('Main');
- const p=await service.run('create',{base:root,name:'Bench',document:{...serializeScene(entity,{format:'entities'}),assets:[]}});
+ const service=new EditorProjects(root),world=new World(),actant=world.createActant('Main');
+ const p=await service.run('create',{base:root,name:'Bench',document:{...serializeScene(actant,{format:'entities'}),assets:[]}});
  const run=(op,data)=>service.run(op,{project:p.path,...data});
  const glb=await readFile(join(base,'editor/audits/assets/animated-robot.glb'));
  for(let i=0;i<12;i++)await run('assetImport',{name:`Robot${i}.glb`,base64:glb.toString('base64')});

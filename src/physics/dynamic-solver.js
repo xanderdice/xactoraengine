@@ -20,7 +20,7 @@ function applyImpulse(physics,entry,impulse,sign){
     const v=entry.rb.velocity;
     for(let i=0;i<3;i++)v[i]+=impulse[i]*sign*entry.inv;
     if(entry.grounded&&v[1]<0)v[1]=0;
-    if(entry.rb.sleeping&&Math.hypot(...impulse)*entry.inv>.001)physics.wake(entry.c.entity);
+    if(entry.rb.sleeping&&Math.hypot(...impulse)*entry.inv>.001)physics.wake(entry.c.actant);
 }
 export class DynamicSolver {
     constructor(){this.enabled=true;this.iterations=6;this.grid=new SpatialGrid();}

@@ -48,7 +48,7 @@ test('renderer aggregates closest shared consumer, protects masked and impostor 
 test('texture demand uses live skin radius even when packed transform version is unchanged',()=>{
  const {tm}=mock(),a=tm.rgba(256,256,new Uint8Array(256*256*4));const m={textureStreaming:true,alphaMode:'opaque',textures:[a]},data=new Float32Array(28);data[22]=-100;data[23]=1;
  const matrix=Float32Array.from([1,0,0,0,0,1,0,0,0,0,1,0,0,0,-100,1]);
- const mesh={skinAsset:{},radius:50},b={material:m,data,mesh,items:[{entity:{transform:{update:()=>matrix}}}]};
+ const mesh={skinAsset:{},radius:50},b={material:m,data,mesh,items:[{actant:{transform:{update:()=>matrix}}}]};
  const r={textureStreamingEnabled:true,textureStreamingTime:-Infinity,textureManager:tm,materials:new Set([m]),batches:new Map([[0,b]]),cameraF:new Float32Array(44),view:new Float32Array(16),proj:new Float32Array(16),height:600};r.view[10]=1;r.proj[5]=1;
  const update=now=>Renderer.prototype.updateTextureStreaming.call(r,now);
  assert.equal(update(0),false);mesh.radius=1;assert.equal(update(100),true);assert.equal(a.baseMip,1);mesh.radius=50;assert.equal(update(200),true);assert.equal(a.baseMip,0);
@@ -81,8 +81,8 @@ test('imported crowd residency audit runs with streaming disabled and restores o
  const source={root:root(),materials:[material],animations:[],instantiate(){clones++;return {root:root(),animations:[],animators:[],destroy(){clones--;}};}};
  tm.device.pushErrorScope=()=>scopes++;tm.device.popErrorScope=async()=>{scopes--;return null;};tm.device.queue.onSubmittedWorkDone=async()=>{};
  const r={textureManager:tm,device:tm.device,width:800,height:600,textureStreamingEnabled:false,textureStreamingTime:42,textureStreamingScan:null,geometryMetricsInterval:600,materials:new Set([material]),batches:new Map(),cameraF:new Float32Array(44),view:new Float32Array(16),proj:new Float32Array(16),resize(){},render(cam){const d=new Float32Array(28);d[22]=-Math.hypot(cam.transform.position[0],cam.transform.position[1]-10000,cam.transform.position[2]);d[23]=1;this.batches=new Map([[0,{mesh:{},items:[{}],data:d,material}]]);},updateTextureStreaming:Renderer.prototype.updateTextureStreaming};r.view[10]=1;r.proj[5]=1;
- const engine={renderer:r,animation:{update(){}},createEntity(){const e=root();return Object.assign(e,{addComponent(k,v){this.camera=v;},getComponent(){return this.camera;},destroy(){}});}};
- const camera=engine.createEntity();camera.transform.setPosition(0,10000,10);
+ const engine={renderer:r,animation:{update(){}},createActant(){const e=root();return Object.assign(e,{addComponent(k,v){this.camera=v;},getComponent(){return this.camera;},destroy(){}});}};
+ const camera=engine.createActant();camera.transform.setPosition(0,10000,10);
  const result=await auditGLBCrowdTextures(engine,source,1,0,camera);
  assert.equal(result.near.residentBytes,original);assert.ok(result.far.residentBytes<original);assert.equal(result.returned.residentBytes,original);assert.equal(result.restoredOriginal,true);
  assert.equal(h.baseMip,0);assert.equal(h.requestedMip,0);assert.equal(tm.bytes,original);assert.equal(tm.streamingChanges,0);assert.equal(r.textureStreamingTime,42);assert.equal(r.textureStreamingEnabled,false);assert.equal(source.root.enabled,true);assert.equal(clones,0);assert.equal(scopes,0);

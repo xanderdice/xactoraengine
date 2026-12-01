@@ -24,12 +24,15 @@ export class Clock {
         return out;
     }
     report(){return {time:this.time,unscaledTime:this.unscaledTime,fixedTime:this.fixedTime,physicsDebt:this.acc,droppedSimulationTime:this.droppedTime,frame:this.frame,fixedFrame:this.fixedFrame,lastSteps:this.lastSteps,budgetLimitedTicks:this.budgetLimitedTicks,rafTicks:this.rafTicks,pacingSkips:this.pacingSkips,timeScale:this.timeScale,fps:this.fps,fixedHz:1/this.step,maxSteps:this.maxSteps,maxDebt:this.maxDebt};}
-    tick(now,fixed,render,{canStep}={}){
+    tick(now,fixed,render,{canStep,manualFrame=false}={}){
         if(!Number.isFinite(now))throw Error('Invalid clock timestamp');
-        this.rafTicks++;this.frameRafTicks++;
-        if(this.last===null){this.last=now;this.present(render);return;}
-        const real=Math.max((now-this.last)/1000,0);this.last=Math.max(now,this.last);
-        this.frameRafMaxGapMs=Math.max(this.frameRafMaxGapMs,real*1000);
+        let real=this.step;
+        if(!manualFrame){
+            this.rafTicks++;this.frameRafTicks++;
+            if(this.last===null){this.last=now;this.present(render);return;}
+            real=Math.max((now-this.last)/1000,0);this.last=Math.max(now,this.last);
+            this.frameRafMaxGapMs=Math.max(this.frameRafMaxGapMs,real*1000);
+        }else if(this.last!==null)throw Error('Rebase clock before manual frame');
         const dt=real*this.timeScale;this.time+=dt;this.unscaledTime+=real;this.elapsed+=dt;this.realElapsed+=real;this.renderAcc+=real;
         const debt=this.acc+dt;this.acc=Math.min(debt,this.maxDebt);this.droppedTime+=Math.max(0,debt-this.acc);
         let n=0;
@@ -44,8 +47,8 @@ export class Clock {
         // tolerance absorbs rAF jitter near the target without rendering extra
         // frames on faster displays. Never submit catch-up presentations.
         const tolerance=Math.min(.002,this.interval*.15);
-        if(!this.interval||this.renderAcc+tolerance>=this.interval){
-            this.renderAcc=this.interval?(this.renderAcc+tolerance)%this.interval-tolerance:0;
+        if(manualFrame||!this.interval||this.renderAcc+tolerance>=this.interval){
+            this.renderAcc=!manualFrame&&this.interval?(this.renderAcc+tolerance)%this.interval-tolerance:0;
             this.present(render);
         }else{this.pacingSkips++;this.current=this.presentation;}
     }

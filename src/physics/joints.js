@@ -8,11 +8,11 @@ export class JointSolver {
     solve(physics,entries,joints,dt){
         const stats=physics.stats;stats.joints=0;stats.jointIterations=0;stats.jointMaxError=0;stats.jointsSkipped=0;stats.ballJoints=0;stats.springJoints=0;stats.springMaxDeviation=0;stats.hingeJoints=0;stats.hingeAxisError=0;stats.hingeLimitError=0;
         if(!joints.length)return;
-        const byEntity=new Map(entries.map(e=>[e.c.entity,e])),constraints=[],balls=[],springs=[],hinges=[];
+        const byActant=new Map(entries.map(e=>[e.c.actant,e])),constraints=[],balls=[],springs=[],hinges=[];
         for(const j of joints){
-            const a=byEntity.get(j.entity),other=j.connected,b=byEntity.get(other);
+            const a=byActant.get(j.actant),other=j.connected,b=byActant.get(other);
             const otherBody=other?.getComponent?.('rigidbody');
-            if(!a||!other?.active||other.world!==physics.world||other===j.entity||other.parent!==physics.world.root||other.getComponent('character')?.enabled||(!b&&otherBody?.enabled&&otherBody.type!=='static')||!['distance','rope','ball','spring','hinge'].includes(j.type??'distance')||(!['ball','spring','hinge'].includes(j.type)&&(!Number.isFinite(j.length)||j.length<=0))){stats.jointsSkipped++;continue;}
+            if(!a||!other?.active||other.world!==physics.world||other===j.actant||other.parent!==physics.world.root||other.getComponent('character')?.enabled||(!b&&otherBody?.enabled&&otherBody.type!=='static')||!['distance','rope','ball','spring','hinge'].includes(j.type??'distance')||(!['ball','spring','hinge'].includes(j.type)&&(!Number.isFinite(j.length)||j.length<=0))){stats.jointsSkipped++;continue;}
             if(a.blocked||b?.blocked){stats.jointsSkipped++;continue;}
             const inv=e=>e?1/Math.max(.0001,Number.isFinite(e.rb.mass)?e.rb.mass:1):0;
             const c={j,a,b,other,ia:inv(a),ib:inv(b)};
@@ -42,8 +42,8 @@ export class JointSolver {
             if(j.type==='rope'&&speed<=0)continue;
             const impulse=speed/(ia+ib);if(Math.abs(impulse)<EPS)continue;
             for(let i=0;i<3;i++){av[i]-=n[i]*impulse*ia;if(b)bv[i]+=n[i]*impulse*ib;}
-            if(Math.abs(impulse)*ia>.001&&a.rb.sleeping)physics.wake(a.c.entity);
-            if(b&&Math.abs(impulse)*ib>.001&&b.rb.sleeping)physics.wake(b.c.entity);
+            if(Math.abs(impulse)*ia>.001&&a.rb.sleeping)physics.wake(a.c.actant);
+            if(b&&Math.abs(impulse)*ib>.001&&b.rb.sleeping)physics.wake(b.c.actant);
         }
         }
         for(const c of balls)stats.jointMaxError=Math.max(stats.jointMaxError,anchorError(c));

@@ -115,7 +115,7 @@ fn environmentLight(n:vec3f,v:vec3f,base:vec3f,metal:f32,rough:f32,ao:f32,p:vec3
 }`;
 export const environmentWGSL=environmentLightingWGSL();
 // A single weather state drives existing environment consumers. No cubemap rebake,
-// light/entity mutation, additional GPU buffers in the weather controller.
+// light/actant mutation, additional GPU buffers in the weather controller.
 const WEATHER_CLEAR=Object.freeze({sunScale:1,ambientScale:1,environmentScale:1,windScale:1,fogDensity:0,wetness:0,rain:0,puddles:0,snow:0,snowCover:0,clouds:0,fogColor:Object.freeze([.38,.46,.53])});
 const WEATHER_PRESETS=Object.freeze({clear:WEATHER_CLEAR,clouds:Object.freeze({...WEATHER_CLEAR,clouds:.65}),wet:Object.freeze({...WEATHER_CLEAR,wetness:1}),puddles:Object.freeze({...WEATHER_CLEAR,wetness:1,puddles:1}),overcast:Object.freeze({...WEATHER_CLEAR,sunScale:.35,ambientScale:.8,environmentScale:.65,windScale:1.7,fogDensity:.003,fogColor:Object.freeze([.42,.46,.5])}),rain:Object.freeze({...WEATHER_CLEAR,rain:1,wetness:1,puddles:1,sunScale:.45,ambientScale:.85,environmentScale:.7,windScale:1.4,fogDensity:.002}),snow:Object.freeze({...WEATHER_CLEAR,snow:1,snowCover:1,sunScale:.65,ambientScale:.9,environmentScale:.85,windScale:.8,fogDensity:.002}),mist:Object.freeze({...WEATHER_CLEAR,sunScale:.65,ambientScale:.85,environmentScale:.8,windScale:.45,fogDensity:.018,fogColor:Object.freeze([.58,.62,.65])})});
 const WEATHER_LIMITS={sunScale:4,ambientScale:4,environmentScale:4,windScale:4,fogDensity:10,wetness:1,rain:1,puddles:1,snow:1,snowCover:1,clouds:1};

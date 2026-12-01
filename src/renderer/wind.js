@@ -4,7 +4,7 @@ const TAU=2*Math.PI;
 export const MAX_WIND_ZONES=64, WIND_WORDS=12+MAX_WIND_ZONES*8;
 // Negative occluder flag encodes bounded world-space bend; no larger instance stride.
 export function windStrength(c){
- const w=c.entity?.getComponent?.('wind');
+ const w=c.actant?.getComponent?.('wind');
  if(!w||w.enabled===false||c.mesh?.skinAsset||c.material?.customPipeline||c.material?.alphaMode==='blend')return 0;
  const v=w.maxDisplacement??.3;return Number.isFinite(v)?Math.min(4,Math.max(0,v)):0;
 }
@@ -23,7 +23,7 @@ export function effectLODFade(policy,distance,radius,projectionScale){
 export function windLODFlag(c,bend){
  const exempt=c.occlusionCull===false;
  if(!bend)return Number(exempt);
- const policy=effectLOD(c.entity.getComponent('wind').windLOD);
+ const policy=effectLOD(c.actant.getComponent('wind').windLOD);
  const code=policy==='auto'?1:policy===false?2:policy+2;
  return exempt?code:-code;
 }
@@ -59,14 +59,14 @@ export class WindField {
   const o={...this.settings,...options};
   this.settings=Object.freeze({enabled:!!o.enabled,velocity:velocity(o.velocity),gust:scalar(o.gust,0,1,'gust'),period:scalar(o.period,.1,3600,'period'),turbulence:scalar(o.turbulence,0,100,'turbulence'),wavelength:scalar(o.wavelength,.1,1e6,'wavelength')});return this.settings;
  }
- createZone(entity,options={}){
-  if(entity.world!==this.world||entity===this.world.root||entity.destroyed||entity.getComponent('windZone'))throw Error('Invalid wind zone entity');
+ createZone(actant,options={}){
+  if(actant.world!==this.world||actant===this.world.root||actant.destroyed||actant.getComponent('windZone'))throw Error('Invalid wind zone actant');
   if((this.world.components.get('windZone')?.size??0)>=MAX_WIND_ZONES)throw Error('Wind zone limit');
-  return entity.addComponent('windZone',{...zoneSettings(options),enabled:options.enabled!==false});
+  return actant.addComponent('windZone',{...zoneSettings(options),enabled:options.enabled!==false});
  }
- createReceiver(entity,options={}){
-  if(entity.world!==this.world||entity===this.world.root||entity.destroyed||entity.getComponent('wind'))throw Error('Invalid wind receiver entity');
-  return entity.addComponent('wind',{maxDisplacement:scalar(options.maxDisplacement??.3,0,4,'displacement'),windLOD:effectLOD(options.windLOD),enabled:options.enabled!==false});
+ createReceiver(actant,options={}){
+  if(actant.world!==this.world||actant===this.world.root||actant.destroyed||actant.getComponent('wind'))throw Error('Invalid wind receiver actant');
+  return actant.addComponent('wind',{maxDisplacement:scalar(options.maxDisplacement??.3,0,4,'displacement'),windLOD:effectLOD(options.windLOD),enabled:options.enabled!==false});
  }
  prepare(time,scale=1){
   if(!Number.isFinite(scale)||scale<0||scale>4)throw Error('Invalid weather wind scale');
@@ -74,9 +74,9 @@ export class WindField {
   if(!s.enabled){this.gain=1;this.phase=0;this.packGPU();return;}
   this.phase=mod(time,s.period)/s.period*TAU;this.gain=1+s.gust*Math.sin(this.phase);
   for(const c of this.world.query('windZone')){
-   if(c.entity===this.world.root)continue;
+   if(c.actant===this.world.root)continue;
    if(this.zones.length>=MAX_WIND_ZONES){this.clipped++;continue;}
-   const z=zoneSettings(c),m=c.entity.transform.update();if(scale!==1)z.velocity=z.velocity.map(v=>v*scale);this.zones.push({...z,position:[m[12],m[13],m[14]]});
+   const z=zoneSettings(c),m=c.actant.transform.update();if(scale!==1)z.velocity=z.velocity.map(v=>v*scale);this.zones.push({...z,position:[m[12],m[13],m[14]]});
   }
   this.maxSpeed=Math.hypot(...s.velocity)*Math.abs(this.gain)+s.turbulence;
   for(const z of this.zones)this.maxSpeed+=Math.hypot(...z.velocity);

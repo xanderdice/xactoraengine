@@ -1,14 +1,19 @@
-import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp } from 'node:fs/promises';
+import {scriptBindings} from '../src/core/scripts.js';
+import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
-import { materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
+import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
 import { sceneLimits, validateEditorViewport } from '../src/core/scene.js';
 import { sceneCount, referencedAssets, renderDocuments, audioDocuments, scriptDocuments, isPrefabAsset, prefabDocument } from '../editor/scenes.js';
 import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { rmSync } from 'node:fs';
+import { rmSync, constants } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { gameSettings } from '../src/assets/project-game.js';
+import { touchLayout } from '../src/core/input.js';
+import { gameHUD } from '../src/core/game-ui.js';
 import { parseGLB } from '../src/assets/glb.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
@@ -16,11 +21,12 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
 const importable=/\.(glb|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt)$/i;
+// Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
-    const result=new Map(),paths=new Set();
+    const registry=new Map(),paths=new Map();
     if(manifest.assets!==undefined&&(manifest.assets===null||Object.getPrototypeOf(manifest.assets)!==Object.prototype))throw Error('Invalid asset registry');
-    for(const [id,path] of Object.entries(manifest.assets??{})){if(!assetIdValid(id)||typeof path!=='string'||path.length>2048||!path.split('/').every(nameValid)||paths.has(path))throw Error('Invalid asset registry');result.set(id,path);paths.add(path);}
-    return result;
+    for(const [id,path] of Object.entries(manifest.assets??{})){if(!assetIdValid(id)||typeof path!=='string'||path.length>2048||!path.split('/').every(nameValid)||paths.has(path))throw Error('Invalid asset registry');registry.set(id,path);paths.set(path,id);}
+    return {registry,paths};
 }
 function registeredPath(registry,id){if(!registry.has(id))throw Error('Unknown asset ID');return registry.get(id);}
 function importedBytes(value){if(typeof value!=='string'||value.length>Math.ceil(LEGACY_ASSET_LIMIT/3)*4||value.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw Error('Invalid or oversized asset data');const bytes=Buffer.from(value,'base64');if(bytes.toString('base64')!==value||bytes.length>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return bytes;}
@@ -51,7 +57,13 @@ export async function retryBusy(operation,{timeout=10000,interval=100}={}){
     const deadline=Date.now()+timeout;
     for(;;){try{return await operation();}catch(error){if(!['EBUSY','EPERM','EACCES','ETXTBSY'].includes(error.code)||Date.now()>=deadline)throw error;await delay(interval);}}
 }
-async function atomicFile(file,content){const tmp=file+'.'+randomUUID()+'.tmp';try{await writeFile(tmp,content,{flag:'wx'});await retryBusy(()=>rename(tmp,file));}finally{await unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e;});}}
+async function atomicFile(file,content,{exclusive=false}={}){
+    const tmp=file+'.'+randomUUID()+'.tmp';
+    try{
+        if(exclusive){const handle=await open(tmp,'wx');try{await handle.writeFile(content);await handle.sync();}finally{await handle.close();}await link(tmp,file);}
+        else{await writeFile(tmp,content,{flag:'wx'});await retryBusy(()=>rename(tmp,file));}
+    }finally{await unlink(tmp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
+}
 function boundedJSON(value){const content=json(value);if(Buffer.byteLength(content)>JSON_LIMIT)throw Error('JSON exceeds 2 MiB');return content;}
 async function atomicJSON(file,value){await atomicFile(file,boundedJSON(value));}
 function sceneJSON(value){
@@ -71,7 +83,7 @@ async function inside(root,path='',directory=true){
     const s=await lstat(canonical);if(directory?!s.isDirectory():!s.isFile())throw Error('Invalid path type');return canonical;
 }
 function sceneName(name){nameOf(name);if(!name.toLowerCase().endsWith('.json'))throw Error('Expected .json scene');return name;}
-function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxEntities)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);return scene;}
+function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxActants)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);return scene;}
 const assetTypes={folder:'',json:'.json',material:'.mat',script:'.js',shader:'.wgsl',text:'.txt'};
 const subassetKinds={prefab:'Prefab',material:'Material',mesh:'Malla',animation:'Animación',skeleton:'Esqueleto',morph:'Morph targets'};
 function subassetType(name){if(isPrefabAsset(name))return 'prefab';if(isMaterialAsset(name))return 'material';return /\.(material|mesh|animation|skeleton|morph)\.json$/i.exec(name)?.[1].toLowerCase();}
@@ -93,14 +105,16 @@ export class EditorProjects {
         if(selected.isFile()&&basename(path)!==manifestFile)throw Error('Invalid project manifest');
         const manifestPath=await inside(root,manifestFile,false),manifest=await readJSON(manifestPath);
         if(manifest.version!==1||manifest.coordinates!=='LH-Y-up-Z-forward'||!nameValid(manifest.name)||manifestFile!=='project.json'&&manifestFile!==manifest.name+'.xac')throw Error('Unsupported project format');
-        sceneName(manifest.startScene);records(manifest);
+        sceneName(manifest.startScene);const {registry,paths}=records(manifest);
+        if(manifest.hud!==undefined)gameHUD(manifest.hud);if(manifest.touchLayout!==undefined)touchLayout(manifest.touchLayout);
         if(manifest.description!==undefined&&(typeof manifest.description!=='string'||manifest.description.length>4096))throw Error('Invalid project description');
         const assets=await inside(root,'assets'),scenes=await inside(root,'scenes');
-        return {root,manifest,manifestFile,manifestPath,assets,scenes};
+        return {root,manifest,manifestFile,manifestPath,assets,scenes,registry,paths};
     }
-    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:Object.keys(p.manifest.assets??{}).length,legacy:p.manifestFile==='project.json'};}
+    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:p.registry.size,legacy:p.manifestFile==='project.json',...(p.manifest.hud===undefined?{}:{hud:p.manifest.hud}),...(p.manifest.touchLayout===undefined?{}:{touchLayout:p.manifest.touchLayout})};}
     async listing(project){const result=[];for(const entry of await readdir(project.scenes,{withFileTypes:true})){if(!entry.isFile()||!nameValid(entry.name)||extname(entry.name).toLowerCase()!=='.json')continue;const s=await lstat(join(project.scenes,entry.name));let count=null;try{count=sceneCount(checkScene(await readJSON(join(project.scenes,entry.name),SCENE_LIMIT)));}catch{/* Invalid external scene remains visible and cannot be counted. */}result.push({name:entry.name,bytes:s.size,modified:s.mtime.toISOString(),count});}return result.sort((a,b)=>a.name.localeCompare(b.name));}
-    async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,records(project.manifest),previous);if(JSON.stringify(previous)!==JSON.stringify(document))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
+    // sceneDocument replaces only derived assets; compare those rather than serializing the entire scene twice.
+    async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,project.registry,previous);if(JSON.stringify(previous.assets)!==JSON.stringify(document.assets))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
     async saveRegistry(p,registry){await atomicJSON(p.manifestPath,{...p.manifest,assets:Object.fromEntries(registry)});}
     async modelLinks(p,registry,source=null,knownMeshes=null){
         const meshes=[];
@@ -119,7 +133,7 @@ export class EditorProjects {
     async sceneDocument(p,registry,document,override=null){
         checkScene(document);
         const ids=referencedAssets(document),models=new Set();
-        for(const script of scriptDocuments(document))if(script?.asset&&!/\.js$/i.test(registeredPath(registry,script.asset)))throw Error('Expected a script asset');
+        for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         for(const node of document.version===2?Object.values(document.entities):document.nodes)if(node.model?.asset)models.add(node.model.asset);
         for(const render of renderDocuments(document))for(const key of [render?.mesh,render?.material])if(key?.startsWith('asset-')&&key.includes(':'))models.add(key.split(':')[0]);
@@ -182,6 +196,57 @@ export class EditorProjects {
         }
         return hash.digest('hex');
     }
+    // Read-only snapshot of declared references, not a proof of runtime reachability.
+    async assetReferences(p,registry,ids){
+        if(!Array.isArray(ids)||!ids.length||ids.length>10000||registry.size>10000||!ids.every(assetIdValid))throw Error('Invalid reference selection or catalogue limit');
+        const selected=new Set(ids),used=new Set(),references=[],unreferenced=[];
+        for(const id of selected)registeredPath(registry,id);
+        const limit=100;let referenceCount=0,scenes=0,unreferencedCount=0;
+        const record=(from,source,targets)=>{
+            for(const id of targets instanceof Set?targets:new Set(targets)){
+                const to=registeredPath(registry,id);used.add(id);
+                if(selected.has(source)||selected.has(id)){
+                    referenceCount++;
+                    if(references.length<limit)references.push({from,to:'assets/'+to});
+                }
+            }
+        };
+        const packageLink=(id,model)=>{
+            if(!/\.glb$/i.test(registeredPath(registry,model)))throw Error('Invalid source model');
+            record('assets/'+registry.get(model),model,[id]);
+        };
+        record(p.manifestFile,null,gameHUD(p.manifest.hud).filter(widget=>widget.type==='image').map(widget=>widget.asset));
+        for(const entry of await readdir(p.scenes,{withFileTypes:true})){
+            if(!nameValid(entry.name)||!entry.name.toLowerCase().endsWith('.json')||entry.isDirectory())continue;
+            if(++scenes>10000)throw Error('Scene catalogue exceeds 10000 entries');
+            record('scenes/'+entry.name,null,referencedAssets(checkScene(await readJSON(await inside(p.scenes,entry.name,false),SCENE_LIMIT))));
+        }
+        for(const mesh of await this.modelLinks(p,registry)){
+            packageLink(mesh.id,mesh.source);
+            record('assets/'+registry.get(mesh.id),mesh.id,[mesh.source,...mesh.primitives.map(primitive=>primitive.material).filter(id=>id!==null)]);
+        }
+        for(const [id,path] of registry){
+            if(/\.mesh\.json$/i.test(path))continue; // already validated and read by modelLinks
+            const file=await inside(p.assets,path,false),from='assets/'+path;
+            if(isMaterialAsset(path)){
+                const raw=await readJSON(file),material=materialSnapshot(raw),source=raw.gltf;
+                const textures=new Set(Object.values(material.maps??{}));
+                if(source){packageLink(id,source.model);for(const binding of Object.values(source.textures))textures.add(binding.asset);}
+                for(const texture of textures)if(!textureMime(registeredPath(registry,texture)))throw Error('Expected a supported texture asset');
+                record(from,id,source?[source.model,...textures]:textures);
+            }else if(isPrefabAsset(path))record(from,id,referencedAssets(prefabDocument(await readJSON(file))));
+            else if(/\.(animation|skeleton|morph)\.json$/i.test(path)){
+                const doc=await readJSON(file);
+                if(doc.version!==1||!Number.isInteger(doc.index)||doc.index<0)throw Error('Invalid subasset descriptor');
+                packageLink(id,doc.source);record(from,id,[doc.source]);
+            }
+        }
+        for(const [id,path] of registry)if(!used.has(id)){
+            unreferencedCount++;
+            if(unreferenced.length<limit)unreferenced.push('assets/'+path);
+        }
+        return {registered:registry.size,scenes,referenceCount,references,unreferencedCount,unreferenced};
+    }
     async previewCache(p,registry,op,data,upload){
         const key=await this.previewKey(p,registry,data.id),size=PREVIEW_SIZE**2*4;
         if(op==='previewRead'){
@@ -202,6 +267,57 @@ export class EditorProjects {
         }
         return {stored:true};
     }
+    async exportGame(p,data){
+        const name=nameOf(data.name),settings=gameSettings(data.settings),startScene=sceneName(data.startScene);
+        if(!Array.isArray(data.scenes)||!data.scenes.length||data.scenes.length>1000||!data.scenes.includes(startScene)||new Set(data.scenes).size!==data.scenes.length)throw Error('Invalid export scene selection');
+        const assets=new Map(),models=new Set(),scripts=new Set();
+        if(data.trustedScripts!==undefined&&typeof data.trustedScripts!=='boolean')throw Error('Invalid script authorization');
+        const parent=join(p.root,'exports');await mkdir(parent,{recursive:true});const canonical=await inside(p.root,'exports');
+        const target=join(canonical,name);await mkdir(target); // exclusive, never overwrite a previous build
+        let fileCount=0;
+        try{
+            await mkdir(join(target,'scenes'));
+            for(const scene of data.scenes){
+                const source=checkScene(await readJSON(await inside(p.scenes,sceneName(scene),false),SCENE_LIMIT));
+                for(const component of scriptDocuments(source))for(const binding of scriptBindings(component)){
+                    if(data.trustedScripts!==true)throw Error('Export of authored scripts requires explicit trusted registration: '+scene);
+                    scripts.add(binding.asset);
+                }
+                const document=await this.sceneDocument(p,p.registry,source);
+                delete document.editorCursor;delete document.editorViewport;
+                for(const entry of document.assets){assets.set(entry.id,entry.path);if(/\.glb$/i.test(entry.path))models.add(entry.id);}
+                await writeFile(join(target,'scenes',scene),sceneJSON(document),{flag:'wx'});fileCount++;
+            }
+            const hud=gameHUD(p.manifest.hud),layout=touchLayout(p.manifest.touchLayout);
+            for(const widget of hud)if(widget.type==='image'){
+                const path=registeredPath(p.registry,widget.asset),mime=textureMime(path);if(!mime||mime==='image/ktx2')throw Error('HUD requires a raster image');assets.set(widget.asset,path);
+            }
+            const modelLinks=Object.fromEntries([...models].map(id=>[id,[]]));
+            if(models.size)for(const mesh of await this.modelLinks(p,p.registry,models))modelLinks[mesh.source].push(mesh.id);
+            const copy=async(source,path)=>{const file=join(target,path);await mkdir(dirname(file),{recursive:true});await copyFile(source,file,constants.COPYFILE_EXCL);fileCount++;};
+            // Relative ES module imports may depend on any registered JS module.
+            // Include those files once, preserving their paths; only bound entrypoints are imported.
+            if(scripts.size)for(const [id,path] of p.registry)if(/\.js$/i.test(path))assets.set(id,path);
+            for(const path of assets.values()){ 
+                const source=await inside(p.assets,path,false);if((await lstat(source)).size>ASSET_LIMIT)throw Error('Export asset exceeds byte limit: '+path);
+                await copy(source,'assets/'+path);
+            }
+            const engineRoot=fileURLToPath(new URL('../',import.meta.url));
+            // Copy source modules only, including worker entrypoints; no editor/tests/audits.
+            async function modules(dir,relativePath){
+                for(const entry of await readdir(dir,{withFileTypes:true})){
+                    const path=join(dir,entry.name),target=relativePath+'/'+entry.name;
+                    if(entry.isDirectory())await modules(path,target);
+                    else if(entry.isFile()&&/\.(js|css)$/.test(entry.name))await copy(path,target);
+                }
+            }
+            await modules(join(engineRoot,'src'),'src');
+            for(const file of ['index.html','game.js','game.css'])await copy(join(engineRoot,'tools','game-export',file),file);
+            const manifest={version:1,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(scripts.size?{scripts:[...scripts]}:{})};
+            await writeFile(join(target,'game.json'),boundedJSON(manifest),{flag:'wx'});fileCount++; // publish the manifest last
+        }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
+        return {path:target,scenes:data.scenes.length,assets:assets.size,files:fileCount};
+    }
     async execute(op,data,upload){
         if(op==='defaultBase')return {base:this.base};
         if(op==='create'){
@@ -218,12 +334,20 @@ export class EditorProjects {
         const p=await this.project(data.project);
         if(p.root!==data.project)throw Error('Project path changed; reopen it');
         if(op==='projectInfo')return this.projectInfo(p);
+        if(op==='gameExport')return this.exportGame(p,data);
         if(op==='projectSettings'){
             const patch=data.settings;
-            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene'].includes(k)))throw Error('Invalid project settings');
+            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout'].includes(k)))throw Error('Invalid project settings');
             if(Object.hasOwn(patch,'description')&&(typeof patch.description!=='string'||patch.description.length>4096))throw Error('Invalid project description');
             if(Object.hasOwn(patch,'startScene'))checkScene(await readJSON(await inside(p.scenes,sceneName(patch.startScene),false),SCENE_LIMIT));
             const manifest={...p.manifest,...patch};
+            if(Object.hasOwn(patch,'hud')){
+                manifest.hud=gameHUD(patch.hud);
+                for(const widget of manifest.hud)if(widget.type==='image'){
+                    const path=registeredPath(p.registry,widget.asset),mime=textureMime(path);if(!mime||mime==='image/ktx2')throw Error('HUD requires a raster image');await inside(p.assets,path,false);
+                }
+            }
+            if(Object.hasOwn(patch,'touchLayout'))manifest.touchLayout=touchLayout(patch.touchLayout);
             if(JSON.stringify(manifest)!==JSON.stringify(p.manifest))await atomicJSON(p.manifestPath,manifest);
             return this.projectInfo({...p,manifest});
         }
@@ -235,6 +359,26 @@ export class EditorProjects {
             await link(p.manifestPath,manifestPath);
             try{await unlink(p.manifestPath);}catch(error){await unlink(manifestPath);throw error;}
             return this.projectInfo({...p,manifestFile,manifestPath});
+        }
+        if(op==='sceneBackups'){
+            let dir;try{dir=await inside(p.root,'backups');}catch(error){if(error.code==='ENOENT')return [];throw error;}
+            const files=[];for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&nameValid(entry.name)&&entry.name.endsWith('.json')){
+                const meta=await lstat(join(dir,entry.name));files.push({name:entry.name,bytes:meta.size,modified:meta.mtime.toISOString()});
+            }
+            return files.sort((a,b)=>b.modified.localeCompare(a.modified));
+        }
+        if(op==='sceneBackup'){
+            const file=await inside(p.scenes,sceneName(data.name),false),bytes=await readBinaryAsset(file,SCENE_LIMIT);checkScene(JSON.parse(bytes.toString('utf8')));
+            await mkdir(join(p.root,'backups'),{recursive:true});const dir=await inside(p.root,'backups');
+            const name=new Date().toISOString().replace(/[:.]/g,'-')+'-'+randomUUID()+'.json',target=join(dir,name);
+            await atomicFile(target,bytes,{exclusive:true});
+            return {name,bytes:bytes.length};
+        }
+        if(op==='sceneRecover'){
+            const dir=await inside(p.root,'backups'),source=await inside(dir,sceneName(data.backup),false),name=sceneName(data.name);
+            const document=await this.sceneDocument(p,p.registry,checkScene(await readJSON(source,SCENE_LIMIT)));
+            await atomicFile(join(p.scenes,name),sceneJSON(document),{exclusive:true});
+            return this.listing(p);
         }
         if(op==='scenes')return this.listing(p);
         if(op==='sceneOpen')return this.activate(p,data.name);
@@ -248,17 +392,18 @@ export class EditorProjects {
                 document=checkScene(await readJSON(file,SCENE_LIMIT));document.editorViewport=viewport;
             }else{
                 const source=viewport?{...data.document,editorViewport:viewport}:data.document;
-                document=await this.sceneDocument(p,records(p.manifest),source);
+                document=await this.sceneDocument(p,p.registry,source);
             }
             await atomicFile(file,sceneJSON(document));
             // Autosave must not read and parse all unrelated scenes on every edit.
             if(data.summaryOnly){const s=await lstat(file);return {name,bytes:s.size,modified:s.mtime.toISOString(),count:sceneCount(document)};}
             return this.listing(p);
         }
-        if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,records(p.manifest),data.document));await writeFile(join(p.scenes,name),content,{flag:'wx'});return this.activate(p,name);}
-        const registry=records(p.manifest),paths=new Map([...registry].map(([id,path])=>[path,id]));
+        if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,p.registry,data.document));await writeFile(join(p.scenes,name),content,{flag:'wx'});return this.activate(p,name);}
+        const {registry,paths}=p;
         const register=(path,sourceGuid)=>{let id=paths.get(path);if(!id){const candidate=typeof sourceGuid==='string'?'asset-'+sourceGuid.replace(/^asset-/i,'').toLowerCase():null;id=candidate&&/^asset-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(candidate)&&!registry.has(candidate)?candidate:'asset-'+randomUUID();registry.set(id,path);paths.set(path,id);}return id;};
         if(op==='previewRead'||op==='previewWrite')return this.previewCache(p,registry,op,data,upload);
+        if(op==='assetReferences')return this.assetReferences(p,registry,data.ids);
         if(op==='materialPreviewDependents')return this.materialPreviewDependents(p,registry,data.id,data.candidates);
         if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'){
             const matches=op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
@@ -296,9 +441,46 @@ export class EditorProjects {
             const entries=ids===undefined?[...registry]:[...new Set(ids)].map(id=>[id,registry.get(id)]);
             return entries.filter(([,path])=>path&&textureMime(path)).map(([id,path])=>({id,path})).sort((a,b)=>a.path.localeCompare(b.path));
         }
-        if(op==='assetRead'||op==='materialSave'||op==='assetMove'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
+        if(op==='assetMove'){
+            const multiple=Object.hasOwn(data,'ids'),ids=multiple?data.ids:[data.id];
+            if(!Array.isArray(ids)||!ids.length||ids.length>10000||new Set(ids).size!==ids.length||multiple&&(typeof data.folder!=='string'||Object.hasOwn(data,'id')||Object.hasOwn(data,'name')))throw Error('Invalid asset move selection');
+            const first=registeredPath(registry,ids[0]),folder=data.folder??first.split('/').slice(0,-1).join('/'),directory=await inside(p.assets,folder);
+            const moves=[],destinations=new Set(),result=[];
+            for(const id of ids){
+                const path=registeredPath(registry,id),file=await inside(p.assets,path,false),name=nameOf(multiple?basename(path):data.name),nextPath=assetPath(folder,name);
+                result.push({id,path:nextPath});if(nextPath===path)continue;
+                if(paths.has(nextPath)||destinations.has(nextPath)||assetIcon(path)!==assetIcon(nextPath)||(extname(path).toLowerCase()!==extname(nextPath).toLowerCase()&&!(isMaterialAsset(path)&&isMaterialAsset(nextPath))))throw Error('Asset move conflicts or changes file type');
+                destinations.add(nextPath);moves.push({id,file,target:join(directory,name),nextPath});
+            }
+            // Stage exclusive links before committing the registry once. Original files
+            // remain intact if staging or registry publication fails.
+            const staged=[];
+            try{
+                for(const move of moves){await link(move.file,move.target);staged.push(move);registry.set(move.id,move.nextPath);}
+                if(staged.length)await this.saveRegistry(p,registry);
+            }catch(error){
+                const failures=[];for(const move of staged)try{await unlink(move.target);}catch(cleanup){failures.push(cleanup.message);}
+                if(failures.length)throw Error(`Asset move failed: ${error.message}; staged link cleanup failed: ${failures.join('; ')}`);
+                throw error;
+            }
+            const failures=[];
+            for(const move of staged)try{await retryBusy(()=>unlink(move.file));}catch(error){failures.push(`${move.file}: ${error.message}`);}
+            if(failures.length)throw Error(`Asset registry moved; original file cleanup failed: ${failures.join('; ')}`);
+            return multiple?result:result[0];
+        }
+        if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'||op==='scriptSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
             if(op==='assetRead'){if(data.binary)return {id:data.id,path,bytes:await readBinaryAsset(file,data.maxBytes)};const stat=await lstat(file);if(stat.size>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return {id:data.id,path,base64:(await readFile(file)).toString('base64')};}
+            if(op==='scriptSave'){
+                if(!/\.js$/i.test(path)||typeof data.expectedHash!=='string'||! /^[a-f0-9]{64}$/.test(data.expectedHash))throw Error('Invalid script save');
+                const before=await readBinaryAsset(file,JSON_LIMIT);
+                if(createHash('sha256').update(before).digest('hex')!==data.expectedHash)throw Error('Script changed on disk; reopen before saving');
+                const bytes=upload?await uploadedBytes(upload,JSON_LIMIT):Buffer.from(typeof data.source==='string'?data.source:'','utf8');
+                if(!upload&&typeof data.source!=='string'||bytes.length>JSON_LIMIT)throw Error('Script exceeds 2 MiB or invalid source');
+                new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+                const changed=!before.equals(bytes);if(changed)await atomicFile(file,bytes);
+                return {id:data.id,path,changed,hash:createHash('sha256').update(bytes).digest('hex')};
+            }
             if(op==='prefabSave'){
                 if(!isPrefabAsset(path))throw Error('Expected prefab asset');
                 const document=prefabDocument(data.document),content=Buffer.from(JSON.stringify(document));
@@ -359,13 +541,7 @@ export class EditorProjects {
                 await atomicFile(file,bytes);
                 return {id:data.id,path,bytes:bytes.length};
             }
-            const name=nameOf(data.name),targetFolder=data.folder??path.split('/').slice(0,-1).join('/'),target=join(await inside(p.assets,targetFolder),name),nextPath=assetPath(targetFolder,name);
-            if(nextPath===path)return {id:data.id,path};
-            if(paths.has(nextPath)||assetIcon(path)!==assetIcon(nextPath)||(extname(path).toLowerCase()!==extname(nextPath).toLowerCase()&&!(isMaterialAsset(path)&&isMaterialAsset(nextPath))))throw Error('Asset move conflicts or changes file type');
-            // Exclusive hard link then update registry. No overwrite of an existing file.
-            await link(file,target);registry.set(data.id,nextPath);
-            try{await this.saveRegistry(p,registry);}catch(error){await unlink(target);throw error;}
-            await unlink(file);return {id:data.id,path:nextPath};
+
         }
         const folderPath=data.folder??'',folder=await inside(p.assets,folderPath);
         if(op==='assets'){
@@ -378,7 +554,7 @@ export class EditorProjects {
         }
         if(op==='assetCreate'){
             if(!Object.hasOwn(assetTypes,data.kind))throw Error('Unsupported asset type');const name=nameOf(nameOf(data.name)+assetTypes[data.kind]);if(isPrefabAsset(name))throw Error('Use Save as prefab');const file=join(folder,name);if(paths.has(assetPath(folderPath,name)))throw Error('EEXIST: asset path already registered');
-            if(data.kind==='folder')await mkdir(file);else await writeFile(file,{json:'{}\n',material:json({version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0}),script:'// JavaScript ES Modules\n',shader:'// WGSL\n',text:''}[data.kind],{flag:'wx'});
+            if(data.kind==='folder')await mkdir(file);else await writeFile(file,{json:'{}\n',material:json(newMaterialDocument()),script:'import { Script } from \"xactora\";\n\nexport default class Behaviour extends Script {\n    onUpdate() {\n        // this.actant · this.dt\n    }\n}\n',shader:'// WGSL\n',text:''}[data.kind],{flag:'wx'});
             if(data.kind==='folder')return {name};
             const id=register(assetPath(folderPath,name));try{await this.saveRegistry(p,registry);}catch(error){await unlink(file);throw error;}return {name,id};
         }
@@ -429,7 +605,7 @@ export async function editorRequest(req,res,projects){
             ({op,data}=JSON.parse(Buffer.concat(chunks).toString('utf8')));
         }
         if(sceneWrite&&(upload||!sceneWriteOperation(op)))throw Error('Invalid scene write request');
-        if(upload!==(['assetImport','textureReplace','modelReimport'].includes(op)||binary&&op==='previewWrite'))throw Error('Invalid upload request');
+        if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&op==='previewWrite'))throw Error('Invalid upload request');
         const read=(op==='assetRead'||op==='previewRead')&&req.headers.accept==='application/octet-stream';
         if(op==='assetRead'||op==='previewRead')data={...data,binary:read};
         const result=await projects.run(op,data,binary?req:null);

@@ -1,3 +1,87 @@
+# Xactora Engine 0.9.111 — Independent Update Lab (candidata)
+
+- Corregir la confusión entre límite de FPS y frecuencia del script en el laboratorio. Controles independientes, medición por reloj único, 16 combinaciones CPU y regresión de cambio de FPS. Sin cambios del núcleo ni promesa de interpolación universal. Ver [checkpoint](docs/EDITOR_09111.md).
+
+# Xactora Engine 0.9.110 — Unified Update y scripts (candidata)
+
+- API Actant, ciclo unificado sin fase legacy, tasas de Transform, interpolación física TRS, bindings múltiples, guardado JS atómico, exportación autorizada y laboratorio visual. Límites de seguridad y validación en [checkpoint](docs/EDITOR_09110.md).
+
+# Xactora Engine 0.9.109 — Unified Update (candidata experimental)
+
+- Nuevo callback `onUpdate()` sin argumentos, `this.dt` de solo lectura, `this.actant`, frecuencia por script, compatibilidad legacy temporal. Interpolación experimental de traslaciones físicas y auditoría de cámara/attachment integrada al editor. Ver [checkpoint](docs/EDITOR_09109.md), incluidas limitaciones y gates de rendimiento.
+
+# Xactora Engine 0.9.108 — Standalone Game Authoring (candidata)
+
+- Exportación estática sin editor, cargador de proyecto compartido, HUD 2D y zonas táctiles, copias de escenas y recuperación controlada, ejemplo Crystal Run. No ejecuta assets JS arbitrarios. Gates físicos, UI 3D y baking abiertos. Ver [checkpoint](docs/EDITOR_09108.md).
+
+# Xactora Engine 0.9.107 — Managed Scene Lifecycle (candidata)
+
+- Eliminar referencias a raíces gestionadas destruidas directamente mediante `onDestroy`, recuperar cámara cuando corresponde y conservar limpieza del flujo normal. Benchmark de retención y coste, regresión de escenas aditivas. Ver [checkpoint](docs/EDITOR_09107.md).
+
+# Xactora Engine 0.9.106 — Scene Open Consolidation (candidata)
+
+- Comparar solo recetas derivadas de assets al abrir escenas; conservar validación, sincronización y guardado atómico. Benchmark A/B y regresión v1/v2. Ver [checkpoint](docs/EDITOR_09106.md).
+
+# Xactora Engine 0.9.105 — Request Registry Consolidation (candidata)
+
+- Validar registro de assets una vez por petición y reutilizar índices de GUID/ruta, sin caché persistente ni cambio de formatos. Benchmark del servicio real y pruebas de manifest inválido. Ver [checkpoint](docs/EDITOR_09105.md).
+
+# Xactora Engine 0.9.104 — Material Property Reset (candidata)
+
+- Compartir menú contextual de propiedades entre actantes y materiales, reutilizar receta de creación de `.mat` y sugerencias PBR, guardar por el flujo existente con swatches y no-op. Ver [checkpoint](docs/EDITOR_09104.md).
+
+# Xactora Engine 0.9.103 — CPU System Profiling (candidata)
+
+- Extender el registro CPU circular existente con diez etapas de gameplay, simulación y streaming, acumuladas entre presentaciones. Liberar buffers al disponer; conservar métricas de render previas. Ver [checkpoint](docs/EDITOR_09103.md).
+
+# Xactora Engine 0.9.102 — Branch Authoring Lock (candidata)
+
+- Ampliar bloqueo de picking a protección de autoría local por rama, compartir guardia de edición y validar destinos; inspector de solo lectura para selecciones protegidas. Ver [checkpoint](docs/EDITOR_09102.md).
+
+# Xactora Engine 0.9.101 — Mesh Descriptor Drop (candidata)
+
+- Arrastre de descriptores de malla a la propiedad Render, asignación directa o selector filtrado por primitivas, lectura y preparación compartidas. Ver [checkpoint](docs/EDITOR_09101.md).
+
+# Xactora Engine 0.9.100 — Material Texture Drop (candidata)
+
+- Arrastre directo de texturas a mapas del material con consulta acotada por GUID y commit compartido con el selector. Vistas ortográficas y timeline pospuestos por el operador. Ver [checkpoint](docs/EDITOR_09100.md).
+
+# Xactora Engine 0.9.99 — Asset Reference Report (candidata)
+
+- Consulta de referencias de assets y vínculos de modelos sobre escenas guardadas y registro de proyecto, sin modificar archivos. Ver [checkpoint 0.9.99](docs/EDITOR_0999.md).
+
+# Xactora Engine 0.9.98 — Asset Multi-selection (candidata)
+
+- Selección múltiple virtualizada, inspector colectivo y movimiento por lote con una sola publicación del registro. Ver [checkpoint 0.9.98](docs/EDITOR_0998.md).
+
+# Xactora Engine 0.9.97 — Inspector Property Actions (candidata)
+
+- Arrastre de referencias al inspector y restablecimiento individual/colectivo mediante controles y menú existentes. Ver [checkpoint 0.9.97](docs/EDITOR_0997.md).
+
+# Xactora Engine 0.9.96 — Common References (candidata)
+
+- Asignación colectiva de referencias mediante selector y codec existentes. Ver [checkpoint 0.9.96](docs/EDITOR_0996.md).
+
+# Xactora Engine 0.9.95 — Viewport Visibility & Picking (candidata)
+
+- Filtros temporales de geometría, partículas, iconos y picking por rama, aislados de Play/Stop. Ver [checkpoint 0.9.95](docs/EDITOR_0995.md) para contratos, límites y pruebas.
+
+# Xactora Engine 0.9.94 — Component Clipboard (candidata)
+
+- Copia authored por ID, pegado colectivo con validación previa y carga bajo demanda. Ver [checkpoint 0.9.94](docs/EDITOR_0994.md) para contratos, pruebas y pendientes.
+
+# Xactora Engine 0.9.93 — Common Component Authoring (candidata)
+
+- Inspector de componentes comunes, validación de lotes y registro de assets compartido; ver [checkpoint 0.9.93](docs/EDITOR_0993.md) para contratos, pruebas, coste y pendientes.
+
+# Xactora Engine 0.9.92 — Game Step & Resolution Preview (candidata)
+
+- Avance de una presentación mientras el juego está pausado y presets de resolución fija del canvas; reuso de Clock, renderer y checkpoint. Ver [checkpoint 0.9.92](docs/EDITOR_0992.md) para contratos, pruebas, coste y pendientes.
+
+# Xactora Engine 0.9.91 — Multi-selection Gizmos & Editor Controls (candidata)
+
+- Manipulación directa colectiva W/E/R, pivot y espacio, arrastre de jerarquía, snapping configurable y registro CPU reutilizado. Ver [checkpoint 0.9.91](docs/EDITOR_0991.md) para contratos, pruebas, coste y pendientes.
+
 # Xactora Engine 0.9.90 — Multi-selection, Asset Filtering & On-demand Profiler (candidata)
 
 - Selección múltiple, agrupación, TRS común, encuadre, filtro de assets y diagnóstico bajo demanda; reutilización de controles y bounds. Ver [checkpoint 0.9.90](docs/EDITOR_0990.md) para contratos, resultados y backlog pendiente.

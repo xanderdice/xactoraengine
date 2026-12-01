@@ -5,7 +5,7 @@ import {terrainGeometry,TILE} from './mountain-geometry.js';
 export function terrainLODFixture(x,z){const g=terrainGeometry(x,z);for(let i=0;i<g.vertices.length;i+=8){const v=g.vertices;v[i+1]*=.01;const a=v[i+3]*.01,b=v[i+4],c=v[i+5]*.01,n=Math.hypot(a,b,c)||1;v[i+3]=a/n;v[i+4]=b/n;v[i+5]=c/n;}return g;}
 export async function auditTerrainLOD(renderer,material){
  if(typeof Worker!=='function')return {supported:false,mode:'Exact fallback without Worker'};
- const world=new World(),stream=new VisualStreaming(renderer,world),cam=world.createEntity('Terrain LOD audit camera'),baseline=renderer.resources.bytes,collider=world.createEntity('Independent collider');collider.addComponent('collider',{type:'box'});
+ const world=new World(),stream=new VisualStreaming(renderer,world),cam=world.createActant('Terrain LOD audit camera'),baseline=renderer.resources.bytes,collider=world.createActant('Independent collider');collider.addComponent('collider',{type:'box'});
  cam.addComponent('camera',{far:850,fov:60,target:[64,0,32]});cam.transform.setPosition(64,100,-512);
  const lodEnabled=renderer.lod?.enabled;
  const items=(geometry,x,z)=>[{geometry,material,position:[(x+.5)*TILE,0,(z+.5)*TILE]}];

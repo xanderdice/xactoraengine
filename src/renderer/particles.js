@@ -7,8 +7,8 @@ import {effectLOD,effectLODFade} from './wind.js';
 export const PARTICLE_BYTES=96;
 const RAIN_SPREAD=[12,10,12],SPLASH_RADIUS=2;
 const staticHit=hit=>{
- const rb=hit.entity.getComponent?.('rigidbody');
- return hit.distance>0&&(!rb?.enabled||rb.type==='static')&&!hit.entity.getComponent?.('character')?.enabled;
+ const rb=hit.actant.getComponent?.('rigidbody');
+ return hit.distance>0&&(!rb?.enabled||rb.type==='static')&&!hit.actant.getComponent?.('character')?.enabled;
 };
 export const particleWGSL=/* wgsl */`
 ${CAMERA_TYPE}
@@ -103,14 +103,14 @@ export class ParticleSystem {
   })().finally(()=>{this.initializing=null;});
   await this.initializing;
  }
- async create(entity,options={}){
-  if(entity.world!==this.r.world||entity===this.r.world.root||entity.destroyed||entity.getComponent('particles'))throw Error('Invalid particle entity');
+ async create(actant,options={}){
+  if(actant.world!==this.r.world||actant===this.r.world.root||actant.destroyed||actant.getComponent('particles'))throw Error('Invalid particle actant');
   const settings=particleSettings(options);await this.init();
-  if(this.r.disposed||entity.destroyed)throw Error('Particle owner disposed');
-  return entity.addComponent('particles',{...settings,enabled:options.enabled!==false});
+  if(this.r.disposed||actant.destroyed)throw Error('Particle owner disposed');
+  return actant.addComponent('particles',{...settings,enabled:options.enabled!==false});
  }
  *emitters(rainCount,splashCount,snowCount){
-  yield* this.r.world.query('particles');
+  for(const c of this.r.world.query('particles'))if(!this.r.renderFilter||this.r.renderFilter(c.actant))yield c;
   if(rainCount){
    this.rain??=particleSettings({count:0,lifetime:2,size:.18,velocity:[0,-10,0],spread:RAIN_SPREAD,acceleration:[0,0,0],color:[.65,.75,.85,.36],seed:843,windResponse:.35,particleLOD:false,windLOD:false});
    this.rain.count=rainCount;yield this.rain;
@@ -165,7 +165,7 @@ export class ParticleSystem {
   s.particleScreenBudgetPixels=Number.isFinite(pixelBudget)?pixelBudget:null;s.particleScreenSizeFraction=Number.isFinite(screenSize)?screenSize:null;
   for(const c of this.emitters(rainCount,splashCount,snowCount)){
    const rain=c===this.rain,snow=c===this.snow,precip=rain||snow,splash=c===this.splash,p=precip||splash?c:particleSettings(c);if(!p.count)continue;s.particleEmitters++;
-   const m=precip?r.cameraF:splash?null:c.entity.transform.update(),j=precip?16:12,origin=splash?this.splashPoint.map((v,i)=>v-worldOrigin[i]+(i===1?.03:0)):[m[j],m[j+1],m[j+2]];
+   const m=precip?r.cameraF:splash?null:c.actant.transform.update(),j=precip?16:12,origin=splash?this.splashPoint.map((v,i)=>v-worldOrigin[i]+(i===1?.03:0)):[m[j],m[j+1],m[j+2]];
    const wind=r.environment?.wind,windActive=p.windResponse>0&&wind?.frameSettings.enabled;
    const distance=Math.hypot(origin[0]-r.cameraF[16],origin[1]-r.cameraF[17],origin[2]-r.cameraF[18]),projectionScale=r.height*Math.abs(r.proj[5]);
    const ballistic=(precip||splash?Math.hypot(...p.spread)+(splash?Math.hypot(...p.velocity)*p.lifetime:0):(Math.hypot(...p.velocity)+Math.hypot(...p.spread))*p.lifetime)+Math.SQRT2*p.size,halfLife2=.5*p.lifetime**2;

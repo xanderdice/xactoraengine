@@ -9,10 +9,10 @@ export function decodeBakedFloor(buffer,expected){
 // The slider crossfades from normal lighting to a conservative mixed estimate.
 // At 100%, 80% baked diffuse / 20% unoccluded environment. Above 100%, boost the baked term only.
 export function floorLightmapSettings(value){const v=Number(value);if(!Number.isFinite(v)||v<0||v>2)throw Error('Invalid demo GI strength');return {intensity:Math.max(1,v),blend:.8*Math.min(1,v)};}
-export function installBakedFloor({renderer:r,entity,mesh,material,options,scene,config,preview,strength,compatible,message,format='auto'}){
+export function installBakedFloor({renderer:r,actant,mesh,material,options,scene,config,preview,strength,compatible,message,format='auto'}){
  let prepared=null,loading=false,active=false,error=null;
  const requested=()=>preview.checked&&r.bakingLights!=='off';
- function select(next){if(next!==active){entity.updateComponent('render',{mesh:next?prepared.mesh:mesh,material:next?prepared.material:material});active=next;}}
+ function select(next){if(next!==active){actant.updateComponent('render',{mesh:next?prepared.mesh:mesh,material:next?prepared.material:material});active=next;}}
  function sync(){select(!!(prepared&&requested()&&compatible()&&floorLightmapSettings(strength.value).blend>0));
  message.textContent=error?`Bake no disponible: ${error}`:loading?'Cargando irradiancia precalculada…':active?`GI estática · ${config.resolution}² · ${prepared.atlas.format??format} · suelo · ${config.hour} h · ${Math.round(floorLightmapSettings(strength.value).blend*100)}% bake`:r.bakingLights==='off'?'AutoBake OFF: iluminación ambiental normal.':preview.checked&&prepared&&Number(strength.value)===0?'GI al 0%: iluminación ambiental normal.':preview.checked?'Bake suspendido: requiere hora original, cielo e IBL originales, sin clima.':'GI OFF: iluminación ambiental normal.';}
  function release(a){if(a.material){r.materials.delete(a.material);r.resources.release(a.material.buffer);}if(a.mesh)releaseStaticMesh(r,a.mesh);if(a.atlas)r.releaseTexture(a.atlas);}

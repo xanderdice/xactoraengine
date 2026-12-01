@@ -5,6 +5,7 @@ from playwright.sync_api import sync_playwright
 import os,json,tempfile,subprocess,urllib.request,urllib.error,re,base64,struct,zlib
 root=Path(__file__).resolve().parents[1]
 mock='''import {Clock} from './core/clock.js';
+import {Renderer} from './renderer/renderer.js';
 import {ScriptSystem} from './core/scripts.js';
 import {World} from './core/world.js';
 import {Physics} from './physics/physics.js';
@@ -14,19 +15,19 @@ import {lookAt,perspective,multiply} from './core/math.js';
 import {isSolidBoxGeometry} from './renderer/geometry.js';
 export {boxGeometry,sphereGeometry} from './renderer/geometry.js';
 export {Gizmos} from './renderer/gizmos.js';
-export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,sceneModelRoot,sceneEntityCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
+export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,validateSceneComponents,captureSceneComponent,sceneModelRoot,sceneActantCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
 export class xactoraengine {
  static async create(canvas,options){const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
  constructor(canvas,options={}){this.clock=new Clock();this.simulationEnabled=options.simulationEnabled!==false;this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
- createEntity(n){return this.world.createEntity(n);}
- start(){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(this.simulationEnabled){this.scripts.run('fixedUpdate',1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));this.scripts.run('update',1/60);}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}this.raf=requestAnimationFrame(tick);};this.raf=requestAnimationFrame(tick);}
+ createActant(n){return this.world.createActant(n);}
+ start({singleFrame=false}={}){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(this.simulationEnabled){this.scripts.step(1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}if(singleFrame)this.stop();else this.raf=requestAnimationFrame(tick);};if(singleFrame)tick();else this.raf=requestAnimationFrame(tick);}
  memoryReport(){return {heap:null,textureSourceBytes:this.renderer.textureManager.report().sourceBytes,gpuTrackedBytes:this.renderer.resources.bytes};}
  stop(){this.running=false;cancelAnimationFrame(this.raf);this.input.clear();}
  dispose(){this.stop();this.scripts.dispose();this.input.dispose();this.disposed=true;return Promise.resolve();}
 }'''
-mock="import {loadGLB} from './assets/glb.js';\n"+mock
-mock=mock.replace('createEntity(n){return this.world.createEntity(n);}', 'createEntity(n){return this.world.createEntity(n);}\n loadGLB(input,options){return loadGLB(this,input,options);}')
+mock="import {loadGLB} from './assets/glb.js';\nimport {CPUFrameProfiler} from './gpu/profiler.js';\n"+mock
+mock=mock.replace('createActant(n){return this.world.createActant(n);}', 'createActant(n){return this.world.createActant(n);}\n loadGLB(input,options){return loadGLB(this,input,options);}')
 mock=mock.replace('createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};', 'createMaterial(o={}){const m={buffer:{size:80},data:[...(o.color??[1,1,1,1]),o.metallic??0,o.roughness??.65],alphaMode:"opaque"};')
 # Native browser decoder and actual TextureManager; only GPU device calls are simulated.
 mock="import {TextureManager} from './gpu/textures.js';\nimport {Resources} from './gpu/resources.js';\nimport {ResourcePolicy} from './gpu/resource-policy.js';\n"+mock
@@ -34,21 +35,21 @@ mock=mock.replace('alphaMode:"opaque"};this.materials.add(m);', 'alphaMode:o.alp
 mock=mock.replace('this.materials.add(m);return m;}};}', '''this.materials.add(m);return m;}};
  globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};
  Object.assign(this.device,{features:new Set(),limits:{maxTextureDimension2D:4096},createTexture(d){return {width:d.size[0],height:d.size[1],createView(){return this;},destroy(){}};},queue:{writeTexture(){}}});
- const r=this.renderer;r.profiler={supported:false,interval:0};r.resources=new Resources(this.device);r.resourcePolicy=new ResourcePolicy(r.resources);r.textureManager=new TextureManager(this.device,r.resources);
+ const r=this.renderer;r.setCanvasResolution=Renderer.prototype.setCanvasResolution;r.setRenderFilter=Renderer.prototype.setRenderFilter;r.profiler={supported:false,interval:0};r.cpuProfiler=new CPUFrameProfiler();r.resources=new Resources(this.device);r.resourcePolicy=new ResourcePolicy(r.resources);r.textureManager=new TextureManager(this.device,r.resources);
  }''')
 # Simulated GPU readback for 3D preview orchestration only; not a visual test.
 mock=mock.replace('globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};','globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,RENDER_ATTACHMENT:4,COPY_SRC:8};globalThis.GPUBufferUsage={COPY_DST:1,MAP_READ:2};globalThis.GPUMapMode={READ:1};')
 mock=mock.replace('r.textureManager=new TextureManager(this.device,r.resources);','''r.textureManager=new TextureManager(this.device,r.resources);
  r.postprocessing={enabled:true};r.environment={background:true,weather:{enabled:false}};r.fog={enabled:false};r.clearColor=[0,0,0,1];r.tonemap='neutral';r.exposure=1;r.lod={debug:false};
  Object.assign(this.device,{pushErrorScope(){},async popErrorScope(){return null;},createBuffer({size}){return {async mapAsync(){},getMappedRange(){const bytes=new Uint8Array(size),id=this.captureId??0;bytes[0]=id&255;bytes[1]=(id>>>8)&255;bytes[2]=(id>>>16)&255;return bytes.buffer;},unmap(){},destroy(){}};},createCommandEncoder:()=>({copyTextureToBuffer:(_,{buffer})=>{buffer.captureId=this.__previewCaptures.length;},finish(){return {};}})});this.device.queue.submit=()=>{};
- r.render=(camera,timing,target)=>{if(target){this.__previewCapture={size:target.width,subjects:[...this.world.query('render')].map(c=>c.entity.name)};(this.__previewCaptures??=[]).push(this.__previewCapture);}};
+ r.render=(camera,timing,target)=>{if(target){this.__previewCapture={size:target.width,subjects:[...this.world.query('render')].map(c=>c.actant.name)};(this.__previewCaptures??=[]).push(this.__previewCapture);}};
  ''')
 # Actual native clip sampling with simulated skin buffers (not a GPU visual test).
 mock="import {AnimationSystem} from './animation/animator.js';\nimport {samplePose} from './animation/pose.js';\n"+mock
 mock=mock.replace('r.postprocessing={enabled:true};','''this.animation=new AnimationSystem(this.world);r.animation=this.animation;
  const skinAssets=new Set(),skinMeshes=new Set();r.skinning={assets:skinAssets,meshes:skinMeshes,slots:new Set(),createAsset(g,j,w,s,m){const a={radius:g.radius,skeleton:s,bind:samplePose(s),morph:m};skinAssets.add(a);return a;},createMesh(a,actor,morphState){const m={radius:a.radius,skinAsset:a,skinActor:actor,morphState};skinMeshes.add(m);r.meshes.add(m);return m;},releaseMesh(m){skinMeshes.delete(m);r.meshes.delete(m);},releaseAsset(a){skinAssets.delete(a);}};
  r.postprocessing={enabled:true};''')
-mock=mock.replace("subjects:[...this.world.query('render')].map(c=>c.entity.name)","subjects:[...this.world.query('render')].map(c=>c.entity.name),clips:[...this.world.query('animator')].map(c=>({name:c.clip?.name,time:this.animation.getSampleTime(c.entity)}))")
+mock=mock.replace("subjects:[...this.world.query('render')].map(c=>c.actant.name)","subjects:[...this.world.query('render')].map(c=>c.actant.name),clips:[...this.world.query('animator')].map(c=>({name:c.clip?.name,time:this.animation.getSampleTime(c.actant)}))")
 # Real Web Audio context and decoder; only the renderer remains simulated.
 mock="import {AudioSystem} from './audio/audio.js';\n"+mock
 mock=mock.replace('this.animation=new AnimationSystem(this.world);','this.audio=new AudioSystem(this.world,this.renderer.resourcePolicy);this.animation=new AnimationSystem(this.world);')
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
             modules[key]='data:text/javascript;base64,'+base64.b64encode(code.encode()).decode();return key
         entry=module(root/'editor/main.js')
         logo_url='data:image/webp;base64,'+base64.b64encode((root/'editor/xactoraengine.webp').read_bytes()).decode()
-        html=(root/'editor/index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'editor/style.css').read_text().replace('url("xactoraengine.webp")','url("'+logo_url+'")')+'</style>').replace('<link rel="stylesheet" href="switch.css">','<style>'+(root/'editor/switch.css').read_text()+'</style>').replace('<script type="module" src="main.js"></script>','<script type="importmap">'+json.dumps({'imports':modules})+'</script>')
+        html=(root/'editor/index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'editor/style.css').read_text().replace('url("xactoraengine.webp")','url("'+logo_url+'")')+'</style>').replace('<link rel="stylesheet" href="switch.css">','<style>'+(root/'editor/switch.css').read_text()+'</style>').replace('<link rel="stylesheet" href="../src/core/game-ui.css">','<style>'+(root/'src/core/game-ui.css').read_text()+'</style>').replace('<script type="module" src="main.js"></script>','<script type="importmap">'+json.dumps({'imports':modules})+'</script>')
         with sync_playwright() as p:
             browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
             errors=[]
@@ -112,6 +113,137 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            if os.environ.get('XE_COMPONENT_CLIPBOARD_ONLY')=='1':
+                page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Clipboard');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
+                material_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Clipboard.mat')
+                page.locator('#tree .tree-label').filter(has_text='Cube').first.click();source=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
+                page.locator('#inspector [data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{material_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
+                page.evaluate('id=>{window.__copiedMaterial=__testEngine.world.guids.get(id).getComponent("render").material;}',source)
+                page.locator('#inspector [data-copy-component="render"]').click();page.locator('#inspector [data-paste-component="render"]').wait_for()
+                original=(project/'scenes/Main.json').read_bytes()
+                page.evaluate("window.prompt=()=> 'ClipboardScene'");page.locator('[data-tree-tab=scenes]').click();page.locator('#addScene').click();page.wait_for_function("document.querySelector('#status').textContent.includes('ClipboardScene')");page.locator('[data-tree-tab=hierarchy]').click()
+                page.wait_for_function('()=>!__testEngine.renderer.materials.has(window.__copiedMaterial)')
+                target=page.locator('#tree .tree-row.selected').get_attribute('data-guid');target_path=project/'scenes/ClipboardScene.json';before=target_path.read_bytes()
+                page.locator('#inspector [data-paste-component="render"]').click();page.wait_for_function('id=>!!__testEngine.world.guids.get(id).getComponent("render")',arg=target);page.locator('#savingIndicator').wait_for(state='hidden')
+                assert json.loads(target_path.read_text())['entities'][target]['components']['render']['material']==material_id
+                assert page.evaluate('id=>{const m=__testEngine.world.guids.get(id).getComponent("render").material;return m!==window.__copiedMaterial&&__testEngine.renderer.materials.has(m);}',target)
+                assert (project/'scenes/Main.json').read_bytes()==original
+                page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert target_path.read_bytes()==before
+                assert not errors,errors;print('Component clipboard cross-scene: old material released, lazy reload by GUID, source disk unchanged and Undo passed',flush=True);browser.close();raise SystemExit(0)
+            if os.environ.get('XE_COMMON_REFERENCES_ONLY')=='1':
+                scene_path=project/'scenes/Main.json'
+                def row(id):return page.locator(f'#tree .tree-row[data-guid="{id}"] .tree-label')
+                def select_pair(a,b):
+                    row(a).click();page.wait_for_function('id=>{const rows=document.querySelectorAll("#tree .tree-row.selected");return rows.length===1&&rows[0].dataset.guid===id}',arg=a);row(b).click(modifiers=['Control']);page.wait_for_function('()=>document.querySelectorAll("#tree .tree-row.selected").length===2')
+                def guid(name):return page.locator('#tree .tree-row').filter(has_text=name).first.get_attribute('data-guid')
+                def choose(selector,id):
+                    page.locator('#inspector '+selector).click();page.locator('#materialDialog').wait_for(state='visible')
+                    page.locator(f'#materialChoices button[data-id="{id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
+                def drop_asset(id,selector):
+                    source=page.locator(f'#assets [data-asset-id="{id}"]');target=page.locator('#inspector '+selector)
+                    source.wait_for();assert source.get_attribute('draggable')=='true'
+                    transfer=page.evaluate_handle('new DataTransfer()')
+                    source.dispatch_event('dragstart',{'dataTransfer':transfer})
+                    target.dispatch_event('dragover',{'dataTransfer':transfer})
+                    target.dispatch_event('drop',{'dataTransfer':transfer});transfer.dispose()
+                def add_component(type):
+                    panel=page.locator('#inspector details[data-section="Añadir componente"]')
+                    if not panel.evaluate('el=>el.open'):panel.locator('summary').click()
+                    panel.locator('select').select_option(type);panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                def values(ids,type,key):return [json.loads(scene_path.read_text())['entities'][id]['components'][type].get(key) for id in ids]
+                def undo_to(before):
+                    page.locator('#menubar summary').nth(1).click();page.locator('#undo').click()
+                    # Explicit menu action drains speculative previews before committing.
+                    for _ in range(200):
+                        if scene_path.read_bytes()==before:break
+                        page.wait_for_timeout(25)
+                    page.locator('#savingIndicator').wait_for(state='hidden');assert scene_path.read_bytes()==before,[(k,json.loads(before).get(k),v) for k,v in json.loads(scene_path.read_bytes()).items() if json.loads(before).get(k)!=v]
+                cube,sphere=guid('Cube'),guid('Sphere');ids=[cube,sphere]
+                select_pair(*ids);before=scene_path.read_bytes();assert page.locator('#inspector [data-mesh-id]').inner_text()=='Valores distintos'
+                choose('[data-mesh-id]','box');assert values(ids,'render','mesh')==['box','box'] and page.locator('#tree .tree-row.selected').count()==2;undo_to(before)
+                page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Shared');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
+                material=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Shared.mat')
+                select_pair(*ids);before=scene_path.read_bytes();choose('[data-material-id]',material);assert values(ids,'render','material')==[material,material]
+                assert page.evaluate('ids=>{const [a,b]=ids.map(id=>__testEngine.world.guids.get(id).getComponent("render"));return a.material===b.material&&a.mesh!==b.mesh}',ids);undo_to(before)
+                before=scene_path.read_bytes();drop_asset(material,'[data-mesh-id]');assert scene_path.read_bytes()==before and not page.locator('#materialDialog').is_visible()
+                # Real browser drag from the asset row, not a direct call to the assignment function.
+                page.locator(f'#assets [data-asset-id="{material}"]').drag_to(page.locator('#inspector [data-material-id]'))
+                page.wait_for_function('id=>document.querySelector("#inspector [data-material-id]")?.dataset.materialId===id',arg=material)
+                page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,'render','material')==[material,material];undo_to(before)
+                row(cube).click();choose('[data-material-id]',material);select_pair(*ids);before=scene_path.read_bytes()
+                page.locator('#inspector [data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                choose('[data-material-id]',material);assert values(ids,'render','material')==[material,material];undo_to(before)
+                with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
+                chooser.value.set_files(str(root/'editor/audits/assets/lod-sample.glb'));page.locator('#assets .asset-item').filter(has_text='lod-sample').wait_for();assert (project/'assets/lod-sample/lod-sample.glb').is_file()
+                page.wait_for_function("document.querySelector('#status').textContent==='Assets importados: 1/1'")
+                before=scene_path.read_bytes();picker=page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto')
+                model=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='lod-sample/lod-sample.glb')
+                page.locator('#assets .asset-item').filter(has_text='lod-sample').dblclick()
+                select_pair(*ids)
+                for use_drop,cancel in [(False,True),(False,False),(True,True),(True,False)]:
+                    if use_drop:drop_asset(model,'[data-mesh-id]')
+                    else:picker.click()
+                    page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices [aria-pressed=true]').get_attribute('data-id')==model;page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')")
+                    if cancel:
+                        page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                    else:
+                        mesh=page.locator('#materialChoices [aria-pressed=true]').get_attribute('data-id');page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,'render','mesh')==[mesh,mesh]
+                        assert page.evaluate('ids=>{const [a,b]=ids.map(id=>__testEngine.world.guids.get(id).getComponent("render"));return a.mesh===b.mesh&&a.material!==b.material}',ids);undo_to(before)
+                descriptor=page.locator('#assets [data-asset-path$=".mesh.json"]').first
+                descriptor.drag_to(page.locator('#inspector [data-mesh-id]'))
+                page.wait_for_function('id=>document.querySelector("#inspector [data-mesh-id]")?.dataset.meshId===id',arg=mesh)
+                page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,'render','mesh')==[mesh,mesh] and not page.locator('#materialDialog').is_visible();undo_to(before)
+                # A spoofed descriptor MIME must not turn a different file type into a mesh.
+                page.evaluate("""id=>{const data=new DataTransfer();data.setData('application/x-webgpu-meshdescriptor',id);document.querySelector('#inspector [data-mesh-id]').dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));}""",material)
+                page.wait_for_function("document.querySelector('#status').textContent==='Invalid model descriptor'");assert scene_path.read_bytes()==before
+                page.locator('#assetUp').dblclick()
+                # Build a GLB with two mesh descriptors, one with two primitives, from the existing fixture.
+                binary=(root/'editor/audits/assets/lod-sample.glb').read_bytes();length=struct.unpack_from('<I',binary,12)[0];doc=json.loads(binary[20:20+length]);tail=binary[20+length:]
+                primitive=doc['meshes'][0]['primitives'][0];doc['meshes'].append({'primitives':[primitive,primitive]});doc['nodes'][1]['mesh']=1
+                raw=json.dumps(doc,separators=(',',':')).encode();raw+=b' '*(-len(raw)%4);fixture=struct.pack('<III',0x46546c67,2,20+len(raw)+len(tail))+struct.pack('<II',len(raw),0x4e4f534a)+raw+tail
+                with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
+                chooser.value.set_files({'name':'multi.glb','mimeType':'model/gltf-binary','buffer':fixture});page.wait_for_function("document.querySelector('#status').textContent==='Assets importados: 1/1'")
+                registry=json.loads((project/'Test.xac').read_text())['assets'];model_id=next(k for k,v in registry.items() if v=='multi/multi.glb')
+                descriptor_id=next(k for k,v in registry.items() if v.startswith('multi/') and v.endswith('.mesh.json') and json.loads((project/'assets'/v).read_text())['index']==1)
+                page.locator('#assets .asset-item').filter(has_text='multi').dblclick();select_pair(*ids);before=scene_path.read_bytes()
+                for cancel in [True,False]:
+                    drop_asset(descriptor_id,'[data-mesh-id]');page.locator('#materialDialog').wait_for(state='visible')
+                    choices=page.locator('#materialChoices button[data-id]');assert choices.count()==2
+                    assert set(choices.evaluate_all('els=>els.map(el=>el.dataset.id)'))=={model_id+':mesh:1',model_id+':mesh:2'}
+                    if cancel:
+                        page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                    else:
+                        choices.nth(1).click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,'render','mesh')==[model_id+':mesh:2']*2;undo_to(before)
+                page.locator('#assetUp').dblclick()
+                samples=bytes(1600);wav=b'RIFF'+struct.pack('<I',36+len(samples))+b'WAVEfmt '+struct.pack('<IHHIIHH',16,1,1,8000,16000,2,16)+b'data'+struct.pack('<I',len(samples))+samples
+                with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
+                chooser.value.set_files([{'name':'shared.wav','mimeType':'audio/wav','buffer':wav},{'name':'shared.js','mimeType':'text/javascript','buffer':b'globalThis.__sharedScriptExecuted=true'}]);page.locator('#assets .asset-item').filter(has_text='shared.wav').wait_for();page.locator('#assets .asset-item').filter(has_text='shared.js').wait_for()
+                page.wait_for_function("document.querySelector('#status').textContent==='Assets importados: 2/2'")
+                registry=json.loads((project/'Test.xac').read_text())['assets']
+                for type,key,ext,selector in [('audioSource','clip','wav','[data-audio-id]'),('script','asset','js','[data-script-id]')]:
+                    ref=next(k for k,v in registry.items() if v=='shared.'+ext)
+                    select_pair(*ids);add_component(type);before=scene_path.read_bytes();drop_asset(ref,selector)
+                    page.wait_for_function('([selector,id])=>document.querySelector("#inspector "+selector)?.getAttribute(selector.slice(1,-1))===id',arg=[selector,ref]);page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,type,key)==[ref,ref];undo_to(before)
+                    choose(selector,ref);assert values(ids,type,key)==[ref,ref];undo_to(before)
+                    row(cube).click();choose(selector,ref);select_pair(*ids);before=scene_path.read_bytes();page.locator('#inspector '+selector).click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                    choose(selector,ref);assert values(ids,type,key)==[ref,ref];undo_to(before)
+                assert page.evaluate('()=>!window.__sharedScriptExecuted&&__testEngine.audio.context===null')
+                first=guid('Camera');root_id=json.loads(scene_path.read_text())['root'];row(root_id).click();page.locator('#primitiveMenu').click();page.locator('#create-camera').click();page.locator('#savingIndicator').wait_for(state='hidden');second=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert first!=second
+                select_pair(first,second);add_component('cameraController');page.locator('#inspector details[data-section="Camera Controller"] label').filter(has_text='mode').locator('select').select_option('thirdPerson');page.locator('#savingIndicator').wait_for(state='hidden');before=scene_path.read_bytes()
+                page.locator('#inspector [data-target-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert not page.locator(f'#materialChoices button[data-id="{first}"]').count() and not page.locator(f'#materialChoices button[data-id="{second}"]').count();page.locator(f'#materialChoices button[data-id="{cube}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden');assert values([first,second],'cameraController','target')==[cube,cube];undo_to(before)
+                def reset(field):
+                    field.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                def set_number(field,n):
+                    field.fill(str(n));field.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+                def fov():return page.locator('#inspector details[data-section="Camera"] label').filter(has_text='fov').locator('input')
+                row(first).click();set_number(fov(),75);row(second).click();set_number(fov(),90);select_pair(first,second)
+                before=scene_path.read_bytes();reset(fov());assert values([first,second],'camera','fov')==[60,60];undo_to(before)
+                def pos(axis):return page.locator('#inspector details[data-section="Transform"] .vector').first.locator('input').nth(axis)
+                row(cube).click();set_number(pos(0),3);set_number(pos(1),4);row(sphere).click();set_number(pos(0),5);set_number(pos(1),6);select_pair(*ids)
+                before=scene_path.read_bytes();reset(pos(0));assert page.evaluate('ids=>ids.map(id=>Array.from(__testEngine.world.guids.get(id).transform.position).slice(0,2))',ids)==[[0,4],[0,6]]
+                # Reset restores field focus; Ctrl+Z inside a number input is native text undo.
+                undo_to(before)
+                assert not errors,errors;print('Common references & properties DOM: picker and drag/drop, shared identity, GLB load/cancel, descriptor direct/filtered/rejected, lazy audio/script, camera exclusion, mixed FOV and TRS axis reset, byte-exact Undo passed',flush=True);browser.close();raise SystemExit(0)
             # Viewport pose: real navigation events, one small request per gesture/burst,
             # no history, and restore after restarting the browser.
             view_path=project/'scenes/Main.json';original_scene=json.loads(view_path.read_text())
@@ -171,6 +303,44 @@ with tempfile.TemporaryDirectory() as tmp:
             child=page.locator(f'#tree .tree-row[data-guid="{child_id}"] .tree-label');assert child.is_visible()
             child.click(button='right');assert page.locator('#contextCollapse').is_disabled() and page.locator('#contextExpand').is_disabled();page.keyboard.press('Escape')
             assert (project/'scenes/Main.json').read_bytes()==branch_before
+            # View flags are inherited, transient and do not change authored activation.
+            def viewport_command(target,id):
+                target.click(button='right');menu.get_by_role('menuitem',name='Estado del viewport',exact=True).hover();menu.locator('#'+id).click()
+            viewport_command(floor,'contextHide');assert floor.locator('..').get_attribute('data-view-hidden')=='' and child.locator('..').get_attribute('data-view-hidden')==''
+            assert page.evaluate("id=>{const e=__testEngine,r=e.renderer,c=e.world.guids.get(id);return c.active&&!r.renderFilter(c)&&!r.gizmos.selected}",child_id)
+            viewport_command(floor,'contextLock');assert child.locator('..').get_attribute('data-view-locked')==''
+            assert page.evaluate("id=>!__testEngine.renderer.gizmos.pickFilter(__testEngine.world.guids.get(id))",child_id)
+            assert (project/'scenes/Main.json').read_bytes()==branch_before
+            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
+            assert page.evaluate("id=>{const e=__testEngine;return !e.renderer.renderFilter&&!e.renderer.gizmos.pickFilter&&e.world.guids.get(id).active}",child_id)
+            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
+            assert page.evaluate("id=>{const r=__testEngine.renderer,c=__testEngine.world.guids.get(id);return !r.renderFilter(c)&&!r.gizmos.pickFilter(c)}",child_id)
+            viewport_command(floor,'contextHide');assert child.locator('..').get_attribute('data-view-hidden') is None and child.locator('..').get_attribute('data-view-locked')==''
+            viewport_command(floor,'contextClearView');assert child.locator('..').get_attribute('data-view-locked') is None
+            assert page.evaluate("()=>!__testEngine.renderer.renderFilter&&!__testEngine.renderer.gizmos.pickFilter") and (project/'scenes/Main.json').read_bytes()==branch_before
+            # A locked descendant protects ancestor transformations and deletion, without locking unrelated siblings.
+            viewport_command(child,'contextLock');child.click()
+            name=page.locator('#inspector [data-actant-name]');assert name.is_disabled()
+            assert page.locator('#remove').is_disabled() and page.locator('#duplicate').is_disabled()
+            assert page.evaluate('()=>!__testEngine.renderer.gizmos.selected')
+            name.evaluate("el=>{el.value='Forbidden';el.dispatchEvent(new Event('change',{bubbles:true}));}")
+            page.wait_for_function("document.querySelector('#status').textContent==='Edición bloqueada en la selección'")
+            assert page.evaluate("id=>__testEngine.world.guids.get(id).name!='Forbidden'",child_id)
+            floor.click();assert page.locator('#remove').is_disabled() and page.locator('#inspector [data-actant-name]').is_disabled()
+            assert page.evaluate('()=>!__testEngine.renderer.gizmos.selected')
+            sphere=page.locator('#tree .tree-label').filter(has_text='Sphere').first
+            sphere.click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
+            assert page.locator('#inspector [aria-label="Posición · m"] input').first.is_disabled()
+            sphere.click();assert page.locator('#inspector [data-actant-name]').is_enabled() and page.locator('#remove').is_enabled()
+            sphere_id=sphere.locator('..').get_attribute('data-guid')
+            original_parent=page.evaluate('id=>__testEngine.world.guids.get(id).parent.guid',sphere_id)
+            page.evaluate("()=>document.querySelector('#status').textContent='Lock regression: pending drop'")
+            sphere.locator('..').drag_to(child.locator('..'))
+            page.wait_for_function("document.querySelector('#status').textContent==='Edición bloqueada en la selección'")
+            assert page.evaluate('id=>__testEngine.world.guids.get(id).parent.guid',sphere_id)==original_parent
+            viewport_command(child,'contextLock');child.click();assert page.locator('#inspector [data-actant-name]').is_enabled()
+            assert (project/'scenes/Main.json').read_bytes()==branch_before
+            print('Viewport flags DOM: inheritance, ancestor and mixed selection protection, blocked destination, Play/Stop isolation, unlock, disk unchanged',flush=True)
             page.locator('#filter').fill('Floor');floor.click(button='right');assert page.locator('#contextCollapse').is_disabled();page.keyboard.press('Escape');page.locator('#filter').fill('')
             child.click(button='right');page.locator('#contextRemove').click();page.locator('#savingIndicator').wait_for(state='hidden')
             assert (project/'scenes/Main.json').read_bytes()==scene_before
@@ -209,7 +379,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for field in ['name','tags','guid']:opts.locator(f'[data-search-field={field}]').check()
             page.locator('#filter').fill('');page.keyboard.press('Escape');assert not opts.is_visible();assert tree.bounding_box()==tree_before;assert (project/'scenes/Main.json').read_bytes()==before_filters
             if os.environ.get('XE_HIERARCHY_SCREENSHOT'):
-                page.locator('#hierarchyFilter').click();page.locator('#panelentity').screenshot(path=os.environ['XE_HIERARCHY_SCREENSHOT']);page.locator('#hierarchyFilter').click()
+                page.locator('#hierarchyFilter').click();page.locator('#panelactant').screenshot(path=os.environ['XE_HIERARCHY_SCREENSHOT']);page.locator('#hierarchyFilter').click()
             print('Hierarchy search: shared creation, component/tag filters, smart words, select all, same row and unchanged disk passed',flush=True)
 
             page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click(button='right');page.locator('#contextDuplicate').click();page.locator('#savingIndicator').wait_for(state='hidden')
@@ -235,12 +405,76 @@ with tempfile.TemporaryDirectory() as tmp:
             row(ids[0]).click();pos=page.locator('#inspector [aria-label="Posición · m"] input');pos.nth(0).fill('2');pos.nth(0).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             before_multi=(project/'scenes/Main.json').read_bytes()
             row(ids[1]).click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
-            assert pos.nth(0).input_value()=='' and page.locator('[data-mode="translate"]').is_disabled()
+            assert pos.nth(0).input_value()=='' and page.locator('[data-mode="translate"]').is_enabled()
             assert (project/'scenes/Main.json').read_bytes()==before_multi
-            assert page.evaluate('()=>__testEngine.renderer.gizmos.selectionGroup.length===2&&__testEngine.renderer.gizmos.handles.length===0')
+            # Common components use the same controls and one history transaction.
+            add_common=page.locator('#inspector details[data-section="Añadir componente"]')
+            if not add_common.evaluate('el=>el.open'):add_common.locator('summary').click()
+            add_common.locator('select').select_option('audioSource');add_common.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            def common_audio():return page.locator('#inspector details[data-section="AudioSource"]')
+            def audio_values():return [json.loads((project/'scenes/Main.json').read_text())['entities'][id]['components'].get('audioSource') for id in ids]
+            assert all(c and c['volume']==1 for c in audio_values())
+            row(ids[0]).click();volume=common_audio().locator('label').filter(has_text='volume').locator('input');volume.fill('0.25');volume.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            common_audio().locator('label').filter(has_text='loop').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden')
+            before_copy=(project/'scenes/Main.json').read_bytes()
+            common_audio().locator('[data-copy-component="audioSource"]').click()
+            page.locator('#inspector [data-paste-component="audioSource"]').wait_for()
+            assert (project/'scenes/Main.json').read_bytes()==before_copy
+            row(ids[1]).click(modifiers=['Control']);assert volume.input_value()==''
+            loop=common_audio().locator('label').filter(has_text='loop').locator('input');assert loop.evaluate('el=>el.indeterminate')
+            before_common=(project/'scenes/Main.json').read_bytes()
+            volume.fill('0.5');volume.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert [c['volume'] for c in audio_values()]==[.5,.5]
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_common
+            assert page.locator('#tree .tree-row.selected').count()==2
+            common_audio().locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            assert audio_values()==[None,None] and (project/'scenes/Main.json').read_bytes()==before_multi
+            print('Common component DOM: add, mixed scalar/boolean, one Undo, remove, byte-identical scene passed',flush=True)
+            # Clipboard survives removal and Undo without retaining live component instances.
+            page.locator('#inspector [data-paste-component="audioSource"]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            assert all(c and c['volume']==.25 and c['loop'] for c in audio_values())
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_multi
+            row(ids[0]).click();page.locator('#inspector [data-paste-component="audioSource"]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            volume.fill('0.75');volume.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert audio_values()[0]['volume']==.75 and audio_values()[1] is None
+            row(ids[1]).click(modifiers=['Control']);before_paste=(project/'scenes/Main.json').read_bytes()
+            page.locator('#inspector [data-paste-component="audioSource"]').click();page.locator('#savingIndicator').wait_for(state='hidden');assert all(c['volume']==.25 for c in audio_values())
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_paste
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden')
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_multi
+            row(ids[0]).click();row(ids[1]).click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
+            print('Component clipboard DOM: copy no write, add and merge on mixed targets, Undo and selection passed',flush=True)
+            page.wait_for_function('()=>__testEngine.renderer.gizmos.selectionGroup.length===2&&__testEngine.renderer.gizmos.handles.length>0')
             pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             assert page.evaluate('ids=>ids.every(id=>__testEngine.world.guids.get(id).transform.position[1]===3)&&__testEngine.world.guids.get(ids[0]).transform.position[0]===2',ids)
+            # Drag all selected roots using genuine pointer events, then undo the single gesture.
+            authored=(project/'scenes/Main.json').read_bytes()
+            page.locator('#frame').click();page.locator('#savingIndicator').wait_for(state='hidden');page.wait_for_timeout(350)
+            authored=(project/'scenes/Main.json').read_bytes()
+            for mode in ['translate','rotate','scale']:
+                page.locator(f'[data-mode="{mode}"]').click()
+                page.wait_for_function("mode=>__testEngine.renderer.gizmos.handles.some(h=>h.mode===mode)",arg=mode)
+                point=page.evaluate("""mode=>{const g=__testEngine.renderer.gizmos,r=g.renderer.canvas.getBoundingClientRect();for(const h of g.handles){if(h.mode!==mode||mode==='scale'&&!h.uniform||mode==='translate'&&(h.axisIndex!==0||h.points)||mode==='rotate'&&h.axisIndex!==1)continue;const p=h.points?h.points.reduce((a,b)=>[a[0]+b[0]/h.points.length,a[1]+b[1]/h.points.length],[0,0]):[(h.a[0]+h.b[0])/2,(h.a[1]+h.b[1])/2];if(g.hit(...p)!==h)continue;return [p[0]+r.left,p[1]+r.top,mode==='scale'?50:(h.b[0]-h.a[0])*(mode==='rotate'?4:.5),mode==='scale'?0:(h.b[1]-h.a[1])*(mode==='rotate'?4:.5)];}return null;}""",mode)
+                assert point is not None,mode
+                initial_trs=page.evaluate('ids=>ids.map(id=>Array.from(__testEngine.world.guids.get(id).transform.update()))',ids)
+                x,y,dx,dy=point;page.mouse.move(x,y);page.mouse.down();page.wait_for_function('()=>!!__testEngine.renderer.gizmos.drag');page.mouse.move(x+dx,y+dy,steps=4);page.mouse.up();page.locator('#savingIndicator').wait_for(state='hidden')
+                assert page.evaluate('([ids,initial])=>ids.every((id,i)=>Array.from(__testEngine.world.guids.get(id).transform.update()).some((v,j)=>Math.abs(v-initial[i][j])>1e-4))',[ids,initial_trs]),mode
+                assert page.locator('#tree .tree-row.selected').count()==2 and (project/'scenes/Main.json').read_bytes()!=authored
+                page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==authored
+                assert page.locator('#tree .tree-row.selected').count()==2
+            # Restore the camera metadata changed by Frame, preserving the original byte check below.
+            page.locator('#resetView').click();page.wait_for_timeout(400);page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads((project/'scenes/Main.json').read_text())['editorViewport']==json.loads(initial)['editorViewport']
+            page.locator('#pivot').click();assert page.locator('#pivot').get_attribute('aria-pressed')=='true';page.locator('#pivot').click()
+            page.locator('#space').click();assert page.locator('#space').get_attribute('aria-pressed')=='true';page.locator('#space').click()
+            print('Multi-gizmo DOM: real pointer move/rotate/scale and single undo for each',flush=True)
             row(ids[0]).click();row(ids[1]).click(modifiers=['Shift']);assert page.locator('#tree .tree-row.selected').count()==2
+            # Selected rows are moved together with local TRS preserved; one Undo restores both.
+            before_drag=(project/'scenes/Main.json').read_bytes()
+            floor_row=page.locator('#tree .tree-row').filter(has_text='Floor').first
+            source=page.locator(f'#tree .tree-row[data-guid="{ids[0]}"]');target_id=floor_row.get_attribute('data-guid')
+            source.drag_to(floor_row);page.locator('#savingIndicator').wait_for(state='hidden')
+            assert page.evaluate('([ids,target])=>ids.every(id=>__testEngine.world.guids.get(id).parent.guid===target&&__testEngine.world.guids.get(id).transform.position[1]===3)',[ids,target_id])
+            assert page.locator('#tree .tree-row.selected').count()==2
+            page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_drag
             row(ids[0]).click(button='right');page.locator('#contextGroup').click();page.locator('#savingIndicator').wait_for(state='hidden')
             group_id=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
             assert page.evaluate('([ids,g])=>ids.every(id=>__testEngine.world.guids.get(id).parent.guid===g&&__testEngine.world.guids.get(id).transform.position[1]===3)&&__testEngine.world.guids.get(g).transform.position.every(v=>v===0)',[ids,group_id])
@@ -258,6 +492,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate('__profileReads')==1 and '1234' in dialog.inner_text() and '9 / 3 / 0 / 0' in dialog.inner_text() and 'GPU contabilizada' in dialog.inner_text()
             assert dialog.locator('dt').filter(has_text='Oclusión rechazados').evaluate("el=>el.nextElementSibling.textContent")=='—'
             dialog.get_by_role('button',name='Cerrar').click();page.wait_for_timeout(50);assert page.evaluate('__profileReads')==1
+            # Reuse the real bounded recorder, injecting deterministic stage timings in the test-only mock.
+            page.locator('#gameProfiler').click();dialog.wait_for();dialog.locator('#cpuProfileCapture').click();dialog.wait_for(state='hidden')
+            assert page.evaluate('()=>__testEngine.renderer.cpuProfiler.enabled')
+            page.evaluate("""()=>{const p=__testEngine.renderer.cpuProfiler;p.gameMark("physics",0,1.25);p.gameMark("animation",0,.75);p.begin(1,0);for(let i=1;i<=9;i++)p.mark(i);p.record(1,16,2,{cpuSubmitMs:9},1,{},60);}""")
+            page.locator('#gameProfiler').click();dialog.wait_for();assert '9.000 / 9.000 / 9.000 / 9.000' in dialog.inner_text()
+            dialog.locator('#cpuProfileCapture').click();assert page.evaluate('()=>!__testEngine.renderer.cpuProfiler.enabled&&__testEngine.renderer.cpuProfiler.rows===null')
+            assert '9.000 / 9.000 / 9.000 / 9.000' in dialog.inner_text();assert '1.250 / 1.250 / 1.250 / 1.250' in dialog.inner_text();dialog.get_by_role('button',name='Cerrar').click()
             page.evaluate('()=>{delete __testEngine.renderer.measureGeometry;}');assert (project/'scenes/Main.json').read_bytes()==initial
             print('On-demand profiler DOM: one geometry sample, unavailable values explicit, no scene write',flush=True)
 
@@ -303,10 +544,10 @@ with tempfile.TemporaryDirectory() as tmp:
             for width,height in [(1440,900),(800,600),(390,844),(600,400)]:
                 page.set_viewport_size({'width':width,'height':height})
                 page.locator('#expandView').click()
-                data=page.evaluate("""()=>{const r=s=>document.querySelector(s).getBoundingClientRect(),h=r('header'),f=r('footer'),m=r('main'),v=r('#panelvieport');return {headerHidden:h.height===0,footerHidden:f.height===0,top:v.top,bottom:v.bottom,screen:innerHeight,main:m.height,sideHidden:document.querySelector('#panelentity').getClientRects().length===0,assetsHidden:document.querySelector('#assetPanel').getClientRects().length===0}}""")
+                data=page.evaluate("""()=>{const r=s=>document.querySelector(s).getBoundingClientRect(),h=r('header'),f=r('footer'),m=r('main'),v=r('#panelvieport');return {headerHidden:h.height===0,footerHidden:f.height===0,top:v.top,bottom:v.bottom,screen:innerHeight,main:m.height,sideHidden:document.querySelector('#panelactant').getClientRects().length===0,assetsHidden:document.querySelector('#assetPanel').getClientRects().length===0}}""")
                 assert data['sideHidden'] and data['assetsHidden'] and data['headerHidden'] and data['footerHidden'] and abs(data['top'])<1 and abs(data['bottom']-data['screen'])<1 and data['main']>0,data
                 expanded.append(data)
-                page.locator('#expandView').click();assert page.locator('#panelentity').is_visible() and page.locator('#assetPanel').is_visible() and page.locator('header').is_visible() and page.locator('footer').is_visible()
+                page.locator('#expandView').click();assert page.locator('#panelactant').is_visible() and page.locator('#assetPanel').is_visible() and page.locator('header').is_visible() and page.locator('footer').is_visible()
                 page.evaluate('window.scrollTo(0,0)')
             page.set_viewport_size({'width':1440,'height':900})
             # Known frame interval in mock engine, not a GPU performance measurement.
@@ -337,22 +578,22 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Responsive editor UI JSON '+json.dumps({'fontPx':font_sizes,'resolutions':['1280x720','1920x1080','3840x2160'],'compactStats':True,'noHint':True,'projectAfterMenu':True,'labels':True}),flush=True)
 
             assert page.locator('#assetSearch').evaluate("el=>el.parentElement.classList.contains('panel-head')")
-            assert page.locator('#entityCount').evaluate("el=>el.parentElement.dataset.treeTab==='hierarchy'")
+            assert page.locator('#actantCount').evaluate("el=>el.parentElement.dataset.treeTab==='hierarchy'")
             assert page.locator('#assetUp').count()==0
-            count=page.locator('#entityCount').inner_text();page.locator('#tree .tree-toggle').first.click();assert page.locator('#entityCount').inner_text()==count;assert page.locator('#tree .tree-row').count()==1
-            page.locator('#filter').fill('xyz-not-found');assert page.locator('#entityCount').inner_text()==count;page.locator('#filter').fill('');page.locator('#tree .tree-toggle').first.click()
+            count=page.locator('#actantCount').inner_text();page.locator('#tree .tree-toggle').first.click();assert page.locator('#actantCount').inner_text()==count;assert page.locator('#tree .tree-row').count()==1
+            page.locator('#filter').fill('xyz-not-found');assert page.locator('#actantCount').inner_text()==count;page.locator('#filter').fill('');page.locator('#tree .tree-toggle').first.click()
             assert page.locator('#inspector').inner_text().find('Actante')>=0;check_inspector('Actant root')
             assert page.evaluate("()=>!document.querySelector('#assetPanel').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))");assert page.locator('#assetDialog').is_visible();page.locator('#assetCancel').click()
             assert page.locator('#menubar #audit').get_attribute('data-icon')=='bug';assert page.locator('footer #audit').count()==0
             assert page.locator('#selectionId').count()==0;assert page.locator('header #engineVersion').count()==0;assert page.locator('header .brand-logo span').count()==2;assert page.locator('link[rel=icon]').get_attribute('href')=='xactoraengine.webp';assert page.locator('.brand-symbol').evaluate('el=>getComputedStyle(el).backgroundImage')==page.locator('.brand-wordmark').evaluate('el=>getComputedStyle(el).backgroundImage');assert page.locator('.brand-symbol').evaluate('el=>getComputedStyle(el).backgroundPosition')!=page.locator('.brand-wordmark').evaluate('el=>getComputedStyle(el).backgroundPosition');assert page.locator('#importAssets').get_attribute('data-icon')=='asset-import'
             # The combined audit calls real Web Audio/Input; the GPU audit itself cannot pass on the simulated device.
             reports=[];page.on('console',lambda msg:reports.append(json.loads(msg.text.removeprefix('Editor native audit JSON '))) if msg.text.startswith('Editor native audit JSON ') else None)
-            assert page.locator('#menubar a').count()==0;page.locator('#menubar summary').last.click();page.locator('#audit').click();page.wait_for_function("/Auditoría de editor (aprobada|fallida)/.test(document.querySelector('#status').textContent)",timeout=20000);assert page.locator('#auditDialog').count()==0;assert reports and reports[-1]['audio']['passed'] and reports[-1]['input']['passed'] and reports[-1]['memoryBefore']['heap'] is None and 'memoryReport' in reports[-1],reports
+            assert page.locator('#menubar a').count()==0;page.locator('#menubar summary').last.click();page.locator('#audit').click();page.wait_for_function("/Auditoría de editor (aprobada|fallida)/.test(document.querySelector('#status').textContent)",timeout=20000);assert page.locator('#auditDialog').count()==0;assert reports and reports[-1]['audio']['passed'] and reports[-1]['input']['passed'] and reports[-1]['unifiedUpdate']['passed'] and reports[-1]['memoryBefore']['heap'] is None and 'memoryReport' in reports[-1],reports
             page.locator('#menubar summary').last.click();page.locator('#help').click();assert page.locator('#helpDialog').is_visible();assert page.locator('#engineVersion').inner_text()==json.loads((root/'package.json').read_text())['version'];page.locator('#helpDialog form button').click()
             page.locator('#tree .tree-label').filter(has_text='Cursor').click();assert page.locator('#inspector input').first.is_disabled();assert page.locator('[data-mode=rotate]').is_disabled();assert not page.locator('#tree .tree-row').filter(has_text='Cursor').get_attribute('draggable')=='true'
             cursor_toggle=page.locator('#inspector label').filter(has_text='Mostrar cursor en viewport').locator('input')
             assert cursor_toggle.is_checked();before_cursor=(project/'scenes/Main.json').read_bytes()
-            cursor_toggle.uncheck();page.wait_for_function("!__testEngine.renderer.gizmos.cursorVisible&&!__testEngine.renderer.gizmos.handles.length&&!__testEngine.renderer.gizmos.targets.some(t=>t.entity===__testEngine.renderer.gizmos.cursor)")
+            cursor_toggle.uncheck();page.wait_for_function("!__testEngine.renderer.gizmos.cursorVisible&&!__testEngine.renderer.gizmos.handles.length&&!__testEngine.renderer.gizmos.targets.some(t=>t.actant===__testEngine.renderer.gizmos.cursor)")
             assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).cursorVisible===false");assert (project/'scenes/Main.json').read_bytes()==before_cursor
             cursor_toggle.check();page.wait_for_function("__testEngine.renderer.gizmos.cursorVisible");assert (project/'scenes/Main.json').read_bytes()==before_cursor
             cursor_toggle.uncheck();page.wait_for_function("!__testEngine.renderer.gizmos.cursorVisible")
@@ -367,7 +608,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.evaluate('()=>window.__restoreSave()');saved=json.loads((project/'scenes/Main.json').read_text());assert saved['editorCursor']==[2,0,0] and saved['assets']==[];assert any(e['name']=='Cube' and e['position']==[2,0,0] for e in saved['entities'].values())
             guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert saved['entities'][guid]['resource_id']==guid and page.evaluate('(id)=>__testEngine.world.guids.has(id)',guid)
             assert page.locator('#inspector').inner_text().find(guid)>=0
-            print('Autosave DOM: two ordered commits, disk scene and save indicator passed; GUID matches real entity and scene',flush=True)
+            print('Autosave DOM: two ordered commits, disk scene and save indicator passed; GUID matches real actant and scene',flush=True)
             # Incremental TRS: two axes in the same form, live vectors and stable DOM.
             page.evaluate("()=>{window.__trsInput=document.querySelector('#inspector input[type=number]');window.__trsTree=document.querySelector('#tree .tree-row');window.__trsScene=document.querySelector('#sceneList [data-scene-node]');}")
             pos=page.locator('#inspector [role=group][aria-label="Posición · m"] input');pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');pos.nth(2).fill('4');pos.nth(2).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
@@ -379,19 +620,36 @@ with tempfile.TemporaryDirectory() as tmp:
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
             assert page.evaluate('()=>!__testEngine.simulationEnabled')
+            assert page.locator('#gameStep').is_disabled()
+            page.locator('#gameAspect').select_option('360x640')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
+            ratio="()=>{const c=document.querySelector('#sceneCanvas').getBoundingClientRect();return c.width/c.height;}"
+            assert abs(page.evaluate(ratio)-9/16)<.01;assert page.evaluate('()=>__testEngine.renderer.canvasResolution')==[360,640]
+            page.locator('#gameAspect').select_option('1280x720');assert abs(page.evaluate(ratio)-16/9)<.01;assert page.evaluate('()=>__testEngine.renderer.canvasResolution')==[1280,720]
+            assert page.locator('#gameStep').is_disabled()
             assert page.evaluate('(id)=>__testEngine.camera.guid===id&&__testEngine.simulationEnabled&&__testEngine.running&&!__testEngine.renderer.gizmos.enabled',camera_guid)
             assert page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
-            page.evaluate("""id=>{const e=__testEngine.world.guids.get(id);e.name='Runtime only';e.transform.setPosition(99,2,3);const child=__testEngine.createEntity('Runtime child');e.parent.addChild(child);window.__runtimeGuid=child.guid;document.querySelector('#save').click();document.querySelector('#remove').click();}""",guid)
+            page.evaluate("""id=>{const e=__testEngine.world.guids.get(id);e.name='Runtime only';e.transform.setPosition(99,2,3);const child=__testEngine.createActant('Runtime child');e.parent.addChild(child);window.__runtimeGuid=child.guid;document.querySelector('#save').click();document.querySelector('#remove').click();}""",guid)
             page.locator('#gamePause').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='paused'")
             assert page.evaluate('()=>!__testEngine.running');assert scene_path.read_bytes()==authored
+            assert page.locator('#gameAspect').is_disabled();assert not page.locator('#gameStep').is_disabled()
+            page.evaluate('()=>{window.__manualFrames=0;__testEngine.frameSystems.add(()=>window.__manualFrames++);}')
+            page.locator('#gameStep').click();page.wait_for_function('()=>__manualFrames===1');page.wait_for_timeout(100)
+            assert page.evaluate('()=>__manualFrames===1&&!__testEngine.running');assert scene_path.read_bytes()==authored
+            assert page.locator('#viewport').get_attribute('data-game')=='paused'
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
             assert page.evaluate("id=>__testEngine.running&&__testEngine.world.guids.get(id).name==='Runtime only'",guid)
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
             assert page.evaluate("id=>__testEngine.running&&!__testEngine.simulationEnabled&&__testEngine.camera.name==='Editor camera'&&__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2&&!__testEngine.world.guids.has(window.__runtimeGuid)",guid)
             assert scene_path.read_bytes()==authored;assert not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
-            assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled()
-            print('Game mode: Play/Pause/Resume/Stop, GUID restore, runtime mutation discarded, disk byte-identical, authoring locked',flush=True)
+            assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled();assert page.locator('#gameStep').is_disabled()
+            assert page.evaluate("()=>{const c=document.querySelector('#sceneCanvas'),p=c.parentElement;return c.clientWidth===p.clientWidth&&c.clientHeight===p.clientHeight;}")
+            assert page.evaluate('()=>__testEngine.renderer.canvasResolution===null');page.locator('#gameAspect').select_option('auto')
+            print('Game mode: Play/Pause/Step/Resume/Stop, mobile aspect, GUID restore, runtime mutation discarded, disk byte-identical, authoring locked',flush=True)
+            if os.environ.get('XE_PLAY_STRESS')=='1':
+                before=scene_path.read_bytes()
+                result=page.evaluate('''async()=>{const counts=()=>[__testEngine.world.actants.size,__testEngine.world.guids.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size,__testEngine.scripts.records.size],expected=counts(),start=performance.now();for(let i=0;i<100;i++){await document.querySelector('#gamePlay').onclick();if(document.querySelector('#viewport').dataset.game!=='playing')throw Error('Play failed '+i);await document.querySelector('#gameStop').onclick();if(document.querySelector('#viewport').dataset.game!=='editing'||JSON.stringify(counts())!==JSON.stringify(expected))throw Error('Stop mismatch '+i);}return {cycles:100,counts:expected,ms:performance.now()-start};}''')
+                assert scene_path.read_bytes()==before;print('Play/Stop stress JSON '+json.dumps(result),flush=True)
             # Real CPU physics in the test RAF, real component controls, actual HTTP/disk persistence.
             def add_gameplay(kind):
                 panel=page.locator('#inspector details[data-section="Añadir componente"]');
@@ -411,6 +669,7 @@ with tempfile.TemporaryDirectory() as tmp:
             rb.locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody') is None
             add_gameplay('character');assert saved_component('character')['height']==1.8;cc=page.locator('#inspector details[data-section="Character Controller"]');speed=cc.locator('label').filter(has_text='speed').filter(has_not_text='jump').locator('input');speed.fill('3');speed.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['speed']==3
             cc.locator('label').filter(has_text='Control del jugador').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['playerInput'] is True
+            page.locator('#gameAspect').select_option('720x1280')
             authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.keyboard.down('d');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[0]>2.1',arg=guid);page.keyboard.up('d')
             # Use real DOM PointerEvents, synthetic touch hardware, on the active game canvas.
@@ -419,12 +678,13 @@ with tempfile.TemporaryDirectory() as tmp:
             page.evaluate("()=>{__touch('pointerup',101,.25,.25);__touch('pointerdown',102,.9,.9);__touch('pointerup',102,.9,.9);}")
             page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
             assert page.evaluate("()=>__testEngine.input.touchEnabled&&__testEngine.input.pointers.size===0")
-            print('Touch controls: active DOM canvas movement, jump and independent release passed',flush=True)
+            print('Touch controls: portrait game canvas movement, jump and independent release passed',flush=True)
             page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.keyboard.press('Space');page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
             page.locator('#gamePause').click();assert not page.evaluate('()=>__testEngine.input.touchEnabled');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').moveInput?.every(v=>v===0)",arg=guid);assert page.evaluate('()=>__testEngine.input.touchEnabled')
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
             assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[0]===2&&__testEngine.world.guids.get(id).getComponent('character').moveInput===undefined&&!__testEngine.input.touchEnabled",guid)
+            page.locator('#gameAspect').select_option('auto')
             cc.locator('label').filter(has_text='Movimiento relativo a cámara').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['cameraRelative'] is True
             authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
             page.evaluate("()=>{const cam=__testEngine.camera;const m=cam.transform.update();cam.getComponent('camera').target=[m[12]+1,m[13],m[14]];}")
@@ -445,7 +705,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.keyboard.down('w');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[2]>.1',arg=guid);page.keyboard.up('w')
             assert page.evaluate("id=>{const p=__testEngine.world.guids.get(id).transform.update(),c=__testEngine.camera.transform.update();return Math.abs(c[12]-p[12])<.001&&Math.abs(c[14]-p[14]+5)<.001&&Math.abs(c[13]-p[13]-2)<.001}",guid)
             # Move a runtime obstacle between frames, without changing the authored scene.
-            page.evaluate("""id=>{const e=__testEngine,p=e.world.guids.get(id),m=p.transform.update();const wall=e.createEntity('Runtime camera obstacle');p.parent.addChild(wall);wall.transform.setPosition(m[12],m[13]+1,m[14]-3);wall.addComponent('collider',{type:'box',halfExtents:[1,.5,.5]});const c=e.camera.getComponent('cameraController');c.collision=true;c.height=1;window.__cameraWall=wall.guid;window.__boom=()=>p.transform.update()[14]-e.camera.transform.update()[14];}""",guid)
+            page.evaluate("""id=>{const e=__testEngine,p=e.world.guids.get(id),m=p.transform.update();const wall=e.createActant('Runtime camera obstacle');p.parent.addChild(wall);wall.transform.setPosition(m[12],m[13]+1,m[14]-3);wall.addComponent('collider',{type:'box',halfExtents:[1,.5,.5]});const c=e.camera.getComponent('cameraController');c.collision=true;c.height=1;window.__cameraWall=wall.guid;window.__boom=()=>p.transform.update()[14]-e.camera.transform.update()[14];}""",guid)
             page.wait_for_function("()=>__boom()>2&&__boom()<2.5")
             page.evaluate("()=>{const wall=__testEngine.world.guids.get(__cameraWall);wall.transform.setPosition(50,1,0);}")
             page.wait_for_function("()=>Math.abs(__boom()-5)<.001")
@@ -466,7 +726,7 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Gameplay components: real CPU solver, inspector, autosave, undo/redo, edit frozen, Play simulation, Stop byte-identical and runtime state discarded',flush=True)
 
 
-            page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#entityCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button[data-scene-node]').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
+            page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#actantCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button[data-scene-node]').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
             if os.environ.get('EDITOR_HEADER_SCREENSHOT'):page.locator('header').screenshot(path=os.environ['EDITOR_HEADER_SCREENSHOT'])
             print('New UI: logo, unified audit, cursor protection, placement, scene count, inspector header passed',flush=True)
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
@@ -489,6 +749,27 @@ with tempfile.TemporaryDirectory() as tmp:
             chooser.value.set_files([first,second]);page.locator('#assets .asset-item').filter(has_text='second.txt').wait_for();page.wait_for_function("document.querySelector('#status').textContent.includes('2/2')")
             assert (project/'assets/nested/first.txt').read_bytes()==b'first';assert (project/'assets/nested/second.txt').read_bytes()==b'second'
             manifest=json.loads((project/'Test.xac').read_text());assert {'nested/first.txt','nested/second.txt'}<=set(manifest['assets'].values())
+            # Collective asset movement uses one registry publication, not a loop of independent moves.
+            scene_before=(project/'scenes/Main.json').read_bytes()
+            for source,target in [('nested',''),('','nested')]:
+                rows=page.locator('#assets .asset-item');first_row=rows.filter(has_text='first.txt');second_row=rows.filter(has_text='second.txt')
+                first_row.click();second_row.click(modifiers=['Control']);assert page.locator('#assets .asset-item[aria-pressed=true]').count()==2
+                assert page.locator('#inspector h3').inner_text()=='Assets seleccionados (2)'
+                second_row.click(button='right');assert page.locator('#assets .asset-item[aria-pressed=true]').count()==2
+                if source=='nested':
+                    page.locator('#actantContextMenu button').filter(has_text='Consultar referencias').click()
+                    page.locator('#assetReferenceDialog').wait_for(state='visible');report=page.locator('#assetReferenceReport').inner_text()
+                    assert 'Referencias de la selección · 0' in report and 'assets/nested/first.txt' in report and 'assets/nested/second.txt' in report,report
+                    page.locator('#assetReferenceDialog button').click();page.wait_for_function("document.getElementById('assetReferenceReport').textContent===''")
+                    assert (project/'scenes/Main.json').read_bytes()==scene_before and json.loads((project/'Test.xac').read_text())==manifest
+                    second_row.click(button='right')
+                page.once('dialog',lambda d,target=target:d.accept(target));page.locator('#actantContextMenu button').filter(has_text='Mover selección').click()
+                page.wait_for_function("folder=>document.querySelector('#assetPath').title===(folder?'Assets / '+folder:'') && document.querySelectorAll('#assets .asset-item[aria-pressed=true]').length===2",arg=target)
+                for name in ['first.txt','second.txt']:
+                    assert not (project/'assets'/source/name).exists();assert (project/'assets'/target/name).read_bytes()==name.split('.')[0].encode()
+                assert (project/'scenes/Main.json').read_bytes()==scene_before
+            assert json.loads((project/'Test.xac').read_text())==manifest
+            print('Asset multi-selection and collective move: persistent IDs, exact file bytes and scene unchanged',flush=True)
             # Duplicate and unsupported file do not abort following valid file; no overwrite.
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files([{'name':'first.txt','mimeType':'text/plain','buffer':b'overwrite'}, {'name':'bad.exe','mimeType':'application/octet-stream','buffer':b'bad'}, {'name':'third.txt','mimeType':'text/plain','buffer':b'third'}])
@@ -511,7 +792,7 @@ with tempfile.TemporaryDirectory() as tmp:
             mesh=page.locator('#assets .asset-item').filter(has_text='.mesh.json').first
             glb_row.locator('canvas.asset-preview-thumb').wait_for();mesh.locator('canvas.asset-preview-thumb').wait_for()
             print('Import prewarming and folder thumbnails appeared without selection',flush=True)
-            before=page.evaluate('()=>[__testEngine.world.entities.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size]');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate('el=>el.width===256&&el.height===256');assert glb_row.locator('canvas.asset-preview-thumb').evaluate('el=>el.width===64&&el.height===64');assert page.evaluate('()=>[__testEngine.world.entities.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size]')==before
+            before=page.evaluate('()=>[__testEngine.world.actants.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size]');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#inspector canvas.asset-preview').evaluate('el=>el.width===256&&el.height===256');assert glb_row.locator('canvas.asset-preview-thumb').evaluate('el=>el.width===64&&el.height===64');assert page.evaluate('()=>[__testEngine.world.actants.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size]')==before
             assert page.locator('#inspector button').filter(has_text='Inspeccionar modelo').count()==0;assert page.locator('#inspector button').filter(has_text='Mover o renombrar').count()==0;assert page.locator('#inspector button').filter(has_text='Previsualizar 3D').count()==0;check_inspector('GLB');assert page.evaluate('()=>__testEngine.renderer.textureManager.report().residentBytes')==0
             assert page.evaluate('()=>__testEngine.__previewCaptures.some(c=>c.size===256&&!c.subjects.includes("Floor")) && __testEngine.running')
             page.evaluate('()=>{__testEngine.__previewCapture=null}')
@@ -548,19 +829,19 @@ with tempfile.TemporaryDirectory() as tmp:
             assert 'lod-sample.glb' in page.locator('#tree').inner_text()
             # Reimport a resident model: keep the scene and IDs, replace source bytes.
             original=(root/'editor/audits/assets/lod-sample.glb').read_bytes();edited=bytearray(original);json_size=struct.unpack_from('<I',edited,12)[0];doc=json.loads(edited[20:20+json_size]);a=doc['accessors'][doc['meshes'][0]['primitives'][0]['attributes']['POSITION']];offset=28+json_size+doc['bufferViews'][a['bufferView']].get('byteOffset',0)+a.get('byteOffset',0);struct.pack_into('<f',edited,offset,struct.unpack_from('<f',edited,offset)[0]+.125)
-            ids_before=page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)');registry_before=(project/'Test.xac').read_bytes();model_file=project/'assets/lod-sample/lod-sample.glb';count_before=page.locator('#entityCount').inner_text();reports=[]
+            ids_before=page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)');registry_before=(project/'Test.xac').read_bytes();model_file=project/'assets/lod-sample/lod-sample.glb';count_before=page.locator('#actantCount').inner_text();reports=[]
             page.on('console',lambda msg:reports.append(json.loads(msg.text.removeprefix('Editor model reimport JSON '))) if msg.text.startswith('Editor model reimport JSON ') else None)
             page.on('dialog',lambda dialog:dialog.accept())
             glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
-            page.evaluate("()=>{const e=[...__testEngine.world.entities.values()].find(e=>e.name==='lod-sample.glb'&&e.active);const stack=[e];while(stack.length){const node=stack.pop(),r=node.getComponent('render');if(r){window.__oldReimportMesh=r.mesh;break;}stack.push(...node.children);}}")
+            page.evaluate("()=>{const e=[...__testEngine.world.actants.values()].find(e=>e.name==='lod-sample.glb'&&e.active);const stack=[e];while(stack.length){const node=stack.pop(),r=node.getComponent('render');if(r){window.__oldReimportMesh=r.mesh;break;}stack.push(...node.children);}}")
             # Inject a server failure after staging; original scene and file stay intact.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=(u,o)=>{if(o.headers['X-WebGPU-Asset-Meta']&&JSON.parse(decodeURIComponent(o.headers['X-WebGPU-Asset-Meta'])).op==='modelReimport'&&!JSON.parse(decodeURIComponent(o.headers['X-WebGPU-Asset-Meta'])).data.preview)return Promise.resolve(new Response(JSON.stringify({error:'Injected reimport failure'}),{status:400,headers:{'Content-Type':'application/json'}}));return original(u,o);};window.__restoreReimport=()=>window.fetch=original;}""")
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'edited.glb','mimeType':'model/gltf-binary','buffer':bytes(edited)})
-            page.wait_for_function("document.querySelector('#status').textContent.includes('Injected reimport failure')");assert model_file.read_bytes()==original;assert page.locator('#entityCount').inner_text()==count_before;assert page.evaluate('()=>__testEngine.renderer.meshes.has(window.__oldReimportMesh)');page.evaluate('()=>window.__restoreReimport()')
+            page.wait_for_function("document.querySelector('#status').textContent.includes('Injected reimport failure')");assert model_file.read_bytes()==original;assert page.locator('#actantCount').inner_text()==count_before;assert page.evaluate('()=>__testEngine.renderer.meshes.has(window.__oldReimportMesh)');page.evaluate('()=>window.__restoreReimport()')
             with page.expect_file_chooser() as chooser:page.locator('#inspector button').filter(has_text='Reimportar GLB').click()
             chooser.value.set_files({'name':'edited.glb','mimeType':'model/gltf-binary','buffer':bytes(edited)})
-            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert model_file.read_bytes()==edited;assert (project/'Test.xac').read_bytes()==registry_before;assert page.locator('#entityCount').inner_text()==count_before;assert 'lod-sample.glb' in page.locator('#tree').inner_text();assert reports[-1]['passed'] and reports[-1]['sceneRebuilt'];assert page.evaluate("()=>!__testEngine.renderer.meshes.has(window.__oldReimportMesh)&&[...__testEngine.renderer.meshes].some(m=>Math.abs(Math.abs(m.firstVertex-window.__oldReimportMesh.firstVertex)-.125)<1e-6)");assert page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)')==ids_before;print('Reimport regression JSON '+json.dumps(reports),flush=True)
+            page.wait_for_function("document.querySelector('#status').textContent==='Modelo reimportado'");assert model_file.read_bytes()==edited;assert (project/'Test.xac').read_bytes()==registry_before;assert page.locator('#actantCount').inner_text()==count_before;assert 'lod-sample.glb' in page.locator('#tree').inner_text();assert reports[-1]['passed'] and reports[-1]['sceneRebuilt'];assert page.evaluate("()=>!__testEngine.renderer.meshes.has(window.__oldReimportMesh)&&[...__testEngine.renderer.meshes].some(m=>Math.abs(Math.abs(m.firstVertex-window.__oldReimportMesh.firstVertex)-.125)<1e-6)");assert page.locator('#tree .tree-row').evaluate_all('rows=>rows.filter(r=>!r.textContent.includes("Cursor")).map(r=>r.dataset.guid)')==ids_before;print('Reimport regression JSON '+json.dumps(reports),flush=True)
             page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
             # Stress model catalogue before any GLB is loaded; filtering and cancel never import it.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='modelAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Model '+String(i).padStart(5,'0')+'.glb'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
@@ -584,6 +865,13 @@ with tempfile.TemporaryDirectory() as tmp:
             # Reopen the same persistent project via the UI (fresh page state).
             page=restart(page);page.locator('#assets .asset-item').filter(has_text='renamed.glb').wait_for();assert 'lod-sample.glb' in page.locator('#tree').inner_text()
             page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.locator('#inspector canvas.asset-preview').evaluate('el=>{const p=el.getContext("2d").getImageData(0,0,1,1).data,id=p[0]+256*p[1]+65536*p[2];return __testEngine.__previewCaptures[id-1]?.subjects.join()==="Asset preview"}');page.locator('#inspector fieldset').wait_for();page.locator('#assets .asset-item').filter(has_text='renamed.glb').locator('canvas.asset-preview-thumb').wait_for();page.evaluate("()=>{window.__independentThumb=[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')}");page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').fill('.8');page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();assert page.evaluate("()=>window.__independentThumb.isConnected&&[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')===window.__independentThumb");check_inspector('Material');print('Material 3D preview UI and selective thumbnail invalidation passed (simulated GPU)',flush=True)
+            # Reset a material field through the same actual contextual menu used for TRS.
+            metal=page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input')
+            before_material=json.loads((project/'assets/Blue.mat').read_text());metal.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            after_material=json.loads((project/'assets/Blue.mat').read_text());assert after_material=={**before_material,'metallic':0},(before_material,after_material)
+            before_bytes=(project/'assets/Blue.mat').read_bytes();before_mtime=(project/'assets/Blue.mat').stat().st_mtime_ns
+            metal.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();assert (project/'assets/Blue.mat').read_bytes()==before_bytes and (project/'assets/Blue.mat').stat().st_mtime_ns==before_mtime
+            print('Material reset: actual contextual menu, persisted single property and no-op repeat passed',flush=True)
             page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('[data-preview-view]').count()==0;assert page.locator('#inspector button:not([data-material-map]):not([data-clear-material-map])').count()==0;assert page.locator('#inspector details.material-section').count()==7;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
             # Stress the real material picker with 10k synthetic catalogue metadata entries, no GPU loading.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='materialAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Material '+String(i).padStart(5,'0')+'.mat'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
@@ -628,6 +916,23 @@ with tempfile.TemporaryDirectory() as tmp:
             assert max(texture_rows)<100 and min(texture_rows)>0,texture_rows
             page.locator('#materialChoices button').filter(has_text='Texture 09999.png').click();page.locator('#materialFilter').fill('Texture 00001.png');assert page.locator('#materialChoices button').count()==1 and page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.evaluate('()=>__restoreCatalogue()')
             print('Texture catalogue virtual DOM JSON '+json.dumps({'entries':10000,'mountedRows':texture_rows}),flush=True)
+            # Texture drag uses registered GUID, not the dragged filename or a new catalogue.
+            source=page.locator(f'#assets [data-asset-id="{image_id}"]');target=page.locator('#inspector [data-material-map=texture]')
+            material_file=project/'assets/Blue.mat'
+            source.drag_to(target)
+            page.wait_for_function("id=>document.querySelector('#inspector [data-material-map=texture]')?.value===id && !document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')",arg=image_id)
+            assert json.loads(material_file.read_text())['maps']=={'texture':image_id}
+            assert not page.locator('#materialDialog').is_visible()
+            saved_bytes=material_file.read_bytes();saved_mtime=material_file.stat().st_mtime_ns
+            source.drag_to(target);page.wait_for_timeout(300)
+            assert material_file.read_bytes()==saved_bytes and material_file.stat().st_mtime_ns==saved_mtime
+            # A forged GUID is rejected by the existing project catalogue.
+            page.evaluate("""()=>{const data=new DataTransfer();data.setData('application/x-webgpu-texture','missing-texture');document.querySelector('#inspector [data-material-map=texture]').dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));}""")
+            page.wait_for_function("document.querySelector('#status').classList.contains('error')")
+            assert material_file.read_bytes()==saved_bytes
+            page.locator('#inspector [data-clear-material-map=texture]').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
+            assert not json.loads(material_file.read_text()).get('maps')
+            print('Texture drag: real mouse, GUID validation, no-op and clear passed',flush=True)
             for slot in ['texture','normalMap']:
                 page.locator(f'#inspector [data-material-map={slot}]').click();page.locator('#materialChoices button').filter(has_text='color.png').click();page.locator('#applyMaterial').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
             page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
@@ -684,7 +989,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("()=>__testEngine.renderer.skinning.assets.size") == 1
             for i in range(24):
                 name=page.locator('#inspector [data-section=Actante] input[type=text]').first
-                name.fill('History '+str(i));name.press('Tab');page.wait_for_function("n=>[...__testEngine.world.entities.values()].some(e=>e.name===n)",arg='History '+str(i))
+                name.fill('History '+str(i));name.press('Tab');page.wait_for_function("n=>[...__testEngine.world.actants.values()].some(e=>e.name===n)",arg='History '+str(i))
             page.wait_for_function("__testEngine.renderer.skinning.assets.size===0")
             assert len(history_reports)>=2,history_reports
             print('History resource eviction JSON '+json.dumps(history_reports),flush=True)
@@ -696,7 +1001,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     page.locator('#savingIndicator').wait_for(state='hidden')
                     cdp.send('HeapProfiler.collectGarbage')
                     heap=cdp.send('Runtime.getHeapUsage')
-                    live=page.evaluate("()=>({entities:__testEngine.world.entities.size,guids:__testEngine.world.guids.size,meshes:__testEngine.renderer.meshes.size,materials:__testEngine.renderer.materials.size,skinAssets:__testEngine.renderer.skinning.assets.size})")
+                    live=page.evaluate("()=>({entities:__testEngine.world.actants.size,guids:__testEngine.world.guids.size,meshes:__testEngine.renderer.meshes.size,materials:__testEngine.renderer.materials.size,skinAssets:__testEngine.renderer.skinning.assets.size})")
                     return {'heapUsedBytes':heap['usedSize'],'live':live}
                 measurements=[history_sample()]
                 for cycle in range(int(os.environ.get('XE_HISTORY_STRESS_CYCLES','4'))):
@@ -705,12 +1010,12 @@ with tempfile.TemporaryDirectory() as tmp:
                         last='History cycle %d step %d'%(cycle,step)
                         name=page.locator('#inspector [data-section=Actante] input[type=text]').first
                         name.fill(last);name.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
-                        page.wait_for_function("n=>[...__testEngine.world.entities.values()].some(e=>e.name===n)",arg=last)
+                        page.wait_for_function("n=>[...__testEngine.world.actants.values()].some(e=>e.name===n)",arg=last)
                     for command in ['undo','redo']:
                         for step in range(4):
                             page.locator('#menubar summary').nth(1).click();page.locator('#'+command).click()
                             page.locator('#savingIndicator').wait_for(state='hidden')
-                    page.wait_for_function("n=>[...__testEngine.world.entities.values()].some(e=>e.name===n)",arg=last)
+                    page.wait_for_function("n=>[...__testEngine.world.actants.values()].some(e=>e.name===n)",arg=last)
                     assert any(e['name']==last for e in json.loads((project/'scenes/Main.json').read_text())['entities'].values())
                     measurements.append(history_sample())
                     assert measurements[-1]['live']==measurements[0]['live'],measurements
@@ -762,7 +1067,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.evaluate('()=>window.__releaseMaterialSave()');page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')");page.evaluate('()=>window.__restoreMaterialSave()')
             assert abs(json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text())['metallic']-.37)<1e-5
             page.locator('#savingIndicator').wait_for(state='hidden');saved=json.loads((project/'scenes/Main.json').read_text());matdoc=json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text());material_entry=next(a for a in saved['assets'] if a['path'].startswith('nested/material-emissive/material_0'));assert material_entry['document']=={k:v for k,v in matdoc.items() if k!='gltf'};assert matdoc['guid']==original_mat['guid'] and matdoc['gltf']==original_mat['gltf'];assert set(matdoc.get('maps',{}).values())<=set(a['id'] for a in saved['assets']);assert not any(a['path']=='pending.txt' for a in saved['assets']);print('Material save: scene manifest synchronized without manual save',flush=True)
-            assert page.evaluate("()=>{const a=[...__testEngine.world.entities.values()].filter(e=>e.active&&e.getComponent('render')?.material?.data?.[4]===.37);return a.length>=2&&a.every(e=>e.getComponent('render').material===a[0].getComponent('render').material)}")
+            assert page.evaluate("()=>{const a=[...__testEngine.world.actants.values()].filter(e=>e.active&&e.getComponent('render')?.material?.data?.[4]===.37);return a.length>=2&&a.every(e=>e.getComponent('render').material===a[0].getComponent('render').material)}")
             texture.click();newpng=bigpng(2,2)
             texture.click(button='right')
             with page.expect_file_chooser() as chooser:page.locator('#actantContextMenu button').filter(has_text='Reemplazar textura').click()
@@ -864,11 +1169,11 @@ with tempfile.TemporaryDirectory() as tmp:
             page=restart(page);page.locator('#inspector button[data-script-id]').wait_for();assert page.locator('#inspector button[data-script-id]').get_attribute('data-script-id')==script_id
             authored=script_path.read_bytes();assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Script no registrado')");assert page.locator('#viewport').get_attribute('data-game')=='editing';assert script_path.read_bytes()==authored
-            page.evaluate("""id=>{window.__scriptEvents=[];class Trusted {constructor({entity}){this.entity=entity;}initialize(){__scriptEvents.push('init');window.__scriptPulses=0;this.listener=()=>__scriptPulses++;window.addEventListener('xe-test-script',this.listener);this.timer=setInterval(this.listener,10);}onEnable(){__scriptEvents.push('enable');}fixedUpdate(){this.entity.name='Runtime script';}update(){this.entity.transform.setPosition(99,0,0);}onDisable(){__scriptEvents.push('disable');}destroy(){window.removeEventListener('xe-test-script',this.listener);clearInterval(this.timer);__scriptEvents.push('destroy');}}__testEngine.scripts.register(id,Trusted);}""",script_id)
+            page.evaluate("""id=>{window.__scriptEvents=[];class Trusted {constructor({actant}){this.actant=actant;}onInitialize(){__scriptEvents.push('init');window.__scriptPulses=0;this.listener=()=>__scriptPulses++;window.addEventListener('xe-test-script',this.listener);this.timer=setInterval(this.listener,10);}onEnable(){__scriptEvents.push('enable');}onUpdate(){if(arguments.length||this.dt!==1/60)throw Error('Unified Update contract');this.actant.name='Runtime script';this.actant.transform.setPosition(99,0,0);}onDisable(){__scriptEvents.push('disable');}onDestroy(){window.removeEventListener('xe-test-script',this.listener);clearInterval(this.timer);__scriptEvents.push('destroy');}}__testEngine.scripts.register(id,Trusted);}""",script_id)
             assert page.evaluate('()=>__scriptEvents.length===0');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[0]===99",arg=root_id)
             page.locator('#gamePause').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='paused'");assert page.evaluate("()=>__scriptEvents.join(',')==='init,enable'")
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            page.evaluate("()=>{const w=__testEngine.world,create=w.createEntity;w.createEntity=function(...args){w.createEntity=create;throw Error('Injected Stop reconstruction');};}")
+            page.evaluate("()=>{const w=__testEngine.world,create=w.createActant;w.createActant=function(...args){w.createActant=create;throw Error('Injected Stop reconstruction');};}")
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Injected Stop reconstruction')");assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled();assert script_path.read_bytes()==authored
             assert page.evaluate("()=>__testEngine.scripts.records.size===0&&__scriptEvents.join(',')==='init,enable,disable,destroy'")
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
@@ -891,7 +1196,20 @@ with tempfile.TemporaryDirectory() as tmp:
             page=restart(page);page.wait_for_function('id=>window.__testEngine?.world.guids.has(id)',arg=second);assert not errors
             print('Prefab DOM: save binary template, two independent placements, shared mesh, fresh GUIDs, undo/redo, reopen',flush=True)
             check_prefab_update()
+            page.locator('#menubar summary').nth(0).click();page.locator('#gameInterface').click();page.locator('#gameInterfaceDialog').wait_for(state='visible')
+            page.locator('#hudAdd').click();page.locator('#hudFields input').first.fill('Crystal Run');page.locator('#hudRefresh').click();page.locator('#hudPreview .xe-hud-widget').get_by_text('Crystal Run').wait_for()
+            page.locator('#gameInterfaceDialog details summary').click();page.locator('#touchFields input').first.fill('0.4');page.locator('#hudSave').click();page.locator('#gameInterfaceDialog').wait_for(state='hidden')
+            manifest=json.loads(next(project.glob('*.xac')).read_text());assert manifest['hud'][0]['text']=='Crystal Run' and manifest['touchLayout']['moveEnd']==.4
+            page.locator('#menubar summary').nth(0).click();page.locator('#gameInterface').click();page.locator('#hudPreview .xe-hud-widget').get_by_text('Crystal Run').wait_for();page.locator('#hudCancel').click()
+            page.locator('#menubar summary').nth(0).click();page.locator('#sceneBackups').click();page.locator('#backupDialog').wait_for(state='visible');page.locator('#createBackup').click();page.wait_for_function("document.querySelector('#backupForm [name=backup]').options.length>0");page.locator('#backupCancel').click()
+            assert list((project/'backups').glob('*.json'))
+            page.locator('#menubar summary').nth(0).click();page.locator('#exportGame').click();page.locator('#exportDialog').wait_for(state='visible');page.locator('#exportCancel').click()
+            print('Game authoring DOM: HUD preview, saved layout, reopen, scene backup, export dialog',flush=True)
             page.locator('.workspaces [data-layer=settings]').click();page.locator('#settings').wait_for(state='visible')
+            page.evaluate("()=>{__testEngine.stop();__testEngine.deviceLoss=Error('Injected device lost');__testEngine.onError(__testEngine.deviceLoss);}")
+            page.locator('#deviceLossDialog').wait_for(state='visible');assert 'Injected device lost' in page.locator('#deviceLossDialog .dialog-error').inner_text()
+            page.locator('#retryRecoverySave').click();page.wait_for_function("document.querySelector('#status').textContent.startsWith('Guardado')");page.locator('#savingIndicator').wait_for(state='hidden')
+            assert not errors;print('Device-loss DOM: simulated terminal loss, controlled modal, authoring save retry',flush=True)
             browser.close()
     finally:
         server.terminate();server.wait(timeout=5)

@@ -146,7 +146,7 @@ export class ShadowManager {
         const matrices=cascades.length?cascades.map(c=>c.vp):shadowViews(light,position,direction,this.center,this.requestedSize,this.far);
         if(!matrices.length)return 0;
         const slot=this.pending.length+1;
-        for(let i=0;i<matrices.length;i++) this.pending.push({maskBake,directional:light.type==='directional',soft:directionalSoftShadow(light,matrices[i],this.requestedSize),key:`${light.entity.id}:${i}`,vp:matrices[i],bias:finite(light.shadowBias,this.bias,0,.05)*(cascades[i]?.biasScale??1),normalBias:finite(light.shadowNormalBias,this.normalBias,0,10),softness:finite(light.shadowSoftness,this.softness,0,4),strength:finite(light.shadowStrength,this.strength,0,1)});
+        for(let i=0;i<matrices.length;i++) this.pending.push({maskBake,directional:light.type==='directional',soft:directionalSoftShadow(light,matrices[i],this.requestedSize),key:`${light.actant.id}:${i}`,vp:matrices[i],bias:finite(light.shadowBias,this.bias,0,.05)*(cascades[i]?.biasScale??1),normalBias:finite(light.shadowNormalBias,this.normalBias,0,10),softness:finite(light.shadowSoftness,this.softness,0,4),strength:finite(light.shadowStrength,this.strength,0,1)});
         return slot;
     }
     allocate() {

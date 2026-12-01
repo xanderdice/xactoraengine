@@ -7,7 +7,7 @@ export async function auditParticles(engine,returnCamera,box,material){
  const baselineBytes=(p.records.size-Number(p.records.has(p.rain))-Number(p.records.has(p.splash))-Number(p.records.has(p.snow)))*PARTICLE_BYTES;
  const saved={rainShelter:p.rainShelter,rainSplashes:p.rainSplashes,limit:p.maxParticles,coverage:p.maxScreenCoverage,screenSize:p.maxScreenSize,profileInterval:r.profiler.interval,sky:r.environment.background,fog:r.fog.enabled,shadows:r.shadows.enabled,occlusion:r.occlusion.enabled,metrics:r.geometryMetricsInterval,time:r.lastGameTime,unscaled:r.lastUnscaledTime,wind:wind.settings};
  const existingZones=[...(engine.world.components.get('windZone')??[])].map(c=>[c,c.enabled]);
- const entities=[],create=name=>{const e=engine.createEntity(name);entities.push(e);return e;};
+ const entities=[],create=name=>{const e=engine.createActant(name);entities.push(e);return e;};
  const compare=(a,b)=>{if(a.length!==b.length)throw Error('Particle audit resolution changed');let different=0;for(let i=0;i<a.length;i++)if(a[i]!==b[i])different++;return different;};
  d.pushErrorScope('validation');let result;
  try{

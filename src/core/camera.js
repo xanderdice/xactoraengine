@@ -37,11 +37,11 @@ function setPose(camera,position,target,controller=null){
 function legacyFollow(camera,c){
     if(c.followPlayer!==true)return false;
     let player;
-    for(const character of camera.world.query('character')){if(character.playerInput!==true||character.entity.getComponent('npc')?.enabled)continue;if(player)return false;player=character;}
+    for(const character of camera.world.query('character')){if(character.playerInput!==true||character.actant.getComponent('npc')?.enabled)continue;if(player)return false;player=character;}
     if(!player)return false;
-    for(let e=player.entity;e;e=e.parent)if(e===camera)return false;
+    for(let e=player.actant;e;e=e.parent)if(e===camera)return false;
     const offset=c.followOffset??defaultFollowOffset;if(!validFollowOffset(offset))return false;
-    const m=player.entity.transform.update(),target=[m[12],m[13]+(player.height??1.8)*.5,m[14]];
+    const m=player.actant.transform.update(),target=[m[12],m[13]+(player.height??1.8)*.5,m[14]];
     return setPose(camera,target.map((v,i)=>v+offset[i]),target);
 }
 export function updateCameraController(camera,input=null,dt=0,physics=null){
@@ -114,8 +114,8 @@ export function updateCameraController(camera,input=null,dt=0,physics=null){
                     limit=distance*lo;
                 }
             }
-            const hit=physics.sphereCast(focus,cfg.collisionRadius,delta,{maxDistance:limit,filter:entity=>{
-                for(let e=entity;e;e=e.parent)if(e===target||e===camera)return false;
+            const hit=physics.sphereCast(focus,cfg.collisionRadius,delta,{maxDistance:limit,filter:actant=>{
+                for(let e=actant;e;e=e.parent)if(e===target||e===camera)return false;
                 return true;
             }});
             if(hit)limit=Math.min(limit,Math.max(0,hit.distance-.01));

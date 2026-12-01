@@ -5,7 +5,7 @@ import { World } from '../src/core/world.js';
 import { SceneSession } from '../editor/session.js';
 import { hierarchyMatcher, setHierarchyCollapsed, isHierarchyBranch } from '../editor/hierarchy.js';
 function fixture(){
-    const world=new World(),mesh={},material={},engine={world,root:world.root,createEntity:name=>world.createEntity(name),renderer:{meshes:new Set([mesh]),materials:new Set([material])}};
+    const world=new World(),mesh={},material={},engine={world,root:world.root,createActant:name=>world.createActant(name),renderer:{meshes:new Set([mesh]),materials:new Set([material])}};
     const session=new SceneSession(engine,new Map([['box',mesh],['matte',material]]));
     const cube=session.add(session.root,'Cube',[{type:'render',data:{enabled:true,mesh:'box',material:'matte'}}]);
     return {session,world,cube,mesh,material,engine};
@@ -17,13 +17,13 @@ test('editor creates and duplicates actual entities with shared assets',()=>{
     assert.equal(session.remove(copy),session.root);assert.equal(copy.destroyed,true);
 });
 test('editor save and replacement roundtrip; failed replacement leaves original scene',()=>{
-    const {session,world}=fixture(),old=session.root, data=JSON.parse(JSON.stringify(session.snapshot())),count=world.entities.size;
+    const {session,world}=fixture(),old=session.root, data=JSON.parse(JSON.stringify(session.snapshot())),count=world.actants.size;
     const bad=structuredClone(data);bad.nodes[1].components[0].data.mesh='missing';
-    assert.throws(()=>session.replace(bad),/missing render asset/);assert.equal(session.root,old);assert.equal(world.entities.size,count);
-    session.replace(data);assert.equal(old.destroyed,true);assert.deepEqual(session.snapshot(),data);assert.equal(world.entities.size,count);
+    assert.throws(()=>session.replace(bad),/missing render asset/);assert.equal(session.root,old);assert.equal(world.actants.size,count);
+    session.replace(data);assert.equal(old.destroyed,true);assert.deepEqual(session.snapshot(),data);assert.equal(world.actants.size,count);
 });
 test('editor excludes camera and entities outside authored root',()=>{
-    const {session,engine}=fixture(),other=engine.createEntity('Editor camera');
+    const {session,engine}=fixture(),other=engine.createActant('Editor camera');
     assert.throws(()=>session.remove(other),/outside/);assert.throws(()=>session.duplicate(session.root),/root/);
     assert.throws(()=>session.add(other,'bad'),/outside/);assert.throws(()=>session.remove(session.root),/root/);
     assert.equal(other.destroyed,false);
@@ -65,11 +65,11 @@ test('actant GUID assigned at birth, immutable, preserved on replacement and nev
     const copy=session.duplicate(group),child=[...copy.children][0];assert.notEqual(child.guid,guid);assert.notEqual(copy.guid,group.guid);
     const doc=session.document();assert.equal(doc.root,rootGuid);assert.equal(doc.entities[guid].resource_id,guid);assert.equal(doc.entities[guid].parent,group.guid);
     assert.equal(doc.entities[child.guid].parent,copy.guid);
-    session.replace(doc);assert.equal(world.guids.get(guid).name,'Renamed');assert.equal(world.guids.get(rootGuid),session.root);assert.equal(world.guids.size,world.entities.size);
+    session.replace(doc);assert.equal(world.guids.get(guid).name,'Renamed');assert.equal(world.guids.get(rootGuid),session.root);assert.equal(world.guids.size,world.actants.size);
     const old=world.guids.get(guid),original=old.addComponent; // inject during commit, after GUID registration
-    const create=world.createEntity;world.createEntity=function(...args){const e=create.apply(this,args);if(e.guid===guid)e.addComponent=()=>{throw Error('GUID rollback');};return e;};
-    try{assert.throws(()=>session.replace(doc),/GUID rollback/);}finally{world.createEntity=create;}
-    assert.equal(world.guids.get(guid),old);assert.equal(old.addComponent,original);assert.deepEqual(session.document(),doc);assert.equal(world.guids.size,world.entities.size);
+    const create=world.createActant;world.createActant=function(...args){const e=create.apply(this,args);if(e.guid===guid)e.addComponent=()=>{throw Error('GUID rollback');};return e;};
+    try{assert.throws(()=>session.replace(doc),/GUID rollback/);}finally{world.createActant=create;}
+    assert.equal(world.guids.get(guid),old);assert.equal(old.addComponent,original);assert.deepEqual(session.document(),doc);assert.equal(world.guids.size,world.actants.size);
     session.remove(world.guids.get(guid));assert.equal(world.guids.has(guid),false);session.replace(doc);assert.equal(world.guids.get(guid).guid,guid);
 });
 
@@ -78,9 +78,9 @@ test('staged rebuild preserves GUID on commit and rollback; legacy IDs remain re
     const staged=new SceneSession(engine,session.assets);staged.replace(doc,session.assets,session.root);
     assert.equal(staged.document().root,doc.root);assert.notEqual(world.guids.get(guid),cube);
     staged.root.destroy();assert.equal(world.guids.get(guid),cube);
-    const next=new SceneSession(engine,session.assets);next.replace(doc,session.assets,session.root);session.root.destroy();assert.equal(world.guids.get(guid),[...next.root.children][0]);assert.equal(world.guids.size,world.entities.size);
-    const legacy=structuredClone(doc),oldRoot=legacy.root,legacyRoot='entity-1';legacy.root=legacyRoot;legacy.entities[legacyRoot]=legacy.entities[oldRoot];delete legacy.entities[oldRoot];legacy.entities[legacyRoot].resource_id=legacyRoot;for(const id of legacy.entities[legacyRoot].children)legacy.entities[id].parent=legacyRoot;
-    next.replace(legacy);assert.equal(next.root.guid,legacyRoot);assert.equal(next.document().root,legacyRoot);assert.equal(world.guids.size,world.entities.size);
+    const next=new SceneSession(engine,session.assets);next.replace(doc,session.assets,session.root);session.root.destroy();assert.equal(world.guids.get(guid),[...next.root.children][0]);assert.equal(world.guids.size,world.actants.size);
+    const legacy=structuredClone(doc),oldRoot=legacy.root,legacyRoot='actant-1';legacy.root=legacyRoot;legacy.entities[legacyRoot]=legacy.entities[oldRoot];delete legacy.entities[oldRoot];legacy.entities[legacyRoot].resource_id=legacyRoot;for(const id of legacy.entities[legacyRoot].children)legacy.entities[id].parent=legacyRoot;
+    next.replace(legacy);assert.equal(next.root.guid,legacyRoot);assert.equal(next.document().root,legacyRoot);assert.equal(world.guids.size,world.actants.size);
 });
 
 test('adding an actant validates its descriptor without serializing the existing scene',()=>{
@@ -91,9 +91,9 @@ test('adding an actant validates its descriptor without serializing the existing
     assert.equal(world.guids.get(added.guid),added);
     assert.deepEqual([...added.transform.position],[2,3,4]);
     assert.deepEqual(session.document().entities[cube.guid],before.entities[cube.guid]);
-    const count=world.entities.size;
+    const count=world.actants.size;
     assert.throws(()=>session.add(session.root,'Invalid',[{type:'render',data:{enabled:true,mesh:'missing',material:'matte'}}]),/missing render asset/);
-    assert.equal(world.entities.size,count);
+    assert.equal(world.actants.size,count);
     session.remove(added);assert.deepEqual(session.document(),before);
 });
 
@@ -144,9 +144,9 @@ test('prefab templates preserve hierarchy and shared assets, generate fresh GUID
     assert.ok(world.guids.has(first.guid));assert.ok(world.guids.has(other.guid));
 });
 test('invalid prefab or protected selection never mutates scene',()=>{
-    const {session,cube,world}=fixture(),doc=session.prefab(cube),before=session.document(),count=world.entities.size;
+    const {session,cube,world}=fixture(),doc=session.prefab(cube),before=session.document(),count=world.actants.size;
     for(const bad of [{...doc,version:2},{...doc,editorCursor:[0,0,0]}, {...doc,nodes:[{...doc.nodes[0],transform:{...doc.nodes[0].transform,position:[NaN,0,0]}}]}, {...doc,nodes:[{...doc.nodes[0],components:[{type:'render',data:{mesh:'missing',material:'matte'}}]}]}])assert.throws(()=>session.placePrefab(bad));
-    assert.throws(()=>session.prefab(session.root),/root/);assert.equal(world.entities.size,count);assert.deepEqual(session.document(),before);
+    assert.throws(()=>session.prefab(session.root),/root/);assert.equal(world.actants.size,count);assert.deepEqual(session.document(),before);
 });
 
 test('clipboard subtree paste preserves local TRS and shared resources, remaps identity and validates destination',()=>{
@@ -155,8 +155,8 @@ test('clipboard subtree paste preserves local TRS and shared resources, remaps i
     const child=session.add(cube,'Child'),document=session.snapshot(cube),pasted=session.paste(document,parent);
     assert.equal(pasted.parent,parent);assert.notEqual(pasted.guid,cube.guid);assert.notEqual([...pasted.children][0].guid,child.guid);
     assert.deepEqual([...pasted.transform.position],[1,2,3]);assert.equal(pasted.getComponent('render').mesh,mesh);assert.equal(pasted.getComponent('render').material,material);assert.ok(pasted.tags.has('enemy'));
-    const count=session.engine.world.entities.size,bad=structuredClone(document);bad.nodes[0].components[0].data.mesh='missing';
-    assert.throws(()=>session.paste(bad,parent),/missing render asset/);assert.equal(session.engine.world.entities.size,count);
+    const count=session.engine.world.actants.size,bad=structuredClone(document);bad.nodes[0].components[0].data.mesh='missing';
+    assert.throws(()=>session.paste(bad,parent),/missing render asset/);assert.equal(session.engine.world.actants.size,count);
 });
 
 test('hierarchy search supports selected fields, smart words and authored script names',()=>{
@@ -197,10 +197,10 @@ test('editor and standalone audit report the distribution version',()=>{
 
 test('viewport metadata is validated for both scene formats without creating a runtime camera',()=>{
     const {session,world}=fixture();
-    const pose={position:[3,4,5],rotation:[.25,-1,0]},before=world.entities.size;
+    const pose={position:[3,4,5],rotation:[.25,-1,0]},before=world.actants.size;
     for(const format of [session.snapshot(),session.document()]){
         session.replace({...format,editorViewport:pose});
-        assert.equal(world.entities.size,before);
+        assert.equal(world.actants.size,before);
         assert.ok(!Object.values(session.document().entities).some(e=>e.components.camera));
         assert.equal(Object.hasOwn(session.document(),'editorViewport'),false);
         const root=session.root;

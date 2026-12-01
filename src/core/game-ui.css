@@ -1,0 +1,5 @@
+.xe-game-hud{position:absolute;inset:0;margin:auto;pointer-events:none;overflow:hidden;z-index:2;container-type:inline-size;color:white;font:600 clamp(12px,3cqw,24px) system-ui;text-shadow:0 1px 3px #000}
+.xe-hud-widget{box-sizing:border-box;position:absolute;max-height:100%;margin:0;text-align:center;overflow-wrap:anywhere}
+.xe-game-hud img{height:auto;object-fit:contain}
+.xe-game-hud button{pointer-events:auto;min-height:2rem;padding:.25rem;font:inherit;color:white;background:#253747dd;border:1px solid #a8b8ca;border-radius:.35rem;text-shadow:inherit;cursor:pointer}
+.xe-game-hud progress{height:.75rem;accent-color:#57bc81}

@@ -7,7 +7,7 @@ import { PostProcessing } from '../src/renderer/postprocessing.js';
 import { Resources } from '../src/gpu/resources.js';
 
 test('preview framing covers all enabled transformed bounds without altering transforms',()=>{
-    const world=new World(),root=world.createEntity('model'),a=world.createEntity('mesh'),b=world.createEntity('mesh');root.addChild(a);root.addChild(b);
+    const world=new World(),root=world.createActant('model'),a=world.createActant('mesh'),b=world.createActant('mesh');root.addChild(a);root.addChild(b);
     a.transform.setPosition(5,2,-3).setScale(2,1,1);a.addComponent('render',{mesh:{radius:1,boundsCenter:[1,0,0]}});
     assert.deepEqual(previewBounds(root),{center:[7,2,-3],radius:2});
     b.transform.setPosition(-5,2,-3);b.addComponent('render',{mesh:{radius:1}});
@@ -45,6 +45,18 @@ test('offscreen dimensions do not resize the editor canvas; normal render restor
     Renderer.prototype.resize.call(r);assert.equal(r.width,400);assert.equal(r.height,300);assert.equal(r.resources.bytes,400*300*12);
     r.resources.dispose();assert.equal(r.resources.bytes,0);
 });
+test('fixed canvas resolution preserves output size independently of CSS, DPR, HDR scale and offscreen previews',()=>{
+    globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2,COPY_SRC:4};
+    const device={limits:{maxTextureDimension2D:4096},createTexture(){return {createView(){return {};},destroy(){}};}};
+    const r=Object.assign(Object.create(Renderer.prototype),{device,canvas:{clientWidth:200,clientHeight:356,width:400,height:712},pixelRatio:2,resolutionScale:.5,width:0,height:0,resources:new Resources(device)});
+    r.setCanvasResolution(720,1280);const resolution=r.canvasResolution;r.setCanvasResolution(720,1280);assert.equal(r.canvasResolution,resolution);
+    for(const [w,h] of [[0,1280],[720,Infinity],[720,4097],[720.1,1280],[null,720]])assert.throws(()=>r.setCanvasResolution(w,h),/Invalid canvas resolution/);
+    assert.equal(r.canvasResolution,resolution);r.resize();assert.deepEqual([r.canvas.width,r.canvas.height,r.width,r.height],[720,1280,360,640]);
+    const hdr=r.hdr;r.canvas.clientWidth=100;r.canvas.clientHeight=178;r.resize();assert.equal(r.hdr,hdr);
+    r.resize({width:256,height:256,view:{}});assert.deepEqual([r.canvas.width,r.canvas.height,r.width,r.height],[720,1280,256,256]);
+    r.resize();assert.deepEqual([r.width,r.height],[360,640]);r.setCanvasResolution();r.resize();assert.deepEqual([r.canvas.width,r.canvas.height,r.width,r.height],[200,356,100,178]);
+    r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
 test('present reuses tone mapping for explicit output without acquiring the swapchain',()=>{
     const output={},normal={},calls=[];let acquired=0;
     const post={r:{context:{getCurrentTexture(){acquired++;return {createView:()=>normal};}}},flags:0,groups:{base:{}},pass:(e,label,p,g,view)=>calls.push(view)};
@@ -52,27 +64,27 @@ test('present reuses tone mapping for explicit output without acquiring the swap
     PostProcessing.prototype.present.call(post,{});assert.equal(acquired,1);assert.equal(calls[1],normal);
 });
 function fixture({fail=false,model=false}={}){
-    const world=new World(),scene=world.createEntity('scene'),view=world.createEntity('editor camera'),other=world.createEntity('authored');scene.addChild(other);other.addComponent('render',{mesh:{radius:1}});view.addComponent('camera',{});
+    const world=new World(),scene=world.createActant('scene'),view=world.createActant('editor camera'),other=world.createActant('authored');scene.addChild(other);other.addComponent('render',{mesh:{radius:1}});view.addComponent('camera',{});
     const old={kind:'material'},loaded=new Map([['existing',old]]),assets=new Map([['sphere',{radius:.5}]]),calls=[];let scopes=0;
     globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,COPY_SRC:2};globalThis.GPUBufferUsage={COPY_DST:1,MAP_READ:2};globalThis.GPUMapMode={READ:1};
     globalThis.ImageData=class{constructor(data,width,height){Object.assign(this,{data,width,height});}};
     globalThis.document={createElement:()=>({getContext(){return {putImageData(){}};}})};
     const device={pushErrorScope(){scopes++;},async popErrorScope(){scopes--;return null;},createTexture(){return {createView(){return {};},destroy(){}};},createBuffer({size}){return {async mapAsync(){if(fail)throw Error('readback failure');},getMappedRange(){return new ArrayBuffer(size);},unmap(){},destroy(){}};},createCommandEncoder(){return {copyTextureToBuffer(){},finish(){return {};}};},queue:{submit(){}}};
-    const renderer={device,resources:new Resources(device),format:'bgra8unorm',postprocessing:{enabled:true},environment:{background:true,weather:{enabled:true}},fog:{enabled:true},clearColor:[.1,.2,.3,1],tonemap:'aces',exposure:2,lod:{debug:true},render(camera,timing,target){calls.push({target,visible:[...world.query('render')].map(c=>c.entity.name),camera,position:Array.from(camera.transform.position)});}};
-    const engine={world,root:world.root,renderer,device,camera:view,running:true,createEntity:name=>world.createEntity(name),stop(){this.running=false;},start(){this.running=true;}};
-    const resources={engine,loaded,assets,async load(id){const item={kind:model?'model':'material',material:{}};if(model){const root=world.createEntity('model');root.addComponent('render',{mesh:{radius:1},material:{}});root.setEnabled(false);item.model={root};}loaded.set(id,item);return item;},releaseExcept(retained){for(const [id,item] of loaded){if(!retained.has(id)){item.model?.root.destroy();loaded.delete(id);}}}};
+    const renderer={device,resources:new Resources(device),format:'bgra8unorm',postprocessing:{enabled:true},environment:{background:true,weather:{enabled:true}},fog:{enabled:true},clearColor:[.1,.2,.3,1],tonemap:'aces',exposure:2,lod:{debug:true},render(camera,timing,target){calls.push({target,visible:[...world.query('render')].map(c=>c.actant.name),camera,position:Array.from(camera.transform.position)});}};
+    const engine={world,root:world.root,renderer,device,camera:view,running:true,createActant:name=>world.createActant(name),stop(){this.running=false;},start(){this.running=true;}};
+    const resources={engine,loaded,assets,async load(id){const item={kind:model?'model':'material',material:{}};if(model){const root=world.createActant('model');root.addComponent('render',{mesh:{radius:1},material:{}});root.setEnabled(false);item.model={root};}loaded.set(id,item);return item;},releaseExcept(retained){for(const [id,item] of loaded){if(!retained.has(id)){item.model?.root.destroy();loaded.delete(id);}}}};
     return {engine,scene,resources,renderer,calls,gizmos:{enabled:true},scopes:()=>scopes};
 }
 for(const mode of [{},{model:true},{fail:true}])test('preview isolates authored scene and restores ownership and settings '+JSON.stringify(mode),async()=>{
-    const f=fixture(mode),count=f.engine.world.entities.size,originalFog=f.renderer.fog;
+    const f=fixture(mode),count=f.engine.world.actants.size,originalFog=f.renderer.fog;
     if(mode.fail)await assert.rejects(previewAsset3D(f.resources,'asset',f.scene,f.gizmos),/readback failure/);
     else{const result=await previewAsset3D(f.resources,'asset',f.scene,f.gizmos);assert.equal(result.canvas.width,PREVIEW_SIZE);assert.equal(result.metrics.outputBytes,PREVIEW_SIZE**2*4);}
     assert.equal(f.calls.length,2);assert.deepEqual(f.calls[0].visible,[mode.model?'model':'Asset preview']);assert.equal(f.calls[0].target.width,PREVIEW_SIZE);assert.deepEqual(f.calls[1].visible,['authored']);assert.equal(f.calls[1].target,undefined);
-    assert.equal(f.engine.world.entities.size,count);assert.deepEqual([...f.resources.loaded.keys()],['existing']);assert.equal(f.renderer.resources.bytes,0);assert.equal(f.scopes(),0);assert.ok(f.engine.running&&f.scene.enabled&&f.gizmos.enabled&&f.renderer.postprocessing.enabled&&f.renderer.environment.background&&f.renderer.environment.weather.enabled&&f.renderer.lod.debug);assert.equal(f.renderer.fog,originalFog);assert.equal(f.renderer.tonemap,'aces');assert.equal(f.renderer.exposure,2);
+    assert.equal(f.engine.world.actants.size,count);assert.deepEqual([...f.resources.loaded.keys()],['existing']);assert.equal(f.renderer.resources.bytes,0);assert.equal(f.scopes(),0);assert.ok(f.engine.running&&f.scene.enabled&&f.gizmos.enabled&&f.renderer.postprocessing.enabled&&f.renderer.environment.background&&f.renderer.environment.weather.enabled&&f.renderer.lod.debug);assert.equal(f.renderer.fog,originalFog);assert.equal(f.renderer.tonemap,'aces');assert.equal(f.renderer.exposure,2);
 });
 
 test('interactive preview changes camera orbit and distance, preserves default and releases resources',async()=>{
-    const f=fixture({model:true}),count=f.engine.world.entities.size;
+    const f=fixture({model:true}),count=f.engine.world.actants.size;
     const canonical=previewView();assert.deepEqual(previewView({yaw:0,pitch:0,zoom:1}),canonical);
     for(const view of [{yaw:181,pitch:0,zoom:1},{yaw:0,pitch:61,zoom:1},{yaw:0,pitch:0,zoom:0},{yaw:NaN,pitch:0,zoom:1}])assert.throws(()=>previewView(view),/Invalid preview view/);
     await previewAsset3D(f.resources,'asset',f.scene,f.gizmos);
@@ -80,7 +92,7 @@ test('interactive preview changes camera orbit and distance, preserves default a
     const a=f.calls[0].position,b=f.calls[2].position;
     assert.ok(Math.abs(Math.hypot(...a)/Math.hypot(...b)-2)<1e-6);
     assert.ok(Math.abs(a[0]*b[0]+a[2]*b[2])<1e-5);
-    assert.equal(f.engine.world.entities.size,count);assert.deepEqual([...f.resources.loaded.keys()],['existing']);assert.equal(f.renderer.resources.bytes,0);assert.ok(f.engine.running&&f.scene.enabled&&f.gizmos.enabled);
+    assert.equal(f.engine.world.actants.size,count);assert.deepEqual([...f.resources.loaded.keys()],['existing']);assert.equal(f.renderer.resources.bytes,0);assert.ok(f.engine.running&&f.scene.enabled&&f.gizmos.enabled);
     await assert.rejects(previewAsset3D(f.resources,'asset',f.scene,f.gizmos,{view:{yaw:0,pitch:0,zoom:NaN}}),/Invalid preview view/);assert.equal(f.calls.length,4);
 });
 
@@ -126,8 +138,8 @@ test('cache hits do not add GPU cooldown; captures and selected priority retain 
 });
 test('mesh descriptor preview renders only the selected mesh primitives',async()=>{
     const f=fixture({model:true}),load=f.resources.load.bind(f.resources);
-    f.resources.read=async()=>({bytes:new TextEncoder().encode(JSON.stringify({version:1,source:'source',index:1,primitives:[{}]}))});
-    f.resources.load=async id=>{assert.equal(id,'source');const item=await load(id),mesh={radius:2};const other=f.engine.world.createEntity('other');item.model.root.addChild(other);other.addComponent('render',{mesh,material:{}});item.model.getStaticMesh=(i,j)=>{assert.equal(i,1);assert.equal(j,0);return mesh;};return item;};
+    f.resources.read=async()=>({path:'source.mesh.json',bytes:new TextEncoder().encode(JSON.stringify({version:1,source:'source',index:1,primitives:[{}]}))});
+    f.resources.load=async id=>{assert.equal(id,'source');const item=await load(id),mesh={radius:2};const other=f.engine.world.createActant('other');item.model.root.addChild(other);other.addComponent('render',{mesh,material:{}});item.model.getStaticMesh=(i,j)=>{assert.equal(i,1);assert.equal(j,0);return mesh;};return item;};
     await previewAsset3D(f.resources,'descriptor',f.scene,f.gizmos,{mesh:true});assert.deepEqual(f.calls[0].visible,['Preview primitive']);assert.deepEqual(f.calls[1].visible,['authored']);assert.deepEqual([...f.resources.loaded.keys()],['existing']);
 });
 
@@ -150,23 +162,23 @@ function animatedFixture(bytes, index=1){
     r.materials=new Set();r.meshes=new Set();r.createMaterial=o=>{const m={...o,buffer:{}};r.materials.add(m);return m;};
     r.skinning={createAsset(g,j,w,s,m){const a={radius:g.radius,skeleton:s,bind:samplePose(s),morph:m};assets.add(a);return a;},createMesh(a,actor,morphState){const m={radius:a.radius,skinAsset:a,skinActor:actor,morphState};meshes.add(m);r.meshes.add(m);return m;},releaseMesh(m){meshes.delete(m);r.meshes.delete(m);},releaseAsset(a){assets.delete(a);}};
     engine.loadGLB=(input,options)=>loadGLB(engine,input,options);
-    const render=r.render;r.render=(camera,timing,target)=>{if(target)for(const c of engine.world.query('animator'))samples.push({name:c.clip?.name,time:engine.animation.getSampleTime(c.entity),pose:Array.from(engine.animation.getPose(c.entity).palette),playing:c.playing,morphs:[...engine.world.query('render')].filter(x=>x.mesh.morphState).map(x=>Array.from(x.mesh.morphState.sample(c.clip,engine.animation.getSampleTime(c.entity))))});render(camera,timing,target);};
+    const render=r.render;r.render=(camera,timing,target)=>{if(target)for(const c of engine.world.query('animator'))samples.push({name:c.clip?.name,time:engine.animation.getSampleTime(c.actant),pose:Array.from(engine.animation.getPose(c.actant).palette),playing:c.playing,morphs:[...engine.world.query('render')].filter(x=>x.mesh.morphState).map(x=>Array.from(x.mesh.morphState.sample(c.clip,engine.animation.getSampleTime(c.actant))))});render(camera,timing,target);};
     f.resources=new ProjectResources(engine,new Map(),async id=>id==='model'?{path:'robot.glb',bytes}:{path:'clip.animation.json',bytes:new TextEncoder().encode(JSON.stringify({version:1,source:'model',index}))});
     return {...f,assets,meshes,samples};
 }
 test('animated model and indexed clip previews sample the real animator, preserve authored scene and release ownership',async()=>{
-    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),count=f.engine.world.entities.size;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),count=f.engine.world.actants.size;
     const animation=f.engine.animation;animation.update(0);const previous={frame:animation.frame,stats:animation.stats,frameId:animation.frameId};
     await previewAsset3D(f.resources,'model',f.scene,f.gizmos);await previewAsset3D(f.resources,'clip',f.scene,f.gizmos,{clip:true});
     assert.equal(f.samples.length,2);assert.equal(f.samples[0].name,'Idle');assert.equal(f.samples[0].time,0);assert.equal(f.samples[1].name,'Walk');assert.equal(f.samples[1].time,.25);assert.notDeepEqual(f.samples[0].pose,f.samples[1].pose);assert.ok(f.samples.every(x=>x.playing===false));assert.equal(animation.frame,previous.frame);assert.equal(animation.stats,previous.stats);assert.equal(animation.frameId,previous.frameId);
-    assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);assert.equal(f.engine.world.entities.size,count);assert.ok(f.scene.enabled&&f.engine.running);
+    assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);assert.equal(f.engine.world.actants.size,count);assert.ok(f.scene.enabled&&f.engine.running);
 });
 test('preview-only load requires explicit scene registration; missing clip rolls back all resources',async()=>{
-    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes,999),count=f.engine.world.entities.size;
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes,999),count=f.engine.world.actants.size;
     const item=await f.resources.load('model',{forPreview:true});assert.equal(item.nativeInstance,true);assert.equal(item.model.root.enabled,false);assert.equal(f.resources.assets.size,0);
     await assert.rejects(f.resources.load('model'),/Animated GLB/);assert.throws(()=>f.resources.place(item,null,[0,0,0]),/Animated GLB/);f.resources.dispose();
     await assert.rejects(previewAsset3D(f.resources,'clip',f.scene,f.gizmos,{clip:true}),/Animation is not supported/);
-    assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);assert.equal(f.engine.world.entities.size,count);assert.ok(f.scene.enabled&&f.engine.running);
+    assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);assert.equal(f.renderer.materials.size,0);assert.equal(f.resources.loaded.size,0);assert.equal(f.engine.world.actants.size,count);assert.ok(f.scene.enabled&&f.engine.running);
 });
 
 test('morph preview uses the same clip weights and frees the rig and meshes',async()=>{
@@ -177,12 +189,12 @@ test('morph preview uses the same clip weights and frees the rig and meshes',asy
 });
 
 import { SceneSession } from '../editor/session.js';
-import { sceneModelRoot, sceneEntityCount, instantiateScene, serializeScene, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from '../src/core/scene.js';
+import { sceneModelRoot, sceneActantCount, instantiateScene, serializeScene, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from '../src/core/scene.js';
 import { referencedAssets } from '../editor/project-resources.js';
 test('native animated and morph instances roundtrip by asset and original clip; independent roots and shared rig ownership',async()=>{
     for(const name of ['animated-robot.glb','morph-robot.glb']){
         const bytes=await readFile(new URL('../editor/audits/assets/'+name,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
-        const baseline=engine.world.entities.size,session=new SceneSession(engine,resources.assets,{cursor:true});
+        const baseline=engine.world.actants.size,session=new SceneSession(engine,resources.assets,{cursor:true});
         const item=await resources.load('model',{forScene:true});
         const source=item.model.animations.at(-1).sourceIndex;
         const a=session.add(session.root,'Character',[],{position:[1,2,3]},{asset:'model',clip:source});
@@ -192,23 +204,23 @@ test('native animated and morph instances roundtrip by asset and original clip; 
         const animator=e=>all(e).find(x=>x.getComponent('animator')).getComponent('animator');
         assert.equal(animator(a).clip.name,item.model.animations.at(-1).name);
         assert.equal(skin(a).skinAsset,skin(b).skinAsset);assert.notEqual(skin(a).skinActor,skin(b).skinActor);
-        const doc=JSON.parse(JSON.stringify(session.document()));assert.deepEqual([...referencedAssets(doc)],['model']);assert.equal(Object.keys(doc.entities).length,3);assert.ok(sceneEntityCount(session.root,session.cursor)>3);
+        const doc=JSON.parse(JSON.stringify(session.document()));assert.deepEqual([...referencedAssets(doc)],['model']);assert.equal(Object.keys(doc.entities).length,3);assert.ok(sceneActantCount(session.root,session.cursor)>3);
         assert.equal(sceneModelRoot([...a.children][0]),a);assert.throws(()=>session.remove([...a.children][0]),/Generated/);assert.throws(()=>session.add(a,'extra'),/native model/);assert.throws(()=>serializeScene([...a.children][0],{assets:resources.assets}),/generated/);
         const bad=structuredClone(doc),modelNode=Object.values(bad.entities).find(n=>n.model);modelNode.model.clip=999;
-        const count=engine.world.entities.size,meshes=f.meshes.size;assert.throws(()=>session.replace(bad),/missing model clip/);assert.equal(engine.world.entities.size,count);assert.equal(f.meshes.size,meshes);assert.equal(session.root.destroyed,false);
-        const raw=session.snapshot(a);assert.throws(()=>instantiateScene(engine,raw,{assets:resources.assets,maxEntities:1}),/hierarchy limit/);assert.equal(engine.world.entities.size,count);
-        const v1=instantiateScene(engine,raw,{assets:resources.assets});assert.deepEqual(serializeScene(v1,{assets:resources.assets}),raw);v1.destroy();assert.equal(engine.world.entities.size,count);assert.equal(f.meshes.size,meshes);
+        const count=engine.world.actants.size,meshes=f.meshes.size;assert.throws(()=>session.replace(bad),/missing model clip/);assert.equal(engine.world.actants.size,count);assert.equal(f.meshes.size,meshes);assert.equal(session.root.destroyed,false);
+        const raw=session.snapshot(a);assert.throws(()=>instantiateScene(engine,raw,{assets:resources.assets,maxActants:1}),/hierarchy limit/);assert.equal(engine.world.actants.size,count);
+        const v1=instantiateScene(engine,raw,{assets:resources.assets});assert.deepEqual(serializeScene(v1,{assets:resources.assets}),raw);v1.destroy();assert.equal(engine.world.actants.size,count);assert.equal(f.meshes.size,meshes);
         for(const mutate of [d=>d.nodes[0].model.asset='missing',d=>d.nodes[0].components.push({type:'light',data:{enabled:true,type:'point'}}),d=>d.nodes.push({...structuredClone(d.nodes[0]),parent:0})]){
-            const invalid=structuredClone(raw);mutate(invalid);assert.throws(()=>instantiateScene(engine,invalid,{assets:resources.assets}),/Scene:/);assert.equal(engine.world.entities.size,count);assert.equal(f.meshes.size,meshes);
+            const invalid=structuredClone(raw);mutate(invalid);assert.throws(()=>instantiateScene(engine,invalid,{assets:resources.assets}),/Scene:/);assert.equal(engine.world.actants.size,count);assert.equal(f.meshes.size,meshes);
         }
         session.replace(doc);assert.deepEqual(session.document(),doc);assert.equal(f.meshes.size,meshes);
         if(process.env.XE_SCENE_METRICS==='1'){
             const times=[];for(let i=0;i<20;i++){const start=performance.now();const saved=JSON.parse(JSON.stringify(session.document()));session.replace(saved);times.push(performance.now()-start);assert.equal(f.meshes.size,meshes);}
             times.sort((a,b)=>a-b);const percentile=p=>times[Math.ceil(times.length*p)-1];
-            console.log('Scene native reference metrics '+JSON.stringify({name,samples:times.length,authoredRecords:Object.keys(doc.entities).length,expandedActants:sceneEntityCount(session.root,session.cursor),jsonBytes:Buffer.byteLength(JSON.stringify(doc)),skinMeshes:meshes,sharedSkinAssets:f.assets.size,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)}));
+            console.log('Scene native reference metrics '+JSON.stringify({name,samples:times.length,authoredRecords:Object.keys(doc.entities).length,expandedActants:sceneActantCount(session.root,session.cursor),jsonBytes:Buffer.byteLength(JSON.stringify(doc)),skinMeshes:meshes,sharedSkinAssets:f.assets.size,p50Ms:percentile(.5),p95Ms:percentile(.95),p99Ms:percentile(.99)}));
         }
         const fresh=animatedFixture(bytes),other=new SceneSession(fresh.engine,fresh.resources.assets,{cursor:true});await fresh.resources.prepare(doc);other.replace(doc);assert.deepEqual(other.document(),doc);assert.equal(fresh.assets.size,1);other.root.destroy();fresh.resources.dispose();assert.equal(fresh.meshes.size,0);
-        session.root.destroy();resources.dispose();assert.equal(f.meshes.size,0);assert.equal(f.assets.size,0);assert.equal(engine.world.entities.size,baseline);
+        session.root.destroy();resources.dispose();assert.equal(f.meshes.size,0);assert.equal(f.assets.size,0);assert.equal(engine.world.actants.size,baseline);
     }
 });
 test('native model clone rollback releases skin meshes if a subsequent authored component fails',async()=>{
@@ -216,9 +228,9 @@ test('native model clone rollback releases skin meshes if a subsequent authored 
     const item=await resources.load('model',{forScene:true}),session=new SceneSession(engine,resources.assets);
     session.add(session.root,'Robot',[],{},{asset:'model',clip:item.model.animations[0].sourceIndex});
     session.add(session.root,'Light',[{type:'light',data:{enabled:true,type:'point'}}]);
-    const doc=session.document(),count=engine.world.entities.size,meshes=f.meshes.size,register=engine.world.register.bind(engine.world);
+    const doc=session.document(),count=engine.world.actants.size,meshes=f.meshes.size,register=engine.world.register.bind(engine.world);
     engine.world.register=(type,c)=>{register(type,c);if(type==='light')throw Error('injected commit failure');};
-    assert.throws(()=>session.replace(doc),/injected commit failure/);assert.equal(engine.world.entities.size,count);assert.equal(f.meshes.size,meshes);assert.deepEqual(session.document(),doc);
+    assert.throws(()=>session.replace(doc),/injected commit failure/);assert.equal(engine.world.actants.size,count);assert.equal(f.meshes.size,meshes);assert.deepEqual(session.document(),doc);
     session.root.destroy();resources.dispose();assert.equal(f.assets.size,0);assert.equal(f.meshes.size,0);
 });
 
@@ -226,7 +238,7 @@ test('authored clip controls preserve independent playback and persist only sour
     const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
     const session=new SceneSession(engine,resources.assets),item=await resources.load('model',{forScene:true});
     const a=resources.place(item,session,[0,0,0]),b=session.duplicate(a),animation=engine.animation;
-    const actor=root=>[...engine.world.query('animator')].find(c=>sceneModelRoot(c.entity)===root).entity;
+    const actor=root=>[...engine.world.query('animator')].find(c=>sceneModelRoot(c.actant)===root).actant;
     const first=sceneModelAnimation(a).clip,next=sceneModelAnimation(a).clips.find(c=>c.sourceIndex!==first).sourceIndex;
     setSceneModelClip(a,next);assert.equal(sceneModelAnimation(b).clip,first);
     assert.equal(actor(a).getComponent('animator').clip.name,'Walk');
@@ -254,12 +266,12 @@ test('authored timeline seeks skeletal and morph clips without changing the scen
         const bytes=await readFile(new URL('../editor/audits/assets/'+file,import.meta.url)),f=animatedFixture(bytes),{engine,resources}=f;
         const session=new SceneSession(engine,resources.assets),item=await resources.load('model',{forScene:true});
         const a=resources.place(item,session,[0,0,0]),b=session.duplicate(a),animation=engine.animation;
-        const actors=root=>[...engine.world.query('animator')].filter(c=>sceneModelRoot(c.entity)===root).map(c=>c.entity);
+        const actors=root=>[...engine.world.query('animator')].filter(c=>sceneModelRoot(c.actant)===root).map(c=>c.actant);
         const first=sceneModelAnimation(a).clip,next=sceneModelAnimation(a).clips.find(c=>c.sourceIndex!==first)?.sourceIndex??first;
         setSceneModelClip(a,next);const duration=sceneModelAnimation(a).duration,doc=session.document();
         seekSceneModelAnimation(a,0);animation.update(0);
         const start=actors(a).map(actor=>Array.from(animation.getPose(actor).palette));
-        const morphs=()=>[...engine.world.query('render')].filter(c=>sceneModelRoot(c.entity)===a&&c.mesh.morphState).map(c=>Array.from(c.mesh.morphState.sample(c.mesh.skinActor.getComponent('animator').clip,animation.getSampleTime(c.mesh.skinActor))));
+        const morphs=()=>[...engine.world.query('render')].filter(c=>sceneModelRoot(c.actant)===a&&c.mesh.morphState).map(c=>Array.from(c.mesh.morphState.sample(c.mesh.skinActor.getComponent('animator').clip,animation.getSampleTime(c.mesh.skinActor))));
         const startMorph=morphs(),bTime=sceneModelAnimation(b,animation).time;
         seekSceneModelAnimation(a,duration/4);assert.equal(sceneModelAnimation(a,animation).time,duration/4);animation.update(0);
         assert.ok(actors(a).some((actor,i)=>animation.getPose(actor).palette.some((x,j)=>x!==start[i][j]))||JSON.stringify(morphs())!==JSON.stringify(startMorph));

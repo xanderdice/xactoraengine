@@ -7,7 +7,7 @@ export function characterConfig(c){
     return {radius,height,segment:height/2-radius,skin,stepHeight,snap,floor:Math.cos(slopeLimit*Math.PI/180)};
 }
 export function stepCharacter(physics,c,dt){
-    const cfg=characterConfig(c),e=c.entity,t=e.transform;
+    const cfg=characterConfig(c),e=c.actant,t=e.transform;
     const offset=cfg.height/2,p0=[t.position[0],t.position[1]+offset,t.position[2]],v=c.verticalVelocity??0;
     let vy=v+physics.gravity[1]*(c.gravityScale??1)*dt;
     if(c.jumpRequested&&c.grounded)vy=c.jumpSpeed??5;

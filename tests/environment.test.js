@@ -34,7 +34,7 @@ test('Weather configuration validation is atomic and immutable',()=>{
  const c=[.1,.2,.3];w.transitionTo({fogColor:c},{duration:0});c[0]=1;assert.equal(w.current.fogColor[0],.1);assert.ok(Object.isFrozen(w.current.fogColor));
 });
 test('Weather scales prepared global/local/turbulent wind consistently and restores base settings',()=>{
- const world=new World(),wind=new WindField(world),zone=world.createEntity();wind.createZone(zone,{velocity:[1,2,0],radius:10});
+ const world=new World(),wind=new WindField(world),zone=world.createActant();wind.createZone(zone,{velocity:[1,2,0],radius:10});
  const base=wind.configure({enabled:true,velocity:[2,0,0],gust:.4,period:6,turbulence:.3});wind.prepare(2);const a=wind.sample([0,0,0]),speed=wind.maxSpeed;
  wind.prepare(2,1.7);const b=wind.sample([0,0,0]);b.forEach((v,i)=>almost(v,a[i]*1.7));almost(wind.maxSpeed,speed*1.7);almost(wind.gpuData[16],1.7);assert.equal(wind.settings,base);
  wind.prepare(2,0);assert.deepEqual(wind.sample([0,0,0]),[0,0,0]);assert.equal(wind.gpuLength,12);assert.equal(wind.maxSpeed,0);
@@ -69,8 +69,8 @@ test('baked SH probe guard shares lighting context, restores without cube work o
  globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};
  const world=new World(),writes=[],device={queue:{writeTexture(){},writeBuffer:(b,o,d)=>writes.push([o,d.byteLength])},createBuffer:({size})=>({size,destroy(){}}),createTexture:d=>({d,createView:v=>v,destroy(){}}),createSampler:()=>({})};
  const r={world,device,resources:new Resources(device),bakingLights:'autobake',shadows:{strength:1}},env=r.environment=new EnvironmentManager(r);env.enabled=true;env.size=1;env.prepare();
- const sun=world.createEntity().addComponent('light',{type:'directional',color:[1,1,1],direction:[0,-1,0],intensity:2});
- const dynamic=world.createEntity().addComponent('light',{type:'point',bakeMode:'dynamic',intensity:1});
+ const sun=world.createActant().addComponent('light',{type:'directional',color:[1,1,1],direction:[0,-1,0],intensity:2});
+ const dynamic=world.createActant().addComponent('light',{type:'point',bakeMode:'dynamic',intensity:1});
  const p={center:[0,0,0],halfExtent:[4,4,4],blendDistance:1,sh:diffuseSH(()=>[1,0,0])};
  env.setProbes([p],{baked:true});env.prepare();const baseline=env.data.slice(40),rev=env.revision,bytes=r.resources.bytes;
  assert.equal(env.data[40],1);assert.equal(env.inspectProbes().bakedValid,true);

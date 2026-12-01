@@ -1,4 +1,4 @@
-import { instantiateScene, sceneEntityCount, sceneLimits } from './scene.js';
+import { instantiateScene, sceneActantCount, sceneLimits } from './scene.js';
 import { readAssetBytes } from '../assets/asset-input.js';
 
 // Runtime scene ownership. The existing codec owns validation and reconstruction;
@@ -10,8 +10,12 @@ export class SceneManager {
     #disposed=false;
     #current=null;
     constructor(engine){this.engine=engine;}
-    get current(){return this.#current?.destroyed?this.loaded.at(-1)??null:this.#current;}
-    get loaded(){return [...this.#roots].filter(root=>!root.destroyed);}
+    get current(){if(this.#current?.destroyed)this.#forget(this.#current);return this.#current;}
+    get loaded(){
+        const live=[];
+        for(const root of this.#roots){if(root.destroyed)this.#roots.delete(root);else live.push(root);}
+        return live;
+    }
     #requireIdle(){
         if(this.#disposed||this.engine.disposed||this.engine.deviceLoss)throw Error('Scene manager unavailable');
         if(this.#busy||this.#pending)throw Error('Scene operation in progress');
@@ -32,17 +36,25 @@ export class SceneManager {
         }finally{this.#busy=false;if(this.#pending===controller)this.#pending=null;}
     }
     cancelLoad(){this.#pending?.abort();}
-    #commit(document,{assets=new Map(),additive=false,activateCamera=!additive,prepareScripts=false}={}){
+    #commit(document,{assets=new Map(),additive=false,activateCamera=!additive,prepareScripts=false,validateGameplay=false,requireCamera=false}={}){
         const engine=this.engine,old=this.loaded;
-        const remaining=additive?old.reduce((n,root)=>n+sceneEntityCount(root),0):0;
-        const maxEntities=sceneLimits.maxEntities-remaining;
-        if(maxEntities<1)throw Error('Managed scene entity budget exhausted');
+        const remaining=additive?old.reduce((n,root)=>n+sceneActantCount(root),0):0;
+        const maxActants=sceneLimits.maxActants-remaining;
+        if(maxActants<1)throw Error('Managed scene actant budget exhausted');
         // Keep previous roots alive until codec validation and optional registered
         // script preparation succeed. Never load or evaluate authored JS here.
-        const next=instantiateScene(engine,document,{assets,maxEntities,replaceRoot:!additive&&this.current&&!this.current.destroyed?this.current:null});
-        try{if(prepareScripts)engine.scripts.prepare(next);}
+        const next=instantiateScene(engine,document,{assets,maxActants,replaceRoot:!additive&&this.current&&!this.current.destroyed?this.current:null});
+        try{
+            if(validateGameplay)engine.physics.validateGameplay(next);
+            if(requireCamera&&!this.#cameraIn(next))throw Error('Scene requires an active camera');
+            if(prepareScripts)engine.scripts.prepare(next);
+        }
         catch(error){next.destroy();throw error;}
         this.#roots.add(next);this.#current=next;
+        next.onDestroy(()=>{
+            this.#forget(next);
+            if(!this.#busy&&engine.camera?.destroyed)engine.camera=this.#current?this.#cameraIn(this.#current):null;
+        });
         const errors=[];
         if(!additive)for(const root of old){try{this.#remove(root);}catch(error){errors.push(error);}}
         if(activateCamera||!engine.camera?.active){
@@ -53,17 +65,21 @@ export class SceneManager {
         return next;
     }
     #cameraIn(root){
-        for(const c of this.engine.world.query('camera'))for(let e=c.entity;e;e=e.parent)if(e===root)return c.entity;
+        for(const c of this.engine.world.query('camera'))for(let e=c.actant;e;e=e.parent)if(e===root)return c.actant;
         return null;
+    }
+    #forget(root){
+        this.#roots.delete(root);
+        if(this.#current===root)this.#current=this.loaded.at(-1)??null;
     }
     #remove(root){
         const engine=this.engine;
         try{if(!root.destroyed)root.destroy();}
         finally{
-            if(root.destroyed){this.#roots.delete(root);if(this.#current===root)this.#current=this.loaded.at(-1)??null;}
+            if(root.destroyed)this.#forget(root);
             if(engine.camera?.destroyed)engine.camera=null;
             engine.physics?.releaseDestroyed();
-            for(const entity of engine.audio?.active.keys()??[])if(entity.destroyed)engine.audio.stop(entity);
+            for(const actant of engine.audio?.active.keys()??[])if(actant.destroyed)engine.audio.stop(actant);
             engine.scripts?.releaseDetached?.();
         }
     }

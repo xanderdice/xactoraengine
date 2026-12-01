@@ -2,6 +2,7 @@ import { isPrefabAsset } from './scenes.js';
 import { VirtualRows } from './virtual-rows.js';
 import { t } from './i18n.js';
 import { isMaterialAsset, textureMime } from './material.js';
+import { isAudioAsset } from '../src/audio/audio.js';
 const THUMBNAIL_BYTES=8*1024*1024;
 export const isPreview3D=asset=>asset?.assetId&&!asset.folder&&(/\.(glb|mesh\.json|animation\.json)$/i.test(asset.id)||isMaterialAsset(asset.id));
 // A view of the existing asset registry; no duplicate mesh/material ownership.
@@ -19,7 +20,7 @@ export function formatBytes(bytes) {
 }
 export class AssetBrowser {
     constructor(panel, assets, renderer, onSelect, previewTexture) {
-        this.assets=assets;this.renderer=renderer;this.onSelect=onSelect;this.folder='';this.view='grid';this.selected=null;this.disk=null;this.items=[];this.generation=0;
+        this.assets=assets;this.renderer=renderer;this.onSelect=onSelect;this.folder='';this.view='grid';this.selectedIds=new Set();this.anchor=null;this.disk=null;this.items=[];this.generation=0;
         const get=id=>panel.querySelector('#'+id);
         this.previewTexture=previewTexture;this.previews=new Map();this.previewTargets=new Map();this.previewQueue=new Map();this.previewEpoch=0;this.previewRunning=false;this.visiblePreviews=new Set();
         this.observer=previewTexture&&typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
@@ -38,18 +39,34 @@ export class AssetBrowser {
         this.render();
     }
     entries(){if(this.disk)return this.items;return [...this.assets].map(([id,asset])=>describeAsset(id,asset,this.renderer));}
-    async setDisk(load,onError){this.invalidatePreviews();this.disk=load;this.onError=onError;this.selected=null;this.folder='';this.items=[];this.render();await this.navigate('');}
+    async setDisk(load,onError){this.invalidatePreviews();this.disk=load;this.onError=onError;this.selectedIds.clear();this.anchor=null;this.folder='';this.items=[];this.render();await this.navigate('');}
     async navigate(folder){
         this.beforeNavigate?.();
         if(this.disk){const generation=++this.generation;try{const items=await this.disk(folder);if(generation!==this.generation)return false;this.invalidatePreviews();this.items=items;}catch(error){if(generation===this.generation)this.onError(error);return false;}}
-        const hadSelection=this.selected!==null;this.folder=folder;this.selected=null;this.search.value='';this.render();this.list.scrollTop=0;this.list.scrollLeft=0;this.onNavigate?.(hadSelection);return true;
+        const hadSelection=this.selectedIds.size>0;this.folder=folder;this.selectedIds.clear();this.anchor=null;this.search.value='';this.render();this.list.scrollTop=0;this.list.scrollLeft=0;this.onNavigate?.(hadSelection);return true;
     }
     refresh(){return this.navigate(this.folder);}
-    async refreshSelection(){if(!this.disk)return;const folder=this.folder,generation=++this.generation,items=await this.disk(folder);if(generation!==this.generation)return;this.invalidatePreviews();this.items=items;if(!items.some(a=>a.id===this.selected))this.selected=null;this.render();}
-    get selection(){if(this.disk){const entry=this.items.find(a=>!a.folder&&a.id===this.selected);return entry?{...entry,disk:true}:null;}const asset=this.assets.get(this.selected);return asset?describeAsset(this.selected,asset,this.renderer):null;}
-    select(id){if(this.disk?!this.items.some(a=>!a.folder&&a.id===id):!this.assets.has(id))throw Error('Asset inexistente');this.selected=id;this.updateSelection();}
-    clear(){if(this.selected!==null){this.selected=null;this.updateSelection();}}
-    updateSelection(){for(const row of this.virtual.window.children){const pressed=String(row.dataset.assetPath!==undefined&&row.dataset.assetPath===this.selected);if(row.getAttribute('aria-pressed')!==pressed)row.setAttribute('aria-pressed',pressed);}}
+    async refreshSelection(){if(!this.disk)return;const folder=this.folder,generation=++this.generation,items=await this.disk(folder);if(generation!==this.generation)return;this.invalidatePreviews();this.items=items;const valid=new Set(items.filter(a=>!a.folder).map(a=>a.id));for(const id of this.selectedIds)if(!valid.has(id))this.selectedIds.delete(id);if(!valid.has(this.anchor))this.anchor=null;this.render();}
+    get selected(){return this.selectedIds.values().next().value??null;}
+    get selectedEntries(){return this.items.filter(a=>!a.folder&&this.selectedIds.has(a.id));}
+    get selection(){if(this.selectedIds.size>1)return {disk:true,multiple:true};if(this.disk){const entry=this.items.find(a=>!a.folder&&a.id===this.selected);return entry?{...entry,disk:true}:null;}const asset=this.assets.get(this.selected);return asset?describeAsset(this.selected,asset,this.renderer):null;}
+    select(id,ev={}){
+        if(Array.isArray(id)){
+            const valid=new Set(this.items.filter(a=>!a.folder).map(a=>a.id));
+            if(!this.disk||!id.length||!id.every(value=>valid.has(value)))throw Error('Asset inexistente');
+            this.selectedIds=new Set(id);this.anchor=id.at(-1);this.updateSelection();return;
+        }
+        if(this.disk?!this.items.some(a=>!a.folder&&a.id===id):!this.assets.has(id))throw Error('Asset inexistente');
+        const ids=this.selectedIds;
+        if(this.disk&&ev.shiftKey&&this.anchor!==null){
+            const items=this.virtual.items,a=items.findIndex(item=>item.id===this.anchor&&!item.folder),b=items.findIndex(item=>item.id===id&&!item.folder);
+            if(a>=0&&b>=0){ids.clear();for(let i=Math.min(a,b);i<=Math.max(a,b);i++)if(!items[i].folder)ids.add(items[i].id);this.updateSelection();return;}
+        }
+        if(this.disk&&(ev.ctrlKey||ev.metaKey)){if(ids.has(id)){if(ids.size>1)ids.delete(id);}else ids.add(id);}else{ids.clear();ids.add(id);}
+        this.anchor=id;this.updateSelection();
+    }
+    clear(){if(this.selectedIds.size){this.selectedIds.clear();this.anchor=null;this.updateSelection();}}
+    updateSelection(){for(const row of this.virtual.window.children){const pressed=String(this.selectedIds.has(row.dataset.assetPath));if(row.getAttribute('aria-pressed')!==pressed)row.setAttribute('aria-pressed',pressed);}}
     resetPreviewRows(){this.observer?.disconnect();this.previewQueue.clear();this.previewTargets.clear();this.visiblePreviews.clear();}
     invalidatePreviews(){this.previewEpoch++;this.resetPreviewRows();this.previews.clear();this.onPreviewInvalidated?.();}
     async loadPreviews(){
@@ -116,17 +133,23 @@ export class AssetBrowser {
         const header=this.view==='detail'?this.list.firstElementChild:null;
         const visibleItems=this.folder?[{id:"..",kind:"Carpeta superior",icon:"parent",folder:true,parent:true,bytes:null},...items]:items;
         this.virtual.set(visibleItems,{rowRem:this.view==='grid'?7:2.2,cellRem:this.view==='grid'?7:0,gap:this.view==='grid'?6:2,header,resetRows:()=>this.resetPreviewRows(),render:item=>{
-            const row=document.createElement('button');row.type='button';row.className='asset-item';if(item.assetId)row.dataset.assetId=item.assetId;if(!item.folder)row.dataset.assetPath=item.id;row.setAttribute('aria-pressed',String(!item.folder&&item.id===this.selected));
+            const row=document.createElement('button');row.type='button';row.className='asset-item';if(item.assetId)row.dataset.assetId=item.assetId;if(!item.folder)row.dataset.assetPath=item.id;row.setAttribute('aria-pressed',String(!item.folder&&this.selectedIds.has(item.id)));
             const name=document.createElement('span');name.className='asset-name';const thumb=document.createElement('span');thumb.className='asset-thumb';thumb.dataset.icon=item.icon;thumb.setAttribute('aria-hidden','true');const label=document.createElement('span');label.textContent=item.id;name.append(thumb,label);
             const kind=document.createElement('span');kind.className='asset-kind';kind.textContent=t(item.kind);const size=document.createElement('span');size.className='asset-size';size.textContent=item.bytes===null?'—':formatBytes(item.bytes);row.append(name,kind,size);
-            if(item.assetId&&(/\.glb$/i.test(item.id)||isPrefabAsset(item.id))){row.draggable=true;row.ondragstart=ev=>{ev.dataTransfer.setData('application/x-webgpu-asset',item.assetId);ev.dataTransfer.effectAllowed='copy';};}
+            const dragKind=/\.glb$/i.test(item.id)?'model':/\.mesh\.json$/i.test(item.id)?'meshdescriptor':isPrefabAsset(item.id)?'prefab':isMaterialAsset(item.id)?'material':isAudioAsset(item.id)?'audio':/\.js$/i.test(item.id)?'script':textureMime(item.id)?'texture':null;
+            if(item.assetId&&!item.folder&&dragKind){row.draggable=true;row.ondragstart=ev=>{
+                if(this.selectedIds.size>1&&this.selectedIds.has(item.id)){ev.preventDefault();return;}
+                ev.dataTransfer.setData('application/x-webgpu-'+dragKind,item.assetId);
+                if(dragKind==='model'||dragKind==='prefab')ev.dataTransfer.setData('application/x-webgpu-asset',item.assetId);
+                ev.dataTransfer.effectAllowed='copy';
+            };}
             row.title=item.id+' · '+kind.textContent+' · '+size.textContent;
             if(item.linked){const badge=document.createElement('span');badge.className='asset-linked';badge.dataset.icon='linked';thumb.append(badge);row.title+=' · '+t('Vinculado a un modelo');row.setAttribute('aria-label',row.title);}
             if(item.folder){
                 const open=()=>this.navigate(item.parent?this.folder.split('/').slice(0,-1).join('/'):this.folder?this.folder+'/'+item.id:item.id);
                 row.ondblclick=open;row.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();open();}};
                 if(item.parent){row.id='assetUp';row.setAttribute('aria-label',t('Carpeta superior'));label.textContent='...';}
-            }else row.onclick=()=>this.onSelect(item.id);
+            }else {row.onclick=ev=>this.onSelect(item.id,ev);if(/\.js$/i.test(item.id)&&this.onOpenScript)row.ondblclick=()=>this.onOpenScript(item.assetId);}
             const mime=textureMime(item.id);
             if(this.view==='grid'&&item.assetId&&!item.folder){
                 const id=item.assetId;thumb.dataset.previewId=id;this.previewTargets.set(id,thumb);

@@ -19,8 +19,8 @@ globalThis.fetch=(path,options)=>{bytes=Buffer.byteLength(options.body);return n
 const percentile=(a,q)=>[...a].sort((x,y)=>x-y)[Math.ceil(a.length*q)-1];
 try{
     for(const count of [100,1000,5000,10000]){
-        const world=new World(),root=world.createEntity('Main');
-        for(let i=1;i<count;i++)root.addChild(world.createEntity('Actant '+i));
+        const world=new World(),root=world.createActant('Main');
+        for(let i=1;i<count;i++)root.addChild(world.createActant('Actant '+i));
         const document=serializeScene(root,{format:'entities'}),project=await service.run('create',{base,name:'Scene '+count,document}),client=new ProjectSession();client.adopt(project);
         const results=[[],[]],payloads=[[],[]];
         for(let i=0;i<13;i++)for(const kind of i%2?[1,0]:[0,1]){

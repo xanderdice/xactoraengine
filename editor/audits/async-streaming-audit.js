@@ -6,7 +6,7 @@ const same=(a,b)=>a.radius===b.radius&&a.vertices.length===b.vertices.length&&a.
 // The same procedural terrain, region itinerary and renderer allocations in both
 // paths. Paused serialized test, not a frame-rate or GPU timestamp benchmark.
 export async function auditAsyncStreaming(engine,camera,material){
- const r=engine.renderer,w=engine.world,cam=w.createEntity('Async visual streaming audit camera'),actor=w.createEntity('Persistent streaming audit actor'),physics=JSON.stringify(engine.physics.streaming.report()),owned=[];
+ const r=engine.renderer,w=engine.world,cam=w.createActant('Async visual streaming audit camera'),actor=w.createActant('Persistent streaming audit actor'),physics=JSON.stringify(engine.physics.streaming.report()),owned=[];
  cam.addComponent('camera',{target:[0,100000,0],fov:60,near:.1,far:30});actor.addComponent('collider',{type:'box'});actor.transform.setPosition(0,100000,0);
  const move=(x,z)=>cam.transform.setPosition((x+.5)*TILE,100000,(z+.5)*TILE),contains=(x,z)=>Math.abs(z-10)<=1&&[10,22,34].some(cx=>Math.abs(x-cx)<=1),items=(geometry,x,z)=>[{geometry,material,position:[(x+.5)*TILE,100000,(z+.5)*TILE],castShadows:false}];
  const expected=terrainGeometry(10,10);let stream;const run=async worker=>{

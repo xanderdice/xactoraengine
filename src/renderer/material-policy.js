@@ -19,7 +19,7 @@ export function lightmapRect(texture,rect){
 export function bakedReceiver(c,mesh,mode,wind){return mode!=='off'&&!!(c.material.lightmap&&mesh.uv2&&!mesh.skinAsset&&!wind&&renderMobility(c)==='static');}
 export function writeLightmapChart(c,m,out,offset){
     const chart=c.lightmapChart;let valid=!!(chart&&c.material.bakeLightingValid!==false&&chart.material===c.material&&chart.mesh===c.mesh&&chart.matrix?.length===16&&chart.rect?.length===4);
-    if(valid){const origin=c.entity.world.origin,previous=chart.origin??origin;
+    if(valid){const origin=c.actant.world.origin,previous=chart.origin??origin;
         for(let i=0;i<16;i++){const shift=i===12||i===14?origin[i-12]-previous[i-12]:0;if(m[i]+shift!==chart.matrix[i]){valid=false;break;}}
     }
     if(valid)out.set(chart.rect,offset);else out.fill(0,offset,offset+4);
@@ -28,7 +28,7 @@ export function writeLightmapChart(c,m,out,offset){
 const compatibleBakeReceiver=(c,staticReceiver)=>staticReceiver&&!!c.mesh.uv2&&!c.mesh.skinAsset&&!c.material.customPipeline&&c.material.alphaMode==='opaque';
 function readyBakeReceiver(r,c,rect){
     const m=c.material;
-    return r.bakingLights!=='off'&&!!m.lightmap&&r.textureManager.handles.has(m.lightmap)&&(!m.instanceAtlas||writeLightmapChart(c,c.entity.transform.update(),rect,0));
+    return r.bakingLights!=='off'&&!!m.lightmap&&r.textureManager.handles.has(m.lightmap)&&(!m.instanceAtlas||writeLightmapChart(c,c.actant.transform.update(),rect,0));
 }
 function matchesBakeClaim(c,claim,rect){
     const m=c.material;
@@ -56,19 +56,19 @@ export function inspectBakeCoverage(r,{snapshot=null,directDiffuse=[]}={}){
         if(!staticReceiver)movable++;
         if(compatible)eligible++;
         if(ready)atlasReady++;
-        receivers.set(c.entity.id,{component:c,ready});
+        receivers.set(c.actant.id,{component:c,ready});
     }
     let rejected=0;const seen=new Map();
     for(const claim of directDiffuse){
-        const c=claim?.receiver,l=claim?.light,m=c?.material,entry=receivers.get(c?.entity?.id),light=lights.get(l?.entity?.id);
+        const c=claim?.receiver,l=claim?.light,m=c?.material,entry=receivers.get(c?.actant?.id),light=lights.get(l?.actant?.id);
         // Full-strength coverage only: mixing/scaling a direct term cannot
         // replace its realtime counterpart without a matching energy model.
-        if(!dependencies?.valid||!entry?.ready||entry.component!==c||!light||l.entity.world!==r.world||l.entity.getComponent('light')!==l){rejected++;continue;}
-        if(m.instanceAtlas)writeLightmapChart(c,c.entity.transform.update(),rect,0);
+        if(!dependencies?.valid||!entry?.ready||entry.component!==c||!light||l.actant.world!==r.world||l.actant.getComponent('light')!==l){rejected++;continue;}
+        if(m.instanceAtlas)writeLightmapChart(c,c.actant.transform.update(),rect,0);
         if(!matchesBakeClaim(c,claim,rect)){rejected++;continue;}
         let covered=seen.get(light.id);if(!covered)seen.set(light.id,covered=new Set());
-        if(covered.has(c.entity.id)){rejected++;continue;}
-        covered.add(c.entity.id);light.declared++;
+        if(covered.has(c.actant.id)){rejected++;continue;}
+        covered.add(c.actant.id);light.declared++;
     }
     const total=receivers.size;
     return {mode:r.bakingLights,dependencies,receivers:total,movable,eligible,atlasReady,rejected,
@@ -137,12 +137,12 @@ export function alphaPolicy(mode='opaque',cutoff=.5){
 export function materialBatch(c,mesh=c.mesh,groupBlend=false){
     const mode=c.material.alphaMode??'opaque';
     const castShadows=mode!=='blend'&&c.castShadows!==false;const wind=windStrength(c)>0;
-    return {castShadows,wind,key:`${mesh.id}:${c.material.id}:${Number(castShadows)}${mode==='blend'?(groupBlend?':ordered':':'+c.entity.id):''}${wind?':wind':''}`};
+    return {castShadows,wind,key:`${mesh.id}:${c.material.id}:${Number(castShadows)}${mode==='blend'?(groupBlend?':ordered':':'+c.actant.id):''}${wind?':wind':''}`};
 }
 export const canOcclude=(c,bend)=>c.occluder===true&&!c.mesh?.skinAsset&&(c.material?.alphaMode??'opaque')==='opaque'&&!(bend??windStrength(c));
 export function sortTransparent(batches,view){
     const depth=b=>{const m=b.data;return -(view[2]*m[20]+view[6]*m[21]+view[10]*m[22]+view[14]);};
-    return batches.sort((a,b)=>depth(b)-depth(a)||a.items[0].entity.id-b.items[0].entity.id);
+    return batches.sort((a,b)=>depth(b)-depth(a)||a.items[0].actant.id-b.items[0].actant.id);
 }
 // Explicit layouts shared across opaque and blend; no duplicate bind groups or shader code.
 export function pbrLayout(device,stage=GPUShaderStage,basePipeline=null,instanceAtlas=false){

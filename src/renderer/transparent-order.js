@@ -15,7 +15,7 @@ export class TransparentOrder {
         this.entries.length=this.visible.length=this.runs.length=this.draws=0;
         for(const b of batches){
             b.order=new Uint32Array(b.items.length);b.orderCount=-1;b.countWord=new Uint32Array(1);
-            for(let i=0;i<b.items.length;i++)this.entries.push({b,i,id:b.items[i].entity.id,depth:0});
+            for(let i=0;i<b.items.length;i++)this.entries.push({b,i,id:b.items[i].actant.id,depth:0});
         }
     }
     prepare(batches,view,planes,queue){

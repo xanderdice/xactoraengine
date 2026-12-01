@@ -24,7 +24,7 @@ export async function auditLightmaps(engine,returnCamera){
  const env=r.environment,weather=env.weather,p=r.profiler;
  const saved={bakingLights:r.bakingLights,env:env.enabled,envIntensity:env.intensity,background:env.background,fog:r.fog.enabled,weather:weather.enabled,shadows:r.shadows.enabled,occlusion:r.occlusion.enabled,culling:r.culling,metrics:r.geometryMetricsInterval,debug:r.lod.debug,lod:r.lod.enabled,interval:p.interval};
  const lights=[...(engine.world.components.get('light')??[])].map(c=>[c,c.enabled]);
- const entity=name=>{const e=engine.createEntity(name);entities.push(e);return e;};
+ const actant=name=>{const e=engine.createActant(name);entities.push(e);return e;};
  const compare=(a,b)=>{if(a.length!==b.length)throw Error('Lightmap audit resolution changed');let n=0;for(let i=0;i<a.length;i++)n+=Number(a[i]!==b[i]);return n;};
  const middle=pixels=>{const i=(Math.floor(r.height/2)*r.width+Math.floor(r.width/2))*4;return [...pixels.subarray(i,i+3)];};
  const expected=(rgb,albedo)=>rgb.map((v,i)=>half(decodeHalf(half(v))*albedo[i]/Math.PI));
@@ -35,25 +35,25 @@ export async function auditLightmaps(engine,returnCamera){
  await waitForGPUProfile(r);d.pushErrorScope('validation');
  try{
   r.bakingLights='autobake';
-  for(const [c] of lights)c.entity.setComponentEnabled('light',false);
+  for(const [c] of lights)c.actant.setComponentEnabled('light',false);
   env.enabled=false;env.background=false;weather.enabled=false;r.fog.enabled=false;r.shadows.enabled=false;r.occlusion.enabled=false;r.culling=true;r.geometryMetricsInterval=0;r.lod.debug=false;r.lod.enabled=false;p.interval=0;
-  const cam=entity('Lightmap audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:20,fov:60});
-  const ambient=entity('Lightmap audit ambient');ambient.addComponent('light',{type:'ambient',color:[.2,.3,.4],intensity:1});
+  const cam=actant('Lightmap audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:20,fov:60});
+  const ambient=actant('Lightmap audit ambient');ambient.addComponent('light',{type:'ambient',color:[.2,.3,.4],intensity:1});
   const plain=r.createMesh(baseGeometry);meshes.push(plain);
   const mesh=r.createMesh({...baseGeometry,uv2:new Float32Array([.75,.5,.75,.5,.75,.5,.75,.5])});meshes.push(mesh);
   const legacy=r.createMaterial(options);materials.push(legacy);
   const existing=new Set(r.textureManager.handles);atlas=r.createLightmap(2,1,new Float32Array([...red,...green]));ownsAtlas=!existing.has(atlas);
   const baked=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas}});materials.push(baked);
   const rect=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas,rect:[.5,1,0,0]}});materials.push(rect);
-  const e=entity('Lightmap receiver');e.transform.setPosition(0,10000,-4);e.addComponent('render',{mesh,material:legacy,lod:false,impostor:false,castShadows:false});
+  const e=actant('Lightmap receiver');e.transform.setPosition(0,10000,-4);e.addComponent('render',{mesh,material:legacy,lod:false,impostor:false,castShadows:false});
   // Alternate normal/lightmapped groups within the same pass, including a regular batch after it.
-  const offscreen=entity('Lightmap mixed pipeline');offscreen.transform.setPosition(50,10000,-4);offscreen.addComponent('render',{mesh:plain,material:legacy,lod:false,castShadows:false});
+  const offscreen=actant('Lightmap mixed pipeline');offscreen.transform.setPosition(50,10000,-4);offscreen.addComponent('render',{mesh:plain,material:legacy,lod:false,castShadows:false});
   const sample=async()=>{r.render(cam);const pixels=await r.readHDR();return {pixels,draws:r.stats.drawCalls,dispatches:r.stats.dispatches,bytes:r.resources.bytes};};
   const baseline=await sample();check(middle(baseline.pixels),albedo.map((a,i)=>half(a*[.2,.3,.4][i])),'Legacy');
   // Native structural churn regression: introduce an off-camera group while
   // leaving the visible rigid receiver untouched. Compare to full refresh.
   const visibleBatch=[...r.batches.values()].find(b=>b.items.includes(e.getComponent('render'))),previousGroup=visibleBatch.computeGroup;
-  const extra=entity('Independent streamed page');extra.transform.setPosition(80,10000,-4);extra.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});
+  const extra=actant('Independent streamed page');extra.transform.setPosition(80,10000,-4);extra.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});
   const incremental=await sample(),incrementalBytes=r.stats.instanceUploadBytes,retainedInstances=r.stats.rebuildRetainedInstances;
   const retainedBinding=visibleBatch.computeGroup===previousGroup;
   engine.world.touch();const forced=await sample(),forcedBytes=r.stats.instanceUploadBytes;
@@ -62,7 +62,7 @@ export async function auditLightmaps(engine,returnCamera){
   if(!retainedBinding||!retainedInstances||incrementalBytes>=forcedBytes||batchReuse.differentChannels||batchReuse.restoreChannels)throw Error('Rigid batch structural refresh mismatch');
   // Same camera, same page, same starting state. Alternate A/B order and
   // serialize queue completion outside the CPU submission measurement.
-  const benchPage=entity('Structural benchmark page');benchPage.transform.setPosition(80,10000,-4);benchPage.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});benchPage.setEnabled(false);
+  const benchPage=actant('Structural benchmark page');benchPage.transform.setPosition(80,10000,-4);benchPage.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});benchPage.setEnabled(false);
   const structural={incremental:[],forced:[]};
   const measure=async mode=>{
    benchPage.setEnabled(true);if(mode==='forced')engine.world.touch();
@@ -140,7 +140,7 @@ export async function auditLightmaps(engine,returnCamera){
   const instanced=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas,instanced:true}});materials.push(instanced);
   const x=Math.min(1.2,4*Math.tan(Math.PI/6)*r.width/r.height*.5),scale=x*.25;
   e.transform.setPosition(-x,10000,-4).setScale(scale,scale,scale);e.updateComponent('render',{material:rect});
-  const other=entity('Lightmap second chart');other.transform.setPosition(x,10000,-4).setScale(scale,scale,scale);other.addComponent('render',{mesh,material:baked,lod:false,impostor:false,castShadows:false});r.setLightmapBlend(baked,1);p.interval=0;
+  const other=actant('Lightmap second chart');other.transform.setPosition(x,10000,-4).setScale(scale,scale,scale);other.addComponent('render',{mesh,material:baked,lod:false,impostor:false,castShadows:false});r.setLightmapBlend(baked,1);p.interval=0;
   const split=await sample();const at=(pixels,xpos)=>{const px=Math.floor(r.width*(.5+.5*-xpos/(4*Math.tan(Math.PI/6)*r.width/r.height))),i=(Math.floor(r.height/2)*r.width+px)*4;return [...pixels.subarray(i,i+3)];};
   check(at(split.pixels,-x),expected(red,albedo),'Separate left');check(at(split.pixels,x),expected(green,albedo),'Separate right');
   e.updateComponent('render',{material:instanced});other.updateComponent('render',{material:instanced});r.setLightmapChart(e,[.5,1,0,0]);r.setLightmapChart(other,[.5,1,.5,0]);
@@ -149,7 +149,7 @@ export async function auditLightmaps(engine,returnCamera){
   // Structural churn with two visible instanced lightmaps: preserve their binding.
   {
    const oldBinding=batch.renderGroup,oldAtlasBuffer=batch.atlasBuffer;
-   const page=entity('Independent page beside atlas');page.transform.setPosition(80,10000,-4);page.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});
+   const page=actant('Independent page beside atlas');page.transform.setPosition(80,10000,-4);page.addComponent('render',{mesh:plain,material:baked,lod:false,castShadows:false});
    const incremental=await sample(),atlasUploadBytes=r.stats.lightmapInstanceUploadBytes,instanceUploadBytes=r.stats.instanceUploadBytes;
    const retainedBinding=batch.renderGroup===oldBinding&&batch.atlasBuffer===oldAtlasBuffer;
    engine.world.touch();const forced=await sample(),forcedAtlasUploadBytes=r.stats.lightmapInstanceUploadBytes,forcedInstanceUploadBytes=r.stats.instanceUploadBytes;
@@ -199,7 +199,7 @@ export async function auditLightmaps(engine,returnCamera){
   for(const m of meshes)releaseStaticMesh(r,m);
   if(ownsAtlas)r.releaseTexture(atlas);
   for(const t of extraAtlases)r.releaseTexture(t);
-  for(const [c,enabled] of lights)c.entity.setComponentEnabled('light',enabled);
+  for(const [c,enabled] of lights)c.actant.setComponentEnabled('light',enabled);
   r.bakingLights=saved.bakingLights;env.enabled=saved.env;env.intensity=saved.envIntensity;env.background=saved.background;weather.enabled=saved.weather;r.fog.enabled=saved.fog;r.shadows.enabled=saved.shadows;r.occlusion.enabled=saved.occlusion;r.culling=saved.culling;r.geometryMetricsInterval=saved.metrics;r.lod.debug=saved.debug;r.lod.enabled=saved.lod;p.interval=saved.interval;
   try{r.render(returnCamera);await d.queue.onSubmittedWorkDone();}finally{const error=await d.popErrorScope();if(error)throw Error(error.message);}
   if(result){result.ownedBytesAfterRelease=owned.reduce((n,b)=>n+(r.resources.live.get(b)?.bytes??0),0);if(result.ownedBytesAfterRelease)throw Error('Lightmap fixture leaked resources');}

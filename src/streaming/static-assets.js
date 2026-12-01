@@ -39,21 +39,21 @@ export class StaticAssetStreaming{
   this.assets.add(asset);this.sourceBytes+=bytes;return asset;
  }
  discard(asset){if(!asset||asset.refs||!this.assets.delete(asset))return;this.sourceBytes-=asset.bytes;for(const a of asset.atlases??[])if(--a.assetRefs===0)a.rgb=null;asset.atlases?.clear();for(const page of [...asset.pages,...asset.proxies]){this.release(page);page.geometry=null;page.group=null;}asset.pages.length=0;asset.proxies.length=0;asset.tree=null;this.dirty=true;}
- register(entity,asset,config){if(this.closed||!this.assets.has(asset))throw Error('Invalid streamed static asset');const s={entity,asset,config,leaves:new Map(),wanted:new Map(),activePages:new Set(),version:-1,active:false};asset.refs++;this.sources.add(s);this.dirty=true;return s;}
+ register(actant,asset,config){if(this.closed||!this.assets.has(asset))throw Error('Invalid streamed static asset');const s={actant,asset,config,leaves:new Map(),wanted:new Map(),activePages:new Set(),version:-1,active:false};asset.refs++;this.sources.add(s);this.dirty=true;return s;}
  detach(page,s,retain=false){const e=page.users.get(s);if(!e)return;e.destroy();page.users.delete(s);s.activePages.delete(page);
   const atlas=s.config.lightmap?.atlas,group=page.lightmaps?.get(atlas);
   if(group&&--group.refs===0){this.procedural.releaseLightmaps(group);page.lightmaps.delete(atlas);}
   if(!retain&&!page.users.size)this.release(page);}
  release(page){if(!page.mesh)return;for(const s of page.users.keys())this.detach(page,s,true);const mesh=page.mesh;releaseStaticMesh(this.r,mesh);this.bytes-=page.bytes;this.resident.delete(page);page.mesh=null;this.unloaded++;}
  unregister(s){if(!this.sources.delete(s))return;for(const page of s.activePages)this.detach(page,s);s.wanted.clear();s.leaves.clear();s.asset.refs--;this.discard(s.asset);this.dirty=true;this.plans=[];this.plansByPage.clear();if(!this.sources.size){this.candidates=[];this.accepted?.clear();this.cursor=0;}}
- attach(page,s){if(page.users.has(s)||!s.entity.active)return;const e=this.world.createEntity(page.proxy?(page.geometricError>0?'HLOD simplified proxy':'HLOD exact proxy'):'Streamed geometry');let group,created=false;
+ attach(page,s){if(page.users.has(s)||!s.actant.active)return;const e=this.world.createActant(page.proxy?(page.geometricError>0?'HLOD simplified proxy':'HLOD exact proxy'):'Streamed geometry');let group,created=false;
   const {lightmap,...config}=s.config;
   try{
    if(lightmap){page.lightmaps??=new Map();group=page.lightmaps.get(lightmap.atlas);if(!group){group={owner:{},atlases:new Map(),variants:new Map(),materials:[],fallbacks:0,sourceBytes:0,refs:0};page.lightmaps.set(lightmap.atlas,group);created=true;}
     try{config.material=this.procedural.regionalMaterial(s.config,group,0);}
     catch(error){this.failures++;this.lastError=String(error.message??error);if(created){this.procedural.releaseLightmaps(group);page.lightmaps.delete(lightmap.atlas);group=null;created=false;}}
    }
-   s.entity.addChild(e);e.addComponent('render',{...config,mesh:page.mesh,lod:false,impostor:false,mobility:'static'});
+   s.actant.addChild(e);e.addComponent('render',{...config,mesh:page.mesh,lod:false,impostor:false,mobility:'static'});
    if(lightmap&&config.material!==s.config.material)this.r.setLightmapChart(e,lightmap.rect,lightmap.matrix);
    page.users.set(s,e);s.activePages.add(page);if(group)group.refs++;
   }catch(err){e.destroy();if(created){this.procedural.releaseLightmaps(group);page.lightmaps.delete(lightmap.atlas);}throw err;}
@@ -87,17 +87,17 @@ export class StaticAssetStreaming{
   this.plansByPage.clear();for(const plan of this.plans)for(const page of plan.target){let list=this.plansByPage.get(page);if(!list)this.plansByPage.set(page,list=[]);list.push(plan);}
   this.accepted=accepted;this.candidates=[...entries.values()].sort((a,b)=>a.priority-b.priority||a.d-b.d);this.cursor=0;this.syncAttachments();
  }
- syncAttachments(plans=this.plans){for(const plan of plans){const {s,target,current,transition,fallback}=plan;if(fallback||!s.entity.active||transition&&!target.every(p=>p.mesh))continue;
+ syncAttachments(plans=this.plans){for(const plan of plans){const {s,target,current,transition,fallback}=plan;if(fallback||!s.actant.active||transition&&!target.every(p=>p.mesh))continue;
   const attached=[];try{for(const p of target)if(p.mesh&&!p.users.has(s)){this.attach(p,s);attached.push(p);}}
   catch(error){for(const p of attached)this.detach(p,s,true);this.failures++;this.lastError=String(error.message??error);continue;}
   if(transition){for(const p of current)if(!target.includes(p))this.detach(p,s,true);plan.transition=false;plan.current=[];this.transitions++;this.dirty=true;}
  }}
  update(camera,{allowUpload=true}={}){if(this.closed||!this.sources.size)return false;const begin=performance.now();try{
-  for(const s of this.sources)if(s.entity.destroyed)this.unregister(s);
+  for(const s of this.sources)if(s.actant.destroyed)this.unregister(s);
   if(!this.sources.size)return false;const reach=cameraReach(camera?.getComponent('camera'),this.r);if(!camera?.active||!reach)return false;
   const m=camera.transform.update(),eye=[m[12],m[13],m[14]];
   const snapshot=this.visibility.snapshot(camera),profile=this.r.lod?.adaptiveProfile??this.r.resourcePolicy.plan.lodProfile,signature=eye.join(',')+','+reach+','+(snapshot?.revision??0)+','+profile+','+this.hlodEnabled+','+this.simplifiedEnabled,changed=signature!==this.signature;this.signature=signature;
-  for(const s of this.sources){const active=s.entity.active,transform=s.entity.transform.update(),version=s.entity.transform.version;if(!changed&&version===s.version&&active===s.active)continue;s.version=version;s.active=active;this.dirty=true;if(active)this.select(s,transform,eye,reach,snapshot,profile);else{s.wanted.clear();s.leaves.clear();}}
+  for(const s of this.sources){const active=s.actant.active,transform=s.actant.transform.update(),version=s.actant.transform.version;if(!changed&&version===s.version&&active===s.active)continue;s.version=version;s.active=active;this.dirty=true;if(active)this.select(s,transform,eye,reach,snapshot,profile);else{s.wanted.clear();s.leaves.clear();}}
   const cap=this.budget();if(this.dirty||cap!==this.lastBudget)this.replan(cap);
   if(!allowUpload)return false;while(this.cursor<this.candidates.length){const e=this.candidates[this.cursor++],page=e.page;if(page.mesh)continue;if(this.bytes+page.bytes>this.budget()){this.dirty=true;break;}
    try{page.mesh=this.r.createMesh(page.geometry);page.mesh.boundsCenter=page.low.map((v,i)=>(v+page.high[i])*.5);page.mesh.boundsRadius=Math.hypot(...page.high.map((v,i)=>(v-page.low[i])*.5));this.resident.set(page,true);this.bytes+=page.bytes;this.loaded++;this.uploadedBytes+=page.bytes;this.syncAttachments(this.plansByPage.get(page)??[]);}catch(error){this.release(page);this.failures++;this.lastError=String(error.message??error);}return true;

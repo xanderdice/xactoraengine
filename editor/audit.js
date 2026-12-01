@@ -33,14 +33,14 @@ async function auditPointerLockInput(){
     finally{input.dispose();}
 }
 function auditManagedScenes(engine,temp,actant){
-    const manager=new SceneManager(engine),before=engine.world.entities.size,originalCamera=engine.camera,document=temp.document(actant);
+    const manager=new SceneManager(engine),before=engine.world.actants.size,originalCamera=engine.camera,document=temp.document(actant);
     let passed=false;
     try{
         const first=manager.load(document,{assets:temp.assets,activateCamera:false}),second=manager.load(document,{assets:temp.assets,additive:true,activateCamera:false});
         let rejected=false;try{manager.load({version:-1});}catch{rejected=manager.loaded.length===2&&!first.destroyed&&!second.destroyed;}
         passed=rejected&&first.guid!==second.guid&&first.getComponent('render').mesh===actant.getComponent('render').mesh&&second.getComponent('render').material===actant.getComponent('render').material&&manager.unload(second)&&second.destroyed&&!first.destroyed;
     }finally{manager.dispose();engine.camera=originalCamera;}
-    return passed&&engine.world.entities.size===before&&manager.loaded.length===0;
+    return passed&&engine.world.actants.size===before&&manager.loaded.length===0;
 }
 async function auditOverlay(renderer,gizmos,selection,cursor){
     const d=renderer.device,res=renderer.resources,size=256,row=size*4,owned=[];
@@ -120,7 +120,7 @@ async function auditPreview3D(engine,session,gizmos){
         throw Error('Unknown preview audit asset');
     });
     const sample=async()=>{r.render(engine.camera);await engine.device.queue.onSubmittedWorkDone();r.render(engine.camera);return r.readHDR();};
-    const baseline=await sample(),before={entities:engine.world.entities.size,meshes:r.meshes.size,materials:r.materials.size,scene:JSON.stringify(session.document()),width:r.canvas.width,height:r.canvas.height,skins:r.skinning.assets.size,skinMeshes:r.skinning.meshes.size,slots:r.skinning.slots.size};
+    const baseline=await sample(),before={entities:engine.world.actants.size,meshes:r.meshes.size,materials:r.materials.size,scene:JSON.stringify(session.document()),width:r.canvas.width,height:r.canvas.height,skins:r.skinning.assets.size,skinMeshes:r.skinning.meshes.size,slots:r.skinning.slots.size};
     try{
         const red=await previewAsset3D(resources,materialId,session.root,gizmos);document={...initial,baseColor:[.04,.15,1,1]};
         const blue=await previewAsset3D(resources,materialId,session.root,gizmos),model=await previewAsset3D(resources,modelId,session.root,gizmos),mesh=await previewAsset3D(resources,meshId,session.root,gizmos,{mesh:true});
@@ -141,7 +141,7 @@ async function auditPreview3D(engine,session,gizmos){
         for(let i=0;i<c.length;i+=4){if(c[i]!==rotated[i]||c[i+1]!==rotated[i+1]||c[i+2]!==rotated[i+2])viewChangedPixels++;if(rotated[i]!==rotated[0]||rotated[i+1]!==rotated[1]||rotated[i+2]!==rotated[2])viewForegroundPixels++;}
         const viewControls={changedPixels:viewChangedPixels,foregroundPixels:viewForegroundPixels,metrics:alternate.metrics,passed:viewChangedPixels>0&&viewForegroundPixels>0};
         // Exercise the deletion path that scene replacement/undo will use, not only model.destroy().
-        const parent=engine.createEntity('Temporary character group');let instanceLifecycle;
+        const parent=engine.createActant('Temporary character group');let instanceLifecycle;
         try{
             const item=await resources.load(animatedId,{forPreview:true});
             const templateMeshes=r.skinning.meshes.size;
@@ -165,7 +165,7 @@ async function auditPreview3D(engine,session,gizmos){
             controlSceneModelAnimation(first,'play');const resumed=sceneModelAnimation(first).playing;
             controlSceneModelAnimation(first,'stop');const stopped=!sceneModelAnimation(first).playing;
             controlSceneModelAnimation(first,'restart');const restarted=sceneModelAnimation(first).playing;
-            const animation=engine.animation,actor=[...engine.world.query('animator')].find(c=>sceneModelRoot(c.entity)===first).entity;
+            const animation=engine.animation,actor=[...engine.world.query('animator')].find(c=>sceneModelRoot(c.actant)===first).actant;
             const snapshot={frame:animation.frame,frameId:animation.frameId,stats:animation.stats};
             try{
                 const document=JSON.stringify(authored.document()),duration=sceneModelAnimation(first).duration;
@@ -211,7 +211,7 @@ async function auditPreview3D(engine,session,gizmos){
         }finally{authored.root.destroy();resources.releaseExcept(new Set());}
         const restored=await sample();if(restored.length!==baseline.length)throw Error('Audit viewport resized');let restoredChangedChannels=0;
         for(let i=0;i<restored.length;i++)if(restored[i]!==baseline[i])restoredChangedChannels++;
-        const released=r.skinning.assets.size===before.skins&&r.skinning.meshes.size===before.skinMeshes&&r.skinning.slots.size===before.slots&&resources.loaded.size===0&&engine.world.entities.size===before.entities&&r.meshes.size===before.meshes&&r.materials.size===before.materials&&!r.resources.report().byLabel.some(x=>x.label==='asset preview output'||x.label==='asset preview readback');
+        const released=r.skinning.assets.size===before.skins&&r.skinning.meshes.size===before.skinMeshes&&r.skinning.slots.size===before.slots&&resources.loaded.size===0&&engine.world.actants.size===before.entities&&r.meshes.size===before.meshes&&r.materials.size===before.materials&&!r.resources.report().byLabel.some(x=>x.label==='asset preview output'||x.label==='asset preview readback');
         const unchanged=JSON.stringify(session.document())===before.scene&&r.canvas.width===before.width&&r.canvas.height===before.height;
         return {specularVisual,changedPixels,modelForegroundPixels,meshForegroundPixels,animatedForegroundPixels,clipForegroundPixels,clipChangedPixels,instanceLifecycle,sceneRoundtrip,clipControls,seekControls,viewControls,sceneResidency,historyResidency,restoredChangedChannels,width:red.width,height:red.height,released,unchanged,red:red.metrics,blue:blue.metrics,model:model.metrics,mesh:mesh.metrics,animated:animated.metrics,clip:clip.metrics,passed:specularVisual.passed&&changedPixels>0&&modelForegroundPixels>0&&meshForegroundPixels>0&&animatedForegroundPixels>0&&clipForegroundPixels>0&&clipChangedPixels>0&&instanceLifecycle.passed&&sceneRoundtrip.passed&&clipControls.passed&&seekControls.passed&&viewControls.passed&&sceneResidency.passed&&historyResidency.passed&&restoredChangedChannels===0&&released&&unchanged};
     }finally{resources.dispose();}
@@ -243,7 +243,7 @@ export async function captureScenePerformance(r,camera,frameTimeMs){
 
 export async function runEditorAudit(engine,session,gizmos,viewCamera){
     const wasRunning=engine.running;engine.stop();const r=engine.renderer,d=engine.device;
-    const before=engine.world.entities.size,guidCount=engine.world.guids.size,meshCount=r.meshes.size,materialCount=r.materials.size,temp=new SceneSession(engine,session.assets,{cursor:true});
+    const before=engine.world.actants.size,guidCount=engine.world.guids.size,meshCount=r.meshes.size,materialCount=r.materials.size,temp=new SceneSession(engine,session.assets,{cursor:true});
     const original={root:gizmos.root,cursor:gizmos.cursor,selection:gizmos.selected,selectionGroup:gizmos.selectionGroup,enabled:gizmos.enabled,grid:gizmos.grid,icons:gizmos.icons,mode:gizmos.mode,space:gizmos.space,camera:engine.camera,sceneEnabled:session.root.enabled,position:Array.from(viewCamera.transform.position),rotation:Array.from(viewCamera.transform.rotation)};
     let result,scriptAsset=null;const profileInterval=r.profiler.interval;
     try{
@@ -261,25 +261,24 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
         const scriptId='asset-'+copy.guid,scriptEvents=[];
         copy.addComponent('script',{asset:scriptId});
         class AuditScript {
-            constructor({entity}){this.entity=entity;}
-            initialize(){scriptEvents.push('init');}
+            constructor({actant}){this.actant=actant;}
+            onInitialize(){scriptEvents.push('init');}
             onEnable(){scriptEvents.push('enable');}
-            fixedUpdate(){scriptEvents.push('fixed');}
-            update(){this.entity.transform.setPosition(5,1,3);scriptEvents.push('update');}
+            onUpdate(){if(this.dt!==1/60)throw Error('Unified script delta');this.actant.transform.setPosition(5,1,3);scriptEvents.push('update');}
             onDisable(){scriptEvents.push('disable');}
-            destroy(){scriptEvents.push('destroy');}
+            onDestroy(){scriptEvents.push('destroy');}
         }
         engine.scripts.register(scriptId,AuditScript);scriptAsset=scriptId;
         temp.cursor.transform.setPosition(0,1,3);const descriptor=JSON.stringify(temp.document()),old=temp.root;let rejected=false;
         try{temp.replace({version:-1});}catch{rejected=temp.root===old&&!old.destroyed;}
         // Exercise the same checkpoint reconstruction used by Stop in the editor.
-        const transient=engine.createEntity('Runtime-only audit actant');temp.root.addChild(transient);
+        const transient=engine.createActant('Runtime-only audit actant');temp.root.addChild(transient);
         cube.name='Runtime mutation';cube.transform.setPosition(99,2,3);
         const prepared=engine.scripts.prepare(temp.root,{validateOnly:true})===1&&engine.scripts.prepare(temp.root)===1&&engine.scripts.records.size===0;
-        engine.scripts.run('fixedUpdate',1/60);engine.scripts.run('update',1/60);
+        engine.scripts.step(1/60);
         const scriptRan=copy.transform.position[0]===5&&engine.scripts.records.size===1&&!Object.hasOwn(temp.document().entities[copy.guid].components.script,'scripts');
         engine.scripts.clear();
-        const scriptReleased=engine.scripts.records.size===0&&scriptEvents.join(',')==='init,enable,fixed,update,disable,destroy';
+        const scriptReleased=engine.scripts.records.size===0&&scriptEvents.join(',')==='init,enable,update,disable,destroy';
         engine.scripts.unregister(scriptAsset);scriptAsset=null;
         engine.physics.validateGameplay(temp.root);
         for(let i=0;i<90;i++)engine.physics.step(1/60);
@@ -321,7 +320,7 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
         temp.remove(first);temp.remove(second);
         result.prefabTemplates&&=!engine.world.guids.has(first.guid)&&!engine.world.guids.has(second.guid);
         const restoredBody=engine.world.guids.get(body.guid),restoredCharacter=engine.world.guids.get(character.guid);
-        result.gameplayComponents=landed&&moved&&transientExcluded&&restoredBody!==body&&restoredCharacter!==character&&restoredBody.transform.position[1]===3&&restoredCharacter.transform.position[1]===2&&restoredBody.getComponent('rigidbody').mass===2&&!Object.hasOwn(restoredBody.getComponent('rigidbody'),'velocity')&&!Object.hasOwn(restoredCharacter.getComponent('character'),'grounded')&&body.destroyed&&character.destroyed&&!engine.physics.dynamicQueryColliders.some(c=>c.entity.destroyed);
+        result.gameplayComponents=landed&&moved&&transientExcluded&&restoredBody!==body&&restoredCharacter!==character&&restoredBody.transform.position[1]===3&&restoredCharacter.transform.position[1]===2&&restoredBody.getComponent('rigidbody').mass===2&&!Object.hasOwn(restoredBody.getComponent('rigidbody'),'velocity')&&!Object.hasOwn(restoredCharacter.getComponent('character'),'grounded')&&body.destroyed&&character.destroyed&&!engine.physics.dynamicQueryColliders.some(c=>c.actant.destroyed);
         result.playerControls=moved&&inputReads===30&&playerJump&&restoredCharacter.getComponent('character').playerInput===true&&!Object.hasOwn(restoredCharacter.getComponent('character'),'moveInput');
         result.cameraRelativeControls=relativeMoved&&restoredCharacter.getComponent('character').cameraRelative===true;
         const restoredCamera=engine.world.guids.get(followCamera.guid);
@@ -357,8 +356,8 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
         gizmos.root=original.root;gizmos.cursor=original.cursor;gizmos.setMode(original.mode);gizmos.setSpace(original.space);gizmos.setSelection(original.selection,original.selectionGroup);gizmos.grid=original.grid;gizmos.icons=original.icons;gizmos.enabled=original.enabled;engine.camera=original.camera;
         if(wasRunning&&!engine.disposed&&!engine.deviceLoss)engine.start();}
     }
-    result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.entities.size;
-    result.released=engine.world.entities.size===before;
+    result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.actants.size;
+    result.released=engine.world.actants.size===before;
     result.passed=['sceneManager','npcTags','pointerLockInput','touchControls','cameraCollision','cameraControllers','cameraFollow','cameraRelativeControls','playerControls','prefabTemplates','scriptBindings','gameplayComponents','gameCheckpoint','guidIdentity','guidReleased','roundtrip','shared','independent','rejected','replaced','noAssetCopies','gizmoPass','gizmoOff','released'].every(k=>result[k]===true)&&result.scenePerformance.validationError===null&&result.validationError===null&&result.hdrChangedChannels===0&&result.gridVisiblePixels>0&&result.gridOccludedPixels===0&&result.selectionVisiblePixels>0&&result.handlesVisibleThroughDepth>0&&result.cursorVisiblePixels>0&&result.cursorHiddenPixels===0&&result.textureVisual.passed&&result.preview3D.passed;
     return result;
 }

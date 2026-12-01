@@ -502,7 +502,7 @@ footer #status {
         height:65vh;
         min-height:400px;
     }
-    #panelentity {
+    #panelactant {
         grid-row:2;
         height:300px;
     }
@@ -743,7 +743,7 @@ body:has(#viewport.expanded:not([hidden])) > :is(header,footer) { display:none; 
 
 [data-icon="cursor"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%221.7%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%227%22%2F%3E%3Cpath%20d%3D%22M12%201v7m0%208v7M1%2012h7m8%200h7%22%2F%3E%3C%2Fsvg%3E"); }
 
-#importErrors { white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; }
+#importErrors, #assetReferenceReport { white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; }
 
 [data-icon="animation"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M3%205h18v14H3z%20M3%209h18%20M3%2015h18%20M8%205v4%20M16%205v4%20M8%2015v4%20M16%2015v4%20M10%2010l4%202-4%202z%22%2F%3E%3C%2Fsvg%3E"); }
 
@@ -793,3 +793,21 @@ body:has(#viewport.expanded:not([hidden])) > :is(header,footer) { display:none; 
 .material-color-swatch input[type=color] {position:absolute;inset:0;width:100%;height:100%;min-height:0;opacity:0;cursor:pointer;padding:0;}
 .material-color-swatch:focus-within {outline:2px solid var(--accent);outline-offset:2px;}
 #inspector label > input[type=color] {width:1.8rem;height:1.8rem;min-height:0;padding:0;justify-self:start;cursor:pointer;}
+
+[data-icon="game-step"] { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Cpath d='M5 5l11 7-11 7zM19 5v14'/%3E%3C/svg%3E"); }
+#gameAspect { width:auto; max-width:100%; }
+#viewport[data-aspect] .canvas-container { container-type:size; }
+#viewport[data-aspect] .canvas-container :is(canvas,.touch-hints,.xe-game-hud) {
+    position:absolute; inset:0; margin:auto;
+    width:min(100cqw,calc(100cqh * var(--game-aspect)));
+    height:min(100cqh,calc(100cqw / var(--game-aspect)));
+}
+
+.tree-row[data-view-hidden] .tree-label { opacity:.5; }
+.tree-row[data-view-locked] .tree-label { text-decoration:underline dotted; text-underline-offset:.2em; }
+
+#hudPreview{position:relative;aspect-ratio:16/9;background:#232b34;overflow:hidden;min-height:120px}
+.hud-touch-zones{position:absolute;inset:0;pointer-events:none;font-size:.75rem;color:#ddd}
+.hud-touch-zones span{position:absolute;display:grid;place-items:center;background:#719cb333;border:1px dashed #719cb3}
+.hud-touch-zones span:first-child{inset:0 auto 0 0;width:var(--move-end,50%)}
+.hud-touch-zones span:last-child{inset:var(--jump-top,75%) 0 0 var(--jump-start,75%)}

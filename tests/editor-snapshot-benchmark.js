@@ -10,8 +10,8 @@ function baseline(document){
 }
 const percentile=(values,p)=>values.sort((a,b)=>a-b)[Math.ceil(values.length*p)-1];
 for(const count of [100,1000,5000,10000]){
-    const world=new World(),root=world.createEntity('Escena');
-    for(let i=1;i<count;i++)root.addChild(world.createEntity('Áctante '+i));
+    const world=new World(),root=world.createActant('Escena');
+    for(let i=1;i<count;i++)root.addChild(world.createActant('Áctante '+i));
     const doc=serializeScene(root,{format:'entities'}),expected=baseline(doc),samples=[[],[]];
     for(let i=0;i<35;i++)for(const j of i%2?[1,0]:[0,1]){
         const start=performance.now(),json=(j?snapshotJSON:baseline)(doc),elapsed=performance.now()-start;

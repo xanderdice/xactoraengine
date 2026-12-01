@@ -41,9 +41,9 @@ export class StreamingVisibility{
   if(!changed&&(!occlusion||now-this.lastScan<100))return this.cached;
   const planes=enabled?frustumPlanes(multiply(perspective(fov*Math.PI/180,width/height,near,far),lookAt(eye,target))):null,pixelScale=height/(2*Math.tan(fov*Math.PI/360));const cones=[];
   if(occlusion&&planes){
-   const valid=item=>item.enabled&&item.entity.active&&item.mesh?.solidBox&&this.r.meshes.has(item.mesh)&&this.r.materials.has(item.material)&&canOcclude(item)&&!item.material.customPipeline;
+   const valid=item=>item.enabled&&item.actant.active&&item.mesh?.solidBox&&this.r.meshes.has(item.mesh)&&this.r.materials.has(item.material)&&canOcclude(item)&&!item.material.customPipeline;
    if(now-this.lastScan>=100||!this.cached?.occlusion){this.lastScan=now;this.occluderCandidates=[];let visited=0;for(const item of this.world.components.get('render')??[]){if(++visited>128||this.occluderCandidates.length>=8)break;if(valid(item))this.occluderCandidates.push(item);}this.scanCount++;}
-   for(const item of this.occluderCandidates){if(!valid(item))continue;const cone=boxOcclusionCone(item.entity.transform.update(),eye,planes,pixelScale);if(cone)cones.push(cone);}
+   for(const item of this.occluderCandidates){if(!valid(item))continue;const cone=boxOcclusionCone(item.actant.transform.update(),eye,planes,pixelScale);if(cone)cones.push(cone);}
   }else this.occluderCandidates=[];
   const coneSig=JSON.stringify(cones);if(!changed&&this.cached?.coneSignature===coneSig)return this.cached;
   return this.cached={signature:sig,coneSignature:coneSig,occlusion,revision:++this.revision,planes,eye,forward:forward.map(v=>v/length),cones,pixelScale};

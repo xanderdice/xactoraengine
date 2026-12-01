@@ -8,7 +8,7 @@ import { ProjectResources, referencedAssets, encodeAsset, decodeAsset } from '..
 
 function fixture(files){
     const world=new World(),renderer={meshes:new Set(),materials:new Set(),resources:{release(){}},createMaterial(options){const m={...options,buffer:{}};this.materials.add(m);return m;},createMesh(geometry){const m={indexCount:geometry.indices.length,vertexCount:geometry.vertices.length/8,vertex:{},index:{}};this.meshes.add(m);return m;}};
-    const engine={world,root:world.root,renderer,createEntity:name=>world.createEntity(name),loadGLB(input,options){return loadGLB(this,input,options);}};
+    const engine={world,root:world.root,renderer,createActant:name=>world.createActant(name),loadGLB(input,options){return loadGLB(this,input,options);}};
     const resources=new ProjectResources(engine,new Map(),async id=>{if(!files[id])throw Error('Unknown asset');return files[id];});
     return {engine,world,renderer,resources,session:new SceneSession(engine,resources.assets)};
 }
@@ -20,7 +20,7 @@ test('static GLB uses actual importer, persistent subresource keys, scene roundt
     assert.equal(await resources.load(modelId),model);assert.equal(model.model.root.enabled,false);assert.equal(a.transform.position[0],1);assert.equal(b.transform.position[0],2);
     const document=JSON.parse(JSON.stringify(session.document()));assert.deepEqual([...referencedAssets(document)],[modelId]);const meshCount=renderer.meshes.size,matCount=renderer.materials.size;
     assert.ok(meshCount>0&&matCount>0);session.replace(document);assert.deepEqual(session.document(),document);assert.equal(renderer.meshes.size,meshCount);assert.equal(renderer.materials.size,matCount);
-    session.root.destroy();resources.dispose();assert.equal(renderer.meshes.size,0);assert.equal(renderer.materials.size,0);assert.equal(world.entities.size,1);
+    session.root.destroy();resources.dispose();assert.equal(renderer.meshes.size,0);assert.equal(renderer.materials.size,0);assert.equal(world.actants.size,1);
     files[modelId].path='Models/renamed.glb';const other=fixture(files);await other.resources.prepare(document);other.session.replace(document);assert.deepEqual(other.session.document(),document);other.session.root.destroy();other.resources.dispose();
 });
 test('unsupported animated GLB is rejected before importing or creating GPU resources',async()=>{
@@ -42,7 +42,7 @@ import { TextureManager, textureFormat, levelBytes } from '../src/gpu/textures.j
 import { Resources } from '../src/gpu/resources.js';
 import { ResourcePolicy } from '../src/gpu/resource-policy.js';
 import { Renderer } from '../src/renderer/renderer.js';
-import { materialDocument, materialSnapshot, mergeMaterialDocument, textureMime } from '../editor/material.js';
+import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime } from '../editor/material.js';
 const imageId='asset-00000000-0000-4000-8000-000000000001',linearId='asset-00000000-0000-4000-8000-000000000002';
 const basic={version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0};
 function ktx(vk){
@@ -59,6 +59,9 @@ function texturedFixture(files){
     r.resources=new Resources(r.device);r.resourcePolicy=new ResourcePolicy(r.resources);r.textureManager=new TextureManager(r.device,r.resources);r.loadKTX2=Renderer.prototype.loadKTX2;r.createMaterial=Renderer.prototype.createMaterial;r.buildMaterialGroups=()=>({});r.nextId=1;r.white=r.whiteLinear={};
     return f;
 }
+test('new material recipe is valid and independent',()=>{
+    const a=newMaterialDocument(),b=newMaterialDocument();assert.deepEqual(a,{version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0});assert.deepEqual(materialDocument(a),a);a.baseColor[0]=0;assert.equal(b.baseColor[0],1);
+});
 test('PBR extension validates optional values and rejects unknown slots, IDs and extensions',()=>{
     assert.deepEqual(materialDocument(basic),basic);
     const next={...basic,maps:{texture:imageId},emissiveColor:[2,0,4],alphaMode:'mask',alphaCutoff:.4,normalScale:2,aoStrength:.5};assert.deepEqual(materialDocument(next),next);
@@ -127,9 +130,9 @@ test('texture refresh replaces all loaded dependents transactionally, keeps unch
 
 test('preview-only model and material imports are released without evicting existing scene assets',async()=>{
     const glb=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),files={[modelId]:file('model.glb',glb),[materialId]:file('m.mat',JSON.stringify(basic))};
-    const {resources,renderer,session,world}=fixture(files),material=await resources.load(materialId),retained=new Set(resources.loaded.keys()),before=world.entities.size;
+    const {resources,renderer,session,world}=fixture(files),material=await resources.load(materialId),retained=new Set(resources.loaded.keys()),before=world.actants.size;
     const model=await resources.load(modelId);assert.ok(model.keys.length>0);resources.releaseExcept(retained);
-    assert.equal(resources.loaded.size,1);assert.equal(resources.loaded.get(materialId),material);assert.equal(renderer.meshes.size,0);assert.equal(renderer.materials.size,1);assert.equal(world.entities.size,before);assert.ok(model.keys.every(k=>!resources.assets.has(k)));
+    assert.equal(resources.loaded.size,1);assert.equal(resources.loaded.get(materialId),material);assert.equal(renderer.meshes.size,0);assert.equal(renderer.materials.size,1);assert.equal(world.actants.size,before);assert.ok(model.keys.every(k=>!resources.assets.has(k)));
     session.root.destroy();resources.dispose();assert.equal(renderer.materials.size,0);
 });
 
@@ -138,7 +141,7 @@ test('preview-only model and material imports are released without evicting exis
 import { auditTextureVisual } from '../editor/audit.js';
 test('texture visual audit completes independently of character fixtures and restores resources',async()=>{
     const {engine,renderer:r,session}=texturedFixture({});
-    const original=r.createMaterial({}),actant=engine.createEntity('Audit target');
+    const original=r.createMaterial({}),actant=engine.createActant('Audit target');
     session.root.addChild(actant);actant.addComponent('render',{material:original,mesh:{}});
     engine.device=r.device;r.device.queue.onSubmittedWorkDone=async()=>{};r.render=()=>{};
     r.readHDR=async()=>{
@@ -331,7 +334,7 @@ test('project GLB parses once under source admission and releases reservations o
     try{
         const model=await resources.load(modelId);assert.equal(parses,1);assert.equal(links,1);assert.equal(model.model.importPerformance.stages.parseGLB.calls,1);assert.equal(r.materials.size,1);
         assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(engine._activeGLBImports.size,0);
-        resources.dispose();assert.equal(world.entities.size,2); // world and empty authoring session
+        resources.dispose();assert.equal(world.actants.size,2); // world and empty authoring session
         policy.plan.trackedTarget=(bytes.length-1)*4;
         await assert.rejects(resources.load(modelId),/byte limit/);assert.equal(parses,1);assert.equal(links,1);assert.equal(policy.pendingImportBytes,0);
         policy.plan.trackedTarget=bytes.length*8;
@@ -357,15 +360,15 @@ test('100 repeated shared model and texture load/release cycles keep exact resou
     const {resources,renderer:r,world,session}=texturedFixture(files);
     resources.modelLinks=async()=>[{index:0,primitives:[{material:materialId}]}];
     const retained=await resources.load(materialId),texture=retained.material.textures[0],keep=new Set(resources.loaded.keys());
-    const baseline={entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes};
+    const baseline={entities:world.actants.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes};
     for(let i=0;i<100;i++){
         await resources.load(modelId,{forPreview:true});const second=await resources.load(other);
         assert.equal(second.material.textures[0],texture);assert.equal(texture.owners.size,2);
         resources.releaseExcept(keep);
         assert.equal(resources.loaded.size,1);assert.equal(resources.loaded.get(materialId),retained);
         assert.equal(r.meshes.size,0);assert.equal(r.materials.size,1);assert.equal(r.textureManager.handles.size,1);assert.equal(texture.owners.size,1);
-        assert.deepEqual({entities:world.entities.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes},baseline);
+        assert.deepEqual({entities:world.actants.size,guids:world.guids.size,bytes:r.resources.bytes,source:r.textureManager.report().sourceBytes},baseline);
         assert.equal(r.resourcePolicy.pendingImportBytes,0);assert.equal(r.resourcePolicy.pendingDecodedBytes,0);
     }
-    session.root.destroy();resources.dispose();assert.equal(world.entities.size,1);assert.equal(r.resources.bytes,0);assert.equal(r.textureManager.report().sourceBytes,0);
+    session.root.destroy();resources.dispose();assert.equal(world.actants.size,1);assert.equal(r.resources.bytes,0);assert.equal(r.textureManager.report().sourceBytes,0);
 });

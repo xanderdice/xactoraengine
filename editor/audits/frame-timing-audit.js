@@ -11,7 +11,7 @@ export function auditFrameTiming(){
     const skeleton=createSkeleton([{name:'shoulder'},{name:'hand',parent:0,translation:[1,0,0]}]);
     const q=Math.SQRT1_2,clip=createAnimationClip(skeleton,{duration:1,tracks:[{joint:0,path:'rotation',times:[0,.5,1],values:[0,0,0,1,0,0,q,q,0,0,q,q]}]});
     function run(fps,timestamps){
-        const w=new World(),a=w.createEntity(),anim=new AnimationSystem(w),clock=new Clock({fps,maxSteps:5});a.addComponent('animator',{skeleton,clip,loop:false,updateHz:60});
+        const w=new World(),a=w.createActant(),anim=new AnimationSystem(w),clock=new Clock({fps,maxSteps:5});a.addComponent('animator',{skeleton,clip,loop:false,updateHz:60});
         let presentations=0,steps=0,maxSteps=0,elapsed=0,maxGameDelta=0,maxLegacyDelta=0;const samples=[];
         for(const now of timestamps){let n=0;clock.tick(now,()=>{n++;steps++;},(dt,alpha,legacyDelta)=>{elapsed+=dt;maxGameDelta=Math.max(maxGameDelta,dt);maxLegacyDelta=Math.max(maxLegacyDelta,legacyDelta);anim.update(dt);presentations++;const pose=anim.getPose(a),time=anim.getSampleTime(a),reference=samplePose(skeleton,clip,Math.min(1,now/1000),{loop:false}),error=Math.max(...pose.model.map((x,i)=>Math.abs(x-reference.model[i])));samples.push({now,time,hand:[...pose.model.subarray(28,31)],error});});maxSteps=Math.max(maxSteps,n);}
         return {fps,presentations,steps,maxSteps,elapsed,maxGameDelta,maxLegacyDelta,clock:clock.report(),samples};
@@ -24,7 +24,7 @@ export function auditFrameTiming(){
 
 // Actual solver and analytic motion share the clock, with independently bounded catch-up.
 export function auditPhysicsTiming(){
- const w=new World(),p=new Physics(w),body=w.createEntity();body.transform.setPosition(0,2,0);body.addComponent('collider',{type:'box'});body.addComponent('rigidbody',{type:'dynamic',gravityScale:0,velocity:[2,0,0]});
+ const w=new World(),p=new Physics(w),body=w.createActant();body.transform.setPosition(0,2,0);body.addComponent('collider',{type:'box'});body.addComponent('rigidbody',{type:'dynamic',gravityScale:0,velocity:[2,0,0]});
  const c=new Clock({fps:60}),samples=[];let visualX=0;const tick=t=>c.tick(t,dt=>p.step(dt),(dt,a,l,ctx)=>{visualX+=2*dt;if(!Number.isFinite(visualX))throw Error('Invalid motion');});
  tick(0);tick(500);samples.push({phase:'afterStall',...c.report(),visualX,physicsX:body.transform.position[0]});
  for(let i=31;i<=60;i++)tick(i*1000/60);samples.push({phase:'recovered',...c.report(),visualX,physicsX:body.transform.position[0]});
@@ -40,20 +40,19 @@ export async function auditRuntimeSmoke(engine){
     const {renderer:r,physics,clock}=engine,doc=globalThis.document;
     check(!doc?.hidden,'tab hidden before start');
     const mesh=r.createMesh(boxGeometry()),material=r.createMaterial({unlit:true});
-    const floor=engine.createEntity('Floor');floor.transform.setPosition(0,-.5,0).setScale(12,1,12);floor.addComponent('collider',{type:'box'});floor.addComponent('render',{mesh,material});
-    const wall=engine.createEntity('Wall');wall.transform.setPosition(3,1,0).setScale(.4,2,4);wall.addComponent('collider',{type:'box'});wall.addComponent('render',{mesh,material});
-    const trigger=engine.createEntity('Checkpoint');trigger.transform.setPosition(1,1,0);trigger.addComponent('collider',{type:'box',halfExtents:[.1,1,1],trigger:true});
-    const player=engine.createEntity('Player'),character=player.addComponent('character');
-    const body=engine.createEntity('Player model');player.addChild(body);body.transform.setPosition(0,.9,0).setScale(.6,1.8,.6);body.addComponent('render',{mesh,material});
-    const camera=engine.createEntity('Camera');camera.transform.setPosition(5,4,8);camera.addComponent('camera',{target:[1,1,0],near:.1,far:40,fov:60});engine.camera=camera;
+    const floor=engine.createActant('Floor');floor.transform.setPosition(0,-.5,0).setScale(12,1,12);floor.addComponent('collider',{type:'box'});floor.addComponent('render',{mesh,material});
+    const wall=engine.createActant('Wall');wall.transform.setPosition(3,1,0).setScale(.4,2,4);wall.addComponent('collider',{type:'box'});wall.addComponent('render',{mesh,material});
+    const trigger=engine.createActant('Checkpoint');trigger.transform.setPosition(1,1,0);trigger.addComponent('collider',{type:'box',halfExtents:[.1,1,1],trigger:true});
+    const player=engine.createActant('Player'),character=player.addComponent('character');
+    const body=engine.createActant('Player model');player.addChild(body);body.transform.setPosition(0,.9,0).setScale(.6,1.8,.6);body.addComponent('render',{mesh,material});
+    const camera=engine.createActant('Camera');camera.transform.setPosition(5,4,8);camera.addComponent('camera',{target:[1,1,0],near:.1,far:40,fov:60});engine.camera=camera;
     const calls={initialize:0,enable:0,disable:0,destroy:0,fixed:0,update:0},events=new Set();
     class PlayerScript extends Script{
-        initialize(){calls.initialize++;}
+        onInitialize(){calls.initialize++;}
         onEnable(){calls.enable++;}
-        fixedUpdate(dt,timing){check(timing===engine.time&&timing.isFixed&&dt===clock.step,'fixed clock');calls.fixed++;physics.setCharacterMove(player,1,0);}
-        update(dt,alpha,real,timing){check(timing===engine.time&&!timing.isFixed,'presentation clock');calls.update++;}
+        onUpdate(){check(arguments.length===0&&engine.time.isFixed&&this.dt===clock.step&&this.actant===player,'unified clock');calls.fixed++;calls.update++;physics.setCharacterMove(this.actant,1,0);}
         onDisable(){calls.disable++;if(!player.destroyed)physics.setCharacterMove(player,0,0);}
-        destroy(){calls.destroy++;}
+        onDestroy(){calls.destroy++;}
     }
     const entry=engine.scripts.add(player,PlayerScript);
     engine.fixedSystems.add(()=>{for(const e of physics.triggerEvents)if(e.trigger===trigger)events.add(e.type);});
@@ -85,6 +84,6 @@ export async function auditRuntimeSmoke(engine){
     check(Math.abs(body.transform.update()[12]-wallX)<1e-5,'child world transform');
     entry.enabled=false;await run(3);check(calls.disable===1&&Math.abs(player.transform.position[0]-wallX)<1e-5,'disable');
     entry.enabled=true;await run(3);check(calls.enable===2&&calls.initialize===1,'reenable');
-    player.destroy();await run(3);check(calls.destroy===1&&calls.disable===2&&engine.scripts.records.size===0&&!engine.world.entities.has(body.id),'destroy hierarchy and scripts');
+    player.destroy();await run(3);check(calls.destroy===1&&calls.disable===2&&engine.scripts.records.size===0&&!engine.world.actants.has(body.id),'destroy hierarchy and scripts');
     return {firstX,wallX,events:[...events],calls,frames:engine.frameCount,fixedSteps:clock.fixedFrame,paused:true,childDestroyed:body.destroyed};
 }

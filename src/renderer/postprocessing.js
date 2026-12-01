@@ -59,7 +59,7 @@ export class PostProcessing {
   if(this.flare.hdr&&r.environment.enabled&&r.environment.background&&r.environment.dominantSource){const s=r.environment.dominantSource;candidate(s.direction,true,s.color,s.strength*r.environment.intensity);}
   for(const light of r.world.query('light')){
    if(!light.lensFlare||!(light.intensity>0)||light.type==='ambient')continue;
-   const mat=light.entity.transform.update(),dir=light.direction||[mat[8],mat[9],mat[10]],strength=clamp(light.flareIntensity,0,10,1),color=light.color||[1,1,1];
+   const mat=light.actant.transform.update(),dir=light.direction||[mat[8],mat[9],mat[10]],strength=clamp(light.flareIntensity,0,10,1),color=light.color||[1,1,1];
    if(light.type==='directional'){candidate(dir.map(x=>-x),true,color,strength);continue;}
    if(light.type!=='spot'&&light.type!=='point')continue;
    const pos=[mat[12],mat[13],mat[14]],toward=eye.map((x,i)=>x-pos[i]),len=Math.hypot(...toward);if(len<=.001)continue;

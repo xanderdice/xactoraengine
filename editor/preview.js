@@ -4,6 +4,7 @@ import { skinRadius } from '../src/renderer/skinning.js';
 import { morphRadius } from '../src/renderer/morph.js';
 import { skinWorldScale } from '../src/renderer/skin-lod-policy.js';
 import { PREVIEW_SIZE } from './projects.js';
+import { readModelDescriptor } from './project-resources.js';
 export { PREVIEW_SIZE };
 export function previewBounds(root,animation){
     const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity],stack=[root],spheres=[];
@@ -61,19 +62,18 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
     const begin=performance.now();let loadMs;
     try{
         // Loading can yield; do not stop the viewport until all assets are ready.
-        let descriptor=null;
-        if(mesh||clip){const file=await resources.read(id,2*1024*1024,signal);descriptor=JSON.parse(new TextDecoder().decode(file.bytes));if(descriptor.version!==1||!Number.isInteger(descriptor.index)||descriptor.index<0||typeof descriptor.source!=='string'||mesh&&!Array.isArray(descriptor.primitives))throw Error('Invalid preview descriptor');}
+        const descriptor=mesh||clip?await readModelDescriptor(resources,id,mesh,signal):null;
         const item=await resources.load(descriptor?.source??id,{signal,forPreview:true});signal?.throwIfAborted();
         loadMs=performance.now()-begin;
         if(engine.disposed||engine.deviceLoss)throw Error('Editor closed');
         if(!/^(rgba8unorm|bgra8unorm)(-srgb)?$/.test(r.format))throw Error('Unsupported preview output format');
         engine.stop();isolated=true;sceneRoot.setEnabled(false);gizmos.enabled=false;
         r.postprocessing.enabled=false;r.environment.background=false;r.environment.weather.enabled=false;r.fog={...r.fog,enabled:false};r.clearColor=[.035,.04,.05,1];r.tonemap='neutral';r.exposure=1;r.lod.debug=false;
-        group=engine.createEntity('Asset preview');
+        group=engine.createActant('Asset preview');
         let subject=group;
         if(mesh){
             const materials=new Map(),stack=[item.model.root];while(stack.length){const e=stack.pop(),c=e.getComponent('render');if(c)materials.set(c.mesh,c.material);for(const child of e.children)stack.push(child);}
-            for(let i=0;i<descriptor.primitives.length;i++){const mesh=item.model.getStaticMesh(descriptor.index,i);if(!mesh||!materials.has(mesh)){if(item.nativeInstance)throw Error('Skinned mesh preview requires the full model');continue;}const e=engine.createEntity('Preview primitive');group.addChild(e);e.addComponent('render',{mesh,material:materials.get(mesh),castShadows:false,receiveShadows:false});}
+            for(let i=0;i<descriptor.primitives.length;i++){const mesh=item.model.getStaticMesh(descriptor.index,i);if(!mesh||!materials.has(mesh)){if(item.nativeInstance)throw Error('Skinned mesh preview requires the full model');continue;}const e=engine.createActant('Preview primitive');group.addChild(e);e.addComponent('render',{mesh,material:materials.get(mesh),castShadows:false,receiveShadows:false});}
         }else if(item.kind==='model'){modelRoot=item.model.root;modelEnabled=modelRoot.enabled;modelRoot.setEnabled(true);subject=modelRoot;}
         else if(item.kind==='material')group.addComponent('render',{mesh:resources.assets.get('sphere'),material:item.material,castShadows:false,receiveShadows:false});
         else throw Error('Unsupported 3D preview asset');
@@ -88,11 +88,11 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
             if(clips.length){const seek=clip?clips[index].duration/4:0;item.model.playAnimation(index,{playing:false,loop:false,seek});}
             animation.update(0);
         }else if(clip)throw Error('Expected animated GLB');
-        const {center,radius}=previewBounds(subject,animation),camera=engine.createEntity('Preview camera');group.addChild(camera);
+        const {center,radius}=previewBounds(subject,animation),camera=engine.createActant('Preview camera');group.addChild(camera);
         const fov=40,distance=radius/Math.sin(fov*Math.PI/360)*1.1/zoom;
         camera.transform.setPosition(...center.map((v,i)=>v+dir[i]*distance));camera.addComponent('camera',{target:center,fov,near:Math.max(.0001,distance-radius*1.2),far:distance+radius*2});
         for(const [type,direction,intensity] of [['ambient',[0,0,1],.55],['directional',[.5,-.7,.5],3]]){
-            const light=engine.createEntity('Preview '+type);group.addChild(light);light.addComponent('light',{type,direction,intensity,color:[1,1,1],castShadows:false});
+            const light=engine.createActant('Preview '+type);group.addChild(light);light.addComponent('light',{type,direction,intensity,color:[1,1,1],castShadows:false});
         }
         d.pushErrorScope('validation');scope=true;
         output=owned.texture('asset preview output',{size:[size,size],format:r.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC},size*size*4);

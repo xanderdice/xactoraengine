@@ -11,7 +11,7 @@ const {encodeAsset}=await mod('editor/project-resources.js');
 const {World}=await mod('src/core/world.js');
 const {serializeScene}=await mod('src/core/scene.js');
 const dir=await mkdtemp(join(tmpdir(),'xe42-bench-')),service=new EditorProjects(dir),world=new World();
-const p=await service.run('create',{base:dir,name:'Preview',document:serializeScene(world.createEntity('Main'),{format:'entities'})});
+const p=await service.run('create',{base:dir,name:'Preview',document:serializeScene(world.createActant('Main'),{format:'entities'})});
 const {id}=await service.run('assetCreate',{project:p.path,kind:'material',name:'Stone'}),{key}=await service.run('previewRead',{project:p.path,id});
 const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');
 const original=globalThis.fetch;let bodyBytes={};globalThis.fetch=(path,options)=>{bodyBytes[options.body instanceof Blob?'binary':'legacy']=options.body instanceof Blob?options.body.size:Buffer.byteLength(options.body);return original(new URL(path,`http://127.0.0.1:${server.address().port}`),options);};

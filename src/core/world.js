@@ -7,32 +7,32 @@ function newGuid(){
     const h=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
 export const validGuid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)&&!['__proto__','constructor','prototype'].includes(id);
-// Tags are authored, case-sensitive labels; no frame polling or second entity registry.
+// Tags are authored, case-sensitive labels; no frame polling or second actant registry.
 export function validateTags(values){
     if(!Array.isArray(values)||values.length>128||values.some(v=>typeof v!=='string'||!v.length||v.length>128||v.trim()!==v||/[\x00-\x1f,]/.test(v))||new Set(values).size!==values.length)throw Error('Invalid actant tags');
     return values;
 }
 class Tags {
     #values=new Set();
-    constructor(entity){this.entity=entity;}
+    constructor(actant){this.actant=actant;}
     get size(){return this.#values.size;}
     list(){return [...this.#values];}
     add(...tags){return this.set([...new Set([...this.#values,...tags.flat()])]);}
     remove(...tags){const removed=new Set(tags.flat());return this.set(this.list().filter(v=>!removed.has(v)));}
     clear(){return this.set([]);}
-    set(tags){validateTags(tags);if(this.entity.destroyed)throw Error('Destroyed entity');if(tags.length===this.#values.size&&tags.every(t=>this.#values.has(t)))return false;this.#values=new Set(tags);this.entity.world.revision++;return true;}
+    set(tags){validateTags(tags);if(this.actant.destroyed)throw Error('Destroyed actant');if(tags.length===this.#values.size&&tags.every(t=>this.#values.has(t)))return false;this.#values=new Set(tags);this.actant.world.revision++;return true;}
     // OR between arguments, AND inside an array (PlayCanvas-style).
     has(...groups){return groups.some(group=>Array.isArray(group)?group.length>0&&group.every(v=>this.#values.has(v)):this.#values.has(group));}
 }
 export class Transform {
-    constructor(entity) {
-        this.entity = entity;
-        this.position = entity.world.originShifts?new Float64Array(3):new Float32Array(3);
+    constructor(actant) {
+        this.actant = actant;
+        this.position = actant.world.originShifts?new Float64Array(3):new Float32Array(3);
         this.rotation = new Float32Array(3);
         this.scale = new Float32Array([1, 1, 1]);
         this.local = identity();
         this.world = identity();
-        this.version = 0;
+        this._version = this.simulationVersion = 0;
         this.dirty = true;
     }
     setLocalMatrix(matrix) {
@@ -59,29 +59,62 @@ export class Transform {
         this.scale[0] = x; this.scale[1] = y; this.scale[2] = z;
         return this.markDirty();
     }
+    // Rates integrate only inside a synchronous Unified Update callback.
+    // Local TRS is in parent space, radians and seconds; not a physics command.
+    #applyRate(kind, x, y, z) {
+        const dt=this.actant.world.scriptDelta;
+        if(!Number.isFinite(dt)||dt<=0)throw Error('Transform rate requires onUpdate');
+        if(![x,y,z].every(Number.isFinite)||this.matrixOverride)throw Error('Invalid transform rate');
+        const a=this.actant,rb=a.getComponent('rigidbody');
+        if(rb?.enabled&&rb.type==='dynamic'||a.getComponent('character')?.enabled)throw Error('Use physics/controller commands for a simulated actant');
+        const v=this[kind],next=[v[0]+x*dt,v[1]+y*dt,v[2]+z*dt];
+        if(!next.every(n=>Number.isFinite(Math.fround(n))))throw Error('Transform rate outside range');
+        if(kind==='position')return this.setPosition(...next);
+        if(kind==='rotation')return this.setRotation(...next);
+        return this.setScale(...next);
+    }
+    moveAt(x,y,z){return this.#applyRate('position',x,y,z);}
+    rotateAt(x,y,z){return this.#applyRate('rotation',x,y,z);}
+    scaleAt(x,y,z){return this.#applyRate('scale',x,y,z);}
     markDirty() {
         if (!this.dirty) {
             this.dirty = true;
-            for (const e of this.entity.children)
+            for (const e of this.actant.children)
                 e.transform.markDirty();
         }
         return this;
     }
+    get presenting() { return !!this.actant.world.presentationEpoch && this.presentationEpoch === this.actant.world.presentationEpoch; }
+    get version() { return this.presenting ? this.presentationVersion : this.simulationVersion; }
     update() {
+        const m=this.updateSimulation();
+        if(!this.presenting)return m;
+        if(this.presentationBaseVersion!==this.simulationVersion||this.presentationMatrixEpoch!==this.presentationEpoch){
+            this.presentationWorld??=identity();
+            const parent=this.actant.parent;
+            if(parent)multiply(parent.transform.update(),this.presentationLocal??this.local,this.presentationWorld);
+            else this.presentationWorld.set(this.presentationLocal??this.local);
+            this.presentationBaseVersion=this.simulationVersion;
+            this.presentationMatrixEpoch=this.presentationEpoch;
+            this.presentationVersion=++this._version;
+        }
+        return this.presentationWorld;
+    }
+    updateSimulation() {
         if (!this.dirty)
             return this.world;
         if(this.matrixOverride)this.local.set(this.matrixOverride);else compose(this.position, this.rotation, this.scale, this.local);
-        const parent = this.entity.parent;
+        const parent = this.actant.parent;
         if (parent)
-            multiply(parent.transform.update(), this.local, this.world);
+            multiply(parent.transform.updateSimulation(), this.local, this.world);
         else
             this.world.set(this.local);
         this.dirty = false;
-        this.version++;
+        this.simulationVersion=++this._version;
         return this.world;
     }
 }
-export class Entity {
+export class Actant {
     constructor(world, id, name, guid) {
         this.world = world;
         this.id = id;
@@ -111,7 +144,7 @@ export class Entity {
     }
     addChild(child, before = null) {
         if (child.world !== this.world || child.destroyed || this.destroyed)
-            throw Error('Invalid entity');
+            throw Error('Invalid actant');
         for (let p = this; p; p = p.parent)
             if (p === child)
                 throw Error('Hierarchy cycle');
@@ -136,10 +169,10 @@ export class Entity {
     }
     addComponent(type, data = {}) {
         if (this.destroyed)
-            throw Error('Destroyed entity');
+            throw Error('Destroyed actant');
         if (this.components.has(type))
             throw Error(`Duplicate component ${type}`);
-        const c = { ...data, enabled: data.enabled !== false, entity: this };
+        const c = { ...data, enabled: data.enabled !== false, actant: this };
         this.components.set(type, c);
         this.world.register(type, c);
         return c;
@@ -151,7 +184,7 @@ export class Entity {
         const c = this.components.get(type);
         if (!c)
             throw Error(`Missing component ${type}`);
-        if ('entity' in patch)
+        if ('actant' in patch)
             throw Error('Cannot change component owner');
         Object.assign(c, patch);
         this.world.revision++;
@@ -183,7 +216,7 @@ export class Entity {
         for (const t of [...this.components.keys()])
             this.removeComponent(t);
         this.parent?.children.delete(this);
-        this.world.entities.delete(this.id);
+        this.world.actants.delete(this.id);
         const owner=this.world.guids.get(this.guid);
         if(owner===this){if(this._guidPrevious&&!this._guidPrevious.destroyed)this.world.guids.set(this.guid,this._guidPrevious);else this.world.guids.delete(this.guid);}
         else if(owner?._guidPrevious===this)delete owner._guidPrevious;
@@ -197,10 +230,9 @@ export class Entity {
         }
     }
 }
-export { Entity as Actant };
 export class World {
     constructor() {
-        this.entities = new Map();
+        this.actants = new Map();
         this.guids = new Map();
         this.components = new Map();
         this.nextId = 1;
@@ -208,7 +240,7 @@ export class World {
         this.originShifts = 0;
         this.revision = 0;
         this.touchRevision = 0; // explicit full renderer refresh
-        this.root = this.createEntity('World', false);
+        this.root = this.createActant('World', false);
     }
     // Global coordinates are Number precision. Scene transforms remain local f32.
     toLocal(p) {return Array.from(p,(v,i)=>v-this.origin[i]);}
@@ -219,7 +251,7 @@ export class World {
         const root=this.root.transform.update();
         if(!root.every((v,i)=>v===(i%5===0?1:0))||['render','camera','light','collider','rigidbody','character','audioSource','audioListener'].some(k=>this.root.components.has(k)))throw Error('Floating origin requires identity World root');
         const shift=p=>[p[0]-x,p[1],p[2]-z],transforms=[],targets=[],sleep=[];
-        for(const e of this.entities.values()){
+        for(const e of this.actants.values()){
             if(e!==this.root&&(!e.parent||e.parent===this.root)){
                 const t=e.transform,p=shift(t.position),m=t.matrixOverride;
                 if(!p.every(v=>Number.isFinite(Math.fround(v)))||m&&(!Number.isFinite(Math.fround(m[12]-x))||!Number.isFinite(Math.fround(m[14]-z))))throw Error('Origin shift outside transform range');
@@ -233,18 +265,16 @@ export class World {
         for(const [rb,p] of sleep)rb.sleepPosition=p;
         this.origin=Object.freeze([this.origin[0]+x,0,this.origin[2]+z]);this.originShifts++;return true;
     }
-    get actants(){return this.entities;}
-    createActant(name = 'Actant', attach = true) {return this.createEntity(name,attach);}
-    createEntity(name = 'Entity', attach = true, identity = null) {
+    createActant(name = 'Actant', attach = true, identity = null) {
         let guid=identity?.guid;
         if(guid===undefined){do{guid=newGuid();}while(this.guids.has(guid));}
         if(!validGuid(guid))throw Error('Invalid actant GUID');
         const previous=this.guids.get(guid);
         if(previous&&previous!==identity?.replace)throw Error('Duplicate actant GUID');
-        const e = new Entity(this, this.nextId++, name, guid);
+        const e = new Actant(this, this.nextId++, name, guid);
         if(previous)e._guidPrevious=previous;
         this.guids.set(guid,e);
-        this.entities.set(e.id, e);
+        this.actants.set(e.id, e);
         if (attach)
             this.root.addChild(e);
         this.revision++;
@@ -260,10 +290,10 @@ export class World {
         this.components.get(type)?.delete(c);
         this.revision++;
     }
-    findByTag(...groups){return [...this.entities.values()].filter(e=>!e.destroyed&&e._tags?.has(...groups));}
+    findByTag(...groups){return [...this.actants.values()].filter(e=>!e.destroyed&&e._tags?.has(...groups));}
     *query(type) {
         for (const c of this.components.get(type) || [])
-            if (c.enabled && c.entity.active)
+            if (c.enabled && c.actant.active)
                 yield c;
     }
     touch() {

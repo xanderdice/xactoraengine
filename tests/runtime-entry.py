@@ -84,3 +84,45 @@ with sync_playwright() as p:
     assert not errors,errors
     print('Chromium touch emulation: three simultaneous contacts, analog movement, look, jump edge, capture release/cancel and CSS restoration passed',result)
     browser.close()
+
+# Lab controls: real clock, script system and physics; renderer and frame submission
+# are deliberately simulated. No claim of GPU or real display smoothness.
+lab=module(root/'editor/audits/unified-update-lab.js')
+world=module(root/'src/core/world.js')
+clock=module(root/'src/core/clock.js')
+scripts=module(root/'src/core/scripts.js')
+physics=module(root/'src/physics/physics.js')
+html=(root/'editor/audits/unified-update.html').read_text()
+html=re.sub(r'<script type="module"[^>]*></script>', '', html)
+with sync_playwright() as p:
+    browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
+    page=browser.new_page();errors=[]
+    page.on('pageerror',lambda error:errors.append(str(error)))
+    page.set_content('<script type="importmap">'+json.dumps({'imports':modules})+'</script>'+html)
+    page.evaluate('''async refs=>{
+        const [{xactoraengine},{World},{Clock},{ScriptSystem},{Physics}]=await Promise.all(refs.slice(0,5).map(x=>import(x)));
+        xactoraengine.create=async(canvas,options)=>{
+            const e=new xactoraengine();e.world=new World();e.clock=new Clock(options);e.scripts=new ScriptSystem(e);e.physics=new Physics(e.world);e.frameSystems=new Set();
+            e.renderer={createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
+            e.start=()=>{e.running=true};e.stop=()=>{e.running=false};e.dispose=()=>{e.scripts.dispose();return Promise.resolve()};
+            window.labEngine=e;return e;
+        };
+        await import(refs[5]);
+        window.advanceLab=(from,to)=>{for(let i=from;i<=to;i++)labEngine.clock.tick(i*1000/120,dt=>{labEngine.scripts.step(dt);labEngine.physics.step(dt)},()=>{for(const f of labEngine.frameSystems)f()});};
+        window.labRates=()=>({fps:labEngine.clock.fps,scriptHz:[...labEngine.world.query('script')][0].scripts[0].type.updateHz,fixedHz:1/labEngine.clock.step});
+    }''',[entry,world,clock,scripts,physics,lab])
+    assert page.locator('#scriptHz').is_enabled(),page.locator('#status').inner_text()
+    page.select_option('#scriptHz','15')
+    assert page.evaluate('labRates()')=={'fps':60,'scriptHz':15,'fixedHz':60}
+    page.evaluate('advanceLab(0,120)')
+    assert page.locator('#status').inner_text()=='Presentación 60.0 FPS · Física 60.0 Hz · Script 15.0 Hz',page.locator('#status').inner_text()
+    page.select_option('#fps','30')
+    assert page.evaluate('labRates()')=={'fps':30,'scriptHz':15,'fixedHz':60}
+    page.select_option('#scriptHz','5')
+    assert page.evaluate('labRates()')=={'fps':30,'scriptHz':5,'fixedHz':60}
+    page.evaluate('advanceLab(121,245)')
+    assert 'Física 60.0 Hz · Script 5.0 Hz' in page.locator('#status').inner_text(),page.locator('#status').inner_text()
+    page.click('#audit');assert json.loads(page.locator('#result').inner_text())['passed']
+    assert not errors,errors
+    print('Unified Update Lab: independent controls and actual script/clock counters passed (no GPU rendering).')
+    browser.close()

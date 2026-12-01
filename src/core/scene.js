@@ -1,3 +1,4 @@
+import {validateScriptBindings} from './scripts.js';
 import { assetIdValid } from '../assets/asset-input.js';
 import { validGuid, validateTags } from './world.js';
 import { validFollowOffset, cameraModes, cameraControllerDefaults } from './camera.js';
@@ -7,8 +8,8 @@ import { audioBuses } from '../audio/audio.js';
 // Authored subtree interchange, not a snapshot of live systems or GPU resources.
 const VERSION = 1;
 const COORDINATES = 'LH-Y-up-Z-forward';
-export const sceneLimits = Object.freeze({maxDepth:64,maxEntities:10000});
-const {maxDepth:MAX_DEPTH,maxEntities:MAX_ENTITIES}=sceneLimits;
+export const sceneLimits = Object.freeze({maxDepth:64,maxActants:10000});
+const {maxDepth:MAX_DEPTH,maxActants:MAX_ACTANTS}=sceneLimits;
 const schemas = {
     npc: {},
     camera: { followPlayer: 'boolean', followOffset: 3, target: 3, near: 'number', far: 'number', fov: 'number' },
@@ -24,7 +25,7 @@ const schemas = {
     collider: { type: 'string', radius: 'number', halfExtents: 3, trigger: 'boolean', layer: 'number', mask: 'number' },
     rigidbody: { type: 'string', mass: 'number', gravityScale: 'number', restitution: 'number', friction: 'number', allowSleep: 'boolean', angular: 'boolean', angularDamping: 'number' },
     character: { playerInput: 'boolean', cameraRelative: 'boolean', radius: 'number', height: 'number', skin: 'number', stepHeight: 'number', slopeLimit: 'number', groundSnap: 'number', gravityScale: 'number', speed: 'number', jumpSpeed: 'number', layer: 'number', mask: 'number' },
-    script: { asset: 'string' },
+    script: { asset: 'string', bindings: 'scriptBindings' },
     audioListener: { target: 3 },
     audioSource: { clip: 'string', bus: 'string', volume: 'number', loop: 'boolean', spatial: 'boolean', refDistance: 'number', maxDistance: 'number', rolloff: 'number' }
 };
@@ -38,7 +39,7 @@ export const sceneComponentOptions=Object.freeze(enums);
 const transient={cameraController:new Set(['viewDelta','controlState']),rigidbody:new Set(['velocity','angularVelocity','sleeping','sleepTime','sleepPosition']),character:new Set(['moveInput','jumpRequested','verticalVelocity','grounded','groundNormal','collisionFlags','velocity'])};
 const modelInstances=new WeakMap();
 // Imported descendants belong to the native blueprint, not the authored document.
-export function sceneModelRoot(entity){for(let e=entity;e;e=e.parent)if(modelInstances.has(e))return e;return null;}
+export function sceneModelRoot(actant){for(let e=actant;e;e=e.parent)if(modelInstances.has(e))return e;return null;}
 function resolveModelClip(model,sourceIndex){
     if(!Number.isInteger(sourceIndex)||sourceIndex<0)fail('invalid model clip');
     const index=model.animations.findIndex(a=>a.sourceIndex===sourceIndex);
@@ -46,27 +47,27 @@ function resolveModelClip(model,sourceIndex){
     return index;
 }
 // Authoring selects the original GLB clip; transport controls are transient.
-function nativeModel(entity){
-    const native=modelInstances.get(entity);
-    if(!native||entity.destroyed)fail('requires a live native model root');
+function nativeModel(actant){
+    const native=modelInstances.get(actant);
+    if(!native||actant.destroyed)fail('requires a live native model root');
     return native;
 }
-export function sceneModelAnimation(entity,animation=null){
-    const native=modelInstances.get(entity);
-    if(!native||entity.destroyed)return null;
+export function sceneModelAnimation(actant,animation=null){
+    const native=modelInstances.get(actant);
+    if(!native||actant.destroyed)return null;
     const clips=native.model.animations.filter(a=>Number.isInteger(a.sourceIndex)&&a.sourceIndex>=0);
     const clip=native.reference.clip??clips[0]?.sourceIndex,actor=native.model.animators[0];
     return {clips,clip,playing:clips.length>0&&native.model.animators.some(a=>a.getComponent('animator').playing!==false),
         duration:clips.find(c=>c.sourceIndex===clip)?.duration??0,time:animation?.getPlaybackTime(actor)};
 }
-export function setSceneModelClip(entity,sourceIndex){
-    const native=nativeModel(entity),index=resolveModelClip(native.model,sourceIndex);
-    const playing=sceneModelAnimation(entity).playing;
+export function setSceneModelClip(actant,sourceIndex){
+    const native=nativeModel(actant),index=resolveModelClip(native.model,sourceIndex);
+    const playing=sceneModelAnimation(actant).playing;
     native.model.playAnimation(index,{playing});
     native.reference.clip=sourceIndex;
 }
-export function controlSceneModelAnimation(entity,command){
-    const native=nativeModel(entity),state=sceneModelAnimation(entity);
+export function controlSceneModelAnimation(actant,command){
+    const native=nativeModel(actant),state=sceneModelAnimation(actant);
     const index=resolveModelClip(native.model,state.clip);
     if(command==='restart'||command==='stop')native.model.playAnimation(index,{playing:command==='restart'});
     else if(command==='play'||command==='pause'){
@@ -76,8 +77,8 @@ export function controlSceneModelAnimation(entity,command){
         else for(const actor of native.model.animators)actor.updateComponent('animator',{playing:command==='play'});
     }else fail('invalid animation command');
 }
-export function seekSceneModelAnimation(entity,time){
-    const native=nativeModel(entity),index=resolveModelClip(native.model,sceneModelAnimation(entity).clip);
+export function seekSceneModelAnimation(actant,time){
+    const native=nativeModel(actant),index=resolveModelClip(native.model,sceneModelAnimation(actant).clip);
     if(!Number.isFinite(time)||time<0||time>native.model.animations[index].duration)fail('invalid animation time');
     native.model.playAnimation(index,{playing:false,loop:false,seek:time});
 }
@@ -85,12 +86,12 @@ function modelExtent(root,exclude=null){
     const queue=[[root,0]];let depth=0;
     for(let i=0;i<queue.length;i++){
         const [e,d]=queue[i];depth=Math.max(depth,d);
-        if(i>=MAX_ENTITIES||d>=MAX_DEPTH)fail('model hierarchy limit');
+        if(i>=MAX_ACTANTS||d>=MAX_DEPTH)fail('model hierarchy limit');
         for(const c of e.children)if(c!==exclude)queue.push([c,d+1]);
     }
     return {count:queue.length,depth};
 }
-export function sceneEntityCount(root,exclude=null){return modelExtent(root,exclude).count;}
+export function sceneActantCount(root,exclude=null){return modelExtent(root,exclude).count;}
 function resolveModel(data,assets,world){
     fields(data,['asset','clip']);
     if(typeof data.asset!=='string'||!data.asset)fail('invalid model asset');
@@ -118,14 +119,15 @@ export function validateEditorViewport(value) {
 function componentData(type, data, resolveAsset, capture) {
     if (!Object.hasOwn(schemas, type) || !plain(data)) fail('unsupported component ' + type);
     const schema = schemas[type], out = {};
-    if (type === 'script' && !Object.hasOwn(data,'asset')) fail('unsupported component script without authored asset');
+    if (type === 'script' && !Object.hasOwn(data,'asset') && !Object.hasOwn(data,'bindings')) fail('unsupported component script without authored asset');
     if (typeof data.enabled !== 'boolean') fail('invalid component enabled');
     out.enabled = data.enabled;
     for (const [key, value] of Object.entries(data)) {
-        if (key === 'enabled' || capture && (key === 'entity' || transient[type]?.has(key) || type === 'script' && key === 'scripts')) continue;
+        if (key === 'enabled' || capture && (key === 'actant' || transient[type]?.has(key) || type === 'script' && key === 'scripts')) continue;
         if (!Object.hasOwn(schema, key)) fail('unsupported ' + type + '.' + key);
         const kind = schema[key];
-        if (kind === 'asset') out[key] = resolveAsset(value);
+        if(kind==='scriptBindings')out[key]=validateScriptBindings(value);
+        else if (kind === 'asset') out[key] = resolveAsset(value);
         else if(kind==='actant'){if(value!==''&&!validGuid(value)&&!(!capture&&Number.isInteger(value)&&value>=0))fail('invalid actant reference');out[key]=value;}
         else if (typeof kind === 'number') out[key] = vector(value, kind);
         else {
@@ -141,7 +143,8 @@ function componentData(type, data, resolveAsset, capture) {
         if ((out.speed ?? 4) < 0 || (out.jumpSpeed ?? 5) < 0) fail('invalid character speed');
         for (const key of ['layer','mask']) if (out[key] !== undefined && (!Number.isInteger(out[key]) || out[key] < 0 || out[key] > 0xffffffff)) fail('invalid character collision filter');
     }
-    if (type === 'script' && out.asset !== '' && !assetIdValid(out.asset)) fail('invalid script asset reference');
+    if(type==='script'&&out.bindings!==undefined){if(out.asset)fail('script bindings cannot coexist with legacy asset');delete out.asset;}
+    if (type === 'script' && out.asset !== undefined && out.asset !== '' && !assetIdValid(out.asset)) fail('invalid script asset reference');
     if (type === 'audioSource') {
         if (out.clip && (!out.clip.startsWith('asset-') || !validGuid(out.clip))) fail('invalid audio clip reference');
         if (!audioBuses.includes(out.bus ?? 'master') || (out.volume ?? 1) < 0 || (out.volume ?? 1) > 1) fail('invalid audio bus or volume');
@@ -175,6 +178,17 @@ function assetRegistry(assets) {
 function checkRender(data) {
     if (data.mesh?.skinAsset || data.material?.lightmap) fail('skinned or baked render requires its original import pipeline');
 }
+function captureComponent(type,data,reverse){
+    if(type==='render')checkRender(data);
+    return componentData(type,data,value=>{
+        if(!reverse.has(value))fail('unregistered render asset');
+        return reverse.get(value);
+    },true);
+}
+// Capture only authored values and persistent IDs, never live resource owners.
+export function captureSceneComponent(type,data,assets){
+    return captureComponent(type,data,assetRegistry(assets));
+}
 function transformData(t) {
     if (t.matrixOverride) return { matrix: vector(t.matrixOverride,16) };
     return { position: vector(t.position,3), rotation: vector(t.rotation,3), scale: vector(t.scale,3) };
@@ -185,54 +199,50 @@ export function sceneNodeDocument(world,nodes){
 }
 export function serializeScene(root, { assets = new Map(), format = 'nodes', exclude = null } = {}) {
     if(!['nodes','entities'].includes(format))fail('unknown scene format');
-    if (!root || root.destroyed || root === root.world.root || root.world.entities.get(root.id) !== root) fail('requires a live non-World root');
+    if (!root || root.destroyed || root === root.world.root || root.world.actants.get(root.id) !== root) fail('requires a live non-World root');
     const owner=sceneModelRoot(root);if(owner&&owner!==root)fail('cannot serialize generated model descendant');
     const flat=format==='entities';
     const reverse=assetRegistry(assets),nodes=flat?null:[],entities=flat?{}:null,queue=[[root,-1,0]],cameraReferences=[];
     let expanded=0;
     for (let i = 0; i < queue.length; i++) {
-        const [entity,parent,depth] = queue[i];
-        if (++expanded > MAX_ENTITIES || depth >= MAX_DEPTH) fail('hierarchy limit');
-        if(typeof entity.name!=='string'||typeof entity.enabled!=='boolean')fail('invalid entity');
-        const native=modelInstances.get(entity),components=flat?{}:[];
+        const [actant,parent,depth] = queue[i];
+        if (++expanded > MAX_ACTANTS || depth >= MAX_DEPTH) fail('hierarchy limit');
+        if(typeof actant.name!=='string'||typeof actant.enabled!=='boolean')fail('invalid actant');
+        const native=modelInstances.get(actant),components=flat?{}:[];
         if(native){
             if(reverse.get(native.template)!==native.reference.asset||native.template.root.destroyed)fail('unregistered native model');
-            if(entity.components.size||entity.children.size!==native.children.length||native.children.some(c=>c.parent!==entity))fail('native model root accepts only authored transform and name');
-            const extent=modelExtent(entity);expanded+=extent.count-1;
-            if(expanded>MAX_ENTITIES||depth+extent.depth>=MAX_DEPTH)fail('hierarchy limit');
+            if(actant.components.size||actant.children.size!==native.children.length||native.children.some(c=>c.parent!==actant))fail('native model root accepts only authored transform and name');
+            const extent=modelExtent(actant);expanded+=extent.count-1;
+            if(expanded>MAX_ACTANTS||depth+extent.depth>=MAX_DEPTH)fail('hierarchy limit');
         }else{
-            if(entity.components.has('rigidbody')||entity.components.has('character')){
-                const error=physicsComponentError(entity.getComponent('rigidbody'),entity.getComponent('character'),entity.getComponent('collider'));if(error)fail(error);
+            if(actant.components.has('rigidbody')||actant.components.has('character')){
+                const error=physicsComponentError(actant.getComponent('rigidbody'),actant.getComponent('character'),actant.getComponent('collider'));if(error)fail(error);
             }
-            for (const [type,c] of entity.components) {
-                if (type === 'render') checkRender(c);
-                const data=componentData(type,c,value => {
-                    if (!reverse.has(value)) fail('unregistered render asset');
-                    return reverse.get(value);
-                },true);
+            for (const [type,c] of actant.components) {
+                const data=captureComponent(type,c,reverse);
                 if(flat)components[type]=data;
                 else{
                     components.push({type,data});
                     if(type==='cameraController'&&data.target)cameraReferences.push(data);
                 }
             }
-            for (const child of entity.children) if(child!==exclude)queue.push([child,i,depth+1]);
+            for (const child of actant.children) if(child!==exclude)queue.push([child,i,depth+1]);
         }
-        const transform=transformData(entity.transform),model=native?{model:{...native.reference}}:null,tags=entity._tags?.size?{tags:entity.tags.list()}:null;
+        const transform=transformData(actant.transform),model=native?{model:{...native.reference}}:null,tags=actant._tags?.size?{tags:actant.tags.list()}:null;
         if(flat){
             // Parents precede children in the same breadth-first traversal. Emit
             // the final document directly, without retaining a second node graph.
-            const id=entity.guid,parentId=parent<0?null:queue[parent][0].guid;
+            const id=actant.guid,parentId=parent<0?null:queue[parent][0].guid;
             if(Object.hasOwn(entities,id))fail('duplicate actant GUID');
-            entities[id]={resource_id:id,name:entity.name,enabled:entity.enabled,parent:parentId,children:[],...transform,components,...model,...tags};
+            entities[id]={resource_id:id,name:actant.name,enabled:actant.enabled,parent:parentId,children:[],...transform,components,...model,...tags};
             if(parentId!==null)entities[parentId].children.push(id);
-        }else nodes.push({parent,name:entity.name,enabled:entity.enabled,transform,components,...model,...tags});
+        }else nodes.push({parent,name:actant.name,enabled:actant.enabled,transform,components,...model,...tags});
     }
     if(format==='nodes'){
         // V1 is a portable subtree: internal references use node indexes, external
         // references retain their GUID. V2 stores GUIDs exclusively.
         if(cameraReferences.length){
-            const indices=new Map(queue.map(([entity],i)=>[entity.guid,i]));
+            const indices=new Map(queue.map(([actant],i)=>[actant.guid,i]));
             for(const c of cameraReferences)if(indices.has(c.target))c.target=indices.get(c.target);
         }
         return sceneNodeDocument(root.world,nodes);
@@ -240,18 +250,18 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
     return {version:2,coordinates:COORDINATES,origin:vector(root.world.origin,3),root:root.guid,entities};
 }
 // Map-style document -> the same validated node plan; never create a second ECS.
-function readEntityMap(scene){
+function readActantMap(scene){
     fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
     if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
-    if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid entity map');
-    const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ENTITIES||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid entity IDs');
+    if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid actant map');
+    const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ACTANTS||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid actant IDs');
     const nodes=[],ids=[],seen=new Set([scene.root]),queue=[[scene.root,-1,0]];
     for(let i=0;i<queue.length;i++){
         const [id,parent,depth]=queue[i],e=scene.entities[id];
         if(depth>=MAX_DEPTH)fail('hierarchy limit');
         fields(e,['resource_id','name','enabled','parent','children','position','rotation','scale','matrix','components','model','tags']);
-        if(e.resource_id!==id||e.parent!==(parent<0?null:ids[parent])||!Array.isArray(e.children)||!plain(e.components))fail('invalid entity links');
+        if(e.resource_id!==id||e.parent!==(parent<0?null:ids[parent])||!Array.isArray(e.children)||!plain(e.components))fail('invalid actant links');
         const transform=Object.hasOwn(e,'matrix')?{matrix:e.matrix}:{position:e.position,rotation:e.rotation,scale:e.scale};
         if(Object.hasOwn(e,'matrix')&&['position','rotation','scale'].some(k=>Object.hasOwn(e,k)))fail('mixed matrix and TRS');
         const components=Object.entries(e.components).map(([type,data])=>({type,data}));
@@ -262,31 +272,39 @@ function readEntityMap(scene){
     return {ids,scene:{version:VERSION,coordinates:scene.coordinates,origin:scene.origin,nodes}};
 }
 // Inspector validates authored patches using the same component codec used for save/load.
-export function validateSceneComponent(type,data,{assets=new Map(),renderer}={}){
-    const reverse=assetRegistry(assets);
-    const result=componentData(type,data,value=>{if(!reverse.has(value))fail('unregistered render asset');return value;},true);
-    if(type==='render'){
-        checkRender(result);
-        if(renderer&&(!renderer.meshes.has(result.mesh)||!renderer.materials.has(result.material)))fail('render asset not owned by this renderer or wrong kind');
-    }
-    return result;
+export function validateSceneComponent(type,data,context){
+    return validateSceneComponents(type,[data],context)[0];
 }
-export function instantiateScene(engine, scene, { assets = new Map(), parent = engine.root, maxEntities=MAX_ENTITIES, replaceRoot=null } = {}) {
+// A synchronous authoring batch validates the asset registry once, not per target.
+export function validateSceneComponents(type,documents,{assets=new Map(),renderer}={}){
+    if(!Array.isArray(documents)||documents.length>MAX_ACTANTS)fail('invalid component batch');
+    const reverse=assetRegistry(assets);
+    const resolve=value=>{if(!reverse.has(value))fail('unregistered render asset');return value;};
+    return documents.map(data=>{
+        const result=componentData(type,data,resolve,true);
+        if(type==='render'){
+            checkRender(result);
+            if(renderer&&(!renderer.meshes.has(result.mesh)||!renderer.materials.has(result.material)))fail('render asset not owned by this renderer or wrong kind');
+        }
+        return result;
+    });
+}
+export function instantiateScene(engine, scene, { assets = new Map(), parent = engine.root, maxActants=MAX_ACTANTS, replaceRoot=null } = {}) {
     if (engine.disposed || engine.deviceLoss || engine.renderer.disposed) fail('engine unavailable');
     const { world, renderer } = engine;
-    if (!parent || parent.world !== world || parent.destroyed || world.entities.get(parent.id) !== parent) fail('invalid parent');
+    if (!parent || parent.world !== world || parent.destroyed || world.actants.get(parent.id) !== parent) fail('invalid parent');
     if(sceneModelRoot(parent))fail('native model cannot have authored children');
-    if(!Number.isInteger(maxEntities)||maxEntities<1||maxEntities>MAX_ENTITIES)fail('invalid entity budget');
+    if(!Number.isInteger(maxActants)||maxActants<1||maxActants>MAX_ACTANTS)fail('invalid actant budget');
     assetRegistry(assets);
     let documentOrder;
     if(scene?.assets!==undefined&&!Array.isArray(scene.assets))fail('invalid scene assets');
-    if(scene?.version===2){const mapped=readEntityMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
+    if(scene?.version===2){const mapped=readActantMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
     fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
     if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
     if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
-    if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxEntities) fail('invalid node count');
+    if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxActants) fail('invalid node count');
     // Validate and resolve the whole descriptor before touching the World.
     const depths = [], plan = [], cameraReferences=[];let expanded=0;
     let parentDepth = 0;
@@ -301,7 +319,7 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
         if(n.parent>=0&&plan[n.parent].native)fail('native model cannot have authored children');
         const native=Object.hasOwn(n,'model')?resolveModel(n.model,assets,world):null;
         expanded+=native?.count??1;
-        if(expanded>maxEntities||depth+parentDepth+1+(native?.depth??0)>MAX_DEPTH)fail('hierarchy limit');
+        if(expanded>maxActants||depth+parentDepth+1+(native?.depth??0)>MAX_DEPTH)fail('hierarchy limit');
         const t = n.transform;
         fields(t,['matrix','position','rotation','scale']);
         let transform;
@@ -350,7 +368,7 @@ export function instantiateScene(engine, scene, { assets = new Map(), parent = e
         for (const [i,n] of plan.entries()) {
             const identity=identities[i];
             const model=n.native?.template.instantiate({name:n.name,identity});
-            const e=model?.root??world.createEntity(n.name,false,identity);entities.push(e);
+            const e=model?.root??world.createActant(n.name,false,identity);entities.push(e);
             if(model){
                 e.setEnabled(false);
                 modelInstances.set(e,{model,template:n.native.template,reference:n.native.reference,children:[...e.children]});

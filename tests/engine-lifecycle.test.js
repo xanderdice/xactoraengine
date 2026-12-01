@@ -103,7 +103,7 @@ test('engine input is lazy, cleared on stop and detached on disposal', async()=>
 test('editor simulation gate skips fixed physics and scripts while retaining presentation callbacks',async()=>{
  const {e}=construct(fakeDevice(),{simulationEnabled:false}),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
  const callbacks=[];globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
- let physics=0,fixed=0,updates=0,frames=0;e.physics.step=()=>physics++;e.fixedSystems.add(()=>fixed++);e.frameSystems.add(()=>frames++);e.scripts.run=()=>updates++;e.updateStreaming=()=>{};
+ let physics=0,fixed=0,updates=0,frames=0;e.physics.step=()=>physics++;e.fixedSystems.add(()=>fixed++);e.frameSystems.add(()=>frames++);e.scripts.step=()=>updates++;e.updateStreaming=()=>{};
  try{e.start();callbacks.shift()(0);callbacks.shift()(20);assert.equal(physics,0);assert.equal(fixed,0);assert.equal(updates,0);assert.ok(frames>=2);
  e.simulationEnabled=true;callbacks.shift()(40);assert.ok(physics>0);assert.equal(fixed,physics);assert.ok(updates>0);
  e.stop();const count=physics;callbacks.shift()(500);assert.equal(physics,count);
@@ -116,10 +116,10 @@ test('engine samples opted-in player controls only during fixed simulation',asyn
  const {e}=construct(fakeDevice(),{simulationEnabled:false}),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
  const callbacks=[];globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
  const canvas=new EventTarget();e.renderer.canvas=canvas;e.updateStreaming=()=>{};
- const actor=e.createEntity('Player');actor.addComponent('character',{playerInput:true,gravityScale:0});
+ const actor=e.createActant('Player');actor.addComponent('character',{playerInput:true,gravityScale:0});
  try{e.start();callbacks.shift()(0);callbacks.shift()(20);assert.equal(e._input,undefined);assert.equal(actor.transform.position[2],0);
  e.simulationEnabled=true;callbacks.shift()(40);assert.ok(e._input);canvas.dispatchEvent(Object.assign(new Event('keydown'),{code:'KeyW'}));callbacks.shift()(60);assert.ok(actor.transform.position[2]>0);
- const camera=e.createEntity('Camera');camera.addComponent('camera',{target:[1,0,0]});e.camera=camera;e.quality.render=()=>{};
+ const camera=e.createActant('Camera');camera.addComponent('camera',{target:[1,0,0]});e.camera=camera;e.quality.render=()=>{};
  actor.getComponent('character').cameraRelative=true;const x=actor.transform.position[0],previousZ=actor.transform.position[2];callbacks.shift()(80);assert.ok(actor.transform.position[0]>x);assert.equal(actor.transform.position[2],previousZ);
  e.stop();const z=actor.transform.position[2];e.start();callbacks.shift()(90); // stale callback ignored
  callbacks.shift()(100);callbacks.shift()(120);assert.equal(actor.transform.position[2],z);
@@ -130,8 +130,8 @@ test('active gameplay camera follows after physics, never during edit or pause',
  const {e}=construct(fakeDevice(),{simulationEnabled:false}),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
  const callbacks=[];globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
  e.renderer.canvas=new EventTarget();e.updateStreaming=()=>{};e.quality.render=()=>{};
- const player=e.createEntity('Player');player.addComponent('character',{playerInput:true,cameraRelative:true,gravityScale:0});
- const camera=e.createEntity('Follow');const c=camera.addComponent('camera',{followPlayer:true,followOffset:[-5,2,0]});e.camera=camera;
+ const player=e.createActant('Player');player.addComponent('character',{playerInput:true,cameraRelative:true,gravityScale:0});
+ const camera=e.createActant('Follow');const c=camera.addComponent('camera',{followPlayer:true,followOffset:[-5,2,0]});e.camera=camera;
  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
  try{e.start();callbacks.shift()(0);callbacks.shift()(20);assert.deepEqual(Array.from(camera.transform.position),[0,0,0]);assert.equal(c.target,undefined);
  e.stop();callbacks.length=0;e.simulationEnabled=true;e.start();close(camera.transform.position[0],-5);close(camera.transform.position[1],2.9);
@@ -145,7 +145,7 @@ test('independent camera controller runs after gameplay and pauses with engine, 
  const {e}=construct(fakeDevice(),{simulationEnabled:false}),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
  const callbacks=[];globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
  e.renderer.canvas=new EventTarget();e.updateStreaming=()=>{};e.quality.render=()=>{};
- const target=e.createEntity('AI target'),camera=e.createEntity('Camera');target.addComponent('character',{gravityScale:0});
+ const target=e.createActant('AI target'),camera=e.createActant('Camera');target.addComponent('character',{gravityScale:0});
  camera.addComponent('camera');camera.addComponent('cameraController',{mode:'thirdPerson',target:target.guid});e.camera=camera;
  try{e.start();callbacks.shift()(0);callbacks.shift()(20);assert.deepEqual(Array.from(camera.transform.position),[0,0,0]);
  e.stop();callbacks.length=0;e.simulationEnabled=true;e.start();assert.deepEqual(Array.from(camera.transform.position),[0,2,-5]);

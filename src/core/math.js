@@ -4,6 +4,9 @@ export const add3=(a,b,k=1)=>a.map((v,i)=>v+b[i]*k);
 export const sub3=(a,b)=>a.map((v,i)=>v-b[i]);
 export const cross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 export const multiplyQuat=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+export function fromEuler(r){const [x,y,z]=Array.from(r,v=>v*.5),cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);return [sx*cy*cz-cx*sy*sz,cx*sy*cz+sx*cy*sz,cx*cy*sz-sx*sy*cz,cx*cy*cz+sx*sy*sz];}
+export function quatToEuler(q){const [x,y,z,w]=q,s=2*(w*y-z*x);if(Math.abs(s)>=1-1e-10)return [0,Math.sign(s)*Math.PI/2,Math.atan2(2*(w*z-x*y),1-2*(x*x+z*z))];return [Math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)),Math.asin(Math.max(-1,Math.min(1,s))),Math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))];}
+export function rotateVectorQuat(q,offset){const u=q.slice(0,3),t=cross3(u,offset).map(x=>2*x),v=cross3(u,t);return offset.map((x,i)=>x+q[3]*t[i]+v[i]);}
 export const finite3 = v => v?.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
 export function normalize(a, out = vec3()) {
     const n = Math.hypot(...a) || 1;
@@ -39,6 +42,14 @@ export function compose(p, r, s, out = new Float32Array(16)) {
     out[8] = (cz * sy * cx + sz * sx) * c; out[9] = (sz * sy * cx - cz * sx) * c; out[10] = cy * cx * c; out[11] = 0;
     out[12] = px; out[13] = py; out[14] = pz; out[15] = 1;
     return out;
+}
+// Shared shortest-arc quaternion interpolation (also used by skeletal tracks).
+export function slerpQuat(a,b,t,out,ia=0,ib=0,io=0){
+    let d=0;for(let i=0;i<4;i++)d+=a[ia+i]*b[ib+i];
+    const sign=d<0?-1:1;d=Math.min(1,Math.abs(d));let u=1-t,v=t;
+    if(d<.9995){const angle=Math.acos(d),sin=Math.sin(angle);u=Math.sin(u*angle)/sin;v=Math.sin(v*angle)/sin;}
+    v*=sign;let n=0;for(let i=0;i<4;i++){const x=a[ia+i]*u+b[ib+i]*v;out[io+i]=x;n+=x*x;}
+    n=Math.sqrt(n);for(let i=0;i<4;i++)out[io+i]/=n;return out;
 }
 export function perspective(fov, aspect, near, far, out = new Float32Array(16)) {
     out.fill(0);
@@ -99,4 +110,11 @@ export function parentLocalDelta(parent,v) {
     const a=column(0),b=column(1),c=column(2),bc=cross3(b,c),det=dot(a,bc);
     if(!Number.isFinite(det)||Math.abs(det)<=1e-10*Math.hypot(...a)*Math.hypot(...b)*Math.hypot(...c))return null;
     return [dot(v,bc)/det,dot(v,cross3(c,a))/det,dot(v,cross3(a,b))/det];
+}
+
+export function composeQuatTRS(trs,k,out){const x=trs[k+3],y=trs[k+4],z=trs[k+5],w=trs[k+6],xx=x*x,yy=y*y,zz=z*z,xy=x*y,xz=x*z,yz=y*z,wx=w*x,wy=w*y,wz=w*z;
+    out[0]=(1-2*(yy+zz))*trs[k+7];out[1]=2*(xy+wz)*trs[k+7];out[2]=2*(xz-wy)*trs[k+7];out[3]=0;
+    out[4]=2*(xy-wz)*trs[k+8];out[5]=(1-2*(xx+zz))*trs[k+8];out[6]=2*(yz+wx)*trs[k+8];out[7]=0;
+    out[8]=2*(xz+wy)*trs[k+9];out[9]=2*(yz-wx)*trs[k+9];out[10]=(1-2*(xx+yy))*trs[k+9];out[11]=0;
+    out[12]=trs[k];out[13]=trs[k+1];out[14]=trs[k+2];out[15]=1;return out;
 }

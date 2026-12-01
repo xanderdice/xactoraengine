@@ -207,13 +207,13 @@ export class Renderer {
         this.directBake=candidate;const {staticCasters,...report}=state;return report;
     }
     // A chart is valid for this receiver placement, mesh and material only.
-    setLightmapChart(entity,rect,worldMatrix=null){
-        const c=entity.getComponent('render');
-        if(entity.world!==this.world||!c||entity.destroyed)throw Error('Lightmap chart requires a render receiver in this world');
+    setLightmapChart(actant,rect,worldMatrix=null){
+        const c=actant.getComponent('render');
+        if(actant.world!==this.world||!c||actant.destroyed)throw Error('Lightmap chart requires a render receiver in this world');
         if(rect!==null&&(!c.material?.instanceAtlas||!c.mesh||!bakedReceiver(c,c.mesh,'autobake',windStrength(c)>0)))throw Error('Lightmap chart requires a static atlas receiver');
         if(worldMatrix!==null&&(worldMatrix.length!==16||!Array.from(worldMatrix).every(Number.isFinite)))throw Error('Invalid authored lightmap placement');
-        const chart=rect===null?null:Object.freeze({rect:Object.freeze(lightmapRect(c.material.lightmap,rect)),matrix:Object.freeze(Array.from(worldMatrix??entity.transform.update())),origin:worldMatrix===null?this.world.origin:Object.freeze([0,0,0]),material:c.material,mesh:c.mesh});
-        entity.updateComponent('render',{lightmapChart:chart});
+        const chart=rect===null?null:Object.freeze({rect:Object.freeze(lightmapRect(c.material.lightmap,rect)),matrix:Object.freeze(Array.from(worldMatrix??actant.transform.update())),origin:worldMatrix===null?this.world.origin:Object.freeze([0,0,0]),material:c.material,mesh:c.mesh});
+        actant.updateComponent('render',{lightmapChart:chart});
     }
     async prepareLightmapPipeline(instanceAtlas=false){
         if(this.disposed)throw Error('Renderer disposed');
@@ -427,7 +427,8 @@ export class Renderer {
             ({width:iw,height:ih}=target);
             if(!target.view||![iw,ih].every(v=>Number.isInteger(v)&&v>0&&v<=max))throw Error('Invalid render target');
         }else{
-            const w = Math.max(1, Math.min(max, Math.round(this.canvas.clientWidth * this.pixelRatio))), h = Math.max(1, Math.min(max, Math.round(this.canvas.clientHeight * this.pixelRatio)));
+            const w = this.canvasResolution?.[0] ?? Math.max(1, Math.min(max, Math.round(this.canvas.clientWidth * this.pixelRatio)));
+            const h = this.canvasResolution?.[1] ?? Math.max(1, Math.min(max, Math.round(this.canvas.clientHeight * this.pixelRatio)));
             if (this.canvas.width !== w) this.canvas.width = w;
             if (this.canvas.height !== h) this.canvas.height = h;
             iw = Math.max(1, Math.round(w * this.resolutionScale)); ih = Math.max(1, Math.round(h * this.resolutionScale));
@@ -444,10 +445,23 @@ export class Renderer {
         this.hdrView = this.hdr.createView();
         this.depthView = this.depth.createView();
     }
+    // Override only the canvas output size. Offscreen targets and HDR scaling keep their contracts.
+    setCanvasResolution(width=null,height=null) {
+        if(width===null&&height===null){this.canvasResolution=null;return;}
+        const max=this.device.limits.maxTextureDimension2D;
+        if(![width,height].every(v=>Number.isInteger(v)&&v>0&&v<=max))throw Error('Invalid canvas resolution');
+        if(this.canvasResolution?.[0]!==width||this.canvasResolution[1]!==height)this.canvasResolution=Object.freeze([width,height]);
+    }
     setResolutionScale(v) {
         if (!Number.isFinite(v) || v < .25 || v > 1)
             throw Error('Resolution scale must be 0.25–1');
         this.resolutionScale = v;
+    }
+    // Optional presentation-only filter. The World and its components stay intact.
+    setRenderFilter(filter=null) {
+        if(filter!==null&&typeof filter!=='function')throw Error('Invalid render filter');
+        if(filter===null&&!this.renderFilter)return;
+        this.renderFilter=filter;this.revision=-1;
     }
     releaseBatch(b) {
         this.lod?.release(b);
@@ -471,6 +485,7 @@ export class Renderer {
             groups.get(key).items.push(c);
         };
         for (const c of this.world.query('render')) {
+            if(this.renderFilter&&!this.renderFilter(c.actant))continue;
             if (!this.meshes.has(c.mesh) || !this.materials.has(c.material))
                 continue;
             const mesh=this.skinning.resolveMesh(c.mesh);if(!mesh)continue;
@@ -504,7 +519,7 @@ export class Renderer {
                         b.data[j+26]===Math.fround(windLODFlag(c,bend))&&b.data[j+27]===lodFlags(c);
                     for(let k=0;k<4&&same;k++)same=b.data[j+16+k]===Math.fround(color?color[k]:1);
                     if(same&&b.atlasBuffer){
-                        const t=c.entity.transform,m=t.update();
+                        const t=c.actant.transform,m=t.update();
                         if(b.versions[i]===t.version){
                             chartRect??=new Float32Array(4);
                             writeLightmapChart(c,m,chartRect,0);
@@ -580,7 +595,7 @@ export class Renderer {
                 start = -1;
             };
             for (let i = 0; i < b.items.length; i++) {
-                const c = b.items[i], t = c.entity.transform, m = t.update();
+                const c = b.items[i], t = c.actant.transform, m = t.update();
                 if (b.versions[i] === t.version) {
                     if(lightingChanged)writeLightmapChart(c,m,b.atlasData,i*4);
                     flush(i);
@@ -665,7 +680,7 @@ export class Renderer {
                 scan.checkedInstances=++checked;
                 if(checked>4096){scan.aborted=true;this.textureIdleSince=null;this.textureManager.backingDemand=null;this.textureManager.backingLastTick=null;return false;} // never use partial demand
                 const j=i*(STRIDE/4),d=b.data,x=d[j+20]-eye[16],y=d[j+21]-eye[17],z=d[j+22]-eye[18];
-                const r=b.mesh.skinAsset?b.mesh.radius*skinWorldScale(b.items[i].entity.transform.update()):d[j+23];
+                const r=b.mesh.skinAsset?b.mesh.radius*skinWorldScale(b.items[i].actant.transform.update()):d[j+23];
                 // Skinning.prepare has updated the current pose bound.
                 if(!Number.isFinite(r)||r<0||!Number.isFinite(x+y+z+scale)||scale<=0){pixels=Infinity;break;}
                 const depth=-(x*view[2]+y*view[6]+z*view[10]);
@@ -718,7 +733,7 @@ export class Renderer {
         this.lightLimit=Math.max(0,Math.min(Math.floor(this.maxLocalLights??4096),Math.floor((this.device.limits?.maxStorageBufferBindingSize??262144)/64),Math.floor((this.device.limits?.maxBufferSize??262144)/64)));
         for (const light of this.world.query('light')) {
             const color = light.color || [1, 1, 1], intensity = light.intensity ?? 1;
-            const mat = light.entity.transform.update();
+            const mat = light.actant.transform.update();
             if (light.type === 'ambient') {
                 f.set(color.map(x => x * intensity * ambientScale), 52);
                 continue;
@@ -904,7 +919,7 @@ export class Renderer {
         const frustumMeasured=!this.occlusion.active || this.sampleThisFrame;
         const sample={frame:this.renderSerial, timestamp:performance.now(), occlusion:this.occlusion.active, culling:this.culling};
         if (!batches.length) return {...sample,...summarizeGeometry(metadata,[],true),...(details?{heaviestBatches:[]}:{})};
-        const descriptions=details?batches.map(b=>({meshId:b.mesh.id,exampleActant:b.items[0]?.entity.name,exampleParent:b.items[0]?.entity.parent?.name,lodEligible:b.lodEligible??null,lodAvailable:!!b.mesh.lod,lodError:b.mesh.lodError??null,lodThresholds:b.lod?this.lod.effectiveThresholds(b.lod.spec):[],lodUnit:b.lod?.spec.distanceMode?'world':'pixels'})):null;
+        const descriptions=details?batches.map(b=>({meshId:b.mesh.id,exampleActant:b.items[0]?.actant.name,exampleParent:b.items[0]?.actant.parent?.name,lodEligible:b.lodEligible??null,lodAvailable:!!b.mesh.lod,lodError:b.mesh.lodError??null,lodThresholds:b.lod?this.lod.effectiveThresholds(b.lod.spec):[],lodUnit:b.lod?.spec.distanceMode?'world':'pixels'})):null;
         const u = bufferUsage();
         const staging = this.resources.buffer('visibility audit staging', slots * 4, u.MAP_READ | u.COPY_DST);
         try {
@@ -948,10 +963,10 @@ export class Renderer {
     async captureGeometryNow(camera,options) { this.captureGeometry=true;this.render(camera);return this.measureGeometry(options); }
     async measureVisible() { return (await this.measureGeometry()).visibleInstances; }
     dispose() {
-        this.disposed=true;this.gizmos?.dispose();this.lodJobs?.close();
+        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close();
         this.occlusion?.release();
         this.impostors?.clear();
-        this.profiler.dispose();
+        this.profiler.dispose();this.cpuProfiler.configure(false);
         this.textureIdleSince=null;
         this.particles.dispose();
         this.textureManager.dispose();

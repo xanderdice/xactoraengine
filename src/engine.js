@@ -23,11 +23,12 @@ import { ScriptSystem } from './core/scripts.js';
 export { CollisionFlags } from './physics/character.js';
 export { Script } from './core/scripts.js';
 import { Clock } from './core/clock.js';
+import { PhysicsPresentation } from './core/physics-presentation.js';
 import { Input, cameraRelativeMove } from './core/input.js';
 import { updateCameraController, cameraConsumesMovement } from './core/camera.js';
 export { Input } from './core/input.js';
 export { Gizmos } from './renderer/gizmos.js';
-export { serializeScene, instantiateScene, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent, sceneModelRoot, sceneEntityCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
+export { serializeScene, instantiateScene, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent,validateSceneComponents,captureSceneComponent, sceneModelRoot, sceneActantCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
 import { inspectBakeLights, captureBakeDependencies, validateBakeDependencies } from './renderer/mobility.js';
 import { inspectBakeCoverage } from './renderer/material-policy.js';
 import { FrameDiagnostics } from './core/frame-diagnostics.js';
@@ -98,6 +99,7 @@ export class xactoraengine {
         this.renderer.bakingLights=options.bakingLights??'autobake';
         this.quality = new AdaptiveQuality(this.renderer);
         this.physics = new Physics(this.world);
+        this.physicsPresentation=options.interpolatePhysics===true?new PhysicsPresentation(this.world):null;
         this._readPlayerInput = () => {const input=this.input,controls=input.readCharacterControls();return cameraConsumesMovement(this.camera,input)?{x:0,z:0,jump:false}:controls;};
         this._cameraRelativeMove = (x,z) => cameraRelativeMove(this.camera,x,z);
         this.renderer.particles.physics=this.physics;
@@ -153,9 +155,8 @@ export class xactoraengine {
     validateBakeDependencies(snapshot){return validateBakeDependencies(this.renderer,snapshot);}
     get bakingLights(){return this.renderer.bakingLights;}
     set bakingLights(mode){this.renderer.bakingLights=mode;}
-    createActant(name) {return this.world.createActant(name);}
-    createEntity(name) {
-        return this.world.createEntity(name);
+    createActant(name) {
+        return this.world.createActant(name);
     }
     get origin(){return this.world.origin;}
     toLocal(p){return this.world.toLocal(p);}
@@ -175,9 +176,9 @@ export class xactoraengine {
     }
     get weather(){return this.renderer.environment.weather;}
     get wind(){return this.renderer.environment.wind;}
-    createWind(entity,options={}){return this.wind.createReceiver(entity,options);}
-    createWindZone(entity,options={}){return this.wind.createZone(entity,options);}
-    createParticleEmitter(entity,options={}) {return this.renderer.particles.create(entity,options);}
+    createWind(actant,options={}){return this.wind.createReceiver(actant,options);}
+    createWindZone(actant,options={}){return this.wind.createZone(actant,options);}
+    createParticleEmitter(actant,options={}) {return this.renderer.particles.create(actant,options);}
     loadGLB(input,options={}) {return loadGLB(this,input,options);}
     // One public profile; existing subsystem controls remain optional advanced overrides.
     setQuality(profile='auto') {
@@ -205,20 +206,24 @@ export class xactoraengine {
         const committed=first.update(this.camera);
         second.update(this.camera,{allowUpload:!committed});
     }
-    start() {
+    start({singleFrame=false}={}) {
         if (this.disposed)
             throw Error('Engine disposed');
         if (this._initializing || !this.renderer) throw Error('Engine not initialized');
         if(this.deviceLoss)throw this.deviceLoss;
-        if (this.running)
+        if (this.running){
+            if(singleFrame)throw Error('Pause engine before advancing a frame');
             return;
+        }
+        if(singleFrame&&globalThis.document?.hidden)throw Error('Cannot advance a hidden viewport');
         this.running = true;
-        if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,0,this.physics);
+        if(!singleFrame&&this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,0,this.physics);
         this.clock.rebase();
         const diagnostics=this.frameDiagnostics;
         if(!globalThis.document?.hidden)diagnostics?.start();
         let previousRender=null, gameMs=0;
-        this._visibilityReset = () => { this.clock.rebase(); previousRender=null; gameMs=0; if(globalThis.document?.hidden)diagnostics?.stop();else diagnostics?.start(); };
+        this.renderer.cpuProfiler?.clearGame();
+        this._visibilityReset = () => { this.clock.rebase(); previousRender=null; gameMs=0; this.renderer.cpuProfiler?.clearGame(); if(globalThis.document?.hidden)diagnostics?.stop();else diagnostics?.start(); };
         const visibilityReset=this._visibilityReset;
         globalThis.document?.addEventListener?.('visibilitychange',visibilityReset);
         this.quality.resetSampling();
@@ -228,42 +233,60 @@ export class xactoraengine {
             if(globalThis.document?.hidden){this.clock.rebase();this.raf=requestAnimationFrame(tick);return;}
             try {
                 const fixedStart=performance.now();
+                const profile=this.renderer.cpuProfiler;
+                const cpu=profile?.enabled&&!this.quality.suspended?profile:null;
+                if(!cpu&&profile?.enabled)profile.clearGame();
                 diagnostics?.begin(now,fixedStart);
                 const fixedBudget=1000/Math.min(this.clock.fps||Infinity,this.quality.targetFPS||60)*.35;
                 this.clock.tick(now, (dt, timing) => {
-                    const t=performance.now();
+                    const t=performance.now();let stage=t;
                     this.updateOrigin();
+                    if(cpu)stage=cpu.gameMark('fixedOrigin',stage);
                     if(this.simulationEnabled!==false){
-                        this.scripts.run('fixedUpdate', dt, timing);
+                        this.scripts.step(dt);
+                        if(cpu)stage=cpu.gameMark('fixedScripts',stage);
                         for (const f of this.fixedSystems) f(dt,timing);
+                        if(cpu)stage=cpu.gameMark('fixedSystems',stage);
+                        this.physicsPresentation?.capture(this.physics,timing.fixedFrame);
                         this.physics.step(dt,this._readPlayerInput,this._cameraRelativeMove);
+                        this.physicsPresentation?.complete();
+                        if(cpu)cpu.gameMark('physics',stage);
                     }
                     gameMs+=performance.now()-t;
                 }, (dt, alpha, gameDt, timing) => {
                     if(this._activeGLBImports?.size)for(const work of this._activeGLBImports)work.observeFrame(timing.unscaledDeltaTime);
-                    const t=performance.now();
-                    if(this.simulationEnabled!==false)this.scripts.run('update', dt, alpha, timing.unscaledDeltaTime, timing);
+                    const t=performance.now();let stage=t;
                     for (const f of this.frameSystems)
                         f(dt, alpha, timing.unscaledDeltaTime, timing);
-                    if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,timing.unscaledDeltaTime,this.physics);
-                    this.updateOrigin();
-                    const streamingStart=diagnostics?performance.now():0;
-                    this.updateStreaming();
-                    if(diagnostics)diagnostics.streaming(performance.now()-streamingStart);
-                    const preset=this.animation.preset;
-                    if(this.quality.enabled&&!this.quality.suspended&&!globalThis.document?.hidden&&this.quality.policy.level>=3)this.animation.preset='performance';
-                    try{this.animation.update(dt, this.camera,{deferRenderPoses:this.renderer.culling&&this.renderer.skinning.cullingEnabled&&this.camera?.getComponent('camera')?.enabled});}finally{this.animation.preset=preset;}
-                    this.audio.update();
-                    gameMs+=performance.now()-t;
-                    if (this.camera?.active && this.camera.getComponent('camera')?.enabled) {
-                        this.frameTimeMs=previousRender===null?null:now-previousRender; previousRender=now;
-                        this.cpuGameMs=gameMs;gameMs=0;
-                        this.quality.render(this.camera,{now:performance.now(),frameTimeMs:this.frameTimeMs,cpuGameMs:this.cpuGameMs,fps:this.clock.fps,timing,hidden:globalThis.document?.hidden===true});
-                        if(this.renderer.cpuProfiler?.enabled&&!this.quality.suspended)this.renderer.cpuProfiler.record(this.renderer.renderSerial,this.frameTimeMs,this.cpuGameMs,this.renderer.stats,this.renderer.batches.size,timing,this.clock.fps);
-                        diagnostics?.rendered(this.camera,this.clock.fps,this.renderer.stats,this.renderer.renderSerial);
-                        this.frameCount++;
-                    }
-                }, {canStep:()=>performance.now()-fixedStart<fixedBudget});
+                    if(cpu)stage=cpu.gameMark('frameSystems',stage);
+                    try {
+                        if(this.simulationEnabled!==false)this.physicsPresentation?.begin(singleFrame?1:alpha,timing.fixedFrame);
+                        else this.physicsPresentation?.reset();
+                        // Evaluate attachments before a camera can follow an animated actant.
+                        const preset=this.animation.preset;
+                        if(this.quality.enabled&&!this.quality.suspended&&!globalThis.document?.hidden&&this.quality.policy.level>=3)this.animation.preset='performance';
+                        try{this.animation.update(dt, this.camera,{deferRenderPoses:this.renderer.culling&&this.renderer.skinning.cullingEnabled&&this.camera?.getComponent('camera')?.enabled});}finally{this.animation.preset=preset;}
+                        if(cpu)stage=cpu.gameMark('animation',stage);
+                        if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,timing.unscaledDeltaTime,this.physics);
+                        this.updateOrigin();
+                        if(cpu)stage=cpu.gameMark('cameraAndOrigin',stage);
+                        const streamingStart=diagnostics?performance.now():0;
+                        this.updateStreaming();
+                        if(diagnostics)diagnostics.streaming(performance.now()-streamingStart);
+                        if(cpu)stage=cpu.gameMark('streaming',stage);
+                        this.audio.update();
+                        if(cpu)cpu.gameMark('audio',stage);
+                        gameMs+=performance.now()-t;
+                        if (this.camera?.active && this.camera.getComponent('camera')?.enabled) {
+                            this.frameTimeMs=previousRender===null?null:now-previousRender; previousRender=now;
+                            this.cpuGameMs=gameMs;gameMs=0;
+                            this.quality.render(this.camera,{now:performance.now(),frameTimeMs:this.frameTimeMs,cpuGameMs:this.cpuGameMs,fps:this.clock.fps,timing,hidden:globalThis.document?.hidden===true});
+                            if(cpu&&(this.quality.suspended||!cpu.record(this.renderer.renderSerial,this.frameTimeMs,this.cpuGameMs,this.renderer.stats,this.renderer.batches.size,timing,this.clock.fps)))cpu.clearGame();
+                            diagnostics?.rendered(this.camera,this.clock.fps,this.renderer.stats,this.renderer.renderSerial);
+                            this.frameCount++;
+                        }
+                    } finally { this.physicsPresentation?.end(); }
+                }, {manualFrame:singleFrame,canStep:()=>performance.now()-fixedStart<fixedBudget});
                 if(diagnostics)diagnostics.end(performance.now());
             }
             catch (err) {
@@ -271,9 +294,10 @@ export class xactoraengine {
                 this.onError(err);
                 return;
             }
-            if(this.running&&this._visibilityReset===visibilityReset)this.raf = requestAnimationFrame(tick);
+            if(!singleFrame&&this.running&&this._visibilityReset===visibilityReset)this.raf = requestAnimationFrame(tick);
         };
-        this.raf = requestAnimationFrame(tick);
+        if(singleFrame)try{tick(performance.now());}finally{if(this.running)this.stop();}
+        else this.raf = requestAnimationFrame(tick);
     }
     stop() {
         this.running = false;
@@ -294,7 +318,7 @@ export class xactoraengine {
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak};
     }
     audit() {
-        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this.clock.report(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.entities.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
+        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this.clock.report(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.actants.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
     }
     dispose() {
         if(this._disposePromise)return this._disposePromise;
@@ -314,6 +338,7 @@ export class xactoraengine {
             clean(()=>this.staticStreaming.close());
             clean(()=>this.scenes.dispose());
             clean(()=>this.scripts.dispose());
+            clean(()=>this.physicsPresentation?.reset());
             clean(()=>this._input?.dispose());
             try{await this.audio.dispose();}catch(error){errors.push(error);}
             clean(()=>this.renderer.dispose());

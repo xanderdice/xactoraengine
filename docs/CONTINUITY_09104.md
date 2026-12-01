@@ -1,0 +1,3 @@
+# Continuidad 0.9.104
+
+AGENTS.md solo lectura. Consultar [checkpoint vigente](EDITOR_09104.md), CODING_RULES.md, COORDINATES.md, ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md, README y CHANGELOG. START.bat puerto 8918. Extraer en carpeta nueva, verificar Ayuda → Acerca de: 0.9.104. Probar clic derecho sobre propiedad de material → Restablecer valor sugerido, y ejecutar Ayuda → Auditar editor. Última auditoría física recibida: 0.9.103; profiler activo todavía no medido físicamente. No iniciar vistas ortográficas ni timeline hasta nueva indicación. Prioridad siguiente: consolidación e integración gameplay/juego completo, estabilidad física/móvil. ZIP completo sin validation/.

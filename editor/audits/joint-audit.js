@@ -2,10 +2,10 @@ import {World} from '../../src/core/world.js';
 import {Physics} from '../../src/physics/physics.js';
 export function auditJoints(){
     const w=new World(),p=new Physics(w),check=(v,m)=>{if(!v)throw Error('Joint audit: '+m);};
-    const anchor=w.createEntity('Anchor');anchor.transform.setPosition(0,4,0);
-    const sphere=(name,pos,opts={})=>{const e=w.createEntity(name);e.transform.setPosition(...pos);e.addComponent('collider',{type:'sphere',radius:.25});e.addComponent('rigidbody',{type:'dynamic',mass:2,...opts});return e;};
+    const anchor=w.createActant('Anchor');anchor.transform.setPosition(0,4,0);
+    const sphere=(name,pos,opts={})=>{const e=w.createActant(name);e.transform.setPosition(...pos);e.addComponent('collider',{type:'sphere',radius:.25});e.addComponent('rigidbody',{type:'dynamic',mass:2,...opts});return e;};
     const bob=sphere('Bob',[2,4,0]);bob.addComponent('joint',{type:'distance',connected:anchor,length:2});
-    const ropeAnchor=w.createEntity('Rope anchor');ropeAnchor.transform.setPosition(10,4,0);
+    const ropeAnchor=w.createActant('Rope anchor');ropeAnchor.transform.setPosition(10,4,0);
     const rope=sphere('Rope bob',[10,3,0]);rope.addComponent('joint',{type:'rope',connected:ropeAnchor,length:2});
     const spin=sphere('Spin',[20,4,0],{gravityScale:0,angular:true,angularDamping:0});p.applyAngularImpulse(spin,[0,0,.05]);
     const times=[];let maxError=0,maxRopeExcess=0,minBobY=Infinity,ropeSlack=0;

@@ -4,7 +4,7 @@ import {packMorph,packMorphSteps} from '../src/renderer/morph.js';import {Cooper
 import {CAMERA_BYTES,CAMERA_TYPE} from '../src/renderer/fog.js';import {renderWGSL} from '../src/renderer/shaders.js';
 const close=(a,b,eps=1e-8)=>assert.ok(Math.abs(a-b)<eps,`${a} != ${b}`);
 test('fixed debt is recovered after transient stall using actual collision solver, without giant steps',()=>{
- const w=new World(),p=new Physics(w),body=w.createEntity();body.transform.setPosition(0,2,0);body.addComponent('collider',{type:'box'});body.addComponent('rigidbody',{type:'dynamic',gravityScale:0,velocity:[2,0,0]});
+ const w=new World(),p=new Physics(w),body=w.createActant();body.transform.setPosition(0,2,0);body.addComponent('collider',{type:'box'});body.addComponent('rigidbody',{type:'dynamic',gravityScale:0,velocity:[2,0,0]});
  const c=new Clock({fps:60});let visual=0;
  const tick=t=>c.tick(t,(dt,ctx)=>{close(dt,1/60);assert.equal(ctx.isFixed,true);p.step(dt);},(dt,alpha,legacy,ctx)=>{visual+=2*dt;assert.ok(alpha>=0&&alpha<=1);close(ctx.time,visual/2);});
  tick(0);tick(500);assert.equal(c.lastSteps,5);assert.ok(c.acc>.4);close(visual,1);assert.ok(body.transform.position[0]<1);

@@ -13,7 +13,7 @@ function fixture({Renderer,World},n,step){
     for(let group=0;group<4;group++){
         const wind=group===1,mesh={radius:1,boundsCenter:[.1,.2,.3]},material={alphaMode:group===2?'mask':'opaque'},items=[];
         for(let i=group;i<n;i+=4){
-            const e=world.createEntity();e.transform.setPosition(i%100,i%7,i%13).setScale(1,2,3);entities.push(e);
+            const e=world.createActant();e.transform.setPosition(i%100,i%7,i%13).setScale(1,2,3);entities.push(e);
             items.push(e.addComponent('render',{mesh,material,occluder:i%5===0,color:i%3===0?[.2,.4,.6,1]:undefined}));
             if(wind)e.addComponent('wind',{maxDisplacement:.4,windLOD:80});
         }

@@ -4,7 +4,7 @@ import {World} from '../src/core/world.js';
 import {Physics} from '../src/physics/physics.js';
 import {rotateOffset} from '../src/physics/angular.js';
 import {auditHinge} from '../editor/audits/hinge-audit.js';
-const setup=(opts={})=>{const w=new World(),p=new Physics(w);p.gravity=[0,0,0];const a=w.createEntity(),b=w.createEntity();a.addComponent('collider',{type:'sphere',radius:.5});a.addComponent('rigidbody',{type:'dynamic',angular:true,angularDamping:0});a.addComponent('joint',{type:'hinge',connected:b,...opts});return {w,p,a,b};};
+const setup=(opts={})=>{const w=new World(),p=new Physics(w);p.gravity=[0,0,0];const a=w.createActant(),b=w.createActant();a.addComponent('collider',{type:'sphere',radius:.5});a.addComponent('rigidbody',{type:'dynamic',angular:true,angularDamping:0});a.addComponent('joint',{type:'hinge',connected:b,...opts});return {w,p,a,b};};
 const tick=(p,n)=>{for(let i=0;i<n;i++)p.step(1/60);};
 test('hinge audit hits both stops and preserves offset anchor',()=>{const r=auditHinge();assert.ok(r.maxLimitError<.01&&r.maxAnchorError<.01);});
 test('unlimited hinge removes transverse angular velocity but preserves axial spin',()=>{const {p,a}=setup();p.applyAngularImpulse(a,[.1,.2,.1]);tick(p,60);const v=a.getComponent('rigidbody').angularVelocity;assert.ok(Math.hypot(v[0],v[1])<1e-5);assert.ok(Math.abs(v[2]-1)<1e-5);assert.ok(p.stats.hingeAxisError<.001);});

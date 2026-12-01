@@ -6,7 +6,7 @@ export function createGLBCrowd(engine,source,count,clip=0,{fixedRate=true}={}){
  const instances=[],side=Math.ceil(Math.sqrt(count)),baseY=10000,spacing=2.5;let camera,dead=false;
  function destroy(){if(dead)return;dead=true;for(const m of instances)m.destroy();camera?.destroy();}
  try{for(let i=0;i<count;i++){const m=source.instantiate({name:`GLB crowd ${i}`,compact:true,castShadows:false});instances.push(m);m.root.transform.setPosition((i%side-(side-1)/2)*spacing,baseY,(Math.floor(i/side)-(side-1)/2)*spacing);if(fixedRate)for(const a of m.animators)a.updateComponent('animator',{updateHz:30});if(m.animations.length)m.playAnimation(clip,{seek:m.animations[clip].duration*(i%4)/4});}
-  const r=engine.renderer;r.resize();const distance=side*spacing*2.2*Math.max(1,r.height/r.width);camera=engine.createEntity('GLB crowd camera');camera.transform.setPosition(0,baseY+distance*.85,distance*.65);camera.addComponent('camera',{target:[0,baseY+1,0],near:.1,far:distance*3+10,fov:60});return {instances,camera,destroy};
+  const r=engine.renderer;r.resize();const distance=side*spacing*2.2*Math.max(1,r.height/r.width);camera=engine.createActant('GLB crowd camera');camera.transform.setPosition(0,baseY+distance*.85,distance*.65);camera.addComponent('camera',{target:[0,baseY+1,0],near:.1,far:distance*3+10,fov:60});return {instances,camera,destroy};
  }catch(e){destroy();throw e;}
 }
 

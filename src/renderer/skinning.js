@@ -93,7 +93,7 @@ export class SkinningManager{
   const main=visibility?.main,wallCam=main&&this.boxOcclusionEnabled&&r.occlusion?.enabled?(cam??skinLODCamera(camera,r.height)):null,wallCones=[],shadowPlanes=main?(visibility.shadows??[]).map(v=>frustumPlanes(v.vp)):[];
   if(!main&&!this.shared.size){for(const m of this.meshes)if(m.culled){m.culled=false;changed=true;}return changed;}
   for(const c of r.world.query('render')){
-   if(wallCam&&wallCones.length<8&&c.mesh?.solidBox&&r.meshes.has(c.mesh)&&r.materials.has(c.material)&&canOcclude(c)){const mat=c.entity.transform.update();if(skinSphereVisible(main,mat,skinWorldScale(mat)*c.mesh.radius)){const cone=boxOcclusionCone(mat,[wallCam.x,wallCam.y,wallCam.z],main,wallCam.scale);if(cone)wallCones.push(cone);}}
+   if(wallCam&&wallCones.length<8&&c.mesh?.solidBox&&r.meshes.has(c.mesh)&&r.materials.has(c.material)&&canOcclude(c)){const mat=c.actant.transform.update();if(skinSphereVisible(main,mat,skinWorldScale(mat)*c.mesh.radius)){const cone=boxOcclusionCone(mat,[wallCam.x,wallCam.y,wallCam.z],main,wallCam.scale);if(cone)wallCones.push(cone);}}
    if(!this.meshes.has(c.mesh)||!r.materials.has(c.material))continue;
    if(!main&&!c.mesh.sharePose)continue;
    let items=itemsByMesh.get(c.mesh);if(!items)itemsByMesh.set(c.mesh,items=[]);items.push(c);
@@ -105,10 +105,10 @@ export class SkinningManager{
    // Only render-only animators are deferred. A conservative clip-wide
    // envelope rejects all users of this mesh before any matrix evaluation, including a proven opaque box occlusion.
    const blend=r.animation?.getBlendSample?.(m.skinActor);
-   if(main&&r.animation?.isDeferred?.(m.skinActor)&&items.every(item=>{const mat=item.entity.transform.update();return !skinSphereVisible(main,mat,0)||(wallCones.length&&sphereOccludedByBoxCones(wallCones,mat,0));})){
+   if(main&&r.animation?.isDeferred?.(m.skinActor)&&items.every(item=>{const mat=item.actant.transform.update();return !skinSphereVisible(main,mat,0)||(wallCones.length&&sphereOccludedByBoxCones(wallCones,mat,0));})){
     let envelope;if(blend?.fromBlend||blend?.toBlend){const list=motionClips(c.clip,blend),key=motionClipsKey(list),cache=base.graphEnvelopes??(base.graphEnvelopes=new Map());if(!cache.has(key)){if(cache.size>=32)cache.delete(cache.keys().next().value);cache.set(key,clipSkinEnvelope(base.skeleton,list[0],base.usedJoints,null,list.slice(1)));}envelope=cache.get(key);}else{const from=blend?.fromClip;let envelopes=base.clipEnvelopes??(base.clipEnvelopes=new WeakMap());if(from){const pairs=base.blendEnvelopes??=new WeakMap();let bySource=pairs.get(c.clip);if(!bySource)pairs.set(c.clip,bySource=new WeakMap());envelopes=bySource;}const envelopeKey=from??c.clip;envelope=envelopes.get(envelopeKey);if(envelope===undefined){envelope=clipSkinEnvelope(base.skeleton,c.clip,base.usedJoints,from);envelopes.set(envelopeKey,envelope);}}
     if(envelope){const radius=(envelope.offset+envelope.scale*(base.radius+(weights?morphRadius(base.morph,weights):0)))*(1+1e-5)+1e-6;
-     let wallRejected=false;const needed=items.some(item=>{const t=item.entity.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}const worldRadius=radius*scale.value;if(skinSphereVisible(main,mat,worldRadius)){if(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius))return true;wallRejected=true;}return item.castShadows!==false&&item.material.alphaMode!=='blend'&&shadowPlanes.some(p=>skinSphereVisible(p,mat,worldRadius));});
+     let wallRejected=false;const needed=items.some(item=>{const t=item.actant.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}const worldRadius=radius*scale.value;if(skinSphereVisible(main,mat,worldRadius)){if(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius))return true;wallRejected=true;}return item.castShadows!==false&&item.material.alphaMode!=='blend'&&shadowPlanes.some(p=>skinSphereVisible(p,mat,worldRadius));});
      if(!needed){lodStats.skinCullingCandidates++;lodStats.skinCulledMeshes++;lodStats.skinCulledBaseVertices+=base.vertexCount;lodStats.skinCPUEarlyRejected++;if(wallRejected)lodStats.skinWallRejected++;if(!m.culled){m.culled=true;changed=true;}continue;}
     }
    }
@@ -122,7 +122,7 @@ export class SkinningManager{
    let level=0,pixels=0,visible=!main,shadow=false,relativeExtent=Infinity;
    if(main||useLOD||useMorphLOD){
     let byPose=bounds.get(base);if(!byPose)bounds.set(base,byPose=new Map());let byWeights=byPose.get(pose);if(!byWeights)byPose.set(pose,byWeights=new Map());let bound=byWeights.get(rawKey);if(bound===undefined){const extent=weights?morphRadius(base.morph,weights):0;bound={radius:skinRadius(base.radius+extent,pose.palette,base.usedJoints),extent};byWeights.set(rawKey,bound);}const {radius,extent}=bound;if(useMorphLOD)relativeExtent=extent/Math.max(1e-9,base.radius+extent);
-    for(const item of items){const t=item.entity.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}
+    for(const item of items){const t=item.actant.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}
      if(useLOD||useMorphLOD)pixels=Math.max(pixels,skinProjectedPixels(mat,radius,cam,scale.value));
      if(main){const worldRadius=radius*scale.value;visible ||= skinSphereVisible(main,mat,worldRadius)&&(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius));
       if(!visible&&!shadow&&item.castShadows!==false&&item.material.alphaMode!=='blend')for(const planes of shadowPlanes)if(skinSphereVisible(planes,mat,worldRadius)){shadow=true;break;}

@@ -2,9 +2,9 @@ import test from 'node:test';import assert from 'node:assert/strict';
 import {World} from '../src/core/world.js';import {WindField} from '../src/renderer/wind.js';
 const close=(a,b,e=1e-9)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<=e,`${v} != ${b[i]}`));
 test('Wind default off, atomic settings validation and deterministic gust',()=>{const w=new WindField(new World());w.prepare(1);assert.deepEqual(w.sample([0,0,0]),[0,0,0]);const s=w.configure({enabled:true,velocity:[4,0,-2],gust:.5,period:4});assert.throws(()=>w.configure({period:0}));assert.throws(()=>w.configure({velocity:[Infinity,0,0]}));assert.equal(w.settings,s);assert.deepEqual(w.sample([0,0,0]),[0,0,0]);w.prepare(1);close(w.sample([0,0,0]),[6,0,-3]);w.prepare(3);close(w.sample([0,0,0]),[2,0,-1]);w.prepare(1e9+1);close(w.sample([0,0,0]),[6,0,-3]);});
-test('Local wind zones use smooth radius, additive overlap and entity lifecycle',()=>{const world=new World(),w=new WindField(world),parent=world.createEntity(),e=world.createEntity();parent.addChild(e);parent.transform.setPosition(10,0,0);const c=w.createZone(e,{radius:10,velocity:[4,0,0]});w.configure({enabled:true,velocity:[1,0,0]});w.prepare(0);close(w.sample([10,0,0]),[5,0,0]);close(w.sample([15,0,0]),[3,0,0]);close(w.sample([20,0,0]),[1,0,0]);const b=world.createEntity();b.transform.setPosition(10,0,0);w.createZone(b,{radius:10,velocity:[0,2,0]});w.prepare(0);close(w.sample([10,0,0]),[5,2,0]);parent.setEnabled(false);w.prepare(0);close(w.sample([10,0,0]),[1,2,0]);parent.setEnabled(true);c.enabled=false;b.destroy();w.prepare(0);close(w.sample([10,0,0]),[1,0,0]);assert.equal(w.report().zones,0);});
-test('Wind spatial turbulence is bounded, deterministic, and rebase invariant',()=>{const world=new World(),w=new WindField(world);world.rebaseOrigin(1e9,-1e9);const e=world.createEntity();e.transform.setPosition(8,2,9);w.createZone(e,{radius:12,velocity:[2,0,0]});w.configure({enabled:true,turbulence:3,wavelength:31.5,period:8});w.prepare(2.5);const p=[9,2,9],a=w.sample(p);close(w.sample(p),a);world.rebaseOrigin(64,-128);w.prepare(2.5);close(w.sample([-55,2,137]),a);w.prepare(3);assert.notDeepEqual(w.sample([-55,2,137]),a);w.configure({enabled:false});w.prepare(3);assert.deepEqual(w.sample([-55,2,137]),[0,0,0]);assert.equal(w.report().zones,0);});
-test('Wind zone ownership and capacity guard',()=>{const world=new World(),w=new WindField(world);assert.throws(()=>w.createZone(world.root));assert.throws(()=>w.createZone(new World().createEntity()));assert.throws(()=>w.createZone(world.createEntity(),{radius:0}));for(let i=0;i<64;i++)w.createZone(world.createEntity(),{velocity:[1,0,0]});assert.throws(()=>w.createZone(world.createEntity()));w.configure({enabled:true});w.prepare(0);assert.equal(w.report().zones,64);assert.deepEqual(w.sample([0,0,0]),[64,0,0]);});
+test('Local wind zones use smooth radius, additive overlap and actant lifecycle',()=>{const world=new World(),w=new WindField(world),parent=world.createActant(),e=world.createActant();parent.addChild(e);parent.transform.setPosition(10,0,0);const c=w.createZone(e,{radius:10,velocity:[4,0,0]});w.configure({enabled:true,velocity:[1,0,0]});w.prepare(0);close(w.sample([10,0,0]),[5,0,0]);close(w.sample([15,0,0]),[3,0,0]);close(w.sample([20,0,0]),[1,0,0]);const b=world.createActant();b.transform.setPosition(10,0,0);w.createZone(b,{radius:10,velocity:[0,2,0]});w.prepare(0);close(w.sample([10,0,0]),[5,2,0]);parent.setEnabled(false);w.prepare(0);close(w.sample([10,0,0]),[1,2,0]);parent.setEnabled(true);c.enabled=false;b.destroy();w.prepare(0);close(w.sample([10,0,0]),[1,0,0]);assert.equal(w.report().zones,0);});
+test('Wind spatial turbulence is bounded, deterministic, and rebase invariant',()=>{const world=new World(),w=new WindField(world);world.rebaseOrigin(1e9,-1e9);const e=world.createActant();e.transform.setPosition(8,2,9);w.createZone(e,{radius:12,velocity:[2,0,0]});w.configure({enabled:true,turbulence:3,wavelength:31.5,period:8});w.prepare(2.5);const p=[9,2,9],a=w.sample(p);close(w.sample(p),a);world.rebaseOrigin(64,-128);w.prepare(2.5);close(w.sample([-55,2,137]),a);w.prepare(3);assert.notDeepEqual(w.sample([-55,2,137]),a);w.configure({enabled:false});w.prepare(3);assert.deepEqual(w.sample([-55,2,137]),[0,0,0]);assert.equal(w.report().zones,0);});
+test('Wind zone ownership and capacity guard',()=>{const world=new World(),w=new WindField(world);assert.throws(()=>w.createZone(world.root));assert.throws(()=>w.createZone(new World().createActant()));assert.throws(()=>w.createZone(world.createActant(),{radius:0}));for(let i=0;i<64;i++)w.createZone(world.createActant(),{velocity:[1,0,0]});assert.throws(()=>w.createZone(world.createActant()));w.configure({enabled:true});w.prepare(0);assert.equal(w.report().zones,64);assert.deepEqual(w.sample([0,0,0]),[64,0,0]);});
 
 import {windStrength,WIND_WORDS} from '../src/renderer/wind.js';
 import {materialBatch,canOcclude} from '../src/renderer/material-policy.js';
@@ -14,18 +14,18 @@ import {renderWGSL,shadowWGSL,maskedShadowWGSL,windDeformationWGSL} from '../src
 import {CAMERA_BYTES,CAMERA_BASE_BYTES} from '../src/renderer/fog.js';
 test('Wind receivers share a batch across strengths, retain impostor eligibility but never certify as static occluders',()=>{
  const world=new World(),w=new WindField(world),mesh={id:1,radius:1},material={id:2,alphaMode:'opaque'};
- const a=world.createEntity(),b=world.createEntity(),c=world.createEntity();const render=e=>e.addComponent('render',{mesh,material,occluder:false});const ra=render(a),rb=render(b),rc=render(c);
+ const a=world.createActant(),b=world.createActant(),c=world.createActant();const render=e=>e.addComponent('render',{mesh,material,occluder:false});const ra=render(a),rb=render(b),rc=render(c);
  w.createReceiver(a,{maxDisplacement:.2});w.createReceiver(b,{maxDisplacement:2});assert.equal(materialBatch(ra).key,materialBatch(rb).key);assert.notEqual(materialBatch(ra).key,materialBatch(rc).key);assert.equal(lodFlags(ra),0);
  a.updateComponent('render',{occluder:true});assert.equal(canOcclude(ra),false);a.setComponentEnabled('wind',false);assert.equal(canOcclude(ra),true);assert.equal(windStrength(ra),0);assert.throws(()=>w.createReceiver(c,{maxDisplacement:5}));
 });
 test('Wind receiver instance data expands GPU culling sphere and does not stream matrices each frame',()=>{
- const world=new World(),w=new WindField(world),e=world.createEntity();e.transform.setScale(2,2,2);const mesh={radius:1},material={alphaMode:'opaque'};const c=e.addComponent('render',{mesh,material,occluder:true});w.createReceiver(e,{maxDisplacement:.5});
+ const world=new World(),w=new WindField(world),e=world.createActant();e.transform.setScale(2,2,2);const mesh={radius:1},material={alphaMode:'opaque'};const c=e.addComponent('render',{mesh,material,occluder:true});w.createReceiver(e,{maxDisplacement:.5});
  const b={items:[c],versions:new Float64Array([-1]),data:new Float32Array(28),mesh,wind:true,castShadows:true,instances:{}};const writes=[];const r={batches:new Map([[1,b]]),device:{queue:{writeBuffer(...a){writes.push(a);}}},stats:{},casterRevision:0,occluderRevision:0};
  Renderer.prototype.updateInstances.call(r);assert.equal(b.data[23],2.5);assert.equal(b.data[25],-.5);assert.equal(r.stats.windInstanceUploadBytes,112);assert.equal(r.occluderRevision,0);w.configure({enabled:true,velocity:[5,0,1],gust:1});w.prepare(1);Renderer.prototype.updateInstances.call(r);assert.equal(writes.length,1);assert.equal(r.stats.windInstanceUploadBytes,0);
 });
 test('GPU wind snapshot uses bounded zone count, stable revisions and common field data',()=>{
  const world=new World(),w=new WindField(world);assert.equal(CAMERA_BYTES,CAMERA_BASE_BYTES+WIND_WORDS*4);w.configure({enabled:true,velocity:[4,0,0]});w.prepare(0);const rev=w.gpuRevision;assert.equal(w.gpuLength,12);w.prepare(2);assert.equal(w.gpuRevision,rev);
- const z=world.createEntity();z.transform.setPosition(8,1,2);w.createZone(z,{radius:9,velocity:[-4,2,1]});w.prepare(2);assert.equal(w.gpuLength,20);assert.deepEqual([...w.gpuData.subarray(12,20)],[8,1,2,9,-4,2,1,0]);assert.equal(w.gpuData[8],1);assert.ok(w.gpuRevision>rev);w.configure({enabled:false});w.prepare(2);assert.equal(w.gpuLength,12);assert.deepEqual([...w.gpuData.subarray(0,12)],Array(12).fill(0));
+ const z=world.createActant();z.transform.setPosition(8,1,2);w.createZone(z,{radius:9,velocity:[-4,2,1]});w.prepare(2);assert.equal(w.gpuLength,20);assert.deepEqual([...w.gpuData.subarray(12,20)],[8,1,2,9,-4,2,1,0]);assert.equal(w.gpuData[8],1);assert.ok(w.gpuRevision>rev);w.configure({enabled:false});w.prepare(2);assert.equal(w.gpuLength,12);assert.deepEqual([...w.gpuData.subarray(0,12)],Array(12).fill(0));
 });
 test('Main and both shadow vertex passes share the bounded wind deformation',()=>{
  for(const shader of [renderWGSL,shadowWGSL,maskedShadowWGSL]){assert.ok(shader.includes(windDeformationWGSL));assert.match(shader,/windBend\(inst,/);}
@@ -37,7 +37,7 @@ test('Wind LOD policies: automatic screen proxy, explicit distance fade, opt-out
  assert.equal(effectLOD(),'auto');assert.equal(effectLOD(false),false);for(const x of [true,0,-1,NaN,Infinity,'off'])assert.throws(()=>effectLOD(x));
  assert.equal(effectLODFade(100,75,1,1),1);assert.equal(effectLODFade(100,87.5,1,1),.5);assert.equal(effectLODFade(100,100,1,1),0);assert.equal(effectLODFade(false,1e9,1,1),1);
  assert.equal(effectLODFade('auto',51,1,100),0);assert.equal(effectLODFade('auto',11,1,100),1);
- const world=new World(),w=new WindField(world),e=world.createEntity(),r=e.addComponent('render',{mesh:{},material:{}});w.createReceiver(e,{windLOD:60});
+ const world=new World(),w=new WindField(world),e=world.createActant(),r=e.addComponent('render',{mesh:{},material:{}});w.createReceiver(e,{windLOD:60});
  assert.equal(windLODFlag(r,1),-62);r.occlusionCull=false;assert.equal(windLODFlag(r,1),62);e.updateComponent('wind',{windLOD:false});assert.equal(windLODFlag(r,1),2);assert.equal(windLODFlag(r,0),1);
  assert.match(windDeformationWGSL,/if\(fade<=0.0\)\{return vec3f\(0.0\);\}/);assert.match(windDeformationWGSL,/abs\(inst.flags.z\)/);
 });
@@ -48,7 +48,7 @@ test('Wind batch LOD bypass is conservative for mixed policies and reentry',()=>
  assert.equal(windBatchMayDeform(b,[0,0,0],200),true);d[54]=-2;assert.equal(windBatchMayDeform(windBatchBounds(d,2,28),[0,0,0],50),true);
 });
 test('Wind maximum speed is a conservative bound for combined local and global field',()=>{
- const world=new World(),w=new WindField(world),e=world.createEntity();w.createZone(e,{velocity:[3,4,0],radius:10});w.configure({enabled:true,velocity:[0,0,4],gust:.5,period:4,turbulence:2});w.prepare(1);assert.equal(w.maxSpeed,13);
+ const world=new World(),w=new WindField(world),e=world.createActant();w.createZone(e,{velocity:[3,4,0],radius:10});w.configure({enabled:true,velocity:[0,0,4],gust:.5,period:4,turbulence:2});w.prepare(1);assert.equal(w.maxSpeed,13);
  for(let i=-10;i<=10;i++)assert.ok(Math.hypot(...w.sample([i,0,0]))<=w.maxSpeed+1e-9);w.configure({enabled:false});w.prepare(0);assert.equal(w.maxSpeed,0);
 });
 
@@ -78,14 +78,14 @@ test('Final impostor draw switches to the rigid pipeline, mixed batch retains wi
  assert.match(renderWGSL,/if\(USE_WIND && material.maps.x>=0.0\)/);
 });
 test('Opaque wind receivers opt out of impostors only by normal render rules, masks still mesh only',()=>{
- const world=new World(),w=new WindField(world),e=world.createEntity(),r=e.addComponent('render',{mesh:{},material:{alphaMode:'opaque'}});w.createReceiver(e,{windLOD:false});
+ const world=new World(),w=new WindField(world),e=world.createActant(),r=e.addComponent('render',{mesh:{},material:{alphaMode:'opaque'}});w.createReceiver(e,{windLOD:false});
  assert.equal(lodFlags(r),0);e.updateComponent('render',{impostor:false});assert.equal(lodFlags(r),2);e.updateComponent('render',{impostor:true,lod:false});assert.equal(lodFlags(r),1);e.updateComponent('render',{lod:true,material:{alphaMode:'mask'}});assert.equal(lodFlags(r),2);
 });
 
 test('instance packing resolves occlusion and wind once and preserves sparse upload ranges',()=>{
  const world=new World(),mesh={radius:1},material={alphaMode:'opaque'},items=[],entities=[];let windReads=0;
  for(let i=0;i<5;i++){
-  const e=world.createEntity(),get=e.getComponent.bind(e);e.getComponent=type=>{if(type==='wind')windReads++;return get(type);};entities.push(e);
+  const e=world.createActant(),get=e.getComponent.bind(e);e.getComponent=type=>{if(type==='wind')windReads++;return get(type);};entities.push(e);
   items.push(e.addComponent('render',{mesh,material,occluder:i!==2,color:[.25,.5,.75,1]}));
  }
  const b={items,mesh,material,capacity:5,versions:new Float64Array(5).fill(-1),data:new Float32Array(140),instances:{},castShadows:true};

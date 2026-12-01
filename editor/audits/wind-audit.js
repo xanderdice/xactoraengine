@@ -6,13 +6,13 @@ export async function auditWind(engine,returnCamera,box,wallMaterial){
  const saved={wind:w.settings,sky:r.environment.background,fog:r.fog.enabled,shadows:r.shadows.enabled,cache:r.shadows.cache,occlusion:r.occlusion.enabled,occlusionCache:r.occlusion.cache,culling:r.culling,metrics:r.geometryMetricsInterval,lod:r.lod.enabled,impostors:r.impostors.enabled,threshold:r.impostors.threshold,time:r.lastGameTime,unscaled:r.lastUnscaledTime};
  const zones=[...(engine.world.components.get('windZone')??[])].map(c=>[c,c.enabled]);
  const lights=[...(engine.world.components.get('light')??[])].map(c=>[c,c.enabled]);
- const create=name=>{const e=engine.createEntity(name);entities.push(e);return e;};
+ const create=name=>{const e=engine.createActant(name);entities.push(e);return e;};
  const compare=(a,b)=>{if(a.length!==b.length)throw Error('Wind audit resolution changed');let count=0;for(let i=0;i<a.length;i++)if(a[i]!==b[i])count++;return count;};
  let mesh,mat,opaque,result;
  d.pushErrorScope('validation');
  try{
   for(const [c] of zones)c.enabled=false;
-  for(const [c] of lights)c.entity.setComponentEnabled('light',false);
+  for(const [c] of lights)c.actant.setComponentEnabled('light',false);
   r.environment.background=false;r.fog.enabled=false;r.shadows.enabled=false;r.shadows.cache=true;r.occlusion.enabled=false;r.occlusion.cache=true;r.culling=true;r.geometryMetricsInterval=0;
   const cam=create('Wind audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:35,fov:60});
   const sx=Math.min(1,Math.max(.01,r.width/r.height));
@@ -26,7 +26,7 @@ export async function auditWind(engine,returnCamera,box,wallMaterial){
   const changedChannels=compare(calm.pixels,windy.pixels),repeatDifferentChannels=compare(windy.pixels,repeat.pixels);
   if(!changedChannels||repeatDifferentChannels||windy.stats.windInstanceUploadBytes!==0)throw Error('Wind HDR or instance upload mismatch');
   plant.updateComponent('wind',{windLOD:5});const lodOff=await sample();const lodOffDifferentChannels=compare(calm.pixels,lodOff.pixels);
-  const lodBatch=[...r.batches.values()].find(b=>b.items.some(c=>c.entity===plant));
+  const lodBatch=[...r.batches.values()].find(b=>b.items.some(c=>c.actant===plant));
   if(lodOffDifferentChannels||lodBatch.windActive)throw Error('Wind LOD did not bypass vertex variant');
   plant.updateComponent('wind',{windLOD:false});const lodRestored=await sample();const lodRestoreDifferentChannels=compare(windy.pixels,lodRestored.pixels);
   if(lodRestoreDifferentChannels)throw Error('Wind LOD reentry mismatch');
@@ -65,7 +65,7 @@ export async function auditWind(engine,returnCamera,box,wallMaterial){
   if(meshNear.geometry.impostorInstances!==0||meshNear.geometry.visibleInstances!==1||!nearChanged)throw Error('Wind near mesh not animated');
   // Structural churn unrelated to the wind receiver must keep its instance
   // binding and bent HDR pixels. Full refresh remains the reference.
-  const windBatch=[...r.batches.values()].find(b=>b.items.some(c=>c.entity===plant)),windBinding=windBatch.computeGroup;
+  const windBatch=[...r.batches.values()].find(b=>b.items.some(c=>c.actant===plant)),windBinding=windBatch.computeGroup;
   const page=create('Independent wind audit page');page.transform.setPosition(1000,10000,-10);page.addComponent('render',{mesh:box,material:wallMaterial,castShadows:false,lod:false,impostor:false});
   const incremental=await sample(),retainedBinding=windBatch.computeGroup===windBinding;
   engine.world.touch();const forced=await sample();page.destroy();const restored=await sample();
@@ -78,14 +78,14 @@ export async function auditWind(engine,returnCamera,box,wallMaterial){
   // Near member behind camera shares the batch; the far proxy must still be rigid.
   const mixed=create('Wind impostor mixed receiver');mixed.transform.setPosition(0,9999,10);mixed.addComponent('render',{mesh,material:opaque,castShadows:true,lod:true,impostor:true});engine.createWind(mixed,{maxDisplacement:sx,windLOD:false});
   const mixedA=await sample();w.configure({velocity:[-10,0,0]});const mixedB=await sample();const mixedDifferent=compare(mixedA.pixels,mixedB.pixels);
-  if(mixedA.geometry.impostorInstances!==1||mixedDifferent||![...r.batches.values()].some(b=>b.items.some(c=>c.entity===mixed)&&b.windActive&&b.items.length===2))throw Error('Wind mixed impostor mismatch');
+  if(mixedA.geometry.impostorInstances!==1||mixedDifferent||![...r.batches.values()].some(b=>b.items.some(c=>c.actant===mixed)&&b.windActive&&b.items.length===2))throw Error('Wind mixed impostor mismatch');
   mixed.destroy();plant.transform.setPosition(0,9999,-10);w.configure({velocity:[10,0,0]});const meshReturn=await sample();const returnDifferent=compare(meshNear.pixels,meshReturn.pixels);
   if(meshReturn.geometry.impostorInstances!==0||returnDifferent)throw Error('Wind impostor return mismatch');
   const impostorLOD={nearChanged,proxyDifferent,mixedDifferent,returnDifferent,impostorTriangles:proxy.geometry.submittedTriangles,impostorOnlyBatches:proxy.stats.windImpostorOnlyBatches,cachedViews:proxyOther.stats.shadowCachedViews,shadowDraws:proxyOther.stats.shadowDrawCalls};
   result={batchReuse,impostorLOD,lodOffDifferentChannels,lodRestoreDifferentChannels,compactDifferentChannels,compactFrustumVisible:compactFrustum.geometry.visibleInstances,compactHiZVisible:compactHiZ.geometry.visibleInstances,distantShadowCachedViews:distantMoved.stats.shadowCachedViews,distantShadowDraws:distantMoved.stats.shadowDrawCalls,mode:'Native HDR pixel equality, geometry counts and shadow cache; not a sustained GPU timing benchmark',changedChannels,repeatDifferentChannels,localDifferentChannels,occlusionDifferentChannels,frustumVisible:frustum.geometry.visibleInstances,hizVisible:hiz.geometry.visibleInstances,revealedVisible:revealed.geometry.visibleInstances,windInstanceUploadBytes:windy.stats.windInstanceUploadBytes,shadowCachedViews:shadowCached.stats.shadowCachedViews,shadowMovedCachedViews:shadowMoved.stats.shadowCachedViews,shadowMovedDraws:shadowMoved.stats.shadowDrawCalls,cameraExtraBytes:CAMERA_BYTES-CAMERA_BASE_BYTES};
  }finally{
   for(const e of entities.reverse())if(!e.destroyed)e.destroy();if(opaque){r.impostors.invalidate(opaque);r.materials.delete(opaque);r.resources.release(opaque.buffer);}r.lod.enabled=saved.lod;r.impostors.threshold=saved.threshold;r.impostors.enabled=saved.impostors;if(mesh)releaseStaticMesh(r,mesh);if(mat){r.materials.delete(mat);r.resources.release(mat.buffer);}
-  for(const [c,enabled] of zones)c.enabled=enabled;for(const [c,enabled] of lights)c.entity.setComponentEnabled('light',enabled);
+  for(const [c,enabled] of zones)c.enabled=enabled;for(const [c,enabled] of lights)c.actant.setComponentEnabled('light',enabled);
   w.configure(saved.wind);r.environment.background=saved.sky;r.fog.enabled=saved.fog;r.shadows.enabled=saved.shadows;r.shadows.cache=saved.cache;r.occlusion.enabled=saved.occlusion;r.occlusion.cache=saved.occlusionCache;r.culling=saved.culling;r.geometryMetricsInterval=saved.metrics;r.lastGameTime=saved.time;r.lastUnscaledTime=saved.unscaled;
   try{r.render(returnCamera);await d.queue.onSubmittedWorkDone();}finally{const error=await d.popErrorScope();if(error)throw Error(error.message);}
  }

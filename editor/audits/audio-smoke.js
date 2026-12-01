@@ -10,7 +10,7 @@ export async function auditAudio() {
         const ctx = await audio.unlock();
         check(ctx.state === 'running', 'AudioContext not running');
         const buffer = ctx.createBuffer(1, Math.ceil(ctx.sampleRate / 10), ctx.sampleRate);
-        const make = props => {const e = world.createEntity();e.addComponent('audioSource', props);return e;};
+        const make = props => {const e = world.createActant();e.addComponent('audioSource', props);return e;};
         const music = make({bus:'music', spatial:false, loop:true}), spatial = make({bus:'sfx', loop:true});
         const a = audio.play(music, buffer), b = audio.play(spatial, buffer);
         audio.setBusVolume('music', .25);

@@ -15,6 +15,14 @@ export function cameraRelativeMove(camera, x, z) {
     return {x:x*fz+z*fx,z:z*fz-x*fx};
 }
 
+const defaultTouchLayout=Object.freeze({moveEnd:.5,jumpStart:.75,jumpTop:.75,radius:64});
+export function touchLayout(value=defaultTouchLayout){
+    if(!value||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).some(key=>!Object.hasOwn(defaultTouchLayout,key)))throw Error('Invalid touch layout');
+    const out={...defaultTouchLayout,...value};
+    if(!Object.values(out).every(Number.isFinite)||out.moveEnd<.15||out.moveEnd>.75||out.jumpStart<out.moveEnd||out.jumpStart>.95||out.jumpTop<.25||out.jumpTop>.95||out.radius<12||out.radius>128)throw Error('Invalid touch layout');
+    return out;
+}
+
 /** Raw browser input scoped to a focusable canvas. No polling or per-frame work. */
 export class Input {
     constructor(canvas) {
@@ -23,7 +31,7 @@ export class Input {
         this.pointers = new Map();
         this.events = new AbortController();
         this.cameraDX=this.cameraDY=this.cameraWheel=0;
-        this.touchEnabled=false;
+        this.touchEnabled=false;this.touchLayout=defaultTouchLayout;
         this.moveTouch=this.lookTouch=this.jumpTouch=null;
         this.touchDX=this.touchDY=0;
         this.touchJump=false;
@@ -54,9 +62,10 @@ export class Input {
                 if(r.width>0&&r.height>0){
                     canvas.focus?.({preventScroll:true});
                     const x=(pointer.x-r.left)/r.width,y=(pointer.y-r.top)/r.height;
-                    if(x<.5){
-                        if(!this.moveTouch){this.moveTouch=pointer;pointer.originX=pointer.x;pointer.originY=pointer.y;pointer.radius=Math.max(12,Math.min(64,r.width*.2,r.height*.3));}
-                    }else if(x>=.75&&y>=.75){
+                    const layout=this.touchLayout;
+                    if(x<layout.moveEnd){
+                        if(!this.moveTouch){this.moveTouch=pointer;pointer.originX=pointer.x;pointer.originY=pointer.y;pointer.radius=Math.max(12,Math.min(layout.radius,r.width*.2,r.height*.3));}
+                    }else if(x>=layout.jumpStart&&y>=layout.jumpTop){
                         if(!this.jumpTouch){this.jumpTouch=pointer;this.touchJump=true;}
                     }else if(!this.lookTouch)this.lookTouch=pointer;
                 }
@@ -124,9 +133,11 @@ export class Input {
     exitPointerLock(){if(this.lockRequest)this.lockRequest.cancelled=true;if(this.pointerLocked())this.canvas.ownerDocument.exitPointerLock?.();}
     mouseButtons(){let buttons=0;for(const p of this.pointers.values())if(p.type==='mouse')buttons|=p.buttons;return buttons;}
     // Opt-in canvas gestures; raw pointers remain available to custom UI.
-    setTouchControls(enabled=true){
+    setTouchControls(enabled=true,layout=defaultTouchLayout){
         enabled=!!enabled&&!this.events.signal.aborted;
-        if(enabled===this.touchEnabled)return;
+        const next=enabled?touchLayout(layout):this.touchLayout;
+        if(enabled===this.touchEnabled){if(enabled&&Object.keys(next).some(key=>next[key]!==this.touchLayout[key])){this.clear();this.touchLayout=next;}return;}
+        this.touchLayout=next;
         this.clear();this.touchEnabled=enabled;
         const style=this.canvas.style;
         if(style){

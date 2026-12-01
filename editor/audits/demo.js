@@ -59,7 +59,7 @@ import { textureFormat } from '../../src/gpu/textures.js';
 import { decodeHDR,half,proceduralSky } from '../../src/renderer/environment.js';
 import { xactoraengine, Script, boxGeometry, sphereGeometry, createAnimationGraph, AnimationController } from '../../src/engine.js';
 const delta=(a,b)=>{let n=0;for(let i=0;i<a.length;i++)n+=Number(a[i]!==b[i]);return n;};
-window.demoVersion='0.9.90';
+window.demoVersion='0.9.111';
 const $ = id => document.getElementById(id);
 $('auditVersion').textContent=window.demoVersion;
 const canvas = $('view');
@@ -140,7 +140,7 @@ try {
     const ballMat = r.createMaterial({ color: [1, .25, .055, 1], roughness: .32 });
     const glow = r.createMaterial({ color: [.15, .6, 1, 1], emissive: 3 });
     function object(name, mesh, material, pos, scale, color) {
-        const e = engine.createEntity(name);
+        const e = engine.createActant(name);
         e.transform.setPosition(...pos).setScale(...scale);
         e.addComponent('render', { mesh, material, color });
         return e;
@@ -150,7 +150,7 @@ try {
         // Open-front test room: geometry, not baked artistic shadows or fake bounce lights.
         const matte=r.createMaterial({roughness:.85,weatherExposure:1}), ceramic=r.createMaterial({roughness:.22}), chrome=r.createMaterial({metallic:1,roughness:.12}), brushed=r.createMaterial({metallic:1,roughness:.48});
         const solid=(name,pos,scale,color,mat=matte)=>object(name,box,mat,pos,scale,color).updateComponent('render',{lod:false,impostor:false});
-        const floor=solid('Lab floor',[0,-.25,-1.5],[9,.5,9],[.68,.65,.61,1]).entity;
+        const floor=solid('Lab floor',[0,-.25,-1.5],[9,.5,9],[.68,.65,.61,1]).actant;
         floorReceiver=floor;floorMaterial=matte;floorBakeOptions={roughness:.85,weatherExposure:1};
         for(const b of LAB_BOXES)if(b.name!=='Lab normal map sample')solid(b.name,b.pos,b.scale,b.color);
         for(const [name,mat,pos,color] of [
@@ -182,30 +182,30 @@ try {
         object('Metal', sphere, metal, [Math.cos(a) * 4, 1, Math.sin(a) * 4], [1.5, 1.5, 1.5], [.5, .72, .9, 1]);
     }
     }
-    const sun = engine.createEntity('Sun');
+    const sun = engine.createActant('Sun');
     const sunlight = sun.addComponent('light', { type: 'directional', bakeMode:'dynamic', direction: [-.4, -.9, -.2], color: [1, .86, .7], intensity: 4, castShadows: true, shadowDistance: 24, shadowCascades: 1 });
-    const ambient = engine.createEntity('Ambient');
+    const ambient = engine.createActant('Ambient');
     const ambientLight = ambient.addComponent('light', { type: 'ambient', bakeMode:'dynamic', color: [.48, .62, 1], intensity: .25 });
     const light = object('Blue emitter', sphere, glow, [0, 3, 0], [.6, .6, .6]);
     const point = light.addComponent('light', { type: 'point', color: [.1, .45, 1], intensity: 75, range: 12, castShadows: false, lensFlare:true, flareIntensity:1, flareRadius:.31 });
     light.updateComponent('render', {castShadows:false,mobility:'dynamic'});
-    const spotEntity = engine.createEntity('Warm Spot');
-    spotEntity.transform.setPosition(5,7,3);
-    const spot = spotEntity.addComponent('light', {type:'spot',bakeMode:'mixed',direction:[-.55,-1,-.3],color:[1,.68,.38],intensity:150,range:18,innerAngle:22,outerAngle:38,castShadows:true});
+    const spotActant = engine.createActant('Warm Spot');
+    spotActant.transform.setPosition(5,7,3);
+    const spot = spotActant.addComponent('light', {type:'spot',bakeMode:'mixed',direction:[-.55,-1,-.3],color:[1,.68,.38],intensity:150,range:18,innerAngle:22,outerAngle:38,castShadows:true});
     if(city){
     for(const b of CITY_EXTRAS){const e=object(b.name,box,objects,b.pos,b.scale,b.color);if(b.occluder)e.updateComponent('render',{occluder:true});}
-    }else{light.setEnabled(false);spotEntity.setEnabled(false);}
+    }else{light.setEnabled(false);spotActant.setEnabled(false);}
     light.addComponent('audioSource', { spatial: true, volume: .15 });
     class OrbitLight extends Script {
-        initialize() { this.angle = 0; }
-        update(dt) {
-            this.angle += dt * this.attributes.speed;
-            this.entity.transform.setPosition(Math.sin(this.angle) * 2, 3, Math.cos(this.angle) * 2);
+        onInitialize() { this.angle = 0; }
+        onUpdate() {
+            this.angle += this.dt * this.attributes.speed;
+            this.actant.transform.setPosition(Math.sin(this.angle) * 2, 3, Math.cos(this.angle) * 2);
         }
     }
     const orbit = engine.scripts.add(light, OrbitLight, { speed: .65 });
     $('scriptToggle').onchange = event => { orbit.enabled = event.target.checked; };
-    const camera = engine.createEntity('Camera');
+    const camera = engine.createActant('Camera');
     const target = [0, 1, 0];
     camera.addComponent('camera', { target, fov: 60, near: .1, far: 180 });
     camera.addComponent('audioListener', { target });
@@ -218,7 +218,7 @@ try {
     moveCamera();
     if(textureFlags.get('wind')==='1')engine.wind.configure({enabled:true,velocity:[2,0,.5],gust:.4,period:6,turbulence:.3,wavelength:32});
     let particlePreview=null;
-    if(textureFlags.get('particles')==='1'){const emitter=engine.createEntity('Particle preview');emitter.transform.setPosition(0,mountain?terrainSurface(0,-65)+3:3,mountain?-65:0);particlePreview=await engine.createParticleEmitter(emitter,{count:1024,size:.045,velocity:[0,2,0],spread:[1.3,1.4,1.3],acceleration:[0,-.8,0],color:[4,1,.15,.7],windResponse:1});}
+    if(textureFlags.get('particles')==='1'){const emitter=engine.createActant('Particle preview');emitter.transform.setPosition(0,mountain?terrainSurface(0,-65)+3:3,mountain?-65:0);particlePreview=await engine.createParticleEmitter(emitter,{count:1024,size:.045,velocity:[0,2,0],spread:[1.3,1.4,1.3],acceleration:[0,-.8,0],color:[4,1,.15,.7],windResponse:1});}
     const keys = new Set();
     addEventListener('keydown', e => {
         if(auditLock.busy)return;
@@ -239,7 +239,7 @@ try {
     addEventListener('blur',()=>orbitInput.cancel());
     canvas.addEventListener('lostpointercapture',e=>orbitInput.cancel(e));
     // Both modes run in the real loop; manual mode samples actual mouse/touch input.
-    const memorySample=()=>({bytes:r.resources.bytes,resources:r.resources.live.size,entities:engine.world.entities.size});
+    const memorySample=()=>({bytes:r.resources.bytes,resources:r.resources.live.size,entities:engine.world.actants.size});
     function beginCameraTest(seconds,turns,manual){
         if(!engine.running||auditLock.busy||physicsLab||sweep)throw Error('Camera test requires an active orbit camera and no audit');
         if(!Number.isFinite(seconds)||seconds<1||seconds>600||!Number.isFinite(turns)||Math.abs(turns)>20)throw Error('Invalid camera test');
@@ -309,11 +309,11 @@ try {
         prop('Low step',[0,y+.10,-2.3],[3,.2,1.5],[.3,.7,.35,1]);
         prop('High wall',[0,y+1,-5],[8,2,.35],[.8,.28,.18,1]);
         prop('Side wall',[4,y+1,0],[.35,2,8],[.65,.4,.2,1]);
-        const tr=engine.createEntity('Trigger zone');entities.push(tr);tr.transform.setPosition(-3,y+.8,-1);tr.addComponent('collider',{type:'box',halfExtents:[1,.8,1],trigger:true});
+        const tr=engine.createActant('Trigger zone');entities.push(tr);tr.transform.setPosition(-3,y+.8,-1);tr.addComponent('collider',{type:'box',halfExtents:[1,.8,1],trigger:true});
         // Flat visible marker, not a solid collider.
         const marker=object('Trigger marker',box,glow,[-3,y+.015,-1],[2,.02,2]);entities.push(marker);marker.updateComponent('render',{castShadows:false});
-        const player=engine.createEntity('Character');entities.push(player);player.transform.setPosition(0,y,1);player.addComponent('character',{radius:.35,height:1.8,speed:4,stepHeight:.28});
-        const rig=engine.createEntity('Animated character visual');player.addChild(rig);const animator=addRobot(engine,objects,rig);
+        const player=engine.createActant('Character');entities.push(player);player.transform.setPosition(0,y,1);player.addComponent('character',{radius:.35,height:1.8,speed:4,stepHeight:.28});
+        const rig=engine.createActant('Animated character visual');player.addChild(rig);const animator=addRobot(engine,objects,rig);
         const clips=[robotIdle,robotWalk],controller=new AnimationController(robotGraph,{duration:s=>clips[s.clip].duration,play:(s,fade)=>rig.updateComponent('animator',{clip:clips[s.clip],loop:s.loop,speed:s.speed,seek:s.seek,fadeDuration:fade,playRevision:(animator.playRevision??0)+1})});engine.animation.addController(rig,controller);
         // Two native constraints use the same physics world as the player.
         const anchor=object('Pendulum anchor',box,metal,[-2.8,y+3.2,-2.7],[.25,.25,.25]);entities.push(anchor);
@@ -369,7 +369,7 @@ try {
             dx -= 1;
         if (keys.has('d'))
             dx += 1;
-        physicsLab.controller.set('moving',!!(dx||dz));if(dx||dz)physicsLab.rig.transform.setRotation(0,Math.atan2(dx,dz),0);engine.physics.setCharacterMove(physicsLab.player,dx,dz);for(const ev of engine.physics.triggerEvents)if(ev.entity===physicsLab.player&&ev.type!=='stay')$('message').textContent=`Trigger: ${ev.type}`;
+        physicsLab.controller.set('moving',!!(dx||dz));if(dx||dz)physicsLab.rig.transform.setRotation(0,Math.atan2(dx,dz),0);engine.physics.setCharacterMove(physicsLab.player,dx,dz);for(const ev of engine.physics.triggerEvents)if(ev.actant===physicsLab.player&&ev.type!=='stay')$('message').textContent=`Trigger: ${ev.type}`;
     });
     function timeOfDay() {
         const hour=Number($('time').value),solar=bakeSun(hour),day=solar.intensity/4;
@@ -385,7 +385,7 @@ try {
     timeOfDay();
     $('mountainControls').hidden=!mountain;
     $('lightingGuide').hidden=!(lighting||city);
-    if(floorReceiver){bakedFloor=installBakedFloor({renderer:r,entity:floorReceiver,mesh:box,material:floorMaterial,options:floorBakeOptions,scene,config:BAKE_SCENES[scene],preview:$('lightmapPreview'),strength:$('lightmapIntensity'),compatible:()=>Math.abs(Number($('time').value)-BAKE_SCENES[scene].hour)<.001&&Number($('iblStrength').value)===1&&$('ibl').checked&&!engine.weather.enabled&&!r.environment.dominantSource&&r.environment.source===proceduralSky,message:$('lightmapState'),format:textureFlags.get('lightmapFormat')==='rgba16float'?'rgba16float':'auto'});
+    if(floorReceiver){bakedFloor=installBakedFloor({renderer:r,actant:floorReceiver,mesh:box,material:floorMaterial,options:floorBakeOptions,scene,config:BAKE_SCENES[scene],preview:$('lightmapPreview'),strength:$('lightmapIntensity'),compatible:()=>Math.abs(Number($('time').value)-BAKE_SCENES[scene].hour)<.001&&Number($('iblStrength').value)===1&&$('ibl').checked&&!engine.weather.enabled&&!r.environment.dominantSource&&r.environment.source===proceduralSky,message:$('lightmapState'),format:textureFlags.get('lightmapFormat')==='rgba16float'?'rgba16float':'auto'});
         $('lightmapPreview').checked=textureFlags.get('lightmaps')!=='0';const strength=textureFlags.get('lightmapStrength');if(strength!==null&&strength.trim()!==''&&Number.isFinite(Number(strength))&&Number(strength)>=0&&Number(strength)<=2)$('lightmapIntensity').value=strength;else if(textureFlags.get('lightmaps')==='1')$('lightmapIntensity').value='1';await bakedFloor.apply();}
 
     function syncFog(){const f=r.fog;$('fogMode').value=f.mode;$('fogPreset').value=f.preset;$('fogDensity').value=f.density;$('fogStrength').value=f.intensity;$('fogStart').value=f.start;$('fogEnd').value=f.end;$('fogManual').hidden=f.preset!=='manual';$('fogDistanceFields').hidden=f.mode!=='distance';$('fogDensityField').hidden=f.mode==='distance';}
@@ -506,7 +506,7 @@ try {
             if(!r.lod.enabled)throw Error('Activá GPU LOD antes de abrir la vista de prueba');await sphere.lodReady;if(!sphere.lod)throw Error('LOD aún no disponible');
             r.resize();r.impostors.request(sphere,metal);const key=r.impostors.key(sphere,metal);for(let i=0;i<100&&!r.impostors.records.has(key)&&r.impostors.pending.size;i++)r.impostors.tick();
             const spec=r.impostors.spec({mesh:sphere,material:metal})??sphere.lod,t=r.lod.effectiveThresholds(spec),diameters=[Math.max(90,t[0]*1.5),...t.map((v,i)=>i===t.length-1?v*.65:(v+t[i+1])*.5)];
-            const entities=[],fov=60,cam=engine.createEntity('LOD showcase camera');entities.push(cam);cam.transform.setPosition(0,10000,0);const depths=diameters.map(d=>transitionDepth(1,r.height,fov,d));cam.addComponent('camera',{target:[0,10000,-1],fov,near:.1,far:Math.max(1000,...depths.map(d=>d*2))});
+            const entities=[],fov=60,cam=engine.createActant('LOD showcase camera');entities.push(cam);cam.transform.setPosition(0,10000,0);const depths=diameters.map(d=>transitionDepth(1,r.height,fov,d));cam.addComponent('camera',{target:[0,10000,-1],fov,near:.1,far:Math.max(1000,...depths.map(d=>d*2))});
             for(let i=0;i<depths.length;i++){const z=depths[i],ndc=-.75+1.5*i/Math.max(1,depths.length-1),x=ndc*z*Math.tan(Math.PI/6)*r.width/r.height;const e=object(i===depths.length-1&&spec.impostor?'Impostor':'LOD '+i,sphere,metal,[x,10000,-z],[2,2,2]);e.updateComponent('render',{castShadows:false});entities.push(e);}
             showcase={entities,debug:r.lod.debug};engine.camera=cam;debugLOD(true);button.textContent='Volver a ciudad';$('message').textContent='Vista de LOD: de izquierda a derecha, cada nivel. El último impostor es rojo si está disponible. No es una prueba de FPS; para recalcular tras cambiar la configuración, cerrá y volvé a abrir la vista.';
         }catch(e){$('message').textContent=e.message;auditSuite.error(e);}finally{button.disabled=false;}
@@ -518,7 +518,7 @@ try {
             r.lod.configure({mode:'auto',profile:'balanced'});r.lod.debug=false;
             await sphere.lodReady;r.lod.enabled=true;r.impostors.enabled=true;r.impostors.threshold=12;r.shadows.enabled=false;r.occlusion.enabled=false;r.culling=true;r.environment.background=false;
             test=object('Impostor audit',sphere,metal,[0,10000,0],[2,2,2]);test.updateComponent('render',{castShadows:false});
-            cam=engine.createEntity('Impostor audit camera');cam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:1000});r.resize();
+            cam=engine.createActant('Impostor audit camera');cam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:1000});r.resize();
             r.impostors.request(sphere,metal);const key=r.impostors.key(sphere,metal);
             for(let i=0;i<100&&!r.impostors.records.has(key);i++)r.impostors.tick();
             if(!r.impostors.records.has(key))throw Error(r.impostors.error||'Impostor no generado');
@@ -582,7 +582,7 @@ try {
         try{
             r.lod.configure({mode:'auto',profile:'balanced'});await sphere.lodReady;if(!sphere.lod)throw Error(sphere.lodError||'No se generaron niveles');
             test=object('LOD test',sphere,metal,[0,10000,0],[2,2,2]);test.updateComponent('render',{castShadows:false,impostor:false});
-            cam=engine.createEntity('LOD audit camera');cam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:1000});r.occlusion.enabled=false;r.culling=true;r.shadows.enabled=false;
+            cam=engine.createActant('LOD audit camera');cam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:1000});r.occlusion.enabled=false;r.culling=true;r.shadows.enabled=false;
             r.impostors.threshold=0.01;
             const result={levels:sphere.lod.meshes.map(m=>m.indexCount/3),thresholds:r.lod.effectiveThresholds(sphere.lod),profile:r.lod.profile,mode:r.lod.mode,samples:[]};
             for(const level of new Set([0,1,sphere.lod.meshes.length-1])){
@@ -603,7 +603,7 @@ try {
     function makeStressLights(overlap=false,baseY=0){
         const result=[];
         for(let i=0;i<96;i++){
-            const e=engine.createEntity('Cluster test light');
+            const e=engine.createActant('Cluster test light');
             e.transform.setPosition(overlap?0:(i%12-5.5)*5,baseY+3,overlap?0:(Math.floor(i/12)-3.5)*5);
             e.addComponent('light',{type:'point',range:overlap?1000:6,intensity:overlap?.2:15,color:[.25+(i%3===0?.75:0),.25+(i%3===1?.75:0),.25+(i%3===2?.75:0)],castShadows:false});result.push(e);
         }return result;
@@ -639,7 +639,7 @@ try {
     $('full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
     $('ray').onclick = () => {
         const m = camera.transform.update(), o = [m[12], m[13], m[14]], h = engine.physics.raycast(o, target.map((v, i) => v - o[i]));
-        $('message').textContent = h ? `Impacto: ${h.entity.name} a ${h.distance.toFixed(2)} m` : 'Sin impacto';
+        $('message').textContent = h ? `Impacto: ${h.actant.name} a ${h.distance.toFixed(2)} m` : 'Sin impacto';
     };
     $('sound').onclick = async () => {
         try {
@@ -810,7 +810,7 @@ try {
             const compact=({pixels,...rest})=>rest;const result={mode:'Frozen game clock, warmed serialized HDR readback; two strict repeats',stableVisibility:r.stableVisibility,changed,repeatDelta,repeat2Delta,restoredDelta,clear:compact(clear),middle:compact(middle),overcast:compact(overcast),additionalGPUBytes:overcast.bytes-clear.bytes};
             auditSuite.log('Weather GPU audit JSON',JSON.stringify(result));
             // Sky-only fixture: no visible geometry or changing illumination.
-            const skyCamera=engine.createEntity('Cloud audit camera'),skySaved={enabled:env.enabled,background:env.background,intensity:env.intensity,interval:r.profiler.interval};
+            const skyCamera=engine.createActant('Cloud audit camera'),skySaved={enabled:env.enabled,background:env.background,intensity:env.intensity,interval:r.profiler.interval};
             try{
                 skyCamera.transform.setPosition(0,10000,0);skyCamera.addComponent('camera',{target:[0,10001,-1],fov:50,near:.1,far:100});
                 env.enabled=true;env.background=true;env.intensity=1;
@@ -838,7 +838,7 @@ try {
         const button=$('clusterAudit');button.disabled=true;
         const saved={enabled:r.clusters.enabled,cache:r.clusters.cache,scale:r.resolutionScale,running:engine.running,metrics:r.geometryMetricsInterval,debug:r.lod.debug,lod:r.lod.enabled,shadows:r.shadows.enabled};
         engine.stop();r.lod.debug=false;r.lod.enabled=false;r.shadows.enabled=false;r.geometryMetricsInterval=0;r.setResolutionScale(.25);let temporary=[],fixtures=[];
-        const y=10000,auditCamera=engine.createEntity('Cluster audit camera');auditCamera.transform.setPosition(15,y+14,23);auditCamera.addComponent('camera',{target:[0,y+1,0],fov:60,near:.1,far:180});
+        const y=10000,auditCamera=engine.createActant('Cluster audit camera');auditCamera.transform.setPosition(15,y+14,23);auditCamera.addComponent('camera',{target:[0,y+1,0],fov:60,near:.1,far:180});
         async function sample(enabled,cam=auditCamera){
             r.clusters.enabled=enabled;engine.device.pushErrorScope('validation');
             try{r.render(cam);await engine.device.queue.onSubmittedWorkDone();r.render(cam);const pixels=await r.readHDR();const lists=await r.clusters.measure();return {pixels,lists,stats:{...r.stats}};}
@@ -901,11 +901,11 @@ try {
         const sh=r.shadows,env=r.environment,entities=[],lights=[...(engine.world.components.get('light')??[])].map(c=>[c,c.enabled]);
         const saved={running:engine.running,enabled:sh.enabled,resolution:sh.resolution,cache:sh.cache,coarseCulling:sh.coarseCulling,maxViews:sh.maxViews,background:env.background,weather:env.weather,fog:r.fog.enabled,occlusion:r.occlusion.enabled,lod:r.lod.enabled,debug:r.lod.debug,culling:r.culling,metrics:r.geometryMetricsInterval};
         engine.stop();r.device.pushErrorScope('validation');
-        const create=name=>{const e=engine.createEntity(name);entities.push(e);return e;};
+        const create=name=>{const e=engine.createActant(name);entities.push(e);return e;};
         const add=(name,pos,scale,castShadows)=>{const e=object(name,box,objects,pos,scale,[.8,.8,.8,1]);entities.push(e);e.updateComponent('render',{castShadows,lod:false,impostor:false});return e;};
         
         try{
-            for(const [c] of lights)c.entity.setComponentEnabled('light',false);
+            for(const [c] of lights)c.actant.setComponentEnabled('light',false);
             env.weather=new saved.weather.constructor();env.background=false;r.fog.enabled=false;r.occlusion.enabled=false;r.lod.enabled=false;r.lod.debug=false;r.culling=true;r.geometryMetricsInterval=0;
             sh.enabled=true;sh.resolution=256;sh.cache=true;sh.maxViews=8;
             const cam=create('Cascade audit camera');cam.transform.setPosition(0,10005,4);cam.addComponent('camera',{target:[0,10000,-8],fov:60,near:.1,far:60});
@@ -969,7 +969,7 @@ try {
             }
             auditSuite.log('Cascaded shadows GPU audit JSON', JSON.stringify({mode:'Isolated HDR fixture, native depth maps and cache; no sustained timing benchmark',changed,repeatDelta,returnDelta,legacyDifferentChannels:delta(legacy.pixels,on.pixels),splits:stats.shadowCascadeSplits,texels,legacyBytes:legacy.stats.shadowMapBytes,cascadeBytes:stats.shadowMapBytes,cachedViews:repeat.stats.shadowCachedViews,cachedDraws:repeat.stats.shadowDrawCalls,broadPhase,spatialCache,structuralCache,pcss:{changedChannels:softChanged,repeatDelta:softRepeatDelta,restoreDelta:softRestoreDelta,views:soft.stats.shadowPCSSViews,cachedViews:soft.stats.shadowCachedViews,shadowDraws:soft.stats.shadowDrawCalls,additionalMapBytes:soft.stats.shadowMapBytes-returned.stats.shadowMapBytes,timing:softTiming}}));
         }finally{
-            for(const e of entities.reverse())e.destroy();for(const [c,enabled] of lights)c.entity.setComponentEnabled('light',enabled);
+            for(const e of entities.reverse())e.destroy();for(const [c,enabled] of lights)c.actant.setComponentEnabled('light',enabled);
             Object.assign(sh,{enabled:saved.enabled,resolution:saved.resolution,cache:saved.cache,coarseCulling:saved.coarseCulling,maxViews:saved.maxViews});env.background=saved.background;env.weather=saved.weather;r.fog.enabled=saved.fog;r.occlusion.enabled=saved.occlusion;r.lod.enabled=saved.lod;r.lod.debug=saved.debug;r.culling=saved.culling;r.geometryMetricsInterval=saved.metrics;
             try{r.render(camera);await r.device.queue.onSubmittedWorkDone();}finally{const error=await r.device.popErrorScope();if(saved.running)engine.start();if(error)throw Error(error.message);}
         }
@@ -981,7 +981,7 @@ try {
         try {
             r.shadows.enabled=false;r.culling=true;r.occlusion.cache=true;
             // Isolated scene above the city, so the expected counts are exact.
-            const auditCamera=engine.createEntity('Hi-Z audit camera');temporary.push(auditCamera);
+            const auditCamera=engine.createActant('Hi-Z audit camera');temporary.push(auditCamera);
             auditCamera.transform.setPosition(0,10000,200);
             auditCamera.addComponent('camera',{target:[0,10000,180],fov:60,near:.1,far:35});
             // Scale test geometry in X to also work in portrait mode.
@@ -1030,13 +1030,13 @@ try {
         try{
             assert(post.available,post.error||'Postprocessing no disponible');
             post.enabled=true;post.debug='none';r.lod.debug=false;r.shadows.enabled=false;r.occlusion.enabled=false;r.culling=true;r.geometryMetricsInterval=0;r.environment.enabled=false;r.environment.background=false;
-            const auditCam=engine.createEntity('Post audit camera');temp.push(auditCam);auditCam.transform.setPosition(0,10002,10);auditCam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:40});
+            const auditCam=engine.createActant('Post audit camera');temp.push(auditCam);auditCam.transform.setPosition(0,10002,10);auditCam.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:40});
             r.resize();const sx=Math.min(1,Math.max(.05,r.width/r.height));
             const testObject=(name,material,pos,scale)=>{const e=object(name,box,material,pos,scale);temp.push(e);e.updateComponent('render',{castShadows:false,lod:false,impostor:false});return e;};
             testObject('Post floor',groundMat,[0,9998.6,0],[12,1,12]);
             testObject('Post bright surface',glow,[2*sx,10000,0],[1.5*sx,1.5,1.5]);
             testObject('Post contact cube',objects,[-2*sx,9999.6,0],[2*sx,2,2]);
-            const source=engine.createEntity('Post flare source');temp.push(source);source.transform.setPosition(0,10000,0);source.addComponent('light',{type:'point',range:5,intensity:1,color:[1,1,1],lensFlare:true,flareIntensity:10});
+            const source=engine.createActant('Post flare source');temp.push(source);source.transform.setPosition(0,10000,0);source.addComponent('light',{type:'point',range:5,intensity:1,color:[1,1,1],lensFlare:true,flareIntensity:10});
             Object.assign(post.ao,{enabled:true,mode:'ssao',quality:'low',radius:2,strength:1});Object.assign(post.bloom,{enabled:true,quality:'low',mode:'classic',threshold:.1,intensity:.2});Object.assign(post.streak,{enabled:true,intensity:.2,length:5});Object.assign(post.flare,{enabled:true,hdr:false,intensity:1});post.vignette.enabled=false;post.autoExposure.enabled=false;post.grading.enabled=false;post.lut.enabled=false;post.aa.enabled=false;post.sharpen.enabled=false;post.streak.quality='low';post.streak.threshold=.1;
             async function postFrame(){engine.device.pushErrorScope('validation');try{r.render(auditCam);await engine.device.queue.onSubmittedWorkDone();}finally{const validation=await engine.device.popErrorScope();if(validation)throw Error(validation.message);}}
             await postFrame();
@@ -1074,7 +1074,7 @@ try {
     $('fogAudit').onclick=async()=>{
         const running=engine.running,saved={fog:{...r.fog},background:r.environment.background,clear:r.clearColor,debug:r.lod.debug,occlusion:r.occlusion.enabled};let cam,plane,mesh,mat;engine.stop();r.lod.debug=false;r.occlusion.enabled=false;r.environment.background=false;r.clearColor=[0,0,1,1];
         try{
-            cam=engine.createEntity('Fog audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:100,fov:60});
+            cam=engine.createActant('Fog audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:100,fov:60});
             mesh=r.createMesh({vertices:new Float32Array([-1,-1,0,0,0,1,0,0,1,-1,0,0,0,1,1,0,1,1,0,0,0,1,1,1,-1,1,0,0,0,1,0,1]),indices:new Uint16Array([0,1,2,0,2,3]),radius:Math.SQRT2});mat=r.createMaterial({color:[1,0,0,1],unlit:true});plane=object('Fog audit plane',mesh,mat,[0,10000,-10],[5,5,1]);plane.updateComponent('render',{castShadows:false,lod:false,impostor:false});
             const results=[];
             for(const mode of ['off','global','distance','dense'])for(const depth of [10,90]){
@@ -1090,7 +1090,7 @@ try {
         const running=engine.running,debug=r.lod.debug,temp=[],mats=[],textures=[],savedTransparency=r.transparentBatchingEnabled,savedOcclusion=r.occlusion.enabled;let mesh;
         engine.stop();r.lod.debug=false;
         try{
-            const camera=engine.createEntity('Alpha audit camera');temp.push(camera);camera.transform.setPosition(0,10000,10);camera.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:30});
+            const camera=engine.createActant('Alpha audit camera');temp.push(camera);camera.transform.setPosition(0,10000,10);camera.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:30});
             mesh=r.createMesh({vertices:new Float32Array([-1,-1,0,0,0,1,0,0,1,-1,0,0,0,1,1,0,1,1,0,0,0,1,1,1,-1,1,0,0,0,1,0,1]),indices:new Uint16Array([0,1,2,0,2,3]),radius:Math.SQRT2});
             const mat=opts=>{const m=r.createMaterial({unlit:true,...opts});mats.push(m);return m;};
             const add=(name,m,z)=>{const e=object(name,mesh,m,[0,10000,z],[2,2,2]);temp.push(e);return e;};
@@ -1107,7 +1107,7 @@ try {
             r.setMaterialTextures(maskMaterial,{texture:r.white});const solid=await sample();
             mask.setEnabled(false);
             const customMat=await r.createCustomMaterial(`fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{return vec3f(.25,.5,1.0);}`,{unlit:true});mats.push(customMat);
-            const customEntity=add('Custom surface',customMat,4);const custom=await sample();
+            const customActant=add('Custom surface',customMat,4);const custom=await sample();
             const expected={blend:[13312,14336,13312],hole:[0,0,15360],solid:[15360,15360,15360],custom:[13312,14336,15360]};
             const result={blend,hole,solid,custom,expected,sorted:true,maskedOccluder:false};
             // Exercise the exact shared BRDF on GPU at analytically solvable normal incidence.
@@ -1125,7 +1125,7 @@ try {
             for(const k of ['blend','hole','solid','custom'])if(result[k].some((x,i)=>Math.abs(x-expected[k][i])>2))throw Error('Material GPU '+k+': '+JSON.stringify(result));
             // Overlapping planes with different instance colors in an identical
             // material, interleaved with a second material. Compare old and new.
-            customEntity.setEnabled(false);const shared=mat({color:[1,1,1,.5],alphaMode:'blend'}),other=mat({color:[1,1,0,.5],alphaMode:'blend'});
+            customActant.setEnabled(false);const shared=mat({color:[1,1,1,.5],alphaMode:'blend'}),other=mat({color:[1,1,0,.5],alphaMode:'blend'});
             for(const [z,color] of [[1,[1,0,0,1]],[2,[0,1,0,1]],[4,[0,0,1,1]]]){const e=add('Shared blend '+z,shared,z);e.updateComponent('render',{color});}
             add('Interleaved blend',other,3);r.occlusion.enabled=false;r.transparentBatchingEnabled=false;const reference=await sample();
             r.transparentBatchingEnabled=true;const ordered=await sample();const runs=r.transparentOrder.runs.filter(run=>run.batch.material===shared);

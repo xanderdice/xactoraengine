@@ -23,8 +23,8 @@ test('light influence intersects camera even when origin is outside',()=>{
     assert.equal(sphereVisible(planes,[8,0,-5],7),true);
 });
 test('renderer excludes out-of-frustum and inactive lights before shadow registration',()=>{
-    const world=new World(),camera=world.createEntity('cam');camera.addComponent('camera',{target:[0,0,-1],far:100});
-    for(const [x,range,intensity] of [[8,1,1],[8,7,1],[0,10,0]]){const e=world.createEntity();e.transform.setPosition(x,0,-5);e.addComponent('light',{type:'point',range,intensity,castShadows:true});}
+    const world=new World(),camera=world.createActant('cam');camera.addComponent('camera',{target:[0,0,-1],far:100});
+    for(const [x,range,intensity] of [[8,1,1],[8,7,1],[0,10,0]]){const e=world.createActant();e.transform.setPosition(x,0,-5);e.addComponent('light',{type:'point',range,intensity,castShadows:true});}
     const data=new ArrayBuffer(288),registered=[];
     const r={clearColor:[0,0,0,1],environment:{enabled:false,background:false,prepare(){}},fog:{enabled:false,color:[.42,.48,.54],density:.006},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32*16),shadows:{begin(){},register(l){registered.push(l);return 1;},prepare(){}},stats:{},lightCulling:true,culling:true,device:{queue:{writeBuffer(){}}},postF:new Float32Array(4),postU:new Uint32Array(4),format:'bgra8unorm'};
     Renderer.prototype.updateCamera.call(r,camera,{time:2,deltaTime:.5,unscaledTime:3,unscaledDeltaTime:.75});
@@ -33,7 +33,7 @@ test('renderer excludes out-of-frustum and inactive lights before shadow registr
     r.lightCulling=false;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);assert.equal(r.stats.localLights,2);assert.equal(registered.length,2);
     const reads=new Map(),track=l=>{const direction=l.direction;reads.set(l,0);Object.defineProperty(l,'direction',{get(){reads.set(l,reads.get(l)+1);return direction;}});return l;};
     const locals=[...world.query('light')].map(track);
-    const add=(type,direction)=>{const e=world.createEntity();e.addComponent('light',{type,direction,color:[.25,.5,.75],intensity:2});return track(e.getComponent('light'));};
+    const add=(type,direction)=>{const e=world.createActant();e.addComponent('light',{type,direction,color:[.25,.5,.75],intensity:2});return track(e.getComponent('light'));};
     const ambient=add('ambient',[0,1,0]),sun=add('directional',[3,0,4]),extra=add('directional',[0,1,0]);
     r.lightCulling=true;r.maxLocalLights=0;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);
     assert.equal(r.stats.localLights,0);assert.equal(r.stats.localLightsOverflow,1);assert.equal(r.stats.localLightsCulled,2);
@@ -84,7 +84,7 @@ test('ordered visibility packed decisions preserve source order and all five bin
 
 test('detailed geometry audit ranks actual GPU indirect counts without changing aggregate totals',async()=>{
  globalThis.GPUBufferUsage={MAP_READ:1,COPY_DST:2};globalThis.GPUMapMode={READ:1};
- const make=(id,count,indexCount,visible,levels=[])=>{const mesh={id,indexCount,vertexCount:indexCount/3};const b={mesh,items:Array(count).fill({entity:{name:`Mesh ${id}`,parent:{name:'Model'}}}),args:Uint32Array.of(indexCount,visible),lodEligible:count};if(levels.length){mesh.lod={meshes:[mesh,...levels.map(n=>({indexCount:n,vertexCount:n/3}))]};b.lod={spec:mesh.lod,args:new Uint32Array(mesh.lod.meshes.length*6)};b.lod.args[1]=1;b.lod.args[7]=visible-1;}return b;};
+ const make=(id,count,indexCount,visible,levels=[])=>{const mesh={id,indexCount,vertexCount:indexCount/3};const b={mesh,items:Array(count).fill({actant:{name:`Mesh ${id}`,parent:{name:'Model'}}}),args:Uint32Array.of(indexCount,visible),lodEligible:count};if(levels.length){mesh.lod={meshes:[mesh,...levels.map(n=>({indexCount:n,vertexCount:n/3}))]};b.lod={spec:mesh.lod,args:new Uint32Array(mesh.lod.meshes.length*6)};b.lod.args[1]=1;b.lod.args[7]=visible-1;}return b;};
  const batches=[make(1,3,300,3,[30]),make(2,2,900,2),make(3,4,6000,0)];let released=0;
  const r={batches:new Map(batches.map(b=>[b.mesh.id,b])),occlusion:{active:false},culling:true,renderSerial:42,lod:{effectiveThresholds:()=>[20]},resources:{buffer(_l,n){const data=new Uint32Array(n/4);return {data,async mapAsync(){},getMappedRange:()=>data.buffer,unmap(){}};},release(){released++;}},device:{createCommandEncoder(){return {copyBufferToBuffer(src,off,dst,out){dst.data[out/4]=src[off/4];},finish(){}};},queue:{submit(){}}}};
  const aggregate=await Renderer.prototype.measureGeometry.call(r),detailed=await Renderer.prototype.measureGeometry.call(r,{details:true});assert.equal(released,2);assert.equal(aggregate.heaviestBatches,undefined);assert.equal(detailed.submittedTriangles,aggregate.submittedTriangles);assert.equal(detailed.submittedTriangles,720);assert.deepEqual(detailed.heaviestBatches.map(b=>b.meshId),[2,1,3]);assert.deepEqual(detailed.heaviestBatches[1].lodInstances,[1,2,0,0]);assert.deepEqual(detailed.heaviestBatches[1].levelTriangles,[100,10]);assert.equal(detailed.heaviestBatches[1].submittedTriangles,120);

@@ -30,7 +30,7 @@ for(const n of [0,10000,50000]){
             createMaterial(o){const m={...o,buffer:{}};this.materials.add(m);return m;},
             createMesh(g){const m={indexCount:g.indices.length,vertexCount:g.vertices.length/8,vertex:{},index:{}};this.meshes.add(m);return m;}
         };
-        const engine={world,root:world.root,renderer,createEntity:name=>world.createEntity(name),loadGLB(input,options){return loadGLB(this,input,options);}};
+        const engine={world,root:world.root,renderer,createActant:name=>world.createActant(name),loadGLB(input,options){return loadGLB(this,input,options);}};
         const resources=new ProjectResources(engine,new Map(),async()=>({path:'model.glb',bytes}));
         let parses=0;const parse=JSON.parse;
         JSON.parse=function(s,...args){const out=parse.call(this,s,...args);if(out?.asset?.version==='2.0')parses++;return out;};

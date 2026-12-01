@@ -18,7 +18,7 @@ export function hingeConstraint(physics,c){
     return {...h,axis,otherAxis,ref,otherRef,lo,hi,limited:lo> -Math.PI||hi<Math.PI};
 }
 function sample(h){
-    const a=h.a.c.entity.transform.rotation,b=h.other.transform.rotation;
+    const a=h.a.c.actant.transform.rotation,b=h.other.transform.rotation;
     const na=rotateOffset(a,h.axis),nb=rotateOffset(b,h.otherAxis),ra=rotateOffset(a,h.ref),rb=rotateOffset(b,h.otherRef);
     const cr=cross3(na,nb),s=Math.hypot(...cr),d=clamp(dot(na,nb),-1,1),alignment=Math.atan2(s,d);
     const axis=s>EPS?cr.map(x=>x/s):ra;
@@ -27,12 +27,12 @@ function sample(h){
 }
 function change(physics,h,n,value,position){
     if(Math.abs(value)<EPS)return;
-    const e=h.a,rotation=e.c.entity.transform.rotation,r=rotateOffset(rotation,h.la),d=n.map(x=>x*value);
+    const e=h.a,rotation=e.c.actant.transform.rotation,r=rotateOffset(rotation,h.la),d=n.map(x=>x*value);
     // Keep the point anchor stationary when correcting angular DOFs. The same
     // swept translation path prevents a positional correction through scenery.
     if(position){physics.angular.rotate(e.rb,e.s.radius,d);const next=rotateOffset(rotation,h.la);physics.correctDynamic(e,r.map((x,i)=>x-next[i]));}
     else{const linear=cross3(d,r);for(let i=0;i<3;i++){e.rb.angularVelocity[i]+=d[i];e.rb.velocity[i]-=linear[i];}}
-    if(e.rb.sleeping&&Math.hypot(...d)>.001)physics.wake(e.c.entity);
+    if(e.rb.sleeping&&Math.hypot(...d)>.001)physics.wake(e.c.actant);
 }
 export function projectHinge(physics,h){
     let s=sample(h);if(s.alignment>SLOP)change(physics,h,s.axis,Math.min(.25,s.alignment*.85),true);

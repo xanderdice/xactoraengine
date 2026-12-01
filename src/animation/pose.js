@@ -1,15 +1,9 @@
-import {multiply} from '../core/math.js';
+import {multiply,composeQuatTRS as matrix,slerpQuat} from '../core/math.js';
 
 // Asset data is copied once and held privately. Poses are model-space, not world-space.
 const rigs=new WeakMap(), clips=new WeakMap(), plans=new WeakMap();
 function vector(v,n,label){if(v?.length!==n||!Array.from(v).every(x=>Number.isFinite(x)&&Number.isFinite(Math.fround(x))))throw Error(`Invalid ${label}`);return Array.from(v);}
 function unit(q){const n=Math.hypot(...q);if(n<1e-8)throw Error('Zero quaternion');return q.map(x=>x/n);}
-function matrix(trs,k,out){const x=trs[k+3],y=trs[k+4],z=trs[k+5],w=trs[k+6],xx=x*x,yy=y*y,zz=z*z,xy=x*y,xz=x*z,yz=y*z,wx=w*x,wy=w*y,wz=w*z;
-    out[0]=(1-2*(yy+zz))*trs[k+7];out[1]=2*(xy+wz)*trs[k+7];out[2]=2*(xz-wy)*trs[k+7];out[3]=0;
-    out[4]=2*(xy-wz)*trs[k+8];out[5]=(1-2*(xx+zz))*trs[k+8];out[6]=2*(yz+wx)*trs[k+8];out[7]=0;
-    out[8]=2*(xz+wy)*trs[k+9];out[9]=2*(yz-wx)*trs[k+9];out[10]=(1-2*(xx+yy))*trs[k+9];out[11]=0;
-    out[12]=trs[k];out[13]=trs[k+1];out[14]=trs[k+2];out[15]=1;return out;
-}
 function inverseAffine(m,out){const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=m[2],h=m[6],i=m[10],det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
     if(!Number.isFinite(det)||Math.abs(det)<1e-12)throw Error('Singular bind matrix');const k=1/det;
     out.set([(e*i-f*h)*k,(f*g-d*i)*k,(d*h-e*g)*k,0,(c*h-b*i)*k,(a*i-c*g)*k,(b*g-a*h)*k,0,(b*f-c*e)*k,(c*d-a*f)*k,(a*e-b*d)*k,0,0,0,0,1]);
@@ -34,9 +28,8 @@ export function trackSample(t,time,out){const {times,values,width,offset}=t,n=ti
     if(t.interpolation==='STEP'){out.set(values.subarray(a*width,(a+1)*width),offset);return;}
     if(t.interpolation==='CUBICSPLINE'){const dt=times[b]-times[a],f=a===b?0:(time-times[a])/dt,f2=f*f,f3=f2*f,ai=(a*3+1)*width,bi=(b*3+1)*width;for(let i=0;i<width;i++)out[offset+i]=(2*f3-3*f2+1)*values[ai+i]+(f3-2*f2+f)*dt*values[ai+width+i]+(-2*f3+3*f2)*values[bi+i]+(f3-f2)*dt*values[bi-width+i];if(t.rotation){const q=out.subarray(offset,offset+4),n=Math.hypot(...q);if(n>1e-8)for(let i=0;i<4;i++)q[i]/=n;else q.set(values.subarray(ai,ai+4));}return;}
     const f=a===b?0:(time-times[a])/(times[b]-times[a]);a*=width;b*=width;let u=1-f,v=f;
-    if(t.rotation){let dot=0;for(let i=0;i<4;i++)dot+=values[a+i]*values[b+i];const sign=dot<0?-1:1;dot=Math.min(1,Math.abs(dot));if(dot<.9995){const angle=Math.acos(dot),s=Math.sin(angle);u=Math.sin((1-f)*angle)/s;v=Math.sin(f*angle)/s;}v*=sign;}
+    if(t.rotation){slerpQuat(values,values,f,out,a,b,offset);return;}
     for(let i=0;i<width;i++)out[offset+i]=values[a+i]*u+values[b+i]*v;
-    if(t.rotation){const q=out.subarray(offset,offset+4),n=Math.hypot(...q);for(let i=0;i<4;i++)q[i]/=n;}
 }
 // An exact dependency closure: all weighted joints and their ancestors. Plans
 // are immutable tokens and shared across compact instances of the same rig.
@@ -44,7 +37,8 @@ export function createJointPlan(skeleton,used){const r=rigs.get(skeleton);if(!r)
 // Public samplePose always returns complete matrices by default. Internal compact
 // rendering may request an exact subset; unneeded entries retain finite bind values.
 function clipWork(clip,jointPlan){const compiled=clips.get(clip);if(!compiled||!jointPlan)return compiled;let work=compiled.subsets.get(jointPlan);if(!work){const mask=plans.get(jointPlan);work={data:compiled.data.filter(track=>mask[Math.floor(track.offset/10)]),moving:compiled.moving.filter(j=>mask[j])};compiled.subsets.set(jointPlan,work);}return work;}
-function blendQuaternion(dst,src,k,w){if(dst[k]===src[k]&&dst[k+1]===src[k+1]&&dst[k+2]===src[k+2]&&dst[k+3]===src[k+3])return;let dot=0;for(let i=0;i<4;i++)dot+=src[k+i]*dst[k+i];const sign=dot<0?-1:1;dot=Math.min(1,Math.abs(dot));let a=1-w,b=w;if(dot<.9995){const angle=Math.acos(dot),sin=Math.sin(angle);a=Math.sin(a*angle)/sin;b=Math.sin(b*angle)/sin;}b*=sign;for(let i=0;i<4;i++)dst[k+i]=src[k+i]*a+dst[k+i]*b;const n=Math.hypot(dst[k],dst[k+1],dst[k+2],dst[k+3]);for(let i=0;i<4;i++)dst[k+i]/=n;}
+function blendQuaternion(dst,src,k,w){if(dst[k]===src[k]&&dst[k+1]===src[k+1]&&dst[k+2]===src[k+2]&&dst[k+3]===src[k+3])return;slerpQuat(src,dst,w,dst,k,k,k);}
+
 // A state fade may blend two blend trees. Evaluate local TRS recursively, then
 // traverse the hierarchy once. The graph driver bounds depth to three.
 function sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend,depth=0){

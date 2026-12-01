@@ -9,7 +9,7 @@ import { boxGeometry, sphereGeometry } from '../src/renderer/geometry.js';
 import { Physics } from '../src/physics/physics.js';
 const close = (a, b, t = 1e-5) => assert.ok(Math.abs(a - b) < t, `${a} != ${b}`);
 test('parent transforms propagate, cached updates do not increment version', () => {
-    const w = new World(), p = w.createEntity('parent'), e = w.createEntity('child');
+    const w = new World(), p = w.createActant('parent'), e = w.createActant('child');
     p.addChild(e);
     p.transform.setPosition(2, 3, 4);
     e.transform.setPosition(1, 1, 1);
@@ -21,8 +21,8 @@ test('parent transforms propagate, cached updates do not increment version', () 
     assert.deepEqual([...e.transform.update().slice(12, 15)], [5, 4, 3]);
     assert.equal(e.transform.version, v + 1);
 });
-test('entity hierarchy rejects cycles; disabling parent disables descendants', () => {
-    const w = new World(), a = w.createEntity(), b = w.createEntity();
+test('actant hierarchy rejects cycles; disabling parent disables descendants', () => {
+    const w = new World(), a = w.createActant(), b = w.createActant();
     a.addChild(b);
     b.addComponent('render');
     assert.throws(() => b.addChild(a));
@@ -32,7 +32,7 @@ test('entity hierarchy rejects cycles; disabling parent disables descendants', (
     assert.equal([...w.query('render')].length, 1);
 });
 test('components add, update, disable and destroy', () => {
-    const w = new World(), e = w.createEntity();
+    const w = new World(), e = w.createActant();
     e.addComponent('test', { x: 1 });
     assert.throws(() => e.addComponent('test'));
     e.updateComponent('test', { x: 2 });
@@ -42,7 +42,7 @@ test('components add, update, disable and destroy', () => {
     e.setComponentEnabled('test', true);
     e.destroy();
     assert.equal([...w.query('test')].length, 0);
-    assert.equal(w.entities.size, 1);
+    assert.equal(w.actants.size, 1);
 });
 test('WebGPU frustum uses zero-to-one depth; rejects behind and far', () => {
     const m = multiply(perspective(Math.PI / 2, 1, 1, 10), lookAt([0, 0, 0], [0, 0, -1]));
@@ -106,20 +106,20 @@ test('geometry is indexed, interleaved and valid', () => {
     }
 });
 test('raycasts sorted, world position, normal and masks', () => {
-    const w = new World(), p = new Physics(w), a = w.createEntity('box'), b = w.createEntity('sphere');
+    const w = new World(), p = new Physics(w), a = w.createActant('box'), b = w.createActant('sphere');
     a.transform.setPosition(0, 0, -3);
     a.addComponent('collider', { type: 'box', layer: 1 });
     b.transform.setPosition(0, 0, -6);
     b.addComponent('collider', { type: 'sphere', layer: 2 });
     const hits = p.raycastAll([0, 0, 0], [0, 0, -5]);
-    assert.deepEqual(hits.map(h => h.entity.name), ['box', 'sphere']);
+    assert.deepEqual(hits.map(h => h.actant.name), ['box', 'sphere']);
     close(hits[0].distance, 2.5);
     assert.deepEqual(hits[0].normal, [0, 0, 1]);
-    assert.equal(p.raycast([0, 0, 0], [0, 0, -1], { layerMask: 2 }).entity, b);
+    assert.equal(p.raycast([0, 0, 0], [0, 0, -1], { layerMask: 2 }).actant, b);
     assert.equal(p.raycast([0, 0, 0], [0, 0, -1], { maxDistance: 2 }), null);
 });
-test('raycast ignores triggers by default and respects entity activation', () => {
-    const w = new World(), p = new Physics(w), e = w.createEntity();
+test('raycast ignores triggers by default and respects actant activation', () => {
+    const w = new World(), p = new Physics(w), e = w.createActant();
     e.transform.setPosition(0, 0, -2);
     e.addComponent('collider', { type: 'box', trigger: true });
     assert.equal(p.raycast([0, 0, 0], [0, 0, -1]), null);
@@ -128,7 +128,7 @@ test('raycast ignores triggers by default and respects entity activation', () =>
     assert.equal(p.raycast([0, 0, 0], [0, 0, -1], { includeTriggers: true }), null);
 });
 test('gravity and ground contact at fixed time step', () => {
-    const w = new World(), p = new Physics(w), ground = w.createEntity(), ball = w.createEntity();
+    const w = new World(), p = new Physics(w), ground = w.createActant(), ball = w.createActant();
     ground.transform.setPosition(0, -.5, 0).setScale(20, 1, 20);
     ground.addComponent('collider', { type: 'box' });
     ball.transform.setPosition(0, 3, 0);
@@ -155,11 +155,11 @@ test('Unity axes: +Z forward, +X screen right, +Y screen up and WebGPU depth',()
  const project=(x,y,z)=>{const v=[x,y,z,1],p=[0,1,2,3].map(i=>v.reduce((n,a,j)=>n+vp[j*4+i]*a,0));return p.slice(0,3).map(a=>a/p[3]);};
  close(project(1,0,5)[0],.2);close(project(0,1,5)[1],.2);close(project(0,0,1)[2],0);close(project(0,0,10)[2],1);
  const planes=frustumPlanes(vp);assert.ok(sphereVisible(planes,[0,0,5],.1));assert.ok(!sphereVisible(planes,[0,0,-5],.1));
- const w=new World(),parent=w.createEntity(),child=w.createEntity();parent.addChild(child);parent.transform.setRotation(0,Math.PI/2,0);child.transform.setPosition(0,0,2);const m=child.transform.update();close(m[12],2);close(m[14],0);
+ const w=new World(),parent=w.createActant(),child=w.createActant();parent.addChild(child);parent.transform.setRotation(0,Math.PI/2,0);child.transform.setPosition(0,0,2);const m=child.transform.update();close(m[12],2);close(m[14],0);
 });
 test('Unity axes: physics rays in native world +Z and gravity in -Y',()=>{
- const w=new World(),p=new Physics(w),e=w.createEntity();e.transform.setPosition(0,2,5);e.addComponent('collider',{type:'box',halfExtents:[1,1,1]});
- const hit=p.raycast([0,2,0],[0,0,1],{maxDistance:10});assert.equal(hit.entity,e);close(hit.distance,4);close(hit.normal[2],-1);assert.equal(p.raycast([0,2,0],[0,0,-1],{maxDistance:10}),null);
+ const w=new World(),p=new Physics(w),e=w.createActant();e.transform.setPosition(0,2,5);e.addComponent('collider',{type:'box',halfExtents:[1,1,1]});
+ const hit=p.raycast([0,2,0],[0,0,1],{maxDistance:10});assert.equal(hit.actant,e);close(hit.distance,4);close(hit.normal[2],-1);assert.equal(p.raycast([0,2,0],[0,0,-1],{maxDistance:10}),null);
 });
 
 test('compose preserves Euler XYZ, typed output, aliases and short-buffer rejection',()=>{
@@ -178,7 +178,7 @@ test('compose preserves Euler XYZ, typed output, aliases and short-buffer reject
     assert.throws(()=>compose(p,r,scale,new Float32Array(15)),RangeError);
 });
 test('TRS setters retain float rounding, cached version and precise position after origin shift',()=>{
-    const w=new World(),t=w.createEntity('TRS').transform;
+    const w=new World(),t=w.createActant('TRS').transform;
     t.setPosition(.1,.2,.3).setRotation(.4,.5,.6).setScale(2);
     assert.deepEqual(t.position,new Float32Array([.1,.2,.3]));assert.deepEqual(t.rotation,new Float32Array([.4,.5,.6]));assert.deepEqual(t.scale,new Float32Array([2,2,2]));
     t.update();const v=t.version;t.setPosition(.1,.2,.3).setRotation(.4,.5,.6).setScale(2).update();assert.equal(t.version,v);

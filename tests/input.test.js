@@ -89,7 +89,7 @@ test('gamepad permissions do not break keyboard controls',()=>{
 import {cameraRelativeMove} from '../src/core/input.js';
 import {World} from '../src/core/world.js';
 test('camera-relative input respects LH world direction, hierarchy, target, magnitude and vertical fallback',()=>{
-    const w=new World(),parent=w.createEntity('Parent'),camera=w.createEntity('Camera');parent.addChild(camera);
+    const w=new World(),parent=w.createActant('Parent'),camera=w.createActant('Camera');parent.addChild(camera);
     const c=camera.addComponent('camera',{});
     const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-6,`${actual} != ${expected}`);
     parent.transform.setRotation(0,Math.PI/2,0);
@@ -105,12 +105,12 @@ test('camera-relative input respects LH world direction, hierarchy, target, magn
 
 test('camera follow uses world offset under scaled/rotated parents and avoids ambiguous or cyclic tracking',async()=>{
  const {World}=await import('../src/core/world.js'),{updateCameraFollow}=await import('../src/core/camera.js');
- const w=new World(),player=w.createEntity('Player'),parent=w.createEntity('Camera group'),camera=w.createEntity('Camera');
+ const w=new World(),player=w.createActant('Player'),parent=w.createActant('Camera group'),camera=w.createActant('Camera');
  player.transform.setPosition(2,3,4);player.addComponent('character',{playerInput:true,height:2});
  parent.transform.setPosition(10,2,-1).setRotation(0,.8,0).setScale(2,3,4);parent.addChild(camera);
  const c=camera.addComponent('camera',{followPlayer:true,followOffset:[-5,2,0]});
  assert.equal(updateCameraFollow(camera),true);const m=camera.transform.update();[-3,6,4].forEach((v,i)=>assert.ok(Math.abs(m[12+i]-v)<1e-5));assert.deepEqual(c.target,[2,4,4]);
- const other=w.createEntity('Other player');other.addComponent('character',{playerInput:true});
+ const other=w.createActant('Other player');other.addComponent('character',{playerInput:true});
  const before=Array.from(camera.transform.position);player.transform.setPosition(7,3,4);assert.equal(updateCameraFollow(camera),false);assert.deepEqual(Array.from(camera.transform.position),before);
  other.destroy();assert.equal(updateCameraFollow(camera),true);player.setEnabled(false);assert.equal(updateCameraFollow(camera),false);player.setEnabled(true);
  parent.transform.setScale(0,1,1);assert.equal(updateCameraFollow(camera),false);parent.transform.setScale(1);camera.addChild(player);assert.equal(updateCameraFollow(camera),false);
@@ -122,7 +122,7 @@ import { Physics } from '../src/physics/physics.js';
 const close3=(a,b)=>{assert.equal(a.length,b.length);for(let i=0;i<a.length;i++)assert.ok(Math.abs(a[i]-b[i])<1e-5,`${a} != ${b}`);};
 const position=e=>Array.from(e.transform.update().slice(12,15));
 test('camera modes track explicit non-character target, independent of player candidates and target lifetime',()=>{
- const w=new World(),target=w.createEntity('AI or prop'),other=w.createEntity('Player'),camera=w.createEntity('Camera');
+ const w=new World(),target=w.createActant('AI or prop'),other=w.createActant('Player'),camera=w.createActant('Camera');
  other.addComponent('character',{playerInput:true});target.transform.setPosition(4,2,3).setRotation(0,Math.PI/2,0);
  camera.addComponent('camera',{target:[0,0,1]});const c=camera.addComponent('cameraController',{mode:'thirdPerson',target:target.guid});
  assert.equal(updateCameraController(camera),true);close3(position(camera),[-1,4,3]);close3(cameraViewTarget(camera),[4,3,3]);assert.deepEqual(camera.getComponent('camera').target,[0,0,1]);
@@ -134,7 +134,7 @@ test('camera modes track explicit non-character target, independent of player ca
  assert.equal(cameraModes.length,8);
 });
 test('fly modes use focused keyboard and mouse deltas; only WASD fly requires RMB',()=>{
- const {input,emit,canvas,doc}=fixture(),w=new World(),camera=w.createEntity('Camera');doc.activeElement=canvas;
+ const {input,emit,canvas,doc}=fixture(),w=new World(),camera=w.createActant('Camera');doc.activeElement=canvas;
  camera.addComponent('camera');const c=camera.addComponent('cameraController',{mode:'wasdFly',speed:10,sensitivity:.01});
  emit('keydown',{code:'KeyW'});assert.equal(cameraConsumesMovement(camera,input),false);assert.equal(updateCameraController(camera,input,.05),false);close3(position(camera),[0,0,0]);
  const mouse=(x,buttons=2)=>({pointerId:1,pointerType:'mouse',clientX:x,clientY:20,buttons,pressure:0});
@@ -144,19 +144,19 @@ test('fly modes use focused keyboard and mouse deltas; only WASD fly requires RM
  doc.activeElement=null;emit('blur');const b=position(camera);assert.equal(cameraConsumesMovement(camera,input),false);assert.equal(updateCameraController(camera,input,.05),false);close3(position(camera),b);input.dispose();
 });
 test('orbit rotates and zooms, third person uses existing sphere cast, target GUID survives origin rebase',()=>{
- const {input,emit,canvas,doc}=fixture(),w=new World(),target=w.createEntity('Target'),camera=w.createEntity('Camera'),wall=w.createEntity('Wall');doc.activeElement=canvas;
+ const {input,emit,canvas,doc}=fixture(),w=new World(),target=w.createActant('Target'),camera=w.createActant('Camera'),wall=w.createActant('Wall');doc.activeElement=canvas;
  camera.transform.setPosition(0,1,-5);camera.addComponent('camera');const c=camera.addComponent('cameraController',{mode:'orbit',target:target.guid,distance:5,lookHeight:1,sensitivity:.01});
  assert.equal(updateCameraController(camera,input,.016),true);close3(position(camera),[0,1,-5]);
  emit('pointerdown',{pointerId:1,pointerType:'mouse',clientX:0,clientY:0,buttons:2});emit('pointermove',{pointerId:1,pointerType:'mouse',clientX:Math.PI*50,clientY:0,buttons:2});
  assert.equal(updateCameraController(camera,input,.016),true);close3(position(camera),[-5,1,0]);
  emit('wheel',{deltaY:Math.log(.5)*1000,deltaMode:0});assert.equal(updateCameraController(camera,input,.016),true);close3(position(camera),[-2.5,1,0]);
- c.mode='thirdPerson';c.height=1;c.collision=true;const own=w.createEntity('Target collider');target.addChild(own);own.transform.setPosition(0,1,0);own.addComponent('collider',{type:'box',halfExtents:[.5,.5,.5]});wall.transform.setPosition(0,1,-3);wall.addComponent('collider',{type:'box',halfExtents:[2,2,.5]});const physics=new Physics(w);
+ c.mode='thirdPerson';c.height=1;c.collision=true;const own=w.createActant('Target collider');target.addChild(own);own.transform.setPosition(0,1,0);own.addComponent('collider',{type:'box',halfExtents:[.5,.5,.5]});wall.transform.setPosition(0,1,-3);wall.addComponent('collider',{type:'box',halfExtents:[2,2,.5]});const physics=new Physics(w);
  assert.equal(updateCameraController(camera,input,.016,physics),true);assert.ok(position(camera)[2]>-2.5&&position(camera)[2]<-2);const before=position(camera),focus=cameraViewTarget(camera);
  w.rebaseOrigin(100,200);close3(position(camera),[before[0]-100,before[1],before[2]-200]);close3(cameraViewTarget(camera),[focus[0]-100,focus[1],focus[2]-200]);assert.equal(c.target,target.guid);input.dispose();
 });
 
 test('camera collision reacts to moved, disabled and destroyed obstacles without a physics tick',()=>{
- const w=new World(),physics=new Physics(w),target=w.createEntity('Target'),camera=w.createEntity('Camera'),wall=w.createEntity('Moving obstacle');
+ const w=new World(),physics=new Physics(w),target=w.createActant('Target'),camera=w.createActant('Camera'),wall=w.createActant('Moving obstacle');
  camera.addComponent('camera');const c=camera.addComponent('cameraController',{mode:'thirdPerson',target:target.guid,distance:5,height:1,lookHeight:1,collision:true});
  wall.transform.setPosition(0,1,-3);wall.addComponent('collider',{type:'box',halfExtents:[.5,.5,.5]});wall.addComponent('rigidbody',{type:'dynamic'});
  const tick=()=>updateCameraController(camera,null,1/60,physics);
@@ -169,7 +169,7 @@ test('camera collision reacts to moved, disabled and destroyed obstacles without
  assert.equal(c.controlState.collisionDistance,undefined);
 });
 test('camera boom stays within resident physics tiles, reacts to unload and rebase',()=>{
- const w=new World(),physics=new Physics(w),target=w.createEntity('Target'),camera=w.createEntity('Camera');target.transform.setPosition(5,0,5);
+ const w=new World(),physics=new Physics(w),target=w.createActant('Target'),camera=w.createActant('Camera');target.transform.setPosition(5,0,5);
  camera.addComponent('camera');camera.addComponent('cameraController',{mode:'thirdPerson',target:target.guid,distance:8,height:1,lookHeight:1,collision:true});
  const stream=physics.streaming;stream.configure({source:()=>null,chunkSize:10,loadRadius:0,retainRadius:0,maxChunks:1});
  stream.update([target]);const tick=()=>updateCameraController(camera,null,1/60,physics);
@@ -180,7 +180,7 @@ test('camera boom stays within resident physics tiles, reacts to unload and reba
 });
 
 test('camera waits for async physical chunks and detects newly committed streamed obstacle',async()=>{
- const w=new World(),physics=new Physics(w),target=w.createEntity('Target'),camera=w.createEntity('Camera');target.transform.setPosition(5,0,5);camera.transform.setPosition(5,1,4);
+ const w=new World(),physics=new Physics(w),target=w.createActant('Target'),camera=w.createActant('Camera');target.transform.setPosition(5,0,5);camera.transform.setPosition(5,1,4);
  camera.addComponent('camera');camera.addComponent('cameraController',{mode:'thirdPerson',target:target.guid,distance:4,height:1,lookHeight:1,collision:true});
  let complete;const stream=physics.streaming;stream.configure({source:()=>new Promise(resolve=>{complete=resolve;}),chunkSize:10,loadRadius:0,retainRadius:0,maxChunks:1});
  stream.update([target]);const tick=()=>updateCameraController(camera,null,1/60,physics);
@@ -230,7 +230,7 @@ test('touch roles remain stable across zones, ignore extra fingers and clear on 
  input.setTouchControls();assert.equal(input.touchEnabled,false);
 });
 test('touch camera uses analog fly speed and independent target look without consuming character input in follow modes',()=>{
- const {input,touch}=touchFixture(),w=new World(),camera=w.createEntity('Camera'),target=w.createEntity('Target');
+ const {input,touch}=touchFixture(),w=new World(),camera=w.createActant('Camera'),target=w.createActant('Target');
  camera.addComponent('camera');const c=camera.addComponent('cameraController',{mode:'wasdFly',speed:10,sensitivity:.01});input.setTouchControls();
  touch('pointerdown',1,80,140);touch('pointermove',1,80,108);assert.equal(cameraConsumesMovement(camera,input),true);
  assert.equal(updateCameraController(camera,input,.05),true);close3(position(camera),[0,0,.5*(.5-.15)/.85]);
@@ -246,7 +246,7 @@ test('pointer lock uses movement delta without held buttons, exits, and handles 
     doc.exitPointerLock=()=>{doc.pointerLockElement=null;doc.dispatchEvent(new Event('pointerlockchange'));};
     const pending=input.requestPointerLock();acquire();await pending;assert.equal(input.pointerLocked(),true);
     doc.dispatchEvent(Object.assign(new Event('mousemove'),{movementX:35,movementY:-12}));
-    const w=new World(),camera=w.createEntity('Camera'),target=w.createEntity('Target');camera.addComponent('camera');camera.addComponent('cameraController',{mode:'firstPerson',target:target.guid,sensitivity:.01});
+    const w=new World(),camera=w.createActant('Camera'),target=w.createActant('Target');camera.addComponent('camera');camera.addComponent('cameraController',{mode:'firstPerson',target:target.guid,sensitivity:.01});
     assert.ok(updateCameraController(camera,input,1/60));assert.ok(cameraViewTarget(camera)[0]>.3);assert.equal(input.readCameraControls().dx,0);
     emit('keydown',{code:'KeyW'});input.exitPointerLock();assert.equal(input.pointerLocked(),false);assert.equal(input.isDown('KeyW'),false);
     const cancelled=input.requestPointerLock();input.exitPointerLock();acquire();await assert.rejects(cancelled,{name:'AbortError'});assert.equal(input.pointerLocked(),false);

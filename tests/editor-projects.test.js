@@ -10,7 +10,7 @@ import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, ProjectSession, projectR
 import { t, setLanguage } from '../editor/i18n.js';
 import { World } from '../src/core/world.js';
 import { serializeScene } from '../src/core/scene.js';
-async function fixture(t){const dir=await mkdtemp(join(tmpdir(),'webgpu-project-'));t.after(()=>rm(dir,{recursive:true,force:true}));const base=join(dir,'projects webgpu'),service=new EditorProjects(base),world=new World(),root=world.createEntity('Main'),document={...serializeScene(root,{format:'entities'}),assets:[]};return {dir,base,service,document};}
+async function fixture(t){const dir=await mkdtemp(join(tmpdir(),'webgpu-project-'));t.after(()=>rm(dir,{recursive:true,force:true}));const base=join(dir,'projects webgpu'),service=new EditorProjects(base),world=new World(),root=world.createActant('Main'),document={...serializeScene(root,{format:'entities'}),assets:[]};return {dir,base,service,document};}
 test('creates persistent project and initial scene without global configuration, never replaces existing project',async t=>{
     const {service,base,document}=await fixture(t);const initial=await service.run('defaultBase');assert.deepEqual(initial,{base});
     const p=await service.run('create',{base,name:'Proyecto uno',document});assert.equal(p.scene,'Main.json');assert.deepEqual(p.document,document);
@@ -19,12 +19,59 @@ test('creates persistent project and initial scene without global configuration,
     assert.deepEqual(await (await import('node:fs/promises')).readdir(join(base,'..')),['projects webgpu']);
     const reopened=await new EditorProjects(base).run('open',{path:p.path});assert.deepEqual(reopened.document,document);
 });
+test('each request shares one validated asset registry and revalidates external manifest changes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Registry',document});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const a=await request('assetCreate',{kind:'text',name:'A'}),b=await request('assetCreate',{kind:'text',name:'B'});
+    const original=service.sceneDocument,seen=[];
+    service.sceneDocument=async function(project,registry,...args){
+        assert.equal(registry,project.registry);assert.equal(project.paths.get('A.txt'),a.id);assert.equal(registry.get(b.id),'B.txt');seen.push(registry);
+        return original.call(this,project,registry,...args);
+    };
+    await request('sceneSave',{name:'Main.json',document,summaryOnly:true});
+    await request('sceneCreate',{name:'Other.json',document});
+    await request('sceneOpen',{name:'Main.json'});
+    assert.equal(seen.length,4);assert.equal(seen[1],seen[2]);assert.notEqual(seen[0],seen[1]);assert.notEqual(seen[2],seen[3]);
+    assert.equal((await request('projectInfo')).assetCount,2);
+    const manifest=join(p.path,p.info.file),before=await readFile(manifest),parsed=JSON.parse(before);
+    const scene=join(p.path,'scenes','Main.json'),sceneBefore=await readFile(scene);
+    for(const assets of [null,[],{...parsed.assets,[b.id]:'A.txt'},{...parsed.assets,[b.id]:'../B.txt'},{...parsed.assets,invalid:'C.txt'}]){
+        await writeFile(manifest,JSON.stringify({...parsed,assets}));
+        await assert.rejects(request('projectInfo'),/Invalid asset registry/);
+        await assert.rejects(request('sceneSave',{name:'Main.json',document}),/Invalid asset registry/);
+        assert.deepEqual(await readFile(scene),sceneBefore);
+    }
+    await writeFile(manifest,before);service.sceneDocument=original;
+    await request('assetMove',{id:b.id,name:'Renamed.txt'});
+    assert.equal((await request('assetRead',{id:b.id})).path,'Renamed.txt');
+    assert.equal((await request('projectInfo')).assetCount,2);
+});
 test('scene files survive restart, explicit save and exclusive creation',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),client=new ProjectSession((op,data)=>service.run(op,data));client.adopt(p);
     const next=structuredClone(document);next.entities[next.root].name='Changed';await client.save(next);
     const s=await client.createScene('Second.json',document);client.adopt(s);assert.equal(client.current.scenes.length,2);
     const reopened=await new EditorProjects(base).run('open',{path:p.path,scene:'Second.json'});assert.equal(reopened.scene,'Second.json');assert.deepEqual((await client.openScene('Main.json')).document,next);
     await assert.rejects(client.createScene('Main.json',document),/EEXIST/);await assert.rejects(client.openScene('../project.json'),/Invalid/);
+});
+test('scene open compares only derived assets, preserves authored data and avoids redundant rewrites',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Derived',document});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data}),file=join(p.path,'scenes','Main.json');
+    const world=new World(),legacy=serializeScene(world.createActant('Legacy'));
+    const {id}=await request('assetCreate',{kind:'material',name:'Shared'});
+    for(const authored of [document,legacy]){
+        if(authored.version===2)authored.entities[authored.root].components.render={mesh:'box',material:id};
+        else authored.nodes[0].components.push({type:'render',data:{mesh:'box',material:id}});
+        authored.editorViewport={position:[2,3,4],rotation:[.1,.2,.3]};
+        const project=await service.project(p.path),canonical=await service.sceneDocument(project,project.registry,authored);
+        // Custom formatting is intentionally different from the atomic writer.
+        const compact=JSON.stringify(canonical)+'  \n';await writeFile(file,compact);
+        const opened=await request('sceneOpen',{name:'Main.json'});assert.deepEqual(opened.document,canonical);assert.equal(await readFile(file,'utf8'),compact);
+        for(const recipe of [undefined,null,[],[{id,path:'stale.mat'}]]){
+            const stale={...canonical,assets:recipe};await writeFile(file,JSON.stringify(stale));
+            const repaired=await request('sceneOpen',{name:'Main.json'});
+            assert.deepEqual(repaired.document,canonical);assert.deepEqual(JSON.parse(await readFile(file)),canonical);
+        }
+    }
 });
 test('asset directories and creation confined to project; reject traversal, symlinks and collisions',async t=>{
     const {service,base,dir,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
@@ -39,7 +86,7 @@ test('local project HTTP endpoint requires POST, same origin and custom header',
     assert.equal((await fetch(url)).status,403);assert.equal((await fetch(url,{method:'POST',body,headers:{'Content-Type':'application/json'}})).status,403);assert.equal((await fetch(url,{method:'POST',body,headers:{...headers,Origin:'https://example.com'}})).status,403);
     const response=await fetch(url,{method:'POST',body,headers});assert.equal(response.status,200);assert.equal(typeof (await response.json()).base,'string');
 });
-test('language catalogs switch without translating unknown authored strings',()=>{setLanguage('en',null);assert.equal(t('Archivo'),'File');assert.equal(t('My custom entity'),'My custom entity');setLanguage('es',null);assert.equal(t('Archivo'),'Archivo');setLanguage('unsupported',null);assert.equal(t('Archivo'),'Archivo');});
+test('language catalogs switch without translating unknown authored strings',()=>{setLanguage('en',null);assert.equal(t('Archivo'),'File');assert.equal(t('My custom actant'),'My custom actant');setLanguage('es',null);assert.equal(t('Archivo'),'Archivo');setLanguage('unsupported',null);assert.equal(t('Archivo'),'Archivo');});
 
 test('persistent asset IDs survive rename, move and restart without overwriting',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
@@ -53,6 +100,26 @@ test('persistent asset IDs survive rename, move and restart without overwriting'
     await request('assetImport',{folder:'Models',name:'Other.png',base64:'AA=='});
     await assert.rejects(request('assetMove',{id:item.id,folder:'Models',name:'Other.png'}),/conflicts/);
     await assert.rejects(request('assetRead',{id:'asset-unknown'}),/Unknown/);assert.equal((await request('assetRead',{id:item.id})).path,'Models/Renamed.png');
+});
+test('batch asset moves preserve GUIDs and bytes, reject invalid selections and clean up staged links',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Batch',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
+    const a=await request('assetImport',{name:'A.txt',base64:'YQ=='}),b=await request('assetImport',{name:'B.txt',base64:'Yg=='}),ids=[a.id,b.id];
+    await request('assetCreate',{kind:'folder',name:'Dest'});
+    const manifest=join(p.path,p.info.file),original=await readFile(manifest),scene=await readFile(join(p.path,'scenes','Main.json')),dest=join(p.path,'assets','Dest');
+    for(const invalid of [{ids:[],folder:'Dest'},{ids:[a.id,a.id],folder:'Dest'},{ids,folder:'..'},{ids:[a.id,'unknown'],folder:'Dest'},{ids,folder:'Dest',name:'Changed.txt'}])await assert.rejects(request('assetMove',invalid));
+    // External unregistered collision occurs after the first link is staged.
+    await writeFile(join(dest,'B.txt'),'external');await assert.rejects(request('assetMove',{ids,folder:'Dest'}),/EEXIST/);
+    assert.deepEqual(await readFile(manifest),original);await assert.rejects(readFile(join(dest,'A.txt')),/ENOENT/);assert.equal(await readFile(join(dest,'B.txt'),'utf8'),'external');assert.equal(await readFile(join(p.path,'assets','A.txt'),'utf8'),'a');
+    await rm(join(dest,'B.txt'));
+    // A registry publication failure must leave both original files in place.
+    const save=service.saveRegistry;service.saveRegistry=async()=>{throw Error('Injected registry failure');};
+    try{await assert.rejects(request('assetMove',{ids,folder:'Dest'}),/Injected registry failure/);}finally{service.saveRegistry=save;}
+    assert.deepEqual(await readFile(manifest),original);for(const name of ['A.txt','B.txt'])await assert.rejects(readFile(join(dest,name)),/ENOENT/);
+    const result=await request('assetMove',{ids,folder:'Dest'});assert.deepEqual(result,[{id:a.id,path:'Dest/A.txt'},{id:b.id,path:'Dest/B.txt'}]);
+    for(const [id,name,value] of [[a.id,'A.txt','a'],[b.id,'B.txt','b']]){assert.equal(await readFile(join(dest,name),'utf8'),value);await assert.rejects(readFile(join(p.path,'assets',name)),/ENOENT/);assert.equal((await request('assetRead',{id})).path,'Dest/'+name);}
+    assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),scene);
+    const moved=await readFile(manifest);assert.deepEqual(await request('assetMove',{ids,folder:'Dest'}),result);assert.deepEqual(await readFile(manifest),moved);
+    await request('assetMove',{ids,folder:''});assert.deepEqual(await readFile(manifest),original);
 });
 test('material writes validate before replacing the original descriptor',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
@@ -363,8 +430,8 @@ test('file lock retries only transient errors, with a finite timeout',async()=>{
 test('10000 actants persist over HTTP, retain GUIDs and material sync under a separate bounded scene budget',async t=>{
     const {service,base}=await fixture(t),{SCENE_LIMIT,JSON_LIMIT}=await import('../editor/projects.js');
     const {instantiateScene,sceneLimits}=await import('../src/core/scene.js');
-    const world=new World(),root=world.createEntity('Large scene');
-    for(let i=1;i<sceneLimits.maxEntities;i++)root.addChild(world.createEntity('Entity '+i));
+    const world=new World(),root=world.createActant('Large scene');
+    for(let i=1;i<sceneLimits.maxActants;i++)root.addChild(world.createActant('Actant '+i));
     const document=serializeScene(root,{format:'entities'}),pretty=Buffer.byteLength(JSON.stringify(document,null,2)+'\n');
     assert.ok(Buffer.byteLength(JSON.stringify(document))>JSON_LIMIT);
     const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
@@ -373,7 +440,7 @@ test('10000 actants persist over HTTP, retain GUIDs and material sync under a se
     const request=async(op,data,scene=false)=>{const r=await http(op,data,scene),result=await r.json();assert.equal(r.status,200,result.error);return result;};
     const legacy=await http('create',{base,name:'TooLargeLegacy',document});assert.equal(legacy.status,413);await legacy.text();
     const begin=performance.now(),p=await request('create',{base,name:'Large',document},true);
-    const file=join(p.path,'scenes','Main.json'),stored=await readFile(file);assert.ok(stored.length<pretty);assert.equal(p.scenes[0].count,sceneLimits.maxEntities);
+    const file=join(p.path,'scenes','Main.json'),stored=await readFile(file);assert.ok(stored.length<pretty);assert.equal(p.scenes[0].count,sceneLimits.maxActants);
     const id=Object.keys(document.entities).at(-1),mat=await request('assetCreate',{project:p.path,kind:'material',name:'Shared'});
     const before=structuredClone(document);document.entities[id].name='Último actante';document.entities[id].components.render={enabled:true,mesh:'box',material:mat.id};
     const client=new ProjectSession((op,data)=>request(op,data,['create','sceneCreate','sceneSave'].includes(op)));client.adopt(p);
@@ -387,11 +454,11 @@ test('10000 actants persist over HTTP, retain GUIDs and material sync under a se
     const forged=await http('materialSave',{project:p.path,id:mat.id,document:{}},true);assert.equal(forged.status,400);assert.match((await forged.json()).error,/Invalid scene write request/);
     const excessive=structuredClone(document);excessive.entities.extra={};await assert.rejects(service.run('sceneSave',{project:p.path,name:'Main.json',document:excessive}),/Scene node limit/);
     assert.equal(JSON.parse(await readFile(file)).entities[id].name,'Último actante');
-    t.diagnostic(JSON.stringify({count:sceneLimits.maxEntities,prettyBytes:pretty,storedBytes:stored.length,saveMs,totalMs:performance.now()-begin}));
+    t.diagnostic(JSON.stringify({count:sceneLimits.maxActants,prettyBytes:pretty,storedBytes:stored.length,saveMs,totalMs:performance.now()-begin}));
 });
 
 test('detached authored documents transfer to FIFO save without cloning live ECS state',async()=>{
-    const world=new World(),root=world.createEntity('Before');
+    const world=new World(),root=world.createActant('Before');
     const docs=[];let release;
     const gate=new Promise(r=>release=r);
     const client=new ProjectSession(async(op,data)=>{if(op==='sceneSave'){docs.push(data.document);if(docs.length===1)await gate;}return {name:'A.json'};});
@@ -436,7 +503,7 @@ test('script catalogue and manifest are metadata only, reject wrong asset type, 
 test('prefab import registers a bounded reusable node document without overwriting files',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Prefab project',document});
     const request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const world=new World(),root=world.createEntity('Template'),prefab=serializeScene(root),base64=Buffer.from(JSON.stringify(prefab)).toString('base64');
+    const world=new World(),root=world.createActant('Template'),prefab=serializeScene(root),base64=Buffer.from(JSON.stringify(prefab)).toString('base64');
     const result=await request('assetImport',{name:'Template.prefab.json',base64});
     assert.equal((await request('assets'))[0].kind,'Prefab');assert.equal((await request('assetRead',{id:result.id})).base64,base64);
     await assert.rejects(request('assetImport',{name:'Template.prefab.json',base64}),/EEXIST/);
@@ -452,7 +519,7 @@ test('prefab import registers a bounded reusable node document without overwriti
 test('explicit prefab replacement keeps registry and scenes byte-identical, validates references and skips identical writes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Prefab update',document});
     const request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const world=new World(),root=world.createEntity('Original'),before=serializeScene(root);
+    const world=new World(),root=world.createActant('Original'),before=serializeScene(root);
     const {id}=await request('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(before)).toString('base64')});
     await request('assetMove',{id,name:'Moved.prefab.json'});
     const scenePath=join(p.path,'scenes','Main.json'),registryPath=join(p.path,p.info.file),assetPath=join(p.path,'assets','Moved.prefab.json');
@@ -613,4 +680,47 @@ test('preview dependency operations read each mesh descriptor once and revalidat
         await writeFile(file,JSON.stringify({...descriptor,version:999}));await assert.rejects(request('previewRead',{id:meshes[0].assetId}),/Invalid mesh descriptor/);
         await writeFile(file,JSON.stringify({...descriptor,label:'Changed descriptor'}));const after=await request('previewRead',{id:meshes[0].assetId});assert.notEqual(after.key,before.key);
     }finally{fs.promises.readFile=original;syncBuiltinESMExports();}
+});
+
+
+test('reference report scans saved scenes, authoritative materials, prefabs and model links without writes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'References',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const {id:mat}=await request('assetCreate',{kind:'material',name:'Paint'}),{id:old}=await request('assetImport',{name:'Old.png',base64:'AA=='}),{id:tex}=await request('assetImport',{name:'New.png',base64:'AA=='}),{id:script}=await request('assetCreate',{kind:'script',name:'Move'});
+    const material={version:1,baseColor:[1,1,1,1],roughness:.5,metallic:0,maps:{texture:old}};
+    await request('materialSave',{id:mat,document:material});
+    document.entities[document.root].components.render={mesh:'box',material:mat};
+    await request('sceneCreate',{name:'Closed.json',document});
+    await request('materialSave',{id:mat,document:{...material,maps:{texture:tex}}});
+    const world=new World(),root=world.createActant('Template'),prefab=serializeScene(root);
+    prefab.nodes[0].components.push({type:'script',data:{enabled:true,asset:script}});
+    await request('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(prefab)).toString('base64')});
+    const model=await request('assetImport',{name:'Model.glb',base64:(await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url))).toString('base64')});
+    const files=await request('assets',{folder:'Model'}),mesh=files.find(f=>/\.mesh\.json$/.test(f.id)),linked=files.find(f=>/\.mat$/.test(f.id));
+    const paths=['References.xac','scenes/Main.json','scenes/Closed.json','assets/Paint.mat','assets/Template.prefab.json'];
+    const snapshot=()=>Promise.all(paths.map(path=>readFile(join(p.path,path))));const before=await snapshot();
+    const report=await request('assetReferences',{ids:[mat,tex,script,model.id,mesh.assetId,linked.assetId]});
+    assert.equal(report.scenes,2);assert.ok(report.registered>=9);
+    const edge=(from,to)=>assert.ok(report.references.some(r=>r.from===from&&r.to===to),`${from} -> ${to}`);
+    edge('scenes/Closed.json','assets/Paint.mat');edge('assets/Paint.mat','assets/New.png');edge('assets/Template.prefab.json','assets/Move.js');
+    edge('assets/Model/Model.glb','assets/Model/'+mesh.id);edge('assets/Model/'+mesh.id,'assets/Model/'+linked.id);
+    assert.deepEqual(new Set(report.unreferenced),new Set(['assets/Old.png','assets/Template.prefab.json']));
+    assert.equal(report.unreferencedCount,2);assert.equal(report.referenceCount,report.references.length);assert.deepEqual(await snapshot(),before);
+    await assert.rejects(request('assetReferences',{ids:[]}),/Invalid reference/);
+    await assert.rejects(request('assetReferences',{ids:['asset-00000000-0000-4000-8000-000000000001']}),/Unknown asset ID/);
+    const saved=JSON.parse(await readFile(join(p.path,'scenes/Closed.json')));
+    for(let i=0;i<101;i++)await writeFile(join(p.path,'scenes',`Extra${i}.json`),JSON.stringify(saved));
+    const bounded=await request('assetReferences',{ids:[mat]});assert.equal(bounded.scenes,103);assert.equal(bounded.referenceCount,103);assert.equal(bounded.references.length,100);
+    await writeFile(join(p.path,'scenes','Broken.json'),'invalid');await assert.rejects(request('assetReferences',{ids:[mat]}),SyntaxError);
+    await rm(join(p.path,'scenes','Broken.json'));await rm(join(p.path,'assets','New.png'));await assert.rejects(request('assetReferences',{ids:[mat]}),/ENOENT/);
+});
+
+test('script save is atomic, GUID-scoped and refuses stale external changes',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Scripts',document}),call=(op,data)=>service.run(op,{project:p.path,...data});
+    const script=await call('assetCreate',{kind:'script',name:'Logic'}),file=join(p.path,'assets','Logic.js');
+    const {createHash}=await import('node:crypto'),hash=bytes=>createHash('sha256').update(bytes).digest('hex'),before=await readFile(file),expectedHash=hash(before);
+    const source='export default class Logic { onUpdate() {} }\n';const saved=await call('scriptSave',{id:script.id,expectedHash,source});
+    assert.equal(saved.hash,hash(source));assert.equal(await readFile(file,'utf8'),source);assert.equal(saved.id,script.id);
+    await assert.rejects(call('scriptSave',{id:script.id,expectedHash,source:'stale'}),/changed on disk/);assert.equal(await readFile(file,'utf8'),source);
+    await writeFile(file,'// external edit');await assert.rejects(call('scriptSave',{id:script.id,expectedHash:saved.hash,source}),/changed on disk/);
+    const text=await call('assetCreate',{kind:'text',name:'Notes'});await assert.rejects(call('scriptSave',{id:text.id,expectedHash:hash(''),source}),/Invalid script save/);
 });

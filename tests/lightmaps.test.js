@@ -68,7 +68,7 @@ test('PBR lightmap is a specialization of shared direct, fog and alpha code, not
 
 test('actual batch classification and mixed draws bind UV2 only to the optional pipeline',async()=>{
  const {r}=renderer(),atlas=r.createLightmap(2,1,fixture()),mat=await r.createLightmappedMaterial({lightmap:{texture:atlas}}),normal=r.createMaterial(),g=uvGeometry(),mesh=r.createMesh(g),plain=r.createMesh(boxGeometry());
- const add=(m,t)=>{const e=r.world.createEntity();e.addComponent('render',{mesh:m,material:t,lod:false});return e;};
+ const add=(m,t)=>{const e=r.world.createActant();e.addComponent('render',{mesh:m,material:t,lod:false});return e;};
  add(plain,normal);const target=add(mesh,mat);add(plain,mat);r.rebuild();assert.deepEqual(r.opaqueBatches.map(b=>b.lightmapped),[false,true,false]);
  // Mock explicit layout compatibility at draw time, including the return to baseline.
  const groups=new Map(),bound=new Map(),draws=[];let pipeline;const pass={setPipeline(v){pipeline=v;},setBindGroup(i,g){groups.set(i,g);},setVertexBuffer(i,b){bound.set(i,b);},setIndexBuffer(){},drawIndexedIndirect(){assert.equal(groups.get(1).layout,pipeline.getBindGroupLayout(1));if(pipeline===r.lightmapPipeline)assert.equal(bound.get(1),mesh.uv2);draws.push(pipeline);},end(){}};
@@ -92,7 +92,7 @@ function glbFixture(){
 }
 test('GLB TEXCOORD_1 opt-in validates normalized accessors and preserves data across clones and last-owner release',async()=>{
  const {json,bin,bytes}=glbFixture(),p=json.meshes[0].primitives[0],a={json,bin};const legacy=primitiveGeometry(a,p),g=primitiveGeometry(a,p,{lightmapUV2:true});assert.equal(legacy.uv2,undefined);assert.deepEqual(g.vertices,legacy.vertices);assert.deepEqual([...g.uv2],[0,1,1,0,Math.fround(32768/65535),Math.fround(16384/65535)]);json.accessors[1].normalized=false;assert.throws(()=>primitiveGeometry(a,p,{lightmapUV2:true}),/TEXCOORD_1/);
- const {r}=renderer(),baseline=r.resources.bytes,engine={renderer:r,world:r.world,createEntity:n=>r.world.createEntity(n),staticStreaming:{prepare(){throw Error('UV2 must not be partitioned');}}};r.impostors=null;
+ const {r}=renderer(),baseline=r.resources.bytes,engine={renderer:r,world:r.world,createActant:n=>r.world.createActant(n),staticStreaming:{prepare(){throw Error('UV2 must not be partitioned');}}};r.impostors=null;
  const model=await loadGLB(engine,bytes,{lightmapUV2:true,autoLOD:true,autoImpostor:false});const mesh=model.meshes[0];assert.equal(mesh.uv2.size,24);const clone=model.instantiate();assert.equal(clone.meshes[0],mesh);model.destroy();assert.ok(r.resources.live.has(mesh.uv2));clone.destroy();assert.equal(r.resources.bytes,baseline);
 });
 
@@ -117,7 +117,7 @@ test('lightmap blend uses last reserved float, preserves API default and validat
 test('AutoBake instanced atlas: same material and mesh, independent charts, movement fallback, no idle uploads, off releases',async()=>{
  const {r,descriptors}=renderer(),atlas=r.createLightmap(2,1,fixture()),mesh=r.createMesh(uvGeometry()),mat=await r.createLightmappedMaterial({lightmap:{texture:atlas,instanced:true}});
  assert.equal(r.bakingLights,'autobake');assert.equal(descriptors.length,2);for(const i of [1,2,3])assert.equal(r.atlasPipeline.getBindGroupLayout(i),r.lightmapPipeline.getBindGroupLayout(i));
- const add=(x,mobility)=>{const e=r.world.createEntity();e.transform.setPosition(x,0,0);e.addComponent('render',{mesh,material:mat,mobility,lod:false});return e;};
+ const add=(x,mobility)=>{const e=r.world.createActant();e.transform.setPosition(x,0,0);e.addComponent('render',{mesh,material:mat,mobility,lod:false});return e;};
  const a=add(0,'static'),b=add(3,'static'),c=add(6,'dynamic');r.setLightmapChart(a,[.5,1,0,0]);r.setLightmapChart(b,[.5,1,.5,0]);assert.throws(()=>r.setLightmapChart(c,[.5,1,0,0]),/static/);assert.throws(()=>r.setLightmapChart(a,[.2,1,0,0]),/texels/);
  r.stats={};const writes=[];r.device.queue.writeBuffer=(buffer,offset,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(offset+n*unit<=buffer.size);writes.push([buffer,offset,n*unit]);};
  r.rebuild();r.updateInstances();const batch=[...r.batches.values()].find(b=>b.atlasBuffer),legacy=[...r.batches.values()].find(b=>!b.lightmapped);assert.equal(batch.items.length,2);assert.equal(legacy.items.length,1);assert.deepEqual([...batch.atlasData],[.5,1,0,0,.5,1,.5,0]);assert.equal(r.stats.lightmapInstanceBytes,32);assert.equal(r.stats.lightmapInstanceUploadBytes,32);
@@ -165,7 +165,7 @@ test('HDR atlas variant selects native BC6H, lazy RGB fallback, rejects invalid 
 test('structural streaming retains unchanged rigid batches, uploads only new pages and refreshes edited instances',()=>{
  const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial();r.stats={};const writes=[];
  r.device.queue.writeBuffer=(buffer,offset,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(offset+n*unit<=buffer.size);writes.push([buffer,offset,n*unit]);};
- const add=(m=mesh)=>{const e=r.world.createEntity();e.addComponent('render',{mesh:m,material,lod:false});return e;};
+ const add=(m=mesh)=>{const e=r.world.createActant();e.addComponent('render',{mesh:m,material,lod:false});return e;};
  const items=Array.from({length:2000},()=>add());r.rebuild();r.updateInstances();assert.equal(r.stats.instanceUploadBytes,224000);
  const b=[...r.batches.values()][0],group=b.computeGroup,renderGroup=b.renderGroup,buffer=b.instances;
  const page=r.createMesh(boxGeometry());const other=add(page);writes.length=0;r.rebuild();r.updateInstances();
@@ -181,7 +181,7 @@ test('structural streaming retains unchanged rigid batches, uploads only new pag
 test('structural streaming retains lightmapped batches and chart data; chart edits and mobility fallback stay correct',async()=>{
  const {r}=renderer(),atlas=r.createLightmap(2,1,fixture()),mesh=r.createMesh(uvGeometry()),page=r.createMesh(boxGeometry()),legacy=r.createMaterial(),mat=await r.createLightmappedMaterial({lightmap:{texture:atlas,instanced:true}}),single=await r.createLightmappedMaterial({lightmap:{texture:atlas}});
  r.stats={};r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(o+n*unit<=b.size);};
- const add=(m=mat,g=mesh)=>{const e=r.world.createEntity();e.addComponent('render',{mesh:g,material:m,lod:false,mobility:'static'});return e;};
+ const add=(m=mat,g=mesh)=>{const e=r.world.createActant();e.addComponent('render',{mesh:g,material:m,lod:false,mobility:'static'});return e;};
  const items=Array.from({length:100},(_,i)=>{const e=add();e.transform.setPosition(i,0,0);r.setLightmapChart(e,[.5,1,i%2*.5,0]);return e;});
  const simple=add(single);r.rebuild();r.updateInstances();assert.equal(r.stats.instanceUploadBytes,101*112);assert.equal(r.stats.lightmapInstanceUploadBytes,1600);
  const b=[...r.batches.values()].find(b=>b.atlasBuffer),binding=b.renderGroup,buffer=b.atlasBuffer,rects=b.atlasData.slice();
@@ -202,7 +202,7 @@ import {writeLightmapChart} from '../src/renderer/material-policy.js';
 test('regional lightmaps share texture ownership, preserve chart on rebase and release on teleport',async()=>{
  const {r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;await r.prepareLightmapPipeline(true);
  const base=r.createMaterial({color:[.2,.3,.4,1],metallic:.25,roughness:.8,emissive:.1}),mesh=r.createMesh(uvGeometry()),baseline=r.resources.bytes;
- const atlas={width:2,height:1,rgb:fixture()},camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});
+ const atlas={width:2,height:1,rgb:fixture()},camera=r.world.createActant();camera.addComponent('camera',{far:30,fov:60});
  const stream=new VisualStreaming(r,r.world),source=(x,z)=>[{mesh,material:base,position:[x*64+1,0,z*64+1],lightmap:{atlas,rect:[.5,1,x===0?0:.5,0]}}];
  const settle=()=>{for(let i=0;i<20;i++){stream.update(camera);if(stream.settled)return stream.report();}throw Error('not settled');};
  stream.configure({source,contains:(x,z)=>z===0&&(x===0||x===1)});
@@ -221,7 +221,7 @@ test('regional lightmaps share texture ownership, preserve chart on rebase and r
 test('regional native HDR KTX2 uses compressed payload budget and existing ownership, with RGB or normal fallback',async()=>{
  const {r,uploads}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;await r.prepareLightmapPipeline(true);
  const base=r.createMaterial({}),mesh=r.createMesh(uvGeometry()),baseline=r.resources.bytes;
- const camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});
+ const camera=r.world.createActant();camera.addComponent('camera',{far:30,fov:60});
  const fixture=bc6hLightmapFixture(500,512),{width,height,ktx2,rgb}=fixture,compressedBytes=width*height;
  const stream=new VisualStreaming(r,r.world),settle=()=>{for(let i=0;i<20;i++){stream.update(camera);if(stream.settled)return stream.report();}throw Error('not settled');};
  const run=(atlas)=>{stream.configure({contains:(x,z)=>z===0&&(x===0||x===1),source:(x)=>[{mesh,material:base,position:[x*64,0,0],lightmap:{atlas,rect:[1,1,0,0]}}]});return settle();};
@@ -247,9 +247,9 @@ test('regional native HDR KTX2 uses compressed payload budget and existing owner
 test('structural streaming retains opaque wind batches and invalidates edited bend, LOD and bounds',()=>{
  const {r}=renderer(),mesh=r.createMesh(boxGeometry()),page=r.createMesh(boxGeometry()),material=r.createMaterial();r.stats={};
  r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(o+n*unit<=b.size);};
- const items=Array.from({length:2000},()=>{const e=r.world.createEntity();e.addComponent('render',{mesh,material,lod:false});e.addComponent('wind',{maxDisplacement:.3,windLOD:25.1});return e;});
+ const items=Array.from({length:2000},()=>{const e=r.world.createActant();e.addComponent('render',{mesh,material,lod:false});e.addComponent('wind',{maxDisplacement:.3,windLOD:25.1});return e;});
  r.rebuild();r.updateInstances();const b=[...r.batches.values()][0],binding=b.computeGroup,bounds=b.windBounds;assert.equal(r.stats.windInstanceUploadBytes,224000);
- const e=r.world.createEntity();e.addComponent('render',{mesh:page,material,lod:false});r.rebuild();r.updateInstances();assert.equal(r.stats.rebuildRetainedInstances,2000);assert.equal(r.stats.instanceUploadBytes,112);assert.equal(r.stats.windInstanceUploadBytes,0);assert.equal(b.computeGroup,binding);assert.equal(b.windBounds,bounds);
+ const e=r.world.createActant();e.addComponent('render',{mesh:page,material,lod:false});r.rebuild();r.updateInstances();assert.equal(r.stats.rebuildRetainedInstances,2000);assert.equal(r.stats.instanceUploadBytes,112);assert.equal(r.stats.windInstanceUploadBytes,0);assert.equal(b.computeGroup,binding);assert.equal(b.windBounds,bounds);
  items[0].transform.setPosition(10,0,0);e.destroy();r.rebuild();r.updateInstances();assert.equal(r.stats.rebuildRetainedInstances,2000);assert.equal(r.stats.windInstanceUploadBytes,112);assert.notEqual(b.windBounds,bounds);assert.equal(b.data[20],10);
  items[0].updateComponent('wind',{maxDisplacement:.75,windLOD:false});r.rebuild();r.updateInstances();assert.equal(r.stats.rebuildRetainedInstances,0);assert.equal(r.stats.windInstanceUploadBytes,224000);assert.equal(b.data[25],-.75);assert.equal(b.data[26],-2);
  items[0].updateComponent('wind',{enabled:false});r.rebuild();r.updateInstances();assert.equal(b.items.length,1999);assert.equal([...r.batches.values()].find(q=>!q.wind).items.length,1);
@@ -259,7 +259,7 @@ test('structural streaming retains opaque wind batches and invalidates edited be
 
 test('structural changes to noncasters preserve caster revision; caster edits and forced refresh invalidate',()=>{
  const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial();r.stats={};
- const add=(castShadows)=>{const e=r.world.createEntity();e.addComponent('render',{mesh,material,castShadows,lod:false});return e;};
+ const add=(castShadows)=>{const e=r.world.createActant();e.addComponent('render',{mesh,material,castShadows,lod:false});return e;};
  const frame=()=>{r.rebuild();r.updateInstances();return r.casterRevision;};
  const caster=add(true),initial=frame(),receiver=add(false);assert.equal(frame(),initial);
  receiver.updateComponent('render',{color:[.5,1,1,1]});assert.equal(frame(),initial);
@@ -278,11 +278,11 @@ test('direct bake is explicit Lambert-only and suppresses only the covered sun, 
  const mesh=r.createMesh(uvGeometry()),tex=r.createLightmap(2,1,fixture()),base=r.createMaterial({lightingModel:'lambert'}),mat=await r.createLightmappedMaterial({lightingModel:'lambert',lightmap:{texture:tex,instanced:true,direct:true}});
  assert.equal(base.data[7],-1);assert.equal(mat.data[15],-1);assert.throws(()=>r.setLightmapBlend(mat,.5));assert.throws(()=>r.setLightmapIntensity(mat,2));assert.equal(r.setLightmapBlend(mat,1),false);
  await assert.rejects(r.createLightmappedMaterial({lightmap:{texture:tex,instanced:true,direct:true}}),/Lambert/);
- const e=r.world.createEntity(),receiver=e.addComponent('render',{mesh,material:mat,castShadows:false,lod:false});r.setLightmapChart(e,[1,1,0,0]);
- const light=r.world.createEntity().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:2,castShadows:true,bakeMode:'mixed'});
+ const e=r.world.createActant(),receiver=e.addComponent('render',{mesh,material:mat,castShadows:false,lod:false});r.setLightmapChart(e,[1,1,0,0]);
+ const light=r.world.createActant().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:2,castShadows:true,bakeMode:'mixed'});
  const snapshot=captureBakeDependencies(r),receivers=[{receiver,atlas:tex,rect:[1,1,0,0]}];r.setDirectBake({snapshot,light,receivers});
  const state=()=>directBakeState(r,r.directBake);assert.deepEqual(state(),{active:true,reason:null,covered:1,omitSun:true,omitShadow:true});
- const actor=r.world.createEntity();actor.addComponent('render',{mesh,material:base,mobility:'dynamic',castShadows:false,receiveShadows:false});assert.equal(state().omitSun,false);assert.equal(state().omitShadow,true);
+ const actor=r.world.createActant();actor.addComponent('render',{mesh,material:base,mobility:'dynamic',castShadows:false,receiveShadows:false});assert.equal(state().omitSun,false);assert.equal(state().omitShadow,true);
  actor.updateComponent('render',{receiveShadows:true});assert.equal(state().omitShadow,false);actor.updateComponent('render',{castShadows:true});assert.equal(state().reason,'moving caster');actor.destroy();assert.equal(state().active,true);
  e.transform.setPosition(1,0,0);assert.equal(state().active,false);e.transform.setPosition(0,0,0);assert.equal(state().active,true);
  light.intensity=3;assert.equal(state().active,false);light.intensity=2;assert.equal(state().active,true);
@@ -304,9 +304,9 @@ test('direct bake is explicit Lambert-only and suppresses only the covered sun, 
 
 test('opaque custom surface casters retain buffers and shadow revision during unrelated streaming',async()=>{
  const {r}=renderer();r.customPipelines=new Map();const mesh=r.createMesh(boxGeometry()),page=r.createMesh(boxGeometry()),material=await r.createCustomMaterial('fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{return base*0.5;}'),plain=r.createMaterial();r.stats={};
- const caster=r.world.createEntity();caster.addComponent('render',{mesh,material,castShadows:true,lod:false});
+ const caster=r.world.createActant();caster.addComponent('render',{mesh,material,castShadows:true,lod:false});
  r.rebuild();r.updateInstances();const b=[...r.batches.values()][0],revision=r.casterRevision,binding=b.computeGroup;
- const receiver=r.world.createEntity();receiver.addComponent('render',{mesh:page,material:plain,castShadows:false,lod:false});
+ const receiver=r.world.createActant();receiver.addComponent('render',{mesh:page,material:plain,castShadows:false,lod:false});
  r.rebuild();r.updateInstances();assert.equal(r.casterRevision,revision);assert.equal(r.stats.instanceUploadBytes,112);assert.equal(b.computeGroup,binding);
  receiver.destroy();r.rebuild();r.updateInstances();assert.equal(r.casterRevision,revision);assert.equal(r.stats.instanceUploadBytes,0);
  caster.transform.setPosition(3,0,0);r.updateInstances();assert.ok(r.casterRevision>revision);assert.equal(r.stats.instanceUploadBytes,112);
@@ -360,12 +360,12 @@ test('explicit static mask coverage permits moving casters, rejects uncovered re
  const {r}=renderer();r.environment={enabled:false,intensity:1};r.shadows.enabled=true;r.shadows.strength=1;
  const mesh=r.createMesh(uvGeometry()),tex=r.createLightmap(2,1,fixture(),{shadowMask:new Uint8Array([0,1])}),mat=await r.createLightmappedMaterial({lightmap:{texture:tex,instanced:true,shadowMask:true}}),plain=r.createMaterial({unlit:true}),movingMat=r.createMaterial({unlit:true}),lit=r.createMaterial();
  assert.equal(mat.data[15],-2);assert.equal(mat.buffer.size,128);assert.equal(r.setLightmapBlend(mat,1),false);assert.throws(()=>r.setLightmapIntensity(mat,.5));
- const e=r.world.createEntity(),receiver=e.addComponent('render',{mesh,material:mat,castShadows:false,lod:false});r.setLightmapChart(e,[1,1,0,0]);
- const wall=r.world.createEntity(),caster=wall.addComponent('render',{mesh,material:plain});
- const light=r.world.createEntity().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:2,castShadows:true,bakeMode:'mixed'});
+ const e=r.world.createActant(),receiver=e.addComponent('render',{mesh,material:mat,castShadows:false,lod:false});r.setLightmapChart(e,[1,1,0,0]);
+ const wall=r.world.createActant(),caster=wall.addComponent('render',{mesh,material:plain});
+ const light=r.world.createActant().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:2,castShadows:true,bakeMode:'mixed'});
  const config={mode:'shadowMask',snapshot:captureBakeDependencies(r),light,receivers:[{receiver,atlas:tex,rect:[1,1,0,0]}]};r.setDirectBake(config);const state=()=>directBakeState(r,r.directBake);
  assert.equal(state().omitShadow,true);assert.equal(state().omitSun,false);assert.ok(state().staticCasters.has(caster));
- const actor=r.world.createEntity();actor.addComponent('render',{mesh,material:movingMat,mobility:'dynamic',receiveShadows:false});assert.equal(state().active,true);assert.equal(state().omitShadow,false);assert.equal(state().movingCasters,1);
+ const actor=r.world.createActant();actor.addComponent('render',{mesh,material:movingMat,mobility:'dynamic',receiveShadows:false});assert.equal(state().active,true);assert.equal(state().omitShadow,false);assert.equal(state().movingCasters,1);
  actor.transform.setPosition(2,1,0);assert.equal(state().active,true);
  actor.updateComponent('render',{material:plain});assert.equal(state().reason,'mixed caster batch');
  actor.updateComponent('render',{material:lit,receiveShadows:true});assert.equal(state().reason,'uncovered shadow receiver');
@@ -383,21 +383,21 @@ const importedBakeFixture=async()=>{
  return {bytes,bakedLightmaps:baked.package,settings,bakeStaticGLBLightmaps};
 };
 test('offline GLB page imports authored UV2 automatically, shares one atlas and releases on last clone; moved chart falls back',async()=>{
- const {bytes,bakedLightmaps}=await importedBakeFixture(),{r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {bytes,bakedLightmaps}=await importedBakeFixture(),{r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {writeLightmapChart}=await import('../src/renderer/material-policy.js');
  const model=await loadGLB(engine,bytes,{bakedLightmaps,autoLOD:false,autoImpostor:false});assert.deepEqual(model.warnings,[]);
  const components=[...r.world.query('render')],receivers=components.filter(c=>c.lightmapChart);assert.equal(components.length,3);assert.equal(receivers.length,2);assert.equal(receivers[0].mesh,receivers[1].mesh);assert.equal(receivers[0].material,receivers[1].material);assert.equal(receivers[0].material.directBake,false);assert.equal(receivers[0].material.lightmap.owners.size,1);assert.equal(r.textureManager.handles.size,3);
- const clone=model.instantiate(),chart=new Float32Array(4);const c=receivers[0];assert.ok(writeLightmapChart(c,c.entity.transform.update(),chart,0));model.root.transform.setPosition(1,0,0);assert.equal(writeLightmapChart(c,c.entity.transform.update(),chart,0),false);assert.deepEqual([...chart],[0,0,0,0]);model.root.transform.setPosition(0,0,0);assert.ok(writeLightmapChart(c,c.entity.transform.update(),chart,0));
+ const clone=model.instantiate(),chart=new Float32Array(4);const c=receivers[0];assert.ok(writeLightmapChart(c,c.actant.transform.update(),chart,0));model.root.transform.setPosition(1,0,0);assert.equal(writeLightmapChart(c,c.actant.transform.update(),chart,0),false);assert.deepEqual([...chart],[0,0,0,0]);model.root.transform.setPosition(0,0,0);assert.ok(writeLightmapChart(c,c.actant.transform.update(),chart,0));
  model.destroy();assert.equal(r.textureManager.handles.size,3);assert.equal([...r.world.query('render')].filter(c=>c.lightmapChart).length,2);clone.destroy();assert.equal(r.textureManager.handles.size,2);assert.equal(r.materials.size,0);assert.equal(r.meshes.size,0);assert.equal(r.resources.bytes,base);
 });
 test('GLB page rejects stale identity, invalid receiver and direct package; failures keep realtime and release allocations',async()=>{
  const {bytes,bakedLightmaps,settings,bakeStaticGLBLightmaps}=await importedBakeFixture();await assert.rejects(bakeStaticGLBLightmaps(bytes,{...settings,includeDirect:true}),/indirect-only/);
  for(const mutate of [p=>p.sourceHash='0'.repeat(64),p=>p.pages[0].receivers[1].node=p.pages[0].receivers[0].node,p=>p.pages[0].receivers[0].matrix[12]+=1,p=>p.pages[0].rgb[0]=NaN]){
-  const plan=structuredClone(bakedLightmaps);mutate(plan);const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+  const plan=structuredClone(bakedLightmaps);mutate(plan);const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
   const model=await loadGLB(engine,bytes,{bakedLightmaps:plan,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/GLB lightmap fallback/);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.lightmapChart));assert.equal(r.textureManager.handles.size,2);model.destroy();assert.equal(r.resources.bytes,base);
  }
- {const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};r.textureManager.budgetBytes=r.textureManager.bytes+512;const model=await loadGLB(engine,bytes,{bakedLightmaps,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/budget exceeded/);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.mesh.uv2));model.destroy();assert.equal(r.resources.bytes,base);}
- const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};const setChart=r.setLightmapChart.bind(r);let chartCalls=0;r.setLightmapChart=(...args)=>{if(++chartCalls===2)throw Error('simulated chart failure');return setChart(...args);};const model=await loadGLB(engine,bytes,{bakedLightmaps,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/simulated chart failure/);assert.equal(r.textureManager.handles.size,2);assert.equal(r.materials.size,2);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.lightmapChart));model.destroy();assert.equal(r.resources.bytes,base);
+ {const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};r.textureManager.budgetBytes=r.textureManager.bytes+512;const model=await loadGLB(engine,bytes,{bakedLightmaps,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/budget exceeded/);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.mesh.uv2));model.destroy();assert.equal(r.resources.bytes,base);}
+ const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};const setChart=r.setLightmapChart.bind(r);let chartCalls=0;r.setLightmapChart=(...args)=>{if(++chartCalls===2)throw Error('simulated chart failure');return setChart(...args);};const model=await loadGLB(engine,bytes,{bakedLightmaps,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/simulated chart failure/);assert.equal(r.textureManager.handles.size,2);assert.equal(r.materials.size,2);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.lightmapChart));model.destroy();assert.equal(r.resources.bytes,base);
 });
 
 
@@ -407,7 +407,7 @@ test('generated GLB UV2 layout is shared across receivers, imports exact corners
  const source=prepareStaticGLBTransport(bytes).surfaces[0].mesh;assert.equal(source.uv2,undefined);
  const baked=await bakeStaticGLBLightmaps(bytes,settings),plan=baked.package;assert.equal(baked.admitted,true);assert.equal(plan.layouts.length,1);assert.equal(baked.totalAtlasBytes,1024);
  const layout=plan.layouts[0];assert.equal(layout.uv2.byteLength+layout.indices.byteLength,44);
- const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const model=await loadGLB(engine,bytes,{bakedLightmaps:plan,autoImpostor:false});assert.deepEqual(model.warnings,[]);
  const cs=[...r.world.query('render')].filter(c=>c.lightmapChart);assert.equal(cs.length,2);assert.equal(cs[0].mesh,cs[1].mesh);assert.equal(cs[0].material,cs[1].material);assert.deepEqual(await cs[0].mesh.lodReady,[]);
  const m=cs[0].mesh,v=new Float32Array(m.vertex.data.buffer),i=new Uint16Array(m.index.data.buffer,0,m.indexCount),uv=new Float32Array(m.uv2.data.buffer);assert.deepEqual(uv,layout.uv2);assert.deepEqual(i,layout.indices);
@@ -432,7 +432,7 @@ test('WGLM disk sidecar round trips exact HDR and generated UV2 and imports with
   const bytes=await readFile(new URL(`../editor/audits/assets/${name}.glb`,import.meta.url)),{package:plan}=await bakeStaticGLBLightmaps(bytes,{...settings,texelsPerUnit:1});
   const encoded=await encodeGLBLightmapPackage(plan),path=join(folder,name+'.wglm');await writeFile(path,new Uint8Array(encoded));const disk=await readFile(path);
   assert.deepEqual(await decodeGLBLightmapPackage(disk),plan);assert.deepEqual(await encodeGLBLightmapPackage(await decodeGLBLightmapPackage(disk)),encoded);
-  const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+  const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
   const model=await loadGLB(engine,bytes,{bakedLightmaps:new Blob([disk]),autoLOD:false,autoImpostor:false});assert.deepEqual(model.warnings,[]);assert.equal([...r.world.query('render')].filter(c=>c.lightmapChart).length,2);model.destroy();assert.equal(r.resources.bytes,base);
   if(name.endsWith('generated')){const persisted=await readFile(new URL('../editor/audits/assets/bake-transport-generated.wglm',import.meta.url));assert.deepEqual(persisted,disk);}
  }}finally{await rm(folder,{recursive:true,force:true});}
@@ -442,7 +442,7 @@ test('WGLM rejects checksum, truncation, invalid manifest, excessive payload and
  const encoded=await encodeGLBLightmapPackage(bakedLightmaps),corrupt=encoded.slice(0);new Uint8Array(corrupt)[corrupt.byteLength-33]^=1;
  await assert.rejects(decodeGLBLightmapPackage(corrupt),/checksum/);await assert.rejects(decodeGLBLightmapPackage(encoded.slice(0,-1)));await assert.rejects(decodeGLBLightmapPackage(new ArrayBuffer(48*1024*1024+1)),/Invalid WGLM/);
  const malformed=encoded.slice(0),v=new DataView(malformed),n=v.getUint32(4,true),a=new Uint8Array(malformed),j=new TextDecoder().decode(a.subarray(8,8+n)).replace('"width":8','"width":0');assert.equal(j.length,n);a.set(new TextEncoder().encode(j),8);a.set(new Uint8Array(await crypto.subtle.digest('SHA-256',a.subarray(0,-32))),a.length-32);await assert.rejects(decodeGLBLightmapPackage(malformed),/Invalid WGLM/);
- const stale=await encodeGLBLightmapPackage({...bakedLightmaps,sourceHash:'0'.repeat(64)}),{r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const stale=await encodeGLBLightmapPackage({...bakedLightmaps,sourceHash:'0'.repeat(64)}),{r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  for(const source of [corrupt,stale,malformed]){const model=await loadGLB(engine,bytes,{bakedLightmaps:source,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/GLB lightmap fallback/);assert.ok([...r.world.query('render')].every(c=>!c.material.lightmap&&!c.lightmapChart));model.destroy();assert.equal(r.resources.bytes,base);}
  const old=globalThis.fetch;try{globalThis.fetch=async()=>new Response(encoded);assert.deepEqual(await readGLBLightmapPackage('fixture.wglm'),bakedLightmaps);globalThis.fetch=async()=>new Response(null,{status:404});await assert.rejects(readGLBLightmapPackage('missing.wglm'),/HTTP 404/);
  globalThis.fetch=async()=>new Response(new ReadableStream({start(c){const chunk=new Uint8Array(1024*1024);for(let i=0;i<49;i++)c.enqueue(chunk);c.close();}}));await assert.rejects(readGLBLightmapPackage('oversize.wglm'),/Invalid WGLM/);
@@ -452,18 +452,18 @@ test('WGLM rejects checksum, truncation, invalid manifest, excessive payload and
 test('persisted GLB lightmap streams whole UV2 mesh and atlas, clones share residency and return preserves authored placement',async()=>{
  const {readFile}=await import('node:fs/promises'),{StaticAssetStreaming}=await import('../src/streaming/static-assets.js');
  const {r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;
- const baseline=r.resources.bytes,proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createEntity:n=>r.world.createEntity(n)};proc.staticAssets=manager;
- const camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});
+ const baseline=r.resources.bytes,proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createActant:n=>r.world.createActant(n)};proc.staticAssets=manager;
+ const camera=r.world.createActant();camera.addComponent('camera',{far:30,fov:60});
  const bytes=await readFile(new URL('../editor/audits/assets/bake-transport-generated.glb',import.meta.url)),pkg=await readFile(new URL('../editor/audits/assets/bake-transport-generated.wglm',import.meta.url));
  const model=await loadGLB(engine,bytes,{bakedLightmaps:pkg,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});
  const settle=()=>{for(let i=0;i<10;i++)manager.update(camera);return manager.report();};
  const receivers=()=>[...r.world.query('render')].filter(c=>c.lightmapChart),out=new Float32Array(4);
  assert.deepEqual(model.warnings,[]);assert.equal(model.streaming.primitives,2);assert.equal(manager.report().lightmaps.residentBytes,0);assert.equal(manager.assets.size,1);
- const near=settle();assert.deepEqual(near.lightmaps,{residentAtlases:1,residentBytes:512,fallbackReceivers:0});assert.equal(near.residentPages,1);assert.equal(near.sourceBytes,near.detailSourceBytes+1536);assert.equal(receivers().length,2);assert.ok(receivers().every(c=>writeLightmapChart(c,c.entity.transform.update(),out,0)));assert.equal(receivers()[0].mesh,receivers()[1].mesh);assert.equal(receivers()[0].material,receivers()[1].material);
+ const near=settle();assert.deepEqual(near.lightmaps,{residentAtlases:1,residentBytes:512,fallbackReceivers:0});assert.equal(near.residentPages,1);assert.equal(near.sourceBytes,near.detailSourceBytes+1536);assert.equal(receivers().length,2);assert.ok(receivers().every(c=>writeLightmapChart(c,c.actant.transform.update(),out,0)));assert.equal(receivers()[0].mesh,receivers()[1].mesh);assert.equal(receivers()[0].material,receivers()[1].material);
  const atlasSource=[...manager.sources][0].config.lightmap.atlas,clone=model.instantiate();settle();assert.equal(receivers().length,4);assert.equal(manager.report().lightmaps.residentBytes,512);model.destroy();settle();assert.equal(receivers().length,2);assert.ok(atlasSource.rgb instanceof Float32Array);
  const atlas=receivers()[0].material.lightmap;camera.transform.setPosition(10000,0,10000);assert.equal(settle().lightmaps.residentBytes,0);assert.equal(manager.resident.size,0);assert.ok(!r.textureManager.handles.has(atlas));
- clone.root.transform.setPosition(1,0,0);camera.transform.setPosition(0,0,0);assert.equal(settle().lightmaps.residentBytes,512);assert.ok(receivers().every(c=>!writeLightmapChart(c,c.entity.transform.update(),out,0)));clone.root.transform.setPosition(0,0,0);settle();assert.ok(receivers().every(c=>writeLightmapChart(c,c.entity.transform.update(),out,0)));
- r.world.rebaseOrigin(64,0);settle();assert.ok(receivers().every(c=>writeLightmapChart(c,c.entity.transform.update(),out,0)));
+ clone.root.transform.setPosition(1,0,0);camera.transform.setPosition(0,0,0);assert.equal(settle().lightmaps.residentBytes,512);assert.ok(receivers().every(c=>!writeLightmapChart(c,c.actant.transform.update(),out,0)));clone.root.transform.setPosition(0,0,0);settle();assert.ok(receivers().every(c=>writeLightmapChart(c,c.actant.transform.update(),out,0)));
+ r.world.rebaseOrigin(64,0);settle();assert.ok(receivers().every(c=>writeLightmapChart(c,c.actant.transform.update(),out,0)));
  camera.transform.setPosition(10000,0,10000);settle();r.textureManager.budgetBytes=r.textureManager.bytes;camera.transform.setPosition(-64,0,0);const limited=settle();assert.deepEqual(limited.lightmaps,{residentAtlases:0,residentBytes:0,fallbackReceivers:2});assert.equal(limited.residentPages,1);assert.equal(limited.failures,0);assert.equal(receivers().length,0);
  clone.destroy();manager.close();assert.equal(manager.sourceBytes,0);assert.equal(atlasSource.rgb,null);assert.equal(r.resources.bytes,baseline);assert.equal(r.materials.size,0);
 });
@@ -471,11 +471,11 @@ test('persisted GLB lightmap streams whole UV2 mesh and atlas, clones share resi
 test('regional atlas ownership follows each receiver group even when geometry remains resident; invalid placement stays realtime',async()=>{
  const {bytes,bakedLightmaps}=await importedBakeFixture(),{StaticAssetStreaming}=await import('../src/streaming/static-assets.js');
  const {r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;const baseline=r.resources.bytes;
- const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createEntity:n=>r.world.createEntity(n)};proc.staticAssets=manager;
- const camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});const settle=()=>{for(let i=0;i<10;i++)manager.update(camera);return manager.report();};
+ const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createActant:n=>r.world.createActant(n)};proc.staticAssets=manager;
+ const camera=r.world.createActant();camera.addComponent('camera',{far:30,fov:60});const settle=()=>{for(let i=0;i<10;i++)manager.update(camera);return manager.report();};
  const plan=structuredClone(bakedLightmaps),page=plan.pages[0];plan.pages=page.receivers.map((item,i)=>({...page,rgb:page.rgb.map(v=>v+i),receivers:[item]}));
  const model=await loadGLB(engine,bytes,{bakedLightmaps:plan,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});assert.equal(settle().lightmaps.residentBytes,1024);assert.equal(manager.resident.size,1);
- const [first,second]=manager.sources;const atlas=[...first.activePages][0].users.get(first).getComponent('render').material.lightmap;first.entity.transform.setPosition(10000,0,10000);assert.equal(settle().lightmaps.residentBytes,512);assert.equal(manager.resident.size,1);assert.ok(!r.textureManager.handles.has(atlas));assert.equal(second.activePages.size,1);
+ const [first,second]=manager.sources;const atlas=[...first.activePages][0].users.get(first).getComponent('render').material.lightmap;first.actant.transform.setPosition(10000,0,10000);assert.equal(settle().lightmaps.residentBytes,512);assert.equal(manager.resident.size,1);assert.ok(!r.textureManager.handles.has(atlas));assert.equal(second.activePages.size,1);
  model.destroy();assert.equal(r.resources.bytes,baseline);
  plan.pages[0].receivers[0].matrix[12]+=1;const invalid=await loadGLB(engine,bytes,{bakedLightmaps:plan,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});assert.match(invalid.warnings[0],/placement mismatch/);assert.equal(settle().lightmaps.residentBytes,0);assert.equal(manager.resident.size,1);invalid.destroy();manager.close();assert.equal(r.resources.bytes,baseline);
 });
@@ -483,16 +483,16 @@ test('regional atlas ownership follows each receiver group even when geometry re
  test('regional GLB keeps realtime geometry on atlas allocation failure and reports it',async()=>{
  const {bytes,bakedLightmaps}=await importedBakeFixture(),{StaticAssetStreaming}=await import('../src/streaming/static-assets.js');
  const {r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;const baseline=r.resources.bytes;
- const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createEntity:n=>r.world.createEntity(n)};proc.staticAssets=manager;
- const camera=r.world.createEntity();camera.addComponent('camera',{far:30,fov:60});const model=await loadGLB(engine,bytes,{bakedLightmaps,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});
+ const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createActant:n=>r.world.createActant(n)};proc.staticAssets=manager;
+ const camera=r.world.createActant();camera.addComponent('camera',{far:30,fov:60});const model=await loadGLB(engine,bytes,{bakedLightmaps,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false});
  r.createLightmapVariant=()=>{throw Error('injected variant error');};for(let i=0;i<10;i++)manager.update(camera);const report=manager.report();assert.equal(report.residentPages,1);assert.equal(report.lightmaps.fallbackReceivers,2);assert.equal(report.lightmaps.residentBytes,0);assert.equal(report.failures,2);assert.match(report.lastError,/injected variant error/);assert.equal([...r.world.query('render')].length,3);model.destroy();manager.close();assert.equal(r.resources.bytes,baseline);
  });
 
 test('imported bake lighting guard updates only atlas rows, restores exact charts and ignores dynamic local lights',async()=>{
- const {bytes,bakedLightmaps}=await importedBakeFixture(),{r}=renderer(),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {bytes,bakedLightmaps}=await importedBakeFixture(),{r}=renderer(),engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  r.stats={};r.environment={enabled:true,source:()=>[1,1,1],probes:[],intensity:1};
- const sun=r.world.createEntity().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:1,bakeMode:'dynamic'});
- const point=r.world.createEntity().addComponent('light',{type:'point',intensity:1,bakeMode:'dynamic'});
+ const sun=r.world.createActant().addComponent('light',{type:'directional',direction:[0,-1,0],intensity:1,bakeMode:'dynamic'});
+ const point=r.world.createActant().addComponent('light',{type:'point',intensity:1,bakeMode:'dynamic'});
  const model=await loadGLB(engine,bytes,{bakedLightmaps,streaming:false,autoLOD:false,autoImpostor:false});
  r.rebuild();r.updateInstances();const batch=[...r.batches.values()].find(b=>b.atlasBuffer),rects=batch.atlasData.slice(),caster=r.casterRevision,mesh=batch.mesh;
  const update=(valid,uploads)=>{r.updateInstances();assert.equal(batch.material.bakeLightingValid,valid);assert.deepEqual(batch.atlasData,valid?rects:new Float32Array(rects.length));assert.equal(r.stats.instanceUploadBytes,0);assert.equal(r.stats.lightmapInstanceUploadBytes,uploads);assert.equal(r.casterRevision,caster);assert.equal(batch.mesh,mesh);};
@@ -500,14 +500,14 @@ test('imported bake lighting guard updates only atlas rows, restores exact chart
  r.environment.intensity=.5;update(false,32);r.environment.intensity=1;update(true,32);
  r.environment.weather={enabled:true,current:{sunScale:.5}};update(false,32);r.environment.weather.enabled=false;update(true,32);
  sun.direction[0]=.5;update(false,32);sun.direction[0]=0;update(true,32);
- const added=r.world.createEntity().addComponent('light',{type:'spot',intensity:1});r.rebuild();r.updateInstances();assert.equal(batch.material.bakeLightingValid,false);assert.ok(batch.atlasData.every(v=>v===0));added.entity.destroy();r.rebuild();r.updateInstances();assert.equal(batch.material.bakeLightingValid,true);assert.deepEqual(batch.atlasData,rects);
+ const added=r.world.createActant().addComponent('light',{type:'spot',intensity:1});r.rebuild();r.updateInstances();assert.equal(batch.material.bakeLightingValid,false);assert.ok(batch.atlasData.every(v=>v===0));added.actant.destroy();r.rebuild();r.updateInstances();assert.equal(batch.material.bakeLightingValid,true);assert.deepEqual(batch.atlasData,rects);
  model.destroy();r.rebuild();r.updateInstances();assert.equal(r.stats.lightmapInstanceBytes,0);assert.equal(r.materials.size,0);
 });
 
 test('regional imported lighting context survives eviction and clone; changing lighting while absent does not reauthor bake',async()=>{
  const {bytes,bakedLightmaps}=await importedBakeFixture(),{StaticAssetStreaming}=await import('../src/streaming/static-assets.js'),{r}=renderer();r.resourcePolicy=new ResourcePolicy(r.resources,4);r.width=640;r.stats={};
- const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createEntity:n=>r.world.createEntity(n)};proc.staticAssets=manager;
- const light=r.world.createEntity().addComponent('light',{type:'ambient',intensity:1}),cam=r.world.createEntity();cam.addComponent('camera',{far:30,fov:60});
+ const proc=new VisualStreaming(r,r.world),manager=new StaticAssetStreaming(r,r.world,proc),engine={world:r.world,renderer:r,staticStreaming:manager,createActant:n=>r.world.createActant(n)};proc.staticAssets=manager;
+ const light=r.world.createActant().addComponent('light',{type:'ambient',intensity:1}),cam=r.world.createActant();cam.addComponent('camera',{far:30,fov:60});
  const model=await loadGLB(engine,bytes,{bakedLightmaps,streamingOptions:{lightmaps:true},autoLOD:false,autoImpostor:false}),clone=model.instantiate();model.destroy();
  const settle=()=>{for(let i=0;i<10;i++)manager.update(cam);r.rebuild();r.updateInstances();return [...r.batches.values()].find(b=>b.atlasBuffer);};
  let b=settle();const original=b.atlasData.slice();assert.equal(b.material.bakeLightingValid,true);cam.transform.setPosition(10000,0,10000);assert.equal(settle(),undefined);light.intensity=.5;cam.transform.setPosition(0,0,0);b=settle();assert.equal(b.material.bakeLightingValid,false);assert.ok(b.atlasData.every(v=>v===0));light.intensity=1;r.updateInstances();assert.deepEqual(b.atlasData,original);assert.equal(r.stats.instanceUploadBytes,0);assert.equal(r.stats.lightmapInstanceUploadBytes,32);
@@ -517,7 +517,7 @@ test('regional imported lighting context survives eviction and clone; changing l
 
 test('imported constant atlas admits affine LOD once; nonuniform batch shares base mesh without LOD or impostor',async()=>{
  const {readFile}=await import('node:fs/promises'),{decodeGLBLightmapPackage}=await import('../src/assets/glb-lightmap-package.js'),{lodFlags}=await import('../src/renderer/mobility.js');
- const bytes=await readFile(new URL('../editor/audits/assets/bake-lod-affine.glb',import.meta.url)),{r}=renderer(),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)},baseline=r.resources.bytes;
+ const bytes=await readFile(new URL('../editor/audits/assets/bake-lod-affine.glb',import.meta.url)),{r}=renderer(),engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)},baseline=r.resources.bytes;
  r.resourcePolicy=new ResourcePolicy(r.resources,4);let jobs=0;r.lodJobs={generate:async(g,o)=>{jobs++;return generateLODs(g,o);}};r.impostors=new ImpostorManager(r);
  const plan=await decodeGLBLightmapPackage(await readFile(new URL('../editor/audits/assets/bake-lod-affine.wglm',import.meta.url)));
  const model=await loadGLB(engine,bytes,{bakedLightmaps:plan,streaming:false,lodOptions:{thresholds:[10000]}}),[base]=model.meshes,[lower]=await base.lodReady;
@@ -543,7 +543,7 @@ test('specular AA uses existing PBR material word and preserves regional variant
  assert.equal(variant.data[7],.25);assert.equal(variant.buffer.size,128);assert.throws(()=>r.createLightmapVariant(unlit,atlas));
  for(const m of [ordinary,mapped,disabled,smooth,unlit,matte,variant])releaseMat(r,m);
  r.releaseTexture(atlas);r.releaseTexture(normal);assert.equal(r.resources.bytes,baseline);
- const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-transport.glb',import.meta.url)),engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  for(const specularAA of [true,false,undefined]){const model=await loadGLB(engine,input,{specularAA,autoLOD:false,autoImpostor:false,streaming:false});assert.ok([...r.world.query('render')].every(c=>c.material.data[7]===(specularAA ? .25 : 0)));model.destroy();assert.equal(r.resources.bytes,baseline);}
 });
 
@@ -559,7 +559,7 @@ test('independent AO shares material ABI, survives variants and texture replacem
 });
 
 test('GLB imports separate AO, shared ORM/AO and AO-only as linear textures without leaking',async()=>{
- const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url));
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0,pixel;
  const pixels=[[255,128,0,255],[64,255,255,255],[64,128,0,255]];
@@ -572,7 +572,7 @@ test('GLB imports separate AO, shared ORM/AO and AO-only as linear textures with
 
 
 test('GLB linear PNG maps use shared direct decoder and retain exact data channels before GPU upload',async()=>{
- const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url));
  const oldDecoder=globalThis.ImageDecoder,oldBitmap=globalThis.createImageBitmap;
  const pixels=[[255,128,0,255],[64,255,255,255],[64,128,0,255]];let decoded=0,closed=0,frames=0;
@@ -598,7 +598,7 @@ test('HDR RGB emission uses shared material layout, survives lightmaps and textu
 });
 
 test('GLB emissive strength, sRGB texture and shared clone ownership',async()=>{
- const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
  const bitmap=globalThis.createImageBitmap,canvas=globalThis.OffscreenCanvas;let decodes=0;
  globalThis.createImageBitmap=async()=>{decodes++;return {width:1,height:1,close(){}};};globalThis.OffscreenCanvas=class{getContext(){return {drawImage(){},getImageData(){return {data:Uint8ClampedArray.from([255,0,255,255])};}};}};
@@ -608,7 +608,7 @@ test('GLB emissive strength, sRGB texture and shared clone ownership',async()=>{
 });
 
 test('GLB sRGB PNG maps preserve original encoded RGB through shared direct decoder',async()=>{
- const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r,uploads}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
  const oldDecoder=globalThis.ImageDecoder,oldBitmap=globalThis.createImageBitmap;let decodes=0,closed=0,frames=0;
  globalThis.ImageDecoder=class{static async isTypeSupported(type){assert.equal(type,'image/png');return true;}constructor(o){assert.equal(o.colorSpaceConversion,'none');assert.ok(o.data.length);}async decode(){decodes++;return {image:{visibleRect:{width:1,height:1},format:'RGBA',async copyTo(dst){dst.set([255,0,255,255]);},close(){frames++;}}};}close(){closed++;}};
@@ -630,7 +630,7 @@ test('Weather exposure shares material ABI and survives atlas and emission textu
 });
 
 test('GLB weather exposure is opt-in and shared by instances',async()=>{
- const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};
+ const {r}=renderer(),baseline=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};
  const {readFile}=await import('node:fs/promises'),input=await readFile(new URL('../editor/audits/assets/bake-lod-affine.glb',import.meta.url));
  for(const weatherExposure of [undefined,.5,1]){
   const model=await loadGLB(engine,input,{weatherExposure,autoLOD:false,autoImpostor:false,streaming:false});
@@ -645,7 +645,7 @@ test('Open water uses existing PBR material ABI and mesh LOD, not baked or impos
  const before=r.resources.bytes;for(const options of [{water:1},{water:true,unlit:true},{water:true,lightingModel:'lambert'},{water:true,metallic:1},{water:true,weatherExposure:1},{water:true,alphaMode:'blend'},{water:true,lightmap:{}}])assert.throws(()=>r.createMaterial(options),/Water requires/);assert.equal(r.resources.bytes,before);
  await r.prepareLightmapPipeline(true);const atlas=r.createLightmap(2,1,fixture());assert.throws(()=>r.createLightmapVariant(water,atlas),/Regional lightmap/);
  const mesh=r.createMesh(boxGeometry()),impostors=new ImpostorManager(r),{lodFlags}=await import('../src/renderer/mobility.js');assert.equal(impostors.request(mesh,water),false);assert.equal(impostors.pending.size,0);
- const e=r.world.createEntity('water');e.addComponent('render',{mesh,material:water});assert.equal(lodFlags(e.getComponent('render')),2);e.destroy();releaseStaticMesh(r,mesh);
+ const e=r.world.createActant('water');e.addComponent('render',{mesh,material:water});assert.equal(lodFlags(e.getComponent('render')),2);e.destroy();releaseStaticMesh(r,mesh);
  for(const mat of [ordinary,water,noAA])releaseMat(r,mat);r.releaseTexture(atlas);assert.equal(r.resources.bytes,baseline);
 });
 
@@ -692,12 +692,12 @@ test('texture residency failure rolls back texture and all dependent material gr
 
 test('legacy RH GLB lightmaps are rejected with realtime fallback after axis migration',async()=>{
  const {bytes,bakedLightmaps}=await importedBakeFixture(),{encodeGLBLightmapPackage}=await import('../src/assets/glb-lightmap-package.js');const legacy={...bakedLightmaps,version:1};await assert.rejects(encodeGLBLightmapPackage(legacy),/Invalid WGLM/);
- const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createEntity:n=>r.world.createEntity(n)};const model=await loadGLB(engine,bytes,{bakedLightmaps:legacy,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/GLB lightmap fallback/);assert.ok([...r.world.query('render')].every(c=>!c.lightmapChart));model.destroy();assert.equal(r.resources.bytes,base);
+ const {r}=renderer(),base=r.resources.bytes,engine={world:r.world,renderer:r,createActant:n=>r.world.createActant(n)};const model=await loadGLB(engine,bytes,{bakedLightmaps:legacy,autoLOD:false,autoImpostor:false});assert.match(model.warnings[0],/GLB lightmap fallback/);assert.ok([...r.world.query('render')].every(c=>!c.lightmapChart));model.destroy();assert.equal(r.resources.bytes,base);
 });
 
 test('authored GLB shares one batch and LOD chain across 100 copies; shadow cache skips unchanged draws',async()=>{
  const {readFile}=await import('node:fs/promises'),{ProjectResources}=await import('../editor/project-resources.js'),{SceneSession}=await import('../editor/session.js'),{ShadowManager}=await import('../src/renderer/shadows.js'),{summarizeGeometry}=await import('../src/renderer/visibility-metrics.js');
- const {r}=renderer(),engine={world:r.world,root:r.world.root,renderer:r,createEntity:n=>r.world.createEntity(n),loadGLB(input,options){return loadGLB(this,input,options);}};
+ const {r}=renderer(),engine={world:r.world,root:r.world.root,renderer:r,createActant:n=>r.world.createActant(n),loadGLB(input,options){return loadGLB(this,input,options);}};
  r.stats={};r.resourcePolicy=new ResourcePolicy(r.resources,4);let jobs=0;r.lodJobs={generate:async(g,o)=>{jobs++;return generateLODs(g,o);}};
  r.device.limits.maxTextureArrayLayers=256;GPUTextureUsage.RENDER_ATTACHMENT=8;r.shadowPipeline=r.pipeline;r.shadows=new ShadowManager(r);r.shadows.resolution=128;
  const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),id='asset-00000000-0000-4000-8000-000000000011',materialId='asset-00000000-0000-4000-8000-000000000012';
@@ -705,7 +705,7 @@ test('authored GLB shares one batch and LOD chain across 100 copies; shadow cach
  const session=new SceneSession(engine,resources.assets),baseline=r.resources.bytes;
  const item=await resources.load(id),[levels]=await item.model.lodReady;assert.equal(jobs,1);assert.ok(levels.length>0);
  const mesh=item.model.meshes[0],material=resources.loaded.get(materialId).material;assert.equal(r.materials.size,1);assert.equal(r.meshes.size,1+levels.length);
- const light={entity:{id:999},type:'directional',castShadows:true,shadowDistance:100},pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){},dispatchWorkgroups(){},end(){}};
+ const light={actant:{id:999},type:'directional',castShadows:true,shadowDistance:100},pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){},dispatchWorkgroups(){},end(){}};
  const encoder={clearBuffer(){},beginComputePass:()=>pass,beginRenderPass:()=>pass};
  const frame=()=>{if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.shadows.begin([0,0,0],100);r.shadows.register(light,[0,0,0],[0,-1,0]);r.shadows.prepare(r.casterRevision);r.shadows.render(encoder);return {instances:r.stats.instances,batches:r.batches.size,shadowDraws:r.shadows.drawCalls,cached:r.shadows.cached,uploads:r.stats.instanceUploadBytes};};
  resources.place(item,session,[0,0,0]);const one=frame();assert.equal(one.batches,1);assert.equal(one.shadowDraws,1);assert.equal(frame().shadowDraws,0);
@@ -718,4 +718,14 @@ test('authored GLB shares one batch and LOD chain across 100 copies; shadow cach
  console.log('Authored GLB batching JSON '+JSON.stringify({one,many,steady,baseTriangles:mesh.indexCount/3,lodTriangles:levels.map(m=>m.indexCount/3),optionalLODBytes:r.resources.optionalLODBytes,geometry:triangles}));
  const doc=session.document();session.replace(doc);assert.deepEqual(session.document(),doc);assert.equal(frame().batches,1);assert.equal(r.meshes.size,1+levels.length);
  session.root.destroy();resources.dispose();r.rebuild();assert.equal(r.resources.optionalLODBytes,0);assert.equal(r.meshes.size,0);assert.equal(r.materials.size,0);r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+
+test('render-only filtering rebuilds batches and shadow revision without mutating World',()=>{
+ const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial();
+ const a=r.world.createActant('Visible'),b=r.world.createActant('Hidden');for(const e of [a,b])e.addComponent('render',{mesh,material});
+ r.rebuild();const revision=r.world.revision,casters=r.casterRevision;assert.equal([...r.batches.values()][0].items.length,2);
+ assert.throws(()=>r.setRenderFilter(true),/Invalid render filter/);r.setRenderFilter(e=>e!==b);assert.equal(r.revision,-1);r.rebuild();
+ assert.deepEqual([...r.batches.values()][0].items.map(c=>c.actant),[a]);assert.ok(r.casterRevision>casters);assert.equal(r.world.revision,revision);assert.equal(b.active,true);
+ r.setRenderFilter(null);r.rebuild();assert.equal([...r.batches.values()][0].items.length,2);assert.equal(r.world.revision,revision);
 });

@@ -4,96 +4,101 @@ import { World } from '../src/core/world.js';
 import { Script, ScriptSystem } from '../src/core/scripts.js';
 function setup() {
     const engine = { world: new World() };
-    const system = new ScriptSystem(engine), entity = engine.world.createEntity();
-    return { engine, system, entity };
+    const system = new ScriptSystem(engine), actant = engine.world.createActant();
+    return { engine, system, actant };
 }
 test('script lifecycle and multiple independent instances', () => {
-    const { system, entity } = setup(), events = [];
+    const { system, actant } = setup(), events = [];
     class Move extends Script {
-        initialize() { events.push(`init:${this.attributes.speed}`); }
+        onInitialize() { events.push(`init:${this.attributes.speed}`); }
         onEnable() { events.push('enable'); }
-        fixedUpdate(dt) { events.push(`fixed:${dt}`); }
-        update(dt) { events.push(`frame:${dt}`); }
+        onUpdate() { events.push(`tick:${this.dt}`); }
         onDisable() { events.push('disable'); }
-        destroy() { events.push('destroy'); }
+        onDestroy() { events.push('destroy'); }
     }
-    const a = system.add(entity, Move, { speed: 1 });
-    const b = system.add(entity, Move, { speed: 2 });
+    const a = system.add(actant, Move, { speed: 1 });
+    const b = system.add(actant, Move, { speed: 2 });
     b.enabled = false;
-    system.run('fixedUpdate', .1);
-    system.run('update', .2);
+    system.step(.1);
+    system.step(.2);
     a.enabled = false;
-    system.run('update', .3);
+    system.step(.3);
     a.enabled = true;
-    system.run('update', .4);
-    system.remove(entity, a);
-    system.run('update', .5);
+    system.step(.4);
+    system.remove(actant, a);
+    system.step(.5);
     b.enabled = true;
-    system.run('update', .6);
+    system.step(.6);
     system.dispose();
-    assert.deepEqual(events, ['init:1','enable','fixed:0.1','frame:0.2','disable','enable','frame:0.4','disable','destroy','init:2','enable','frame:0.6','disable','destroy']);
+    assert.deepEqual(events, ['init:1','enable','tick:0.1','tick:0.2','disable','enable','tick:0.4','disable','destroy','init:2','enable','tick:0.6','disable','destroy']);
 });
 test('script component respects hierarchy and destruction', () => {
-    const { engine, system, entity } = setup(), seen = [];
-    class Custom extends Script { update() { seen.push(this.entity.id); } destroy() { seen.push('destroy'); } }
-    entity.addComponent('script', { scripts: [{ type: Custom }] });
-    const parent = engine.world.createEntity(); parent.addChild(entity);
-    parent.setEnabled(false); system.run('update', 1);
-    parent.setEnabled(true); system.run('update', 1);
-    parent.destroy(); system.run('update', 1);
-    assert.deepEqual(seen, [entity.id, 'destroy']);
+    const { engine, system, actant } = setup(), seen = [];
+    class Custom extends Script { onUpdate() { seen.push(this.actant.id); } onDestroy() { seen.push('destroy'); } }
+    actant.addComponent('script', { scripts: [{ type: Custom }] });
+    const parent = engine.world.createActant(); parent.addChild(actant);
+    parent.setEnabled(false); system.step(1);
+    parent.setEnabled(true); system.step(1);
+    parent.destroy(); system.step(1);
+    assert.deepEqual(seen, [actant.id, 'destroy']);
 });
-test('script destroying its entity prevents later scripts from running', () => {
-    const { system, entity } = setup(), seen = [];
-    class First extends Script { update() { this.entity.destroy(); } }
-    class Second extends Script { update() { seen.push('unexpected'); } }
-    system.add(entity, First); system.add(entity, Second);
-    system.run('update', 1);
+test('script destroying its actant prevents later scripts from running', () => {
+    const { system, actant } = setup(), seen = [];
+    class First extends Script { onUpdate() { this.actant.destroy(); } }
+    class Second extends Script { onUpdate() { seen.push('unexpected'); } }
+    system.add(actant, First); system.add(actant, Second);
+    system.step(1);
     assert.deepEqual(seen, []); assert.equal(system.records.size, 0);
 });
 
 test('authored scripts require explicit trusted registration and preparation; Stop resets instances',()=>{
-    const {engine,system,entity}=setup(),id='asset-00000000-0000-4000-8000-000000000001',events=[];
-    entity.addComponent('script',{asset:id});
-    system.run('update',1);assert.equal(system.records.size,0);
-    assert.throws(()=>system.prepare(entity,{validateOnly:true}),/no registrado/);
+    const {engine,system,actant}=setup(),id='asset-00000000-0000-4000-8000-000000000001',events=[];
+    actant.addComponent('script',{asset:id});
+    system.step(1);assert.equal(system.records.size,0);
+    assert.throws(()=>system.prepare(actant,{validateOnly:true}),/no registrado/);
     class Move extends Script {
-        initialize(){events.push('init');this.counter=0;}
+        onInitialize(){events.push('init');this.counter=0;}
         onEnable(){events.push('enable');}
-        fixedUpdate(){this.counter++;}
-        update(){this.entity.transform.setPosition(this.counter,0,0);}
+        onUpdate(){this.counter++;this.actant.transform.setPosition(this.counter,0,0);}
         onDisable(){events.push('disable');}
-        destroy(){events.push('destroy');}
+        onDestroy(){events.push('destroy');}
     }
     system.register(id,Move);assert.throws(()=>system.register(id,Move),/already registered/);
-    assert.equal(system.prepare(entity,{validateOnly:true}),1);assert.equal(entity.getComponent('script').scripts,undefined);
-    assert.equal(system.prepare(entity),1);assert.equal(system.records.size,0);
-    assert.throws(()=>system.prepare(entity),/already prepared/);
-    system.run('fixedUpdate',1);system.run('update',1);assert.equal(entity.transform.position[0],1);
+    assert.equal(system.prepare(actant,{validateOnly:true}),1);assert.equal(actant.getComponent('script').scripts,undefined);
+    assert.equal(system.prepare(actant),1);assert.equal(system.records.size,0);
+    assert.throws(()=>system.prepare(actant),/already prepared/);
+    system.step(1);assert.equal(actant.transform.position[0],1);
     system.clear();assert.equal(system.records.size,0);assert.deepEqual(events,['init','enable','disable','destroy']);
-    entity.destroy();const second=engine.world.createEntity();second.addComponent('script',{asset:id});system.prepare(second);system.run('update',1);
-    assert.equal(second.transform.position[0],0);system.dispose();assert.equal(system.types.size,0);assert.deepEqual(events,['init','enable','disable','destroy','init','enable','disable','destroy']);
+    actant.destroy();const second=engine.world.createActant();second.addComponent('script',{asset:id});system.prepare(second);system.step(1);
+    assert.equal(second.transform.position[0],1);system.dispose();assert.equal(system.types.size,0);assert.deepEqual(events,['init','enable','disable','destroy','init','enable','disable','destroy']);
 });
 test('script preflight is scoped and rejects unresolved references without partial attachment',()=>{
-    const {engine,system,entity}=setup(),id='asset-00000000-0000-4000-8000-000000000001',missing='asset-00000000-0000-4000-8000-000000000002';
-    const child=engine.world.createEntity(),outside=engine.world.createEntity();entity.addChild(child);
-    entity.addComponent('script',{asset:id});child.addComponent('script',{asset:missing});outside.addComponent('script',{asset:missing});
-    system.register(id,Script);assert.throws(()=>system.prepare(entity),/no registrado/);assert.equal(entity.getComponent('script').scripts,undefined);
-    child.removeComponent('script');assert.equal(system.prepare(entity),1);assert.equal(outside.getComponent('script').scripts,undefined);
+    const {engine,system,actant}=setup(),id='asset-00000000-0000-4000-8000-000000000001',missing='asset-00000000-0000-4000-8000-000000000002';
+    const child=engine.world.createActant(),outside=engine.world.createActant();actant.addChild(child);
+    actant.addComponent('script',{asset:id});child.addComponent('script',{asset:missing});outside.addComponent('script',{asset:missing});
+    system.register(id,Script);assert.throws(()=>system.prepare(actant),/no registrado/);assert.equal(actant.getComponent('script').scripts,undefined);
+    child.removeComponent('script');assert.equal(system.prepare(actant),1);assert.equal(outside.getComponent('script').scripts,undefined);
 });
 test('clear continues through throwing cleanup and can be reused without disposing ScriptSystem',()=>{
-    const {system,entity}=setup(),seen=[];
-    class Broken extends Script {onDisable(){throw Error('disable');}destroy(){seen.push('broken destroyed');}}
-    class Good extends Script {destroy(){seen.push('good destroyed');}}
-    system.add(entity,Broken);system.add(entity,Good);system.run('update',1);
-    assert.throws(()=>system.clear({detach:true}),AggregateError);assert.equal(entity.getComponent('script').scripts.length,0);assert.deepEqual(seen,['broken destroyed','good destroyed']);assert.equal(system.records.size,0);assert.equal(system.disposed,false);
+    const {system,actant}=setup(),seen=[];
+    class Broken extends Script {onDisable(){throw Error('disable');}onDestroy(){seen.push('broken destroyed');}}
+    class Good extends Script {onDestroy(){seen.push('good destroyed');}}
+    system.add(actant,Broken);system.add(actant,Good);system.step(1);
+    assert.throws(()=>system.clear({detach:true}),AggregateError);assert.equal(actant.getComponent('script').scripts.length,0);assert.deepEqual(seen,['broken destroyed','good destroyed']);assert.equal(system.records.size,0);assert.equal(system.disposed,false);
 });
 
 test('Stop detaches runtime entries even on actors moved outside the checkpoint or never initialized',()=>{
-    const {engine,system,entity}=setup(),id='asset-00000000-0000-4000-8000-000000000003',child=engine.world.createEntity(),never=engine.world.createEntity();entity.addChild(child);entity.addChild(never);never.setEnabled(false);
+    const {engine,system,actant}=setup(),id='asset-00000000-0000-4000-8000-000000000003',child=engine.world.createActant(),never=engine.world.createActant();actant.addChild(child);actant.addChild(never);never.setEnabled(false);
     child.addComponent('script',{asset:id});never.addComponent('script',{asset:id});let destroyed=0;
-    class Move extends Script {destroy(){destroyed++;}}
-    system.register(id,Move);system.prepare(entity);system.run('update',1);engine.world.root.addChild(child);
+    class Move extends Script {onDestroy(){destroyed++;}}
+    system.register(id,Move);system.prepare(actant);system.step(1);engine.world.root.addChild(child);
     system.clear({detach:true});assert.equal(destroyed,1);assert.equal(child.getComponent('script').scripts.length,0);assert.equal(never.getComponent('script').scripts.length,0);
-    system.run('update',1);assert.equal(system.records.size,0);system.clearRegistrations();assert.equal(system.types.size,0);
+    system.step(1);assert.equal(system.records.size,0);system.clearRegistrations();assert.equal(system.types.size,0);
+});
+
+test('authored ordered bindings retain independent attributes and disabled instances',()=>{
+    const {engine,system,actant}=setup(),id='asset-00000000-0000-4000-8000-000000000011',seen=[];
+    class Logic extends Script{onUpdate(){seen.push(this.attributes.speed);}}
+    system.register(id,Logic);actant.addComponent('script',{bindings:[{asset:id,enabled:true,attributes:{speed:2}},{asset:id,enabled:false,attributes:{speed:3}},{asset:id,enabled:true,attributes:{speed:4}}]});
+    assert.equal(system.prepare(actant),3);system.step(1/60);assert.deepEqual(seen,[2,4]);system.dispose();
 });

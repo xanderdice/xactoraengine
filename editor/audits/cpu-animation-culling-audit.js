@@ -12,8 +12,8 @@ export async function auditCPUAnimationCulling(engine,returnCamera,material){
  try{
   s.cullingEnabled=true;r.culling=true;r.shadows.enabled=false;r.occlusion.enabled=false;r.geometryMetricsInterval=0;
   asset=s.createAsset(f.geometry,f.joints,f.weights,f.skeleton);
-  for(let i=0;i<100;i++){const a=engine.createEntity('CPU animation culling audit');actors.push(a);a.transform.setPosition(i%4===0?0:1000,10000,0);a.addComponent('animator',{skeleton:f.skeleton,clip:f.clip,seek:(i%4)*.25,playing:true,updateHz:30,_renderOnly:true});const m=s.createMesh(asset,a,null,{sharePose:true});meshes.push(m);a.addComponent('render',{mesh:m,material,castShadows:false});}
-  camera=engine.createEntity('CPU animation culling camera');camera.transform.setPosition(0,10000,20);camera.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:100});
+  for(let i=0;i<100;i++){const a=engine.createActant('CPU animation culling audit');actors.push(a);a.transform.setPosition(i%4===0?0:1000,10000,0);a.addComponent('animator',{skeleton:f.skeleton,clip:f.clip,seek:(i%4)*.25,playing:true,updateHz:30,_renderOnly:true});const m=s.createMesh(asset,a,null,{sharePose:true});meshes.push(m);a.addComponent('render',{mesh:m,material,castShadows:false});}
+  camera=engine.createActant('CPU animation culling camera');camera.transform.setPosition(0,10000,20);camera.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:100});
   const samples=[];
   for(const enabled of [false,true]){
    anim.cpuCullingEnabled=enabled;for(const [i,a] of actors.entries())a.updateComponent('animator',{seek:(i%4)*.25,playRevision:enabled?2:1});

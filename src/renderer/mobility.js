@@ -2,12 +2,12 @@ import {windStrength} from './wind.js';
 // Render policy is independent of physical simulation. Rigid moving geometry still batches.
 export function renderMobility(c,ignoreStaticOverride=false) {
     if(c.mesh?.skinAsset)return 'deforming';
-    for (let e=c.entity;e;e=e.parent) {
+    for (let e=c.actant;e;e=e.parent) {
         if (e.getComponent('animator') || e.getComponent('skeleton') || e.getComponent('skin') || e.getComponent('morph')) return 'deforming';
     }
     if (c.mobility==='dynamic') return 'dynamic';
     if (c.mobility==='static'&&!ignoreStaticOverride) return 'static';
-    for (let e=c.entity;e;e=e.parent) {
+    for (let e=c.actant;e;e=e.parent) {
         const body=e.getComponent('rigidbody');
         if (body && body.type!=='static' || e.getComponent('script') || (e.getComponent('characterController') || e.getComponent('character'))) return 'dynamic';
         if (e.getComponent('render')?.mobility==='dynamic') return 'dynamic';
@@ -43,13 +43,13 @@ export function inspectBakeLights(world,mode='autobake'){
         counts[effective]++;
         const candidate=mode==='autobake'&&effective!=='dynamic'&&['directional','spot','point'].includes(type)&&(light.intensity??1)>0;
         const signature=candidate?lightSignature(world,light,effective):null;
-        lights.push({id:light.entity.id,name:light.entity.name,type,requested:light.bakeMode??'auto',mode:effective,candidate,signature});
+        lights.push({id:light.actant.id,name:light.actant.name,type,requested:light.bakeMode??'auto',mode:effective,candidate,signature});
     }
     return {mode,counts,candidates:lights.filter(l=>l.candidate).length,lights};
 }
 
 function lightSignature(world,light,mode=lightBakeMode(light),absolute=false){
-    const matrix=Array.from(light.entity.transform.update());
+    const matrix=Array.from(light.actant.transform.update());
     if(absolute){matrix[12]+=world.origin[0];matrix[14]+=world.origin[2];}
     return JSON.stringify([light.type,mode,absolute?null:Array.from(world.origin),matrix,Array.from(light.direction??[]),Array.from(light.color??[1,1,1]),light.intensity??1,light.range??10,light.innerAngle??20,light.outerAngle??35,light.castShadows===true,light.shadowStrength??1,light.shadowAngularRadius??null]);
 }
@@ -77,7 +77,7 @@ export function captureBakeLighting(r){
     const w=r.world,e=r.environment,weather=e?.weather?.enabled?e.weather.current:null,lights=[];
     for(const l of w.query('light')){
         const mode=lightBakeMode(l);
-        if(l.type==='ambient'||l.type==='directional'||mode!=='dynamic'&&['spot','point'].includes(l.type))lights.push(l.entity.id,lightSignature(w,l,mode,true));
+        if(l.type==='ambient'||l.type==='directional'||mode!=='dynamic'&&['spot','point'].includes(l.type))lights.push(l.actant.id,lightSignature(w,l,mode,true));
     }
     return [...lights,!!e?.enabled,e?.enabled?lightingIdentity(e.source):null,e?.enabled?e.intensity:0,weather?.sunScale??1,weather?.ambientScale??1,weather?.environmentScale??1,r.shadows?.strength,e?.enabled?lightingIdentity(e.probes):null];
 }
@@ -86,10 +86,10 @@ export const matchesBakeLighting=(saved,current,ignoreProbeSet=false)=>sameValue
 const whiteColor=Object.freeze([1,1,1,1]);
 function geometryRecord(c,expected){
     const m=c.material,mesh=c.mesh;
-    const matrix=c.entity.transform.update(),color=c.color??whiteColor;
+    const matrix=c.actant.transform.update(),color=c.color??whiteColor;
     if(expected){
         const h=expected[0];
-        if(h[0]!==c.entity.id||h[1]!==mesh||h[2]!==mesh.vertex||h[3]!==mesh.index||h[4]!==mesh.uv2||h[5]!==m||h[6]!==m.customPipeline||h[7]!==m.alphaMode||!Object.is(h[8],m.alphaCutoff)||h[9]!==(c.castShadows!==false)||h[10]!==(c.receiveShadows!==false)||h[11]!==m.aoMap)return false;
+        if(h[0]!==c.actant.id||h[1]!==mesh||h[2]!==mesh.vertex||h[3]!==mesh.index||h[4]!==mesh.uv2||h[5]!==m||h[6]!==m.customPipeline||h[7]!==m.alphaMode||!Object.is(h[8],m.alphaCutoff)||h[9]!==(c.castShadows!==false)||h[10]!==(c.receiveShadows!==false)||h[11]!==m.aoMap)return false;
         const mat=expected[1],col=expected[2],data=expected[3],tex=expected[4];
         if(matrix.length!==mat.length||color.length!==col.length||Math.min(14,m.data.length)!==data.length||Math.min(3,m.textures.length)!==tex.length)return false;
         for(let i=0;i<mat.length;i++)if(!Object.is(matrix[i],mat[i]))return false;
@@ -98,7 +98,7 @@ function geometryRecord(c,expected){
         for(let i=0;i<tex.length;i++)if(!Object.is(m.textures[i],tex[i]))return false;
         return true;
     }
-    return [[c.entity.id,mesh,mesh.vertex,mesh.index,mesh.uv2,m,m.customPipeline,m.alphaMode,m.alphaCutoff,c.castShadows!==false,c.receiveShadows!==false,m.aoMap],matrix.slice(),Array.from(color),m.data.slice(0,14),m.textures.slice(0,3)];
+    return [[c.actant.id,mesh,mesh.vertex,mesh.index,mesh.uv2,m,m.customPipeline,m.alphaMode,m.alphaCutoff,c.castShadows!==false,c.receiveShadows!==false,m.aoMap],matrix.slice(),Array.from(color),m.data.slice(0,14),m.textures.slice(0,3)];
 }
 function dependencyState(r,referenceIds,saved=null){
     const w=r.world,geometry=saved?null:[],lights=[];
@@ -111,7 +111,7 @@ function dependencyState(r,referenceIds,saved=null){
     }
     for(const l of w.query('light')){
         const mode=lightBakeMode(l),candidate=mode!=='dynamic'&&['directional','spot','point'].includes(l.type)&&(l.intensity??1)>0;
-        if(candidate||l.type==='ambient'||referenceIds.includes(l.entity.id))lights.push([l.entity.id,l,lightSignature(w,l,mode)]);
+        if(candidate||l.type==='ambient'||referenceIds.includes(l.actant.id))lights.push([l.actant.id,l,lightSignature(w,l,mode)]);
     }
     const e=r.environment,weather=e.weather;
     const environment=[[e.source,e.enabled,e.intensity,e.probes,r.shadows?.strength,weather?.enabled??false,JSON.stringify(weather?.current??null),JSON.stringify(weather?.target??null)]],origin=[Array.from(w.origin)];
@@ -125,8 +125,8 @@ function dependencyState(r,referenceIds,saved=null){
 }
 function sameRows(a,b){return a.length===b.length&&a.every((row,i)=>sameValues(row,b[i]));}
 export function captureBakeDependencies(r,{referenceLights=[]}={}){
-    if(!Array.isArray(referenceLights)||referenceLights.some(l=>l?.entity?.world!==r.world||l.entity.getComponent('light')!==l||!l.enabled||!l.entity.active))throw Error('Bake references must be active light components in this world');
-    const ids=[...new Set(referenceLights.map(l=>l.entity.id))],state=dependencyState(r,ids);
+    if(!Array.isArray(referenceLights)||referenceLights.some(l=>l?.actant?.world!==r.world||l.actant.getComponent('light')!==l||!l.enabled||!l.actant.active))throw Error('Bake references must be active light components in this world');
+    const ids=[...new Set(referenceLights.map(l=>l.actant.id))],state=dependencyState(r,ids);
     const snapshot=Object.freeze({schema:1,geometry:state.geometry.length,lights:state.lights.length,referenceLights:ids.length});
     bakeSnapshots.set(snapshot,{renderer:r,ids,state});return snapshot;
 }

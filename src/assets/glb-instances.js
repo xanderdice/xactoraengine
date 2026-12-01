@@ -28,8 +28,8 @@ export function createGLBInstances(engine, source, shared){
  const nodes=[],ids=new Map(),morphIds=new Map([...source.morphStates].map(([id,s])=>[s,id]));
  function describe(e,parent=-1){const i=nodes.length;ids.set(e,i);const t=e.transform, a=e.getComponent('animator'), c=e.getComponent('render');const data={name:e.name,parent,matrix:t.matrixOverride?.slice(),position:t.position.slice(),rotation:t.rotation.slice(),scale:t.scale.slice()};
   if(e._streamAsset)data.stream=e._streamAsset;
-  if(a){const {entity,...config}=a;data.animator=config;}
-  if(c){const {entity,mesh,...config}=c;data.render={config,mesh:mesh.skinAsset?null:mesh,asset:mesh.skinAsset,actor:mesh.skinActor,morph:morphIds.get(mesh.morphState)};}
+  if(a){const {actant,...config}=a;data.animator=config;}
+  if(c){const {actant,mesh,...config}=c;data.render={config,mesh:mesh.skinAsset?null:mesh,asset:mesh.skinAsset,actor:mesh.skinActor,morph:morphIds.get(mesh.morphState)};}
   nodes.push(data);for(const child of e.children)describe(child,i);
  }
  describe(source.root);for(const d of nodes)if(d.render?.asset){d.render.actor=ids.get(d.render.actor);if(d.render.actor===undefined)throw Error('GLB clone actor missing');}
@@ -77,7 +77,7 @@ export function createGLBInstances(engine, source, shared){
  }
  function instantiate({name=nodes[0].name+' instance',sharePose:share=sharePose,compact=false,castShadows,identity=null}={}){if(disposed)throw Error('GLB assets released');const entities=[],actors=new Map(),morphStates=new Map(),skinMeshes=new Set();let model;
   try{
-   for(const [i,d] of nodes.entries()){if(compact&&!needed.has(i))continue;const e=!i&&identity?engine.world.createEntity(name,true,identity):engine.createEntity(i?d.name:name);entities[i]=e;if(i)entities[d.parent].addChild(e);else e.setEnabled(false);if(d.matrix)e.transform.setLocalMatrix(d.matrix);else{e.transform.setPosition(...d.position);e.transform.setRotation(...d.rotation);e.transform.setScale(...d.scale);}if(d.animator)e.addComponent('animator',d.animator);if(d.stream)e._streamAsset={asset:d.stream.asset,config:{...d.stream.config,...(castShadows===undefined?{}:{castShadows:!!castShadows})}};}
+   for(const [i,d] of nodes.entries()){if(compact&&!needed.has(i))continue;const e=!i&&identity?engine.world.createActant(name,true,identity):engine.createActant(i?d.name:name);entities[i]=e;if(i)entities[d.parent].addChild(e);else e.setEnabled(false);if(d.matrix)e.transform.setLocalMatrix(d.matrix);else{e.transform.setPosition(...d.position);e.transform.setRotation(...d.rotation);e.transform.setScale(...d.scale);}if(d.animator)e.addComponent('animator',d.animator);if(d.stream)e._streamAsset={asset:d.stream.asset,config:{...d.stream.config,...(castShadows===undefined?{}:{castShadows:!!castShadows})}};}
    for(const [key,i] of actorIds)actors.set(key,entities[i]);for(const [node,m] of morphInfo)morphStates.set(node,new MorphState(m.defaults,m.names,m.tracks));
    for(const [i,d] of nodes.entries()){if(!d.render)continue;const v=d.render;let mesh=v.mesh;if(v.asset){mesh=r.skinning.createMesh(v.asset,entities[v.actor],morphStates.get(v.morph)??null,{sharePose:share});skinMeshes.add(mesh);}entities[i].addComponent('render',{...v.config,mesh,...(castShadows===undefined?{}:{castShadows:!!castShadows})});}
    if(compact)for(const [id,plan] of jointPlans){const a=entities[id].getComponent('animator');a._renderOnly=true;if(plan)a._skinJointPlan=plan;}

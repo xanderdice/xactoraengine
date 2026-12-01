@@ -7,7 +7,7 @@ import {lookAt,perspective,multiply} from '../../src/core/math.js';
 export async function auditFloatingOrigin(renderer,material){
  const w=new World(),physics=new Physics(w),visual=new VisualStreaming(renderer,w),size=64,base=1_000_000_000,tile=base/size,geometry=boxGeometry(),source=(x,z)=>[{geometry,material,position:[x*size+8.125,0,z*size+8.25]}];
  w.rebaseOrigin(base,-base);
- const cam=w.createEntity('Origin camera'),child=w.createEntity('Child'),parent=w.createEntity('Parent');parent.addChild(child);parent.transform.setPosition(8.125,1,8.25);child.transform.setPosition(.125,2,.25);cam.transform.setPosition(8.125,5,15.25);cam.addComponent('camera',{target:[8.125,0,8.25],far:30,near:.1,fov:60});
+ const cam=w.createActant('Origin camera'),child=w.createActant('Child'),parent=w.createActant('Parent');parent.addChild(child);parent.transform.setPosition(8.125,1,8.25);child.transform.setPosition(.125,2,.25);cam.transform.setPosition(8.125,5,15.25);cam.addComponent('camera',{target:[8.125,0,8.25],far:30,near:.1,fov:60});
  const stream=physics.streaming;let visualRequests=0,physicsRequests=0;const before=renderer.resources.bytes;
  const allowed=(x,z)=>x===tile&&z===-tile;
  visual.configure({chunkSize:size,contains:allowed,source:(x,z)=>{visualRequests++;return source(x,z);}});
