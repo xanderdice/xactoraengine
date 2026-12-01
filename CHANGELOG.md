@@ -1,3 +1,87 @@
+# Xactora Engine 0.9.132 — Project Dialog Recovery (candidata correctiva)
+
+- Operador confirma funcionamiento visual de script authored en Play multihilo 0.9.131; reporta errores al abrir con ruta no absoluta y crear en carpeta existente. Validación temprana del formulario según convención de rutas del servidor; conflicto de creación exclusivo devuelve HTTP 409 con ruta, el diálogo ofrece abrirla explícitamente sin sobrescribir ni relajar validación de manifiesto. No se modifica el núcleo/Worker ni se amplían capacidades multihilo. Regresión Node 980/980, sintaxis 299/299. Ver [checkpoint](docs/EDITOR_09132.md).
+
+# Xactora Engine 0.9.131 — Packaged Worker Scripts (candidata)
+
+- Operador confirma Play convencional y Worker 0.9.130. Se retira el rechazo general de scripts authored en paquetes Worker y se centraliza el registro de módulos de confianza en `registerModuleScripts`. Exportador genera un módulo de registro derivado sólo cuando hay scripts en paquete Worker; adapta exclusivamente la primera cabecera estándar `import { Script } from "xactora";` (ventana de 512 bytes) a la ruta relativa del mismo `Script` de núcleo. Resto de bytes y fuentes authored intactos; sin parser JS general ni fallback silencioso. Prueba real Worker con script 5 Hz y helper relativo en carpeta con espacios y `#`: 60 pasos, 2 m, 1 rad, escala Y 1,5, cero registros locales; fallo de import no admitido limpia sesión. 979 Node, 299 sintaxis, Runtime Entry Chromium y estrés Node PASS. No se certifica aún GPU física con scripts, audio, topología, streaming, import maps generales ni selección adaptativa. Ver [checkpoint](docs/EDITOR_09131.md).
+
+# Xactora Engine 0.9.130 — Packaged Worker Manifest Fix (candidata)
+
+- Corrige el fallo reportado por operador en Play multihilo 0.9.129 con manifiesto de recursos no vacío. `openProjectGame` prepara recursos y separa el manifiesto derivado antes de abrir la sesión Worker; mantiene el codec headless estricto y los archivos originales. Foco de canvas únicamente durante activación de usuario, sin ampliar permisos del iframe. Prueba de regresión con paquete real de exportación, material authored compartido, Worker Node real, cambio de escena y liberación; reproduce el error anterior y aprueba tras corrección. 979 Node, 299 sintaxis, Runtime Entry Chromium PASS. Pendiente confirmación en navegador del operador. Ver [checkpoint](docs/EDITOR_09130.md).
+
+# Xactora Engine 0.9.129 — Packaged Play (candidata)
+
+- 0.9.128 aprobada físicamente. Play viewport/nueva pestaña reutiliza el empaquetador y runtime de exportación, con origen temporal de sólo lectura y cierre; depuración local registrada explícita. Worker optativo en Play/export para escenas compatibles sin scripts. `openProjectGame` comparte controles Play/Pause/Step y reutiliza sesión Worker existente. 979 Node, 299 sintaxis, servidor/export y DOM focalizado aprobados; navegación HTTP real bloqueada por entorno. Sin promesa de GPU física o paridad universal. Ver [checkpoint](docs/EDITOR_09129.md).
+
+# Xactora Engine 0.9.128 — Independent Editor Navigation (candidata)
+
+- El movimiento WASD/Q/E del viewport deja de depender de frameSystems: usa el tick CPU no escalado del Clock antes de pacing/admisión GPU. Registro sólo durante gesto, sin otro reloj/timer ni Worker de cámara. Comparación real del loop con GPU simulada: 6 m/s durante un segundo CPU a 60/1/0,1 FPS o rechazo total, 0.9.127 = 6/0,3/0/0 m, 0.9.128 = 6/6/6/6 m. Node 977/977, sintaxis 298/298, navegador DOM focalizado de arranque y persistencia aprobado. No certifica suite DOM completa ni coste móvil. La 0.9.127 fue aprobada por operador en Unified Update físico; Play/export multihilo y ejecución segura de scripts authored siguen abiertos. Ver [checkpoint](docs/EDITOR_09128.md).
+
+# Xactora Engine 0.9.127 — Animated Worker Session (candidata experimental)
+
+- Combina el muestreo rígido del productor y la interpolación esquelética/morph del consumidor a la misma fracción temporal. Snapshot exacto y bloque visual separado, sin otro Clock ni Animator. Sesión autónoma con GLB authored en movimiento, cámara de seguimiento e input; pruebas de rechazo gráfico, pausa, paso, cierre y aborto. 976 Node/298 sintaxis; tres suites Chromium aprobadas, Editor DOM incompleta por límite de ejecución. Worker real Node y referencia CPU aprobados; validación WebGPU física nueva pendiente. Ver [checkpoint](docs/EDITOR_09127.md).
+
+# Xactora Engine 0.9.126 — Engine-owned Worker Session (candidata experimental)
+
+- Primera integración explícita en `engine.openWorkerScene`: apertura/ownership de proyección y Worker, bucle autónomo de input/presentación, pausa, paso, reanudación, cierre y aborto. No activa Play/export multihilo. El Clock local permanece inactivo; el renderer/AdaptiveQuality y admisión GPU existentes se reutilizan. `exchange` reúne input y snapshot o devuelve sólo timing sin transferencia de matrices ante omisión gráfica. Prueba real Node de 15 pasos, 0,5 m de movimiento y cero snapshots durante rechazo gráfico; 975 Node/298 sintaxis; cuatro suites Chromium (GPU simulada) durante desarrollo, Runtime Entry final. Ruta HTTP/GPU física nueva pendiente; [checkpoint](docs/EDITOR_09126.md).
+
+# Xactora Engine 0.9.125 — Consumer Pose Interpolation (candidata experimental)
+
+- Nueva opción `interpolatePoses:true` para GLB authored: TRS locales de rig en snapshot optativo, indicador de continuidad, dos capturas en consumidor, `sample(alpha)` con reconstrucción de paleta y morph mediante funciones existentes, identidad visual independiente del paso. Sin Animator local, sin reloj adicional; preserva snapshot exacto y ruta anterior. Alcance limitado a matrices externas estables y pistas lineales; cortes y casos no soportados conservan el estado exacto. 972 Node, 297 sintaxis, cuatro suites Chromium aprobadas (GPU simulada); Unified Update añade `workerScene.poseInterpolation` y diez lecturas GPU pendientes de confirmación física; ver [checkpoint](docs/EDITOR_09125.md).
+
+# Xactora Engine 0.9.124 — Remote Controls, Rigid Visual Sampling & Morph (candidata experimental)
+
+- Tres capacidades optativas agrupadas: input procesado remoto, muestreo visual rígido reutilizando PhysicsPresentation y transferencia authored de pesos morph junto con paletas/matrices. 970 Node, 297 sintaxis, cuatro Chromium PASS (GPU simulada); paridad exacta con Worker Node real y referencia CPU de deformación. Pendiente GPU física nueva, interpolación del consumidor y de rigs, audio/topología/streaming, Play/export y adaptación. Clock intacto. Ver [checkpoint](docs/EDITOR_09124.md).
+
+# Xactora Engine 0.9.123 — Authored GLB Presentation (candidata experimental)
+
+- Binding gráfico de escenas GLB authored con clones compactos, matrices locales de descendientes y paletas del Worker; validación previa de matrices y poses, sin Animator local ni duplicación de recursos. 967 Node, 297 sintaxis y cuatro suites Chromium aprobadas (GPU simulada). Pendiente readback WebGPU físico, interpolación y paridad completa Play/export. Ver [checkpoint](docs/EDITOR_09123.md).
+
+# Xactora Engine 0.9.122 — Authored GLB Simulation (candidata experimental)
+
+- Carga de instancias GLB nativas desde escena authored v2 en Worker headless, con definición lógica explícita compartida por asset; codec y SceneManager existentes, misma receta de nodos y aplicación de clips, sin duplicar recursos gráficos. Identidades de origen, snapshots con paletas y estado inactivo. 966 Node, 297 sintaxis y cuatro suites Chromium aprobadas (GPU simulada). Paridad exacta en Worker Node real para 37 Actantes, tres modelos (dos activos), 61 estados. Pendiente nueva prueba browser, binding de presentación authored, interpolación, morph y Play/export. Ver [checkpoint](docs/EDITOR_09122.md).
+
+# Xactora Engine 0.9.121 — GLB Source Identity (candidata experimental)
+
+- Identidad estructural GLB scoped a raíz GUID para importación, clones compactos y targets de Worker configurado; prueba de dos instancias y poses diferentes integrada en Unified Update. No cambia codec ni Clock. 964 Node, 296 sintaxis, tres suites Chromium aprobadas; Editor DOM incompleto por límite de ejecución. Ver [checkpoint](docs/EDITOR_09121.md).
+
+# Xactora Engine 0.9.120 — Transferable Skin Poses (candidata experimental)
+
+- Paletas de rigs fijos en el buffer transferible existente y consumo explícito mediante SkinningManager sin Animator local; conserva compactación, recursos, shader y caché. Nueva comprobación de deformación GPU dentro de Unified Update, pendiente GPU física. No integra GLB authored ni morph/interpolación remotos. 962 Node, 295 sintaxis y cuatro suites Chromium aprobadas (GPU simulada). Ver [checkpoint](docs/EDITOR_09120.md).
+
+# Xactora Engine 0.9.119 — Headless GLB Animation Assets (candidata experimental)
+
+- Preparación GLB CPU trasladada a módulo compartido sin dependencias gráficas, mantiene importador y API convencionales. Descriptor inicial de rig con inverse bind matrices completas y clips, reconstrucción mediante fábricas existentes; comprobación Worker real de paleta/accesorio/collider en Unified Update. No integra skinning remoto en escena authored ni modifica Clock. 961 Node, 295 sintaxis y cuatro suites Chromium aprobadas (GPU simulada); rig en Worker Node real, 61 estados sin error. Ver [checkpoint](docs/EDITOR_09119.md).
+
+# Xactora Engine 0.9.118 — Rigid Worker Scene Presentation (candidata experimental)
+
+- Proyección explícita de escena authored rígida con recursos del renderer existentes, codec compartido, espejos mínimos por GUID sin gameplay duplicado, validación de snapshots y proyección de cámara. Cuarta etapa Unified Update compara 61 estados y prepara frame real; no Play/export multihilo ni activación automática. 957 Node, 293 sintaxis, cuatro suites Chromium (GPU simulada; ver alcance de ejecución), paridad de seis espejos sin error. Ver [checkpoint](docs/EDITOR_09118.md).
+
+# Xactora Engine 0.9.117 — Authored Scene Worker (candidata experimental)
+
+- Worker headless carga una escena authored v2 sin recursos mediante codec y SceneManager existentes; GUID, scripts registrados, física, cámara y snapshots completos. Rechazo explícito de capacidades no soportadas, estructura fija, cierre ordenado y Step unitario con deuda ordinaria. Cuarta etapa del informe Unified Update, sin otra interfaz. No Play/export multihilo general. 954 Node, 293 sintaxis, cuatro suites Chromium aprobadas (GPU simulada); Worker Node real 600 pasos/10 s en base y candidata. Ver [checkpoint](docs/EDITOR_09117.md).
+
+# Xactora Engine 0.9.116 — Fixed Gameplay Camera (candidata)
+
+- Autoridad de cámara al final del paso fijo, input consumido una vez; movimiento relativo y origen usan estado de simulación. Reutiliza interpolación TRS y el mismo controlador en modo visual sin mutar autoridad. Pruebas de paridad (70 combinaciones adicionales) integradas al informe Unified Update; coste CPU y memoria bajo investigación documentada. Worker de proyectos completos no integrado. Ver [checkpoint](docs/EDITOR_09116.md).
+
+# Xactora Engine 0.9.115 — Editor Navigation Stability & Simulation Ownership Audit (candidata)
+
+- Rueda de autoría durante preview activo: reproducción controlada fallida en 0.9.114, aceptación y persistencia metadata-only en candidata; cámara temporal independiente, sin cambios en src/. Nuevas comprobaciones DOM y readback. 944/944 Node, 288 sintaxis, cuatro suites Chromium aprobadas (GPU simulada). P1: dependencia cámara→gameplay demostrada, integración multihilo detenida hasta resolverla; ver [checkpoint](docs/EDITOR_09115.md).
+
+# Xactora Engine 0.9.114 — Unified Update Test Consolidation (candidata)
+
+- Unified Update Lab: ejecutar auditoría CPU, comparación GPU con percentiles y Worker real secuencialmente desde un botón; informe descargable, progreso, cancelación explícita, restauración de controles y límites. Reutiliza comparación GPU en profiler avanzado; núcleo intacto. Ver [checkpoint](docs/EDITOR_09114.md).
+
+# Xactora Engine 0.9.113 — Asynchronous Pipeline Consolidation (candidata)
+
+- Admisión GPU regular 2–4, comparación A/B y métricas; Worker con despertar por plazo y paso pausado; resolución de poses bajo demanda sin registro intermedio; auditorías de estrés y resumen breve. No migrar proyectos completos sin paridad funcional. 940 Node, 285 sintaxis, cuatro Chromium y probe Worker. Ver [checkpoint](docs/EDITOR_09113.md) para evidencia, rendimiento mixto y límites.
+
+# Xactora Engine 0.9.112 — Asynchronous Frame Pipeline (candidata)
+
+- Fase fija compartida, animación de gameplay independiente de presentación, interpolación de comandos temporales y control de envíos GPU regulares. Worker de simulación experimental y laboratorio, sin sustituir Play normal. Validación y benchmark mixto, gates de hardware abiertos. Ver [checkpoint](docs/EDITOR_09112.md).
+
 # Xactora Engine 0.9.111 — Independent Update Lab (candidata)
 
 - Corregir la confusión entre límite de FPS y frecuencia del script en el laboratorio. Controles independientes, medición por reloj único, 16 combinaciones CPU y regresión de cambio de FPS. Sin cambios del núcleo ni promesa de interpolación universal. Ver [checkpoint](docs/EDITOR_09111.md).

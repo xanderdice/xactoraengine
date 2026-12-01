@@ -1,5 +1,5 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Xactora Game</title><link rel="stylesheet" href="game.css"><link rel="stylesheet" href="src/core/game-ui.css"></head>
 <body><main><canvas id="game" tabindex="0" aria-label="Juego 3D"></canvas></main>
-<nav aria-label="Controles del juego"><button id="play" disabled>Jugar</button><button id="pause" disabled>Pausa</button><button id="restart" disabled>Reiniciar</button><label>Escena <select id="scene" disabled></select></label><button id="change" disabled>Cargar</button></nav>
+<nav aria-label="Controles del juego"><button id="play" disabled>Jugar</button><button id="pause" disabled>Pausa</button><button id="stop" hidden>Detener</button><button id="step" disabled>Avanzar</button><button id="pointer" disabled>Bloquear puntero</button><button id="restart" disabled>Reiniciar</button><label>Escena <select id="scene" disabled></select></label><button id="change" disabled>Cargar</button></nav>
 <p id="status" role="status" aria-live="polite">Cargando juego…</p><script type="importmap">{"imports":{"xactora":"./src/engine.js"}}</script><script type="module" src="game.js"></script></body></html>

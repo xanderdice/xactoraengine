@@ -1,1 +1,1 @@
-{"name":"xactora-engine","version":"0.9.111","private":true,"type":"module","scripts":{"start":"node tools/server.js","test":"node --test tests/*.test.js","check":"node tools/check.js","bake:demo":"node tools/bake-demo-lightmaps.js"},"engines":{"node":">=20"}}
+{"name":"xactora-engine","version":"0.9.132","private":true,"type":"module","scripts":{"start":"node tools/server.js","test":"node --test tests/*.test.js","check":"node tools/check.js","bake:demo":"node tools/bake-demo-lightmaps.js"},"engines":{"node":">=20"}}

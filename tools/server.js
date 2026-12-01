@@ -49,7 +49,9 @@ server.on('error', err => {
     console.error(`No se pudo iniciar Xactora Engine ${version}: ${err.message}. Revisá si ya está abierto o cambiá PORT.`); process.exitCode=1;
 });
 server.on('listening',()=>{
-    const url=`http://127.0.0.1:${server.address().port}/${launch ? 'editor/' : ''}`;
+    const actualPort=server.address().port;
+    projects.previewOrigins=[`http://127.0.0.1:${actualPort}`,`http://localhost:${actualPort}`];
+    const url=`http://127.0.0.1:${actualPort}/${launch ? 'editor/' : ''}`;
     console.log(`Xactora Engine ${version}: ${url}`);
     console.log(`Carpeta: ${root}`);
     if(launch && process.platform==='win32'){
@@ -57,3 +59,5 @@ server.on('listening',()=>{
     }
 });
 server.listen(port,'127.0.0.1');
+
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{Promise.resolve(projects.preview?.close()).catch(console.error).finally(()=>process.exit(0));});

@@ -1,9 +1,11 @@
+import {getGLBSourceIdentity} from './glb-identity.js';
 import {releaseStaticMesh,materialUsesTexture} from '../gpu/resources.js';
 import {retargetAnimationClip,retargetOptionsKey} from '../animation/retarget.js';
 import {createGraphMotionController} from '../animation/graph-motion.js';
 import {BlendTreeController} from '../animation/blend-tree.js';
 import {AnimationController} from '../animation/state-machine.js';
-import {createJointPlan} from '../animation/pose.js';
+import {createJointPlan,getAnimationRigDefinition} from '../animation/pose.js';
+import {instantiateGLBNodes,applyGLBClip,registerGLBSimulationDefinition} from './glb-instance-nodes.js';
 import {MorphState} from '../animation/morph.js';
 
 export function releaseGLBResources(r, skinAssets, materials, staticMeshes, textureOwner, bakeOwner) {
@@ -21,12 +23,13 @@ export function releaseGLBResources(r, skinAssets, materials, staticMeshes, text
     }
 }
 
+export {getGLBSimulationDefinition} from './glb-instance-nodes.js';
 // One immutable import blueprint, per-instance scene graph and animation state.
 // GPU assets/materials outlive any one instance, including the original.
 export function createGLBInstances(engine, source, shared){
  const r=engine.renderer,{rigs,animations,morphNodes,compatibility,warnings,materials,ownedMaterials,meshCache,skinAssets,sharePose,textureOwner,bakeOwner}=shared;
  const nodes=[],ids=new Map(),morphIds=new Map([...source.morphStates].map(([id,s])=>[s,id]));
- function describe(e,parent=-1){const i=nodes.length;ids.set(e,i);const t=e.transform, a=e.getComponent('animator'), c=e.getComponent('render');const data={name:e.name,parent,matrix:t.matrixOverride?.slice(),position:t.position.slice(),rotation:t.rotation.slice(),scale:t.scale.slice()};
+ function describe(e,parent=-1){const i=nodes.length;ids.set(e,i);const t=e.transform, a=e.getComponent('animator'), c=e.getComponent('render');const data={name:e.name,parent,sourceKey:getGLBSourceIdentity(e)?.key,matrix:t.matrixOverride?.slice(),position:t.position.slice(),rotation:t.rotation.slice(),scale:t.scale.slice()};
   if(e._streamAsset)data.stream=e._streamAsset;
   if(a){const {actant,...config}=a;data.animator=config;}
   if(c){const {actant,mesh,...config}=c;data.render={config,mesh:mesh.skinAsset?null:mesh,asset:mesh.skinAsset,actor:mesh.skinActor,morph:morphIds.get(mesh.morphState)};}
@@ -38,6 +41,16 @@ export function createGLBInstances(engine, source, shared){
  const jointPlans=new Map([...dependencies].map(([actor,used])=>[actor,createJointPlan(nodes[actor].animator.skeleton,used)]));
  const actorIds=new Map([...source.actors].map(([key,e])=>[key,ids.get(e)]));
  const morphInfo=new Map([...source.morphStates].map(([node,state])=>[node,{defaults:state.defaults,names:state.names,tracks:state.tracks,name:morphNodes.get(node).name}]));
+ function simulationDefinition({morph=false}={}){
+  if(morphInfo.size&&!morph||nodes.some(d=>d.stream)||animations.some(a=>!Number.isInteger(a.sourceIndex)))throw Error('GLB simulation does not support morph, streaming or retargeted clips');
+  const definitions=[],rigByNode=new Map();
+  for(const [key,i] of actorIds){const rig=rigs.get(key);rigByNode.set(i,definitions.length);definitions.push(getAnimationRigDefinition(rig.skeleton,rig.clips));}
+  const morphs=[...morphInfo].map(([node,m])=>{
+   const key=morphNodes.get(node).key,rig=rigs.get(key),actor=actorIds.get(key);
+   return {key:`node:${node}`,actor,defaults:m.defaults.slice(),names:[...m.names],tracks:[...m.tracks].map(([clip,t])=>[rig.clips.indexOf(clip),{width:t.width,interpolation:t.interpolation,times:t.times.slice(),values:t.values.slice()}])};
+  });
+  return {nodes:nodes.map(({name,parent,sourceKey,matrix,position,rotation,scale},i)=>({name,parent,sourceKey,matrix:matrix?.slice(),position:position.slice(),rotation:rotation.slice(),scale:scale.slice(),...(rigByNode.has(i)?{rig:rigByNode.get(i)}:{})})),rigs:definitions,animations:metadata.map(a=>({...a})),...(morphs.length?{morphs}:{})};
+ }
  let metadata=Object.freeze(animations.map(a=>Object.freeze({name:a.name,duration:a.duration,sourceIndex:a.sourceIndex})));
  const resolve=clip=>{const index=typeof clip==='string'?animations.findIndex(a=>a.name===clip):clip;if(!Number.isInteger(index)||!animations[index]||typeof clip==='string'&&animations.filter(a=>a.name===clip).length!==1)throw Error('Unknown or ambiguous GLB clip: '+clip);return index;};
  const retargetCache=new WeakMap();
@@ -49,10 +62,10 @@ export function createGLBInstances(engine, source, shared){
   function alive(){if(root.destroyed)throw Error('GLB instance destroyed');}
   function stateFor(node){alive();const state=morphStates.get(node);if(!state)throw Error('GLB morph node inválido');return state;}
   function clearController(){if(controller){r.animation?.removeController(root,controller);controller=null;}for(const actor of actors.values()){const c=actor.getComponent('animator');if(c?._blendTree||c?._graphMotion){c._blendTree=null;c._graphMotion=null;c.playRevision=(c.playRevision??0)+1;}}}
-  function play(index,{loop=true,speed=1,playing=true,seek=0,fade=0}={}){alive();if(!Number.isFinite(fade)||fade<0)throw Error('GLB fade inválido');if(!Number.isInteger(index)||!animations[index])throw Error('GLB animation index inválido');for(const [i,actor] of actors)actor.updateComponent('animator',{clip:rigs.get(i).clips[index],loop,speed,playing,seek,fadeDuration:fade,playRevision:(actor.getComponent('animator').playRevision??0)+1});}
+  function play(index,{loop=true,speed=1,playing=true,seek=0,fade=0}={}){alive();if(!Number.isFinite(fade)||fade<0)throw Error('GLB fade inválido');if(!Number.isInteger(index)||!animations[index])throw Error('GLB animation index inválido');for(const [i,actor] of actors)applyGLBClip(actor,rigs.get(i).clips[index],{loop,speed,playing,seek,fade});}
   // A parent/scene destroy must release exactly the same ownership as model.destroy().
   root.onDestroy(()=>{clearController();for(const s of streams)engine.staticStreaming.unregister(s);for(const m of skinMeshes)r.skinning.releaseMesh(m);roots.delete(root);if(!roots.size)dispose();});
-  return {root,get meshes(){return streams.length?[...meshes,...engine.staticStreaming.meshesFor(streams)]:meshes;},get streaming(){return {primitives:streams.length,pages:streams.reduce((n,s)=>n+s.asset.pages.length,0),residentMeshes:streams.length?engine.staticStreaming.meshesFor(streams).length:0};},getStaticMesh(index,primitive){alive();return meshCache.get(`${index}:${primitive}`);},get materials(){return materialList;},warnings:warningList,compatibility:compat,animators:[...actors.values()],get animations(){return metadata;},morphs:morphMetadata,
+  const model={root,get meshes(){return streams.length?[...meshes,...engine.staticStreaming.meshesFor(streams)]:meshes;},get streaming(){return {primitives:streams.length,pages:streams.reduce((n,s)=>n+s.asset.pages.length,0),residentMeshes:streams.length?engine.staticStreaming.meshesFor(streams).length:0};},getStaticMesh(index,primitive){alive();return meshCache.get(`${index}:${primitive}`);},get materials(){return materialList;},warnings:warningList,compatibility:compat,animators:[...actors.values()],get animations(){return metadata;},morphs:morphMetadata,
    getAnimationClip(index,animatorIndex=0){alive();const key=[...actors.keys()][animatorIndex],clip=rigs.get(key)?.clips[index];if(!Number.isInteger(index)||!Number.isInteger(animatorIndex)||!clip)throw Error('GLB animation/animator index inválido');return clip;},
    addRetargetedAnimation(sourceClip,options={}){alive();if(rigs.size!==1||typeof [...rigs.keys()][0]!=='number')throw Error('Retargeting requires one skeletal GLB rig');const rig=rigs.values().next().value,key=retargetOptionsKey(options);let cached=retargetCache.get(sourceClip);if(cached?.has(key))return cached.get(key);const {clip,report}=retargetAnimationClip(sourceClip,rig.skeleton,options);if(animations.some(a=>a.name===clip.name))throw Error('Retarget clip name already exists: '+clip.name);const index=animations.length;animations.push({name:clip.name,duration:clip.duration});rig.clips.push(clip);metadata=Object.freeze([...metadata,Object.freeze({name:clip.name,duration:clip.duration})]);if(!cached)retargetCache.set(sourceClip,cached=new Map());const result=Object.freeze({index,clip,report});cached.set(key,result);return result;},
    getMorphWeights(node){const state=stateFor(node),actor=actors.get(morphNodes.get(node).key),c=actor.getComponent('animator');return state.sample(c?.enabled?c.clip:null,r.animation?.getSampleTime(actor)??0,r.animation?.getBlendSample?.(actor)).slice();},
@@ -74,14 +87,16 @@ export function createGLBInstances(engine, source, shared){
    },
    destroy(){root.destroy();},
    lodReady:Promise.all(meshes.map(m=>m.lodReady??[]))};
+  registerGLBSimulationDefinition(model,simulationDefinition);return model;
  }
- function instantiate({name=nodes[0].name+' instance',sharePose:share=sharePose,compact=false,castShadows,identity=null}={}){if(disposed)throw Error('GLB assets released');const entities=[],actors=new Map(),morphStates=new Map(),skinMeshes=new Set();let model;
+ function instantiate({name=nodes[0].name+' instance',sharePose:share=sharePose,compact=false,castShadows,identity=null,enabled=true}={}){if(disposed)throw Error('GLB assets released');let entities=[];const actors=new Map(),morphStates=new Map(),skinMeshes=new Set();let model;
   try{
-   for(const [i,d] of nodes.entries()){if(compact&&!needed.has(i))continue;const e=!i&&identity?engine.world.createActant(name,true,identity):engine.createActant(i?d.name:name);entities[i]=e;if(i)entities[d.parent].addChild(e);else e.setEnabled(false);if(d.matrix)e.transform.setLocalMatrix(d.matrix);else{e.transform.setPosition(...d.position);e.transform.setRotation(...d.rotation);e.transform.setScale(...d.scale);}if(d.animator)e.addComponent('animator',d.animator);if(d.stream)e._streamAsset={asset:d.stream.asset,config:{...d.stream.config,...(castShadows===undefined?{}:{castShadows:!!castShadows})}};}
+   entities=instantiateGLBNodes(engine,nodes,{name,identity,needed:compact?needed:null});
+   for(const [i,d] of nodes.entries())if(entities[i]&&d.stream)entities[i]._streamAsset={asset:d.stream.asset,config:{...d.stream.config,...(castShadows===undefined?{}:{castShadows:!!castShadows})}};
    for(const [key,i] of actorIds)actors.set(key,entities[i]);for(const [node,m] of morphInfo)morphStates.set(node,new MorphState(m.defaults,m.names,m.tracks));
    for(const [i,d] of nodes.entries()){if(!d.render)continue;const v=d.render;let mesh=v.mesh;if(v.asset){mesh=r.skinning.createMesh(v.asset,entities[v.actor],morphStates.get(v.morph)??null,{sharePose:share});skinMeshes.add(mesh);}entities[i].addComponent('render',{...v.config,mesh,...(castShadows===undefined?{}:{castShadows:!!castShadows})});}
    if(compact)for(const [id,plan] of jointPlans){const a=entities[id].getComponent('animator');a._renderOnly=true;if(plan)a._skinJointPlan=plan;}
-   model=instance(entities[0],actors,morphStates,skinMeshes);entities[0].setEnabled(true);return model;
+   model=instance(entities[0],actors,morphStates,skinMeshes);entities[0].setEnabled(enabled);return model;
   }catch(error){if(model)model.destroy();else{for(const e of entities.reverse())e?.destroy();for(const m of skinMeshes)r.skinning.releaseMesh(m);}throw error;}
  }
  return instance(source.root,source.actors,source.morphStates,source.skinMeshes);

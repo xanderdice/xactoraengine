@@ -1,11 +1,11 @@
-import { cameraViewTarget } from './camera.js';
+import { cameraViewTarget, cameraConsumesMovement } from './camera.js';
 // Resolve the same world-facing direction used by Renderer.updateCamera.
 // At a vertical view use the renderer's +Z reference axis; a degenerate camera falls back to world axes.
 export function cameraRelativeMove(camera, x, z) {
     const c=camera?.active&&camera.getComponent('camera');
     if(!c?.enabled || (!x&&!z))return {x,z};
-    const m=camera.transform.update();
-    const target=cameraViewTarget(camera,m);
+    const m=camera.transform.updateSimulation();
+    const target=cameraViewTarget(camera,m,true);
     let fx=target[0]-m[12], fz=target[2]-m[14];
     const fy=target[1]-m[13];
     const length=Math.hypot(fx,fz);
@@ -13,6 +13,44 @@ export function cameraRelativeMove(camera, x, z) {
     if(length<1e-6){if(Math.abs(fy)<1e-6)return {x,z};fx=0;fz=fy<0?1:-1;}
     else {fx/=length;fz/=length;}
     return {x:x*fz+z*fx,z:z*fz-x*fx};
+}
+
+// Both execution modes use the same routing rule, including fly-camera capture.
+export function readPlayerControls(camera,input){
+    const controls=input.readCharacterControls();
+    return cameraConsumesMovement(camera,input)?{x:0,z:0,jump:false}:controls;
+}
+
+// Processed controls crossing the thread boundary, not another raw browser input.
+// Held axes persist; impulses coalesce exactly as Input does until a consumer reads them.
+export class SimulationInput {
+    constructor(){this.clear();}
+    clear(){
+        this.hasFocus=false;
+        this.character={x:0,z:0,jump:false};
+        this.camera={x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false,touchActive:false,touchMove:false,touchLook:false};
+    }
+    accept(sample){
+        const c=sample?.character,v=sample?.camera,focus=sample?.focused;
+        const axis=n=>Number.isFinite(n)&&Math.abs(n)<=1;
+        const impulse=n=>Number.isFinite(n)&&Math.abs(n)<=1e6;
+        if(typeof focus!=='boolean'||!c||!v||![c.x,c.z,v.x,v.y,v.z].every(axis)||typeof c.jump!=='boolean'||
+            ![v.dx,v.dy,v.wheel].every(impulse)||!Number.isInteger(v.buttons)||v.buttons<0||v.buttons>31||
+            ![v.locked,v.fast].every(x=>typeof x==='boolean')||['touchActive','touchMove','touchLook'].some(k=>v[k]!==undefined&&typeof v[k]!=='boolean'))throw Error('Invalid remote input sample');
+        if(!focus){this.clear();return;}
+        const dx=this.camera.dx+v.dx,dy=this.camera.dy+v.dy,wheel=this.camera.wheel+v.wheel;
+        if(![dx,dy,wheel].every(impulse))throw Error('Remote input impulse budget exceeded');
+        this.hasFocus=true;
+        this.character={x:c.x,z:c.z,jump:this.character.jump||c.jump};
+        this.camera={x:v.x,y:v.y,z:v.z,dx,dy,wheel,buttons:v.buttons,locked:v.locked,fast:v.fast,
+            touchActive:v.touchActive===true,touchMove:v.touchMove===true,touchLook:v.touchLook===true};
+    }
+    focused(){return this.hasFocus;}
+    pointerLocked(){return this.camera.locked;}
+    mouseButtons(){return this.camera.buttons;}
+    touchNavigationActive(){return this.camera.touchActive;}
+    readCharacterControls(){const c={...this.character};this.character.jump=false;return c;}
+    readCameraControls(){const c={...this.camera};this.camera.dx=this.camera.dy=this.camera.wheel=0;return c;}
 }
 
 const defaultTouchLayout=Object.freeze({moveEnd:.5,jumpStart:.75,jumpTop:.75,radius:64});
@@ -194,6 +232,10 @@ export class Input {
             this.padJump=held;
         }else this.padJump=null;
         return {x,z,jump};
+    }
+    // Call only when the transport can accept a sample; these readers consume edges.
+    captureSimulationControls(){
+        return {focused:this.focused(),character:this.readCharacterControls(),camera:this.readCameraControls()};
     }
     clear() {
         this.keys.clear();

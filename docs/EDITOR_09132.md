@@ -1,0 +1,9 @@
+# 0.9.132 — Project Dialog Recovery
+
+El operador confirma funcionamiento visual de script authored en modo Worker 0.9.131. Los errores de consola reportados proceden del formulario de proyectos: ruta no absoluta y creación de carpeta existente; no identifican un fallo de simulación. No se conoce la ruta exacta introducida en los intentos fallidos.
+
+La validación del formulario usa la convención de rutas de la carpeta base del servidor: rutas completas de unidad/UNC en Windows, absolutas POSIX en Linux; no inventa ni resuelve rutas relativas. El servidor sigue siendo autoridad y conserva creación exclusiva con mkdir. Si existe un archivo/carpeta en el destino, devuelve 409 PROJECT_EXISTS y ruta del destino; el diálogo ofrece abrirla mediante acción explícita, nunca sobrescribe ni asume que sea un proyecto válido. Los demás errores permanecen explícitos. El 409 puede aparecer como aviso de red en DevTools, no como excepción inesperada del formulario. No se modifican archivos authored por la creación rechazada; el flujo existente guarda el proyecto activo antes de solicitar otro proyecto.
+
+Pruebas Node 980/980, sintaxis 299/299; prueba focalizada de validación Windows/POSIX y servicio HTTP real para colisión, ruta relativa, reapertura, carpeta no proyecto y conservación del archivo original. Núcleo y Clock intactos; no se altera el protocolo multihilo ni se afirma ganancia de FPS. No certifica estabilidad universal. AGENTS.md SHA-256 3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e.
+
+Chromium: flujo focalizado del diálogo (arranque obligatorio, rechazo de ruta relativa, colisión, apertura explícita y persistencia) código 0. Runtime Entry código 0, GPU simulada; no se repiten las suites completas de layout/DOM. Validación física Windows pendiente; pruebas de sintaxis de rutas Windows se ejecutaron en Node sobre Linux.

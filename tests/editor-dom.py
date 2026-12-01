@@ -18,10 +18,10 @@ export {Gizmos} from './renderer/gizmos.js';
 export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,validateSceneComponents,captureSceneComponent,sceneModelRoot,sceneActantCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
 export class xactoraengine {
  static async create(canvas,options){const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
- constructor(canvas,options={}){this.clock=new Clock();this.simulationEnabled=options.simulationEnabled!==false;this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
+ constructor(canvas,options={}){this.clock=new Clock();this.simulationEnabled=options.simulationEnabled!==false;this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.unscaledSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
  createActant(n){return this.world.createActant(n);}
- start({singleFrame=false}={}){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(this.simulationEnabled){this.scripts.step(1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}if(singleFrame)this.stop();else this.raf=requestAnimationFrame(tick);};if(singleFrame)tick();else this.raf=requestAnimationFrame(tick);}
+ start({singleFrame=false}={}){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(!singleFrame)for(const f of this.unscaledSystems)f(1/60);if(this.simulationEnabled){this.scripts.step(1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}if(singleFrame)this.stop();else this.raf=requestAnimationFrame(tick);};if(singleFrame)tick();else this.raf=requestAnimationFrame(tick);}
  memoryReport(){return {heap:null,textureSourceBytes:this.renderer.textureManager.report().sourceBytes,gpuTrackedBytes:this.renderer.resources.bytes};}
  stop(){this.running=false;cancelAnimationFrame(this.raf);this.input.clear();}
  dispose(){this.stop();this.scripts.dispose();this.input.dispose();this.disposed=true;return Promise.resolve();}
@@ -54,12 +54,18 @@ mock=mock.replace("subjects:[...this.world.query('render')].map(c=>c.actant.name
 mock="import {AudioSystem} from './audio/audio.js';\n"+mock
 mock=mock.replace('this.animation=new AnimationSystem(this.world);','this.audio=new AudioSystem(this.world,this.renderer.resourcePolicy);this.animation=new AnimationSystem(this.world);')
 mock=mock.replace('for(const f of this.frameSystems)f(1/60,0,1/60);','this.audio?.update();for(const f of this.frameSystems)f(1/60,0,1/60);')
+# Use the real pipeline counters and validation on the simulated engine, not a
+# second implementation of the admission policy.
+mock+='''
+import {xactoraengine as RealEngine} from '@project/src/engine-real.js';
+for(const name of ['setFrameQueueLimit','framePipelineReport','canSubmitFrame','trackFrameSubmission'])xactoraengine.prototype[name]=RealEngine.prototype[name];
+'''
 def png():
     def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data)&0xffffffff)
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,6,0,0,0))+chunk(b'IDAT',zlib.compress((b'\x00'+bytes([255,0,0,255,0,255,0,255]))*2))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)/'projects webgpu'
-    code="""import {createServer} from 'node:http';import {EditorProjects,editorRequest} from './tools/editor-projects.js';const projects=new EditorProjects(process.argv[1]);createServer((req,res)=>editorRequest(req,res,projects)).listen(0,'127.0.0.1',function(){console.log(this.address().port)});"""
+    code="""import {createServer} from 'node:http';import {EditorProjects,editorRequest} from './tools/editor-projects.js';const projects=new EditorProjects(process.argv[1]);createServer((req,res)=>editorRequest(req,res,projects)).listen(0,'127.0.0.1',function(){const port=this.address().port;projects.previewOrigins=[`http://127.0.0.1:${port}`];console.log(port)});"""
     server=subprocess.Popen(['node','--input-type=module','-e',code,str(base)],cwd=root,stdout=subprocess.PIPE,text=True)
     try:
         port=int(server.stdout.readline())
@@ -73,13 +79,14 @@ with tempfile.TemporaryDirectory() as tmp:
             except urllib.error.HTTPError as e:return {'status':e.code,'body':e.read().decode(),'binary':False,'headers':dict(e.headers.items())}
         # Map each real module exactly once, avoiding recursively embedded data URLs.
         modules={}
-        def module(file):
-            file=file.resolve();key='@project/'+file.relative_to(root).as_posix()
+        def module(file,real=False):
+            file=file.resolve();key='@project/src/engine-real.js' if real else '@project/'+file.relative_to(root).as_posix()
             if key in modules:return key
-            modules[key]='';code=mock if file==root/'src/engine.js' else file.read_text()
+            modules[key]='';code=mock if not real and file==root/'src/engine.js' else file.read_text()
             pattern=r"(\bfrom\s*|\bimport\s*\(?\s*)(['\"])(\.{1,2}/[^'\"]+)\2"
             code=re.sub(pattern,lambda m:m.group(1)+json.dumps(module(file.parent/m.group(3))),code)
             modules[key]='data:text/javascript;base64,'+base64.b64encode(code.encode()).decode();return key
+        module(root/'src/engine.js',real=True)
         entry=module(root/'editor/main.js')
         logo_url='data:image/webp;base64,'+base64.b64encode((root/'editor/xactoraengine.webp').read_bytes()).decode()
         html=(root/'editor/index.html').read_text().replace('<link rel="stylesheet" href="style.css">','<style>'+(root/'editor/style.css').read_text().replace('url("xactoraengine.webp")','url("'+logo_url+'")')+'</style>').replace('<link rel="stylesheet" href="switch.css">','<style>'+(root/'editor/switch.css').read_text()+'</style>').replace('<link rel="stylesheet" href="../src/core/game-ui.css">','<style>'+(root/'src/core/game-ui.css').read_text()+'</style>').replace('<script type="module" src="main.js"></script>','<script type="importmap">'+json.dumps({'imports':modules})+'</script>')
@@ -113,6 +120,46 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            if os.environ.get('XE_PROJECT_DIALOG_ONLY')=='1':
+                page.locator('#openProject').evaluate('el=>el.click()');page.locator('#projectDialog').wait_for(state='visible')
+                page.locator('#projectForm [name=path]').fill('Test');page.locator('#projectConfirm').click()
+                assert 'ruta absoluta' in page.locator('#projectDialog .dialog-error').inner_text()
+                page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click()
+                page.wait_for_function("document.querySelector('#projectForm [name=path]').value=="+json.dumps(str(project))+" && !document.querySelector('#pathLabel').hidden")
+                assert 'ya existe' in page.locator('#projectDialog .dialog-error').inner_text()
+                page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden')
+                assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
+                assert not errors,errors
+                print('Project dialog: relative path rejected, collision offers explicit open, existing project reopened',flush=True)
+                browser.close();raise SystemExit(0)
+
+            if os.environ.get('XE_PACKAGED_PLAY_ONLY')=='1':
+                # Browser network navigation is blocked by the harness; test the
+                # real editor DOM and real project HTTP service, not the child load.
+                page.locator('#savingIndicator').wait_for(state='hidden')
+                authored=(project/'scenes/Main.json').read_bytes()
+                assert page.locator('#gameDestination').input_value()=='viewport'
+                page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
+                url=frame.get_attribute('src');assert url.startswith('http://127.0.0.1:') and url.endswith('?preview=1&embedded=1')
+                assert frame.get_attribute('sandbox')=='allow-scripts allow-same-origin allow-pointer-lock'
+                assert not page.evaluate('__testEngine.running');assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled()
+                assert page.locator('#sceneCanvas').evaluate("el=>getComputedStyle(el).visibility")=='hidden'
+                # Synthetic messages exercise the allowlist only; they do not
+                # certify cross-origin browser transport or WebGPU.
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:'https://wrong.invalid',source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
+                assert page.locator('#gamePause').is_disabled()
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
+                assert not page.locator('#gamePause').is_disabled()
+                page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert (project/'scenes/Main.json').read_bytes()==authored
+                page.evaluate("()=>{window.open=()=>({closed:false,opener:{},location:{replace:url=>window.__previewTabURL=url},close(){}})}")
+                page.locator('#gameDestination').select_option('tab');page.locator('#gamePlay').click();page.wait_for_function('!!window.__previewTabURL')
+                tab_url=page.evaluate('__previewTabURL');assert tab_url.endswith('?preview=1') and page.evaluate('__testEngine.running')
+                from urllib.parse import urlsplit
+                parts=urlsplit(tab_url);origin=f'{parts.scheme}://{parts.netloc}'
+                with urllib.request.urlopen(urllib.request.Request(origin+'/__preview/close',data=b'',headers={'Origin':origin}),timeout=10) as response:assert response.status==204
+                assert (project/'scenes/Main.json').read_bytes()==authored;assert not errors,errors
+                print('Packaged Play DOM: real package RPC, iframe sandbox attributes, message allowlist, Stop, restored editor, tab destination and unchanged authored file passed; navigation simulated',flush=True)
+                browser.close();raise SystemExit(0)
             if os.environ.get('XE_COMPONENT_CLIPBOARD_ONLY')=='1':
                 page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Clipboard');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
                 material_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Clipboard.mat')
@@ -253,7 +300,9 @@ with tempfile.TemporaryDirectory() as tmp:
             view=page.locator('#sceneCanvas');rect=view.bounding_box();x=rect['x']+rect['width']/2;y=rect['y']+rect['height']/2
             page.mouse.move(x,y);page.mouse.down(button='right');page.mouse.move(x+40,y+25,steps=5);page.keyboard.down('w');page.wait_for_timeout(180);page.keyboard.up('w')
             assert page.evaluate('window.__viewWrites.length')==0
+            assert page.evaluate('__testEngine.unscaledSystems.size')==1
             page.mouse.up(button='right');page.wait_for_function('window.__viewWrites.length===1');page.locator('#savingIndicator').wait_for(state='hidden')
+            assert page.evaluate('__testEngine.unscaledSystems.size')==0
             moved=page.evaluate(pose_js);assert moved['position']!=default_pose['position'] and moved['rotation']!=default_pose['rotation']
             assert json.loads(view_path.read_text())=={**original_scene,'editorViewport':moved}
             page.evaluate("()=>{const c=document.querySelector('#sceneCanvas');for(let i=0;i<20;i++)c.dispatchEvent(new WheelEvent('wheel',{deltaY:-10,cancelable:true}));}")
@@ -311,6 +360,7 @@ with tempfile.TemporaryDirectory() as tmp:
             viewport_command(floor,'contextLock');assert child.locator('..').get_attribute('data-view-locked')==''
             assert page.evaluate("id=>!__testEngine.renderer.gizmos.pickFilter(__testEngine.world.guids.get(id))",child_id)
             assert (project/'scenes/Main.json').read_bytes()==branch_before
+            page.locator('#gameDestination').select_option('registered')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
             assert page.evaluate("id=>{const e=__testEngine;return !e.renderer.renderFilter&&!e.renderer.gizmos.pickFilter&&e.world.guids.get(id).active}",child_id)
             page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
@@ -491,6 +541,9 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog=page.locator('#profilerDialog');dialog.wait_for()
             assert page.evaluate('__profileReads')==1 and '1234' in dialog.inner_text() and '9 / 3 / 0 / 0' in dialog.inner_text() and 'GPU contabilizada' in dialog.inner_text()
             assert dialog.locator('dt').filter(has_text='Oclusión rechazados').evaluate("el=>el.nextElementSibling.textContent")=='—'
+            assert dialog.locator('#frameQueueLimit').input_value()=='4'
+            dialog.locator('#frameQueueLimit').select_option('2');assert page.evaluate('__testEngine.framePipelineReport().limit')==2
+            dialog.locator('#frameQueueLimit').select_option('4');assert page.evaluate('__testEngine.framePipelineReport().limit')==4
             dialog.get_by_role('button',name='Cerrar').click();page.wait_for_timeout(50);assert page.evaluate('__profileReads')==1
             # Reuse the real bounded recorder, injecting deterministic stage timings in the test-only mock.
             page.locator('#gameProfiler').click();dialog.wait_for();dialog.locator('#cpuProfileCapture').click();dialog.wait_for(state='hidden')
@@ -799,8 +852,18 @@ with tempfile.TemporaryDirectory() as tmp:
             glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCapture===null')
             mesh.click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('()=>__testEngine.__previewCaptures.some(c=>c.subjects.every(s=>s==="Preview primitive"))');assert page.locator('#inspector button').filter(has_text='Mover o renombrar').count()==0;page.locator('#inspector').get_by_text('Vértices',exact=True).wait_for();check_inspector('Mesh')
             glb_id=glb_row.locator('[data-preview-id]').get_attribute('data-preview-id')
-            page.evaluate("""id=>{const original=window.fetch;window.__previewAbort=false;window.__previewReads=0;window.fetch=async(u,o)=>{if(typeof o.body==='string'){const {op,data}=JSON.parse(o.body);if(op==='previewRead'&&data.id===id){window.__previewReads++;window.__previewPending=true;await new Promise((resolve,reject)=>{window.__releasePreview=resolve;o.signal.addEventListener('abort',()=>{window.__previewAbort=true;reject(o.signal.reason)},{once:true});});}}return original(u,o);};window.__restorePreviewFetch=()=>window.fetch=original;}""",glb_id)
-            glb_row.click();page.wait_for_function('window.__previewPending');glb_row.click();mesh.click();glb_row.click();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');mesh.click();page.evaluate('()=>window.__releasePreview()');page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');assert '.mesh.json' in page.locator('#inspector canvas.asset-preview').get_attribute('aria-label');page.evaluate('()=>window.__restorePreviewFetch()');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
+            page.evaluate("""id=>{const original=window.fetch;window.__previewAbort=false;window.__previewReads=0;window.__wheelSave=false;window.fetch=async(u,o)=>{if(typeof o.body==='string'){const {op,data}=JSON.parse(o.body);if(op==='sceneSave'&&data.editorViewport&&!Object.hasOwn(data,'document'))window.__wheelSave=true;if(op==='previewRead'&&data.id===id){window.__previewReads++;window.__previewPending=true;await new Promise((resolve,reject)=>{window.__releasePreview=resolve;o.signal.addEventListener('abort',()=>{window.__previewAbort=true;reject(o.signal.reason)},{once:true});});}}return original(u,o);};window.__restorePreviewFetch=()=>window.fetch=original;}""",glb_id)
+            glb_row.click();page.wait_for_function('window.__previewPending')
+            # A pending preview cache read is not an authoring transaction. The
+            # editor camera is independent of the temporary capture camera.
+            before_preview_wheel=page.evaluate(pose_js)
+            page.locator('#sceneCanvas').evaluate("c=>c.dispatchEvent(new WheelEvent('wheel',{deltaY:-30,cancelable:true}))")
+            after_preview_wheel=page.evaluate(pose_js)
+            glb_row.click();mesh.click();glb_row.click();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');mesh.click();page.evaluate('()=>window.__releasePreview()');page.locator('#inspector canvas.asset-preview').wait_for();assert page.evaluate('window.__previewReads===1&&!window.__previewAbort');assert '.mesh.json' in page.locator('#inspector canvas.asset-preview').get_attribute('aria-label');
+            assert after_preview_wheel!=before_preview_wheel, 'Viewport wheel discarded during pending previewRead'
+            page.wait_for_function('window.__wheelSave');page.locator('#savingIndicator').wait_for(state='hidden');page.evaluate('()=>window.__restorePreviewFetch()');glb_row.click();page.locator('#inspector canvas.asset-preview').wait_for()
+            assert json.loads((project/'scenes/Main.json').read_text())['editorViewport']==after_preview_wheel
+            print('Viewport wheel during pending previewRead: accepted and persisted',flush=True)
             print('DOM scheduling: same active ID reused, latest selection promoted, no stale Inspector image',flush=True)
             # Interactive view is a separate queued capture, not a cached thumbnail rewrite.
             surface=page.locator('#inspector .preview-surface');surface.wait_for();assert page.locator('[data-preview-view]').count()==0
@@ -1091,6 +1154,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_timeout(400);page.locator('#savingIndicator').wait_for(state='hidden');empty_pose=page.evaluate(pose_js)
             assert empty_pose!=default_pose and json.loads((project/'scenes/Empty.json').read_text())['editorViewport']==empty_pose
             # No camera in the empty scene: Play must leave editing intact.
+            page.locator('#gameDestination').select_option('registered')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('necesita una cámara')")
             assert page.evaluate("()=>__testEngine.running&&!__testEngine.simulationEnabled&&document.querySelector('#viewport').dataset.game==='editing'")
             # Both project properties autosave without changing the currently edited scene.
@@ -1168,6 +1232,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(script_path.read_text())['entities'][root_id]['components']['script']['asset']==script_id
             page=restart(page);page.locator('#inspector button[data-script-id]').wait_for();assert page.locator('#inspector button[data-script-id]').get_attribute('data-script-id')==script_id
             authored=script_path.read_bytes();assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0')
+            page.locator('#gameDestination').select_option('registered')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Script no registrado')");assert page.locator('#viewport').get_attribute('data-game')=='editing';assert script_path.read_bytes()==authored
             page.evaluate("""id=>{window.__scriptEvents=[];class Trusted {constructor({actant}){this.actant=actant;}onInitialize(){__scriptEvents.push('init');window.__scriptPulses=0;this.listener=()=>__scriptPulses++;window.addEventListener('xe-test-script',this.listener);this.timer=setInterval(this.listener,10);}onEnable(){__scriptEvents.push('enable');}onUpdate(){if(arguments.length||this.dt!==1/60)throw Error('Unified Update contract');this.actant.name='Runtime script';this.actant.transform.setPosition(99,0,0);}onDisable(){__scriptEvents.push('disable');}onDestroy(){window.removeEventListener('xe-test-script',this.listener);clearInterval(this.timer);__scriptEvents.push('destroy');}}__testEngine.scripts.register(id,Trusted);}""",script_id)
             assert page.evaluate('()=>__scriptEvents.length===0');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[0]===99",arg=root_id)

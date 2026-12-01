@@ -7,7 +7,37 @@ export class PhysicsPresentation {
         this.records=[];
         this.frame=-1;
         this.serial=0;
+        this.rateRecords=new Map();
+        this.rateTime=0;this.rateStep=0;
+        world.ratePresentation=this;
     }
+    startStep(time,dt){
+        this.rateTime=time;this.rateStep=dt;
+        for(const [t,record] of this.rateRecords){
+            if(!t.actant.active||record.parent!==t.actant.parent||record.origin!==this.world.originShifts){this.rateRecords.delete(t);continue;}
+            for(const [kind,r] of record.channels)if(time-dt>=r.end+1e-9)record.channels.delete(kind);
+            if(!record.channels.size)this.rateRecords.delete(t);
+        }
+    }
+    cancelRate(t,kind){
+        const r=this.rateRecords.get(t);if(!r)return;
+        if(kind)r.channels.delete(kind);else r.channels.clear();
+        if(!r.channels.size)this.rateRecords.delete(t);
+    }
+    recordRate(t,kind,before,dt){
+        if(!this.rateStep||before.every((v,i)=>v===t[kind][i]))return;
+        let record=this.rateRecords.get(t);
+        if(!record||record.parent!==t.actant.parent||record.origin!==this.world.originShifts){
+            record={parent:t.actant.parent,origin:this.world.originShifts,channels:new Map(),trs:new Float64Array(10),local:identity()};
+            this.rateRecords.set(t,record);
+        }
+        const old=record.channels.get(kind),start=this.rateTime-this.rateStep;
+        // Commands affect authoritative TRS immediately; visual state trails
+        // the last known sample instead of extrapolating unknown script code.
+        const from=old?this.rateValue(old,start):before;
+        record.channels.set(kind,{from,to:Array.from(t[kind]),start,end:start+dt});
+    }
+    rateValue(r,time){const a=Math.max(0,Math.min(1,(time-r.start)/(r.end-r.start)));return r.from.map((v,i)=>v+(r.to[i]-v)*a);}
     capture(physics,frame) {
         this.records.length=0;
         this.frame=frame;
@@ -15,29 +45,42 @@ export class PhysicsPresentation {
         for(const type of ['rigidbody','character']) for(const c of this.world.query(type)) {
             const actant=c.actant;
             if(type==='rigidbody'&&c.type!=='dynamic'||type==='character'&&actant.getComponent('rigidbody')?.enabled||!physics.supportsMotion(actant))continue;
-            const t=actant.transform;
-            let record=this.cache.get(t);
-            if(!record){record={actant,before:new Float64Array(9),after:new Float64Array(9),trs:new Float64Array(10),local:identity()};this.cache.set(t,record);}
-            record.parent=actant.parent;
-            record.parent.transform.updateSimulation();
-            record.parentVersion=record.parent.transform.simulationVersion;
-            this.read(record.before,t);
-            this.records.push(record);
+            this.captureActant(actant);
         }
+    }
+    captureActant(actant,controller=null){
+        const t=actant.transform;
+        let record=this.cache.get(t);
+        if(!record){record={actant,before:new Float64Array(9),after:new Float64Array(9),trs:new Float64Array(10),local:identity()};this.cache.set(t,record);}
+        record.parent=actant.parent;
+        record.parent?.transform.updateSimulation();
+        record.parentVersion=record.parent?.transform.simulationVersion;
+        record.controller=controller;record.mode=controller?.mode;
+        this.read(record.before,t);
+        this.records.push(record);
+    }
+    captureCamera(camera){
+        const c=camera?.active&&camera.getComponent('cameraController');
+        const view=camera?.getComponent('camera');
+        if(c?.enabled&&view?.enabled&&(!view.target||c.viewDelta)&&(c.mode==='freeFly'||c.mode==='wasdFly')&&!camera.transform.matrixOverride&&!camera.getComponent('rigidbody')?.enabled&&!camera.getComponent('character')?.enabled)this.captureActant(camera,c);
     }
     read(out,t){out.set(t.position,0);out.set(t.rotation,3);out.set(t.scale,6);}
     matches(values,t){for(let i=0;i<3;i++)if(values[i]!==t.position[i]||values[i+3]!==t.rotation[i]||values[i+6]!==t.scale[i])return false;return true;}
     complete() {for(const r of this.records)this.read(r.after,r.actant.transform);}
-    begin(alpha,frame) {
+    begin(alpha,frame,manual=false) {
         if(this.world.presentationEpoch)throw Error('Nested physics presentation');
-        if(frame!==this.frame||this.origin!==this.world.originShifts||alpha>=1||!this.records.length)return;
+        if(manual)return;
+        const physical=frame===this.frame&&this.origin===this.world.originShifts&&alpha<1&&this.records.length;
+        if(!physical&&!this.rateRecords.size)return;
         const epoch=++this.serial;
-        for(const r of this.records){
+        if(physical)for(const r of this.records){
             const a=r.actant,t=a.transform;
             if(!a.active||a.parent!==r.parent||t.matrixOverride||!this.matches(r.after,t))continue;
-            r.parent.transform.updateSimulation();
-            if(r.parent.transform.simulationVersion!==r.parentVersion)continue;
-            if(!a.getComponent('character')?.enabled&&!(a.getComponent('rigidbody')?.enabled&&a.getComponent('rigidbody').type==='dynamic'))continue;
+            r.parent?.transform.updateSimulation();
+            if(r.parent?.transform.simulationVersion!==r.parentVersion)continue;
+            if(r.controller){
+                if(a.getComponent('cameraController')!==r.controller||!r.controller.enabled||r.controller.mode!==r.mode||!a.getComponent('camera')?.enabled||a.getComponent('rigidbody')?.enabled||a.getComponent('character')?.enabled)continue;
+            }else if(!a.getComponent('character')?.enabled&&!(a.getComponent('rigidbody')?.enabled&&a.getComponent('rigidbody').type==='dynamic'))continue;
             if(r.before.every((v,i)=>v===r.after[i]))continue;
             for(let i=0;i<3;i++){
                 r.trs[i]=r.before[i]+(r.after[i]-r.before[i])*alpha;
@@ -47,14 +90,38 @@ export class PhysicsPresentation {
             composeQuatTRS(r.trs,0,r.local);
             this.markBranch(a,epoch,r.local);
         }
+        const time=this.rateTime-this.rateStep+alpha*this.rateStep;
+        for(const [t,r] of this.rateRecords){
+            const a=t.actant,rb=a.getComponent('rigidbody');
+            if(!a.active||a.parent!==r.parent||r.origin!==this.world.originShifts||t.matrixOverride||rb?.enabled&&rb.type==='dynamic'||a.getComponent('character')?.enabled){this.rateRecords.delete(t);continue;}
+            r.trs.set(t.position,0);r.trs.set(t.scale,7);
+            let rotation=fromEuler(t.rotation),changed=false;
+            for(const [kind,c] of r.channels){
+                if(c.to.some((v,i)=>v!==t[kind][i])){r.channels.delete(kind);continue;}
+                if(time>=c.end)continue;
+                changed=true;
+                // Euler-rate commands retain winding (including >180° per callback).
+                const v=this.rateValue(c,time);
+                if(kind==='rotation')rotation=fromEuler(v);else r.trs.set(v,kind==='position'?0:7);
+            }
+            if(!r.channels.size){this.rateRecords.delete(t);continue;}
+            if(changed){r.trs.set(rotation,3);composeQuatTRS(r.trs,0,r.local);this.markBranch(a,epoch,r.local);}
+        }
         this.world.presentationEpoch=epoch;
     }
     markBranch(actant,epoch,local=null) {
         const t=actant.transform;
-        t.presentationEpoch=epoch;
-        t.presentationLocal=local;
+        if(t.presentationEpoch!==epoch||local){t.presentationEpoch=epoch;t.presentationLocal=local;}
+        t.presentationMatrixEpoch=0;
         for(const child of actant.children)this.markBranch(child,epoch);
     }
-    end(){this.world.presentationEpoch=0;}
-    reset(){this.end();this.records.length=0;this.frame=-1;}
+    cameraPose(camera,local,target){
+        const epoch=this.world.presentationEpoch;
+        if(!epoch)throw Error('Camera pose outside presentation');
+        this.markBranch(camera,epoch,local);
+        this.visualCamera=camera;this.visualTarget=target;
+    }
+    cameraView(camera){return this.world.presentationEpoch&&this.visualCamera===camera?this.visualTarget:null;}
+    end(){this.world.presentationEpoch=0;this.visualCamera=null;this.visualTarget=null;}
+    reset(){this.end();this.records.length=0;this.rateRecords.clear();this.rateStep=0;this.frame=-1;}
 }

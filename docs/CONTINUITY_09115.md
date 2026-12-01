@@ -1,0 +1,9 @@
+# Continuidad 0.9.115
+
+Leer AGENTS.md (solo lectura; SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`), CODING_RULES, COORDINATES, EDITOR_09115, CONTINUITY_09114, EDITOR_09114, ROADMAP_1_0, PROJECT_DECISIONS_HISTORY, README y CHANGELOG. Conservar los ZIP 0.9.113 y 0.9.114 como referencias.
+
+P0: suites originales Editor DOM 0.9.113/114 completadas en entorno local con GPU simulada; nueva reproducción determinista de rueda perdida mientras previewRead pendiente en 0.9.114, corregida en candidata sin tocar src/. No afirmar causa histórica del fallo de preview interactivo de 300 ms; mantener aserciones. Dos informes completos físicos de Unified Update y auditoría nativa general 0.9.114 previamente aprobados por operador: no pedir repetir por esta entrega.
+
+P1: mapa de ownership y bloqueo cámara→gameplay reproducido con Clock/Physics/ScriptSystem/Camera Controller reales y timestamps sintéticos; misma entrada adelante, 60 pasos, trayectoria distinta con render 60 vs 1 FPS. No son fallos de tiempo descartado ni de la prueba de espada previa. Ver reproducción, métricas y propuesta en EDITOR_09115. Detener integración Worker hasta autorización de corrección de frontera cámara fija/presentación, preservando API y un solo Clock. Posteriormente incorporar aserción al único laboratorio Unified Update y continuar gates de paridad. Sin dependencia nueva, sin migración de Play/export, sin activación por defecto, sin validation/, AGENTS intacto. No afirmar release estable. Mantener DDGI, WASM/física externa y otros aplazamientos.
+
+Validación final: 944/944 Node, 288 sintaxis y cuatro suites Chromium código 0 (GPU simulada). El caso de rueda durante previewRead falla en base y pasa en candidata. El fallo histórico de preview interactivo no se reprodujo, causa no establecida.

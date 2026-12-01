@@ -7,6 +7,12 @@ export const sceneWriteOperation=op=>op==='create'||op==='sceneCreate'||op==='sc
 export const ASSET_LIMIT=256*1024*1024;
 // The legacy JSON transport remains bounded; new clients send binary files.
 
+// Match the server's path convention without resolving relative paths in the browser.
+export function absoluteProjectInput(path,base=''){
+    const posix=path.startsWith('/'),windows=/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(path);
+    return base.startsWith('/')?posix:base?windows:posix||windows;
+}
+
 // Local project service; the engine never performs disk I/O. Requests are explicit.
 export async function projectRequest(op,data={},signal,sceneJSON){
     const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
@@ -31,7 +37,7 @@ export async function projectRequest(op,data={},signal,sceneJSON){
         return {key,bytes};
     }
     if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Local editor server unavailable');
-    const result=await response.json();if(!response.ok)throw Error(result.error??'Project operation failed');return result;
+    const result=await response.json();if(!response.ok){const error=Error(result.error??'Project operation failed');if(result.code==='PROJECT_EXISTS'){error.code=result.code;error.projectPath=result.projectPath;}throw error;}return result;
 }
 export class ProjectSession {
     constructor(request=projectRequest,onSaving=()=>{}){this.request=request;this.current=null;this.onSaving=onSaving;this.writes=Promise.resolve();this.pendingWrites=0;this.unsaved=false;}

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { EditorProjects, editorRequest } from '../tools/editor-projects.js';
-import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, ProjectSession, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
+import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, ProjectSession, absoluteProjectInput, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
 import { t, setLanguage } from '../editor/i18n.js';
 import { World } from '../src/core/world.js';
 import { serializeScene } from '../src/core/scene.js';
@@ -15,9 +15,27 @@ test('creates persistent project and initial scene without global configuration,
     const {service,base,document}=await fixture(t);const initial=await service.run('defaultBase');assert.deepEqual(initial,{base});
     const p=await service.run('create',{base,name:'Proyecto uno',document});assert.equal(p.scene,'Main.json');assert.deepEqual(p.document,document);
     assert.equal(JSON.parse(await readFile(join(p.path,p.info.file))).name,'Proyecto uno');assert.deepEqual(JSON.parse(await readFile(join(p.path,'scenes','Main.json'))),document);
-    await assert.rejects(service.run('create',{base,name:'Proyecto uno',document}),/EEXIST/);await assert.rejects(service.run('create',{base,name:'../escape',document}),/Invalid/);
+    await assert.rejects(service.run('create',{base,name:'Proyecto uno',document}),{code:'PROJECT_EXISTS',projectPath:p.path});await assert.rejects(service.run('create',{base,name:'../escape',document}),/Invalid/);
     assert.deepEqual(await (await import('node:fs/promises')).readdir(join(base,'..')),['projects webgpu']);
     const reopened=await new EditorProjects(base).run('open',{path:p.path});assert.deepEqual(reopened.document,document);
+});
+test('project path form validates native absolute paths and collision is recoverable without overwriting',async t=>{
+    const win='C:\\Users\\Admin\\Documents\\projects webgpu';
+    for(const path of ['C:\\Users\\Admin\\Project','D:/Projects/Example','\\\\server\\share\\Project'])assert.ok(absoluteProjectInput(path,win),path);
+    for(const path of ['','Project','C:Project','\\Project','/Project'])assert.equal(absoluteProjectInput(path,win),false,path);
+    assert.ok(absoluteProjectInput('/home/user/project','/home/user'));assert.equal(absoluteProjectInput('C:/Project','/home/user'),false);
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Existing',document});
+    const file=join(p.path,'scenes','Main.json'),before=await readFile(file);
+    const server=createServer((req,res)=>editorRequest(req,res,service));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`,headers={'Content-Type':'application/json','X-WebGPU-Editor':'1',Connection:'close'};
+    const send=(op,data)=>fetch(url,{method:'POST',headers,body:JSON.stringify({op,data})});
+    const changed=structuredClone(document);changed.entities[changed.root].name='Do not overwrite';
+    const conflict=await send('create',{base,name:'Existing',document:changed});assert.equal(conflict.status,409);assert.deepEqual(await conflict.json(),{error:'Project folder already exists',code:'PROJECT_EXISTS',projectPath:p.path});
+    assert.deepEqual(await readFile(file),before);
+    const relative=await send('open',{path:'Existing'});assert.equal(relative.status,400);assert.match((await relative.json()).error,/absolute/);
+    const opened=await send('open',{path:p.path});assert.equal(opened.status,200);assert.deepEqual((await opened.json()).document,document);
+    const other=join(base,'NotProject');await mkdir(other);await writeFile(join(other,'keep.txt'),'keep');
+    await assert.rejects(service.run('create',{base,name:'NotProject',document}),{code:'PROJECT_EXISTS',projectPath:other});await assert.rejects(service.run('open',{path:other}),/manifest/);assert.equal(await readFile(join(other,'keep.txt'),'utf8'),'keep');
 });
 test('each request shares one validated asset registry and revalidates external manifest changes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Registry',document});

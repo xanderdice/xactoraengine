@@ -37,10 +37,12 @@ export class Transform {
     }
     setLocalMatrix(matrix) {
         if(matrix.length!==16||!Array.from(matrix).every(Number.isFinite))throw Error('Invalid transform matrix');
+        this.actant.world.ratePresentation?.cancelRate(this);
         this.matrixOverride=new this.position.constructor(matrix);return this.markDirty();
     }
     clearLocalMatrix(){if(this.matrixOverride){this.matrixOverride=null;this.markDirty();}return this;}
     setPosition(x, y, z) {
+        if(!this._applyingRate)this.actant.world.ratePresentation?.cancelRate(this,'position');
         this.clearLocalMatrix();
         const precise=this.position.BYTES_PER_ELEMENT===8;
         if (this.position[0] === (precise?x:Math.fround(x)) && this.position[1] === (precise?y:Math.fround(y)) && this.position[2] === (precise?z:Math.fround(z))) return this;
@@ -48,12 +50,14 @@ export class Transform {
         return this.markDirty();
     }
     setRotation(x, y, z) {
+        if(!this._applyingRate)this.actant.world.ratePresentation?.cancelRate(this,'rotation');
         this.clearLocalMatrix();
         if (this.rotation[0] === Math.fround(x) && this.rotation[1] === Math.fround(y) && this.rotation[2] === Math.fround(z)) return this;
         this.rotation[0] = x; this.rotation[1] = y; this.rotation[2] = z;
         return this.markDirty();
     }
     setScale(x, y = x, z = x) {
+        if(!this._applyingRate)this.actant.world.ratePresentation?.cancelRate(this,'scale');
         this.clearLocalMatrix();
         if (this.scale[0] === Math.fround(x) && this.scale[1] === Math.fround(y) && this.scale[2] === Math.fround(z)) return this;
         this.scale[0] = x; this.scale[1] = y; this.scale[2] = z;
@@ -69,9 +73,15 @@ export class Transform {
         if(rb?.enabled&&rb.type==='dynamic'||a.getComponent('character')?.enabled)throw Error('Use physics/controller commands for a simulated actant');
         const v=this[kind],next=[v[0]+x*dt,v[1]+y*dt,v[2]+z*dt];
         if(!next.every(n=>Number.isFinite(Math.fround(n))))throw Error('Transform rate outside range');
-        if(kind==='position')return this.setPosition(...next);
-        if(kind==='rotation')return this.setRotation(...next);
-        return this.setScale(...next);
+        const presentation=a.world.ratePresentation,before=presentation?Array.from(v):null;
+        this._applyingRate=true;
+        try{
+            if(kind==='position')this.setPosition(...next);
+            else if(kind==='rotation')this.setRotation(...next);
+            else this.setScale(...next);
+        }finally{this._applyingRate=false;}
+        presentation?.recordRate(this,kind,before,dt);
+        return this;
     }
     moveAt(x,y,z){return this.#applyRate('position',x,y,z);}
     rotateAt(x,y,z){return this.#applyRate('rotation',x,y,z);}
@@ -216,6 +226,7 @@ export class Actant {
         for (const t of [...this.components.keys()])
             this.removeComponent(t);
         this.parent?.children.delete(this);
+        this.world.ratePresentation?.cancelRate(this.transform);
         this.world.actants.delete(this.id);
         const owner=this.world.guids.get(this.guid);
         if(owner===this){if(this._guidPrevious&&!this._guidPrevious.destroyed)this.world.guids.set(this.guid,this._guidPrevious);else this.world.guids.delete(this.guid);}

@@ -2,8 +2,8 @@ import {robotSkinGeometry,robotSkeleton,robotWalk} from './animation-rig.js';
 import {samplePose} from '../../src/animation/pose.js';
 import {packSkin,referenceSkin} from '../../src/renderer/skinning.js';
 export function reflectFixture(vertices){for(let i=0;i<vertices.length;i+=8){vertices[i]=-vertices[i];vertices[i+3]=-vertices[i+3];}return vertices;}
-export function expectedRobot(time){const f=robotSkinGeometry(); // mirror only the fixture's quantized normalized weights, not the importer.
- const weights=Float32Array.from(f.weights,w=>Math.round(w*255)/255);for(let i=0;i<weights.length;i+=4)weights[i]=1-weights[i+1]-weights[i+2]-weights[i+3];return reflectFixture(referenceSkin(f.geometry.vertices,packSkin(f.geometry,f.joints,weights,robotSkeleton).data,samplePose(robotSkeleton,robotWalk,time,{loop:false}).palette));}
+export function expectedRobot(time,clip=robotWalk){const f=robotSkinGeometry(); // mirror only the fixture's quantized normalized weights, not the importer.
+ const weights=Float32Array.from(f.weights,w=>Math.round(w*255)/255);for(let i=0;i<weights.length;i+=4)weights[i]=1-weights[i+1]-weights[i+2]-weights[i+3];return reflectFixture(referenceSkin(f.geometry.vertices,packSkin(f.geometry,f.joints,weights,robotSkeleton).data,samplePose(robotSkeleton,clip,time,{loop:false}).palette));}
 export function maxVertexError(actual,expected){if(actual.length!==expected.length||!actual.every(Number.isFinite))throw Error('Invalid imported skin output');let error=0;for(let i=0;i<actual.length;i++)error=Math.max(error,Math.abs(actual[i]-expected[i]));return error;}
 export async function auditAnimatedGLB(engine,camera){const r=engine.renderer,s=r.skinning,baseline=s.assets.size,baselineMeshes=s.meshes.size;let model,result;const url=new URL('./assets/animated-robot.glb',import.meta.url),bytesBefore=r.resources.bytes,entitiesBefore=engine.world.actants.size;
  let capped=false,aborted=false;try{(await engine.loadGLB(url,{maxInputBytes:1})).destroy();}catch(error){capped=/byte limit/.test(error.message)&&!engine.lastGLBImport.stages.parseGLB;}

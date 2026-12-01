@@ -1,3 +1,83 @@
+# Xactora Engine 0.9.132 — Candidata correctiva
+
+- [Checkpoint vigente](EDITOR_09132.md): script authored estándar 0.9.131 confirmado visualmente por operador. Corrección de diálogo Crear/Abrir sin modificar núcleo. Pendientes audio, topología dinámica, streaming, paridad de API/imports, Inspector remoto, rendimiento comparativo, selección adaptativa y certificación móvil; mantener ruta convencional.
+
+# Xactora Engine 0.9.131 — Candidata
+
+- [Checkpoint vigente](EDITOR_09131.md): 0.9.130 Play confirmado por operador en ambas modalidades. Worker incorpora scripts authored empaquetados de confianza con cabecera estándar y dependencias nativas relativas; mismo registro y ScriptSystem, sin código de usuario en servidor ni en hilo gráfico. Pendiente confirmar Play real con script, imports generales, paridad de API de gameplay, audio, topología dinámica, streaming, Inspector remoto y selección adaptativa basada en medición de ambos modos. Mantener ejecución convencional; no declarar estabilidad total ni rendimiento móvil sin evidencia.
+
+# Xactora Engine 0.9.130 — Candidata correctiva
+
+- [Checkpoint vigente](EDITOR_09130.md): corregida apertura multihilo de paquetes con materiales/manifest no vacío, reproducción exacta del error y regresión con exportador real. Foco condicionado a gesto. Pendiente confirmación física de Play, scripts authored en Worker, audio, topología, streaming, Inspector remoto y selección adaptativa. Sin cambio de arquitectura ni nuevo reloj.
+
+# Xactora Engine 0.9.129 — Candidata
+
+- [Checkpoint vigente](EDITOR_09129.md): 0.9.128 aprobada. Play viewport y pestaña mediante runtime de exportación en origen estático temporal, scripts authored convencionales, Worker optativo para escenas compatibles sin scripts. Falta validar navegación y GPU física, resolver imports authored en Worker, audio, topología, streaming, Inspector remoto, mediciones y selección adaptativa. No activar automáticamente ni retirar ejecución convencional.
+
+# Xactora Engine 0.9.128 — Candidata
+
+- [Checkpoint vigente](EDITOR_09128.md): operador confirmó la 0.9.127 física, incluido combinedMotion y animatedRuntime. Navegación de autoría desacoplada de la admisión de imágenes, sin segundo Clock. P3/P4/P5 abiertos: audio, topología, streaming, Play/export, frontera de confianza de scripts authored, adaptación y coste total/móvil. No eliminar ruta convencional ni declarar equivalencia universal sin evidencia.
+
+# Xactora Engine 0.9.127 — Candidata
+
+- [Checkpoint vigente](EDITOR_09127.md): 0.9.126 aprobada por operador. P3/P4 parcial: sesión autónoma con GLB animado y morph, movimiento/cámara del productor y pose del consumidor a la misma fracción. Validación física nueva pendiente, Editor DOM sin certificación completa. Pendientes audio, topología dinámica, streaming, integración Play/export, adaptación y coste total/móvil; no activar por defecto.
+
+# Xactora Engine 0.9.126 — Candidata
+
+- [Checkpoint vigente](EDITOR_09126.md): 0.9.125 aprobada por operador, incluyendo interpolación esquelética/morph en GPU física. P3/P4 parcial: `openWorkerScene` optativo coordina Worker y proyección dentro del núcleo, captura input y ejecuta presentación con admisión previa; pausa, paso, reanudación, cierre y aborto. Regresión local aprobada; validar `workerScene.runtime` en navegador físico. Pendientes movimiento+pose, prueba autónoma de personajes animados, audio, topología dinámica, streaming, integración Play/export, paridad de API y mediciones de coste total/adaptación y móvil. No activar por defecto.
+
+# Xactora Engine 0.9.125 — Candidata
+
+- [Checkpoint vigente](EDITOR_09125.md): 0.9.124 confirmada por operador; interpolación optativa de poses locales y pesos morph entre dos snapshots consecutivos en consumidor, con identidad de muestra separada del paso. Alcance conservador: matrices externas estables y pistas lineales, fallback exacto en discontinuidades. Pendientes GPU física de la nueva ruta, interpolación combinada de movimiento/pose, input automático, audio, topología, streaming, Play/export, adaptación y móvil. No activar Worker general.
+
+# Xactora Engine 0.9.124 — Candidata
+
+- [Checkpoint vigente](EDITOR_09124.md): 0.9.123 confirmada en navegador físico del operador. P2/P3 parciales: transferencia morph authored, input procesado remoto y muestreo visual rígido del productor con PhysicsPresentation. Pendientes validación física nueva, interpolación de poses y entre snapshots en consumidor, audio, topología, streaming, Play/export, adaptación y móvil. No activar multihilo general.
+
+# Xactora Engine 0.9.123 — Candidata
+
+- [Checkpoint vigente](EDITOR_09123.md): 0.9.122 confirmada en navegador del operador; P2 parcial incorpora binding gráfico authored GLB de topología fija. Pendientes GPU física de nueva ruta, interpolación, morph, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.122 — Candidata
+
+- [Checkpoint vigente](EDITOR_09122.md): 0.9.121 confirmada en GPU física y DOM completo repetido PASS; P2 parcial amplía `openScene` con definición lógica GLB explícita compartida por asset. Pendientes confirmación nueva ruta browser, binding gráfico authored, interpolación, morph, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.121 — Candidata
+
+- [Checkpoint vigente](EDITOR_09121.md): 0.9.120 confirmada en GPU física; identidad de origen GLB entre hilos en alcance configurado. Pendientes DOM completo, confirmación nueva ruta browser, integración authored, interpolación, morph, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.120 — Candidata
+
+- [Checkpoint vigente](EDITOR_09120.md): 0.9.119 confirmada por operador; P2 parcial añade publicación de paletas GLB con matrices del mismo paso y consumo explícito mediante SkinningManager existente sin Animator local. Pendientes paridad física GPU de la nueva ruta, integración authored GLB, morph, interpolación, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.119 — Candidata
+
+- [Checkpoint vigente](EDITOR_09119.md): 0.9.118 confirmada en navegador físico; P2 parcial separa datos GLB CPU de gráficos y verifica transferencia inicial de rigs, pose y collider. Pendientes integración authored de GLB/skin, interpolación, morph, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.118 — Candidata
+
+- [Checkpoint vigente](EDITOR_09118.md): 0.9.117 validada en navegador real; P2 parcial con proyección rígida de render/light/cámara, recursos residentes compartidos, sin duplicar gameplay. Pendientes GLB/skin, interpolación, topología, P3–P6 y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.117 — Candidata
+
+- [Checkpoint vigente](EDITOR_09117.md): 0.9.116 confirmada por operador; P2 parcial con escena authored headless acotada, codec/GUID y paridad de 60 pasos. Rechazo de capacidades no soportadas y cierre ordenado. Pendientes proyección visual/GLB, topología, input/audio/streaming, integración Play/export, mediciones/adaptación y gates A–J. No activar Worker general.
+
+# Xactora Engine 0.9.116 — Candidata
+
+- [Checkpoint vigente](EDITOR_09116.md): corrección P1 cámara→gameplay con paridad de trayectoria CPU, incluso sin admisión de frames. Validar fluidez y costes en GPU/dispositivo real; continuar P1 dependencias restantes y paridad de escenas antes de P2–P6. No activar Worker general; gates A–J y aplazamientos vigentes.
+
+# Xactora Engine 0.9.115 — Candidata
+
+- [Checkpoint vigente](EDITOR_09115.md): navegación de autoría durante preview, regresiones y auditoría P1. Bloqueante de cámara relativa a presentación reproducido; autorización de frontera fija/presentación y paridad antes de integrar Worker de proyectos. Conservar Unified Update centralizado, gates A–J y pruebas físicas ya aprobadas de 0.9.114.
+
+# Xactora Engine 0.9.114 — Candidata
+
+- [Checkpoint vigente](EDITOR_09114.md): consolidación de pruebas temporales en Unified Update. Validar informe único en navegador del operador; mantener gates de 0.9.113 y paridad multihilo de proyectos completos.
+
+# Xactora Engine 0.9.113 — Candidata
+
+- [Checkpoint](EDITOR_09113.md): consolidación temporal, diagnóstico de cola GPU y Worker experimental. Validación física y comparación 2/4, paridad de proyectos completos, optimización móvil y gates A–J pendientes. No activar multihilo general sin evidencia.
+
 # Xactora Engine 0.9.108 — Candidata
 
 - [Checkpoint](EDITOR_09108.md): exportación inicial, HUD 2D/táctil, backup de escenas, recuperación controlada y juego de referencia. Mantener A–J y gates físicos; scripts exportados de confianza, UI 3D, baking persistente, robustez integral, estabilidad prolongada, móvil y API aún abiertos. DDGI no autorizado; vistas ortográficas, timeline y Path Tracing Baker pospuestos. No declarar 1.0 estable.

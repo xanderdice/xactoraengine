@@ -33,7 +33,7 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 | Gameplay | Character Controller independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado, gamepad estándar y gestos multitouch opt-in, movimiento relativo a cámara opcional y componente NPC para excluir input humano. |
 | Cámaras | Camera para proyección; Camera Controller independiente con ocho modos, target explícito por GUID, control táctil de vista/vuelo, Pointer Lock opt-in y prevención opcional de obstáculos en tercera persona y órbita. |
 | Audio | Web Audio nativo, AudioSource/AudioListener, audio espacial, volumen, loop, buses master/music/sfx/voice y presupuesto acumulativo de voces y PCM activo. |
-| Scripts | Clases de confianza registradas explícitamente; Unified Update experimental: `onUpdate()` sin argumentos, `this.dt`, `this.actant`, `onInitialize/onEnable/onDisable/onDestroy`, frecuencia individual opcional. Compatibilidad legacy temporal. Vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
+| Scripts | Clases de confianza registradas explícitamente; Unified Update experimental: `onUpdate()` sin argumentos, `this.dt`, `this.actant`, `onInitialize/onEnable/onDisable/onDestroy`, frecuencia individual opcional. Sin callbacks legacy. Vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
 | Recursos | Ownership de buffers/texturas, reutilización de mallas y materiales, admisión de importaciones, mips y residencia de texturas, formatos GPU según soporte, liberación y cancelación. |
 | Diagnóstico | Estadísticas CPU/GPU, timestamps según capacidades, métricas de culling/LOD/triángulos/sombras/instancias, presupuestos y auditorías funcionales y de ciclo de vida. |
 
@@ -70,7 +70,7 @@ Character Controller se dedica al movimiento físico. Puede recibir órdenes de 
 | Top Down | Vista cenital con seguimiento. |
 | Look At | Orientación hacia el target sin mover la posición. |
 
-Para Third Person y Orbit, el SphereCast opcional usa colliders físicos actuales, incluyendo cuerpos movidos y tiles residentes. La cámara retrae la distancia al detectar obstáculos y recupera distancia gradualmente; una zona física no cargada no se interpreta como vacía. No se resuelve todavía toda penetración inicial ni se garantiza continuidad de la trayectoria entre poses. Para configurar las anclas y el radio de residencia, ver [`docs/PHYSICS_STREAMING.md`](docs/PHYSICS_STREAMING.md). Las cámaras de juego sólo actualizan su controlador durante simulación. Se conserva la lectura del seguimiento legacy para escenas anteriores sin controlador explícito.
+Para Third Person y Orbit, el SphereCast opcional usa colliders físicos actuales, incluyendo cuerpos movidos y tiles residentes. La cámara retrae la distancia al detectar obstáculos y recupera distancia gradualmente; una zona física no cargada no se interpreta como vacía. No se resuelve todavía toda penetración inicial ni se garantiza continuidad de la trayectoria entre poses. Para configurar las anclas y el radio de residencia, ver [`docs/PHYSICS_STREAMING.md`](docs/PHYSICS_STREAMING.md). Las cámaras de juego sólo actualizan su controlador durante simulación. Se conserva la lectura del seguimiento legacy para escenas anteriores sin controlador explícito. La cámara de gameplay publica su pose al final del paso fijo, después de física; el movimiento relativo usa la última vista completa de simulación. Con `interpolatePhysics:true`, el vuelo utiliza interpolación TRS y el seguimiento de targets interpolados se resuelve visualmente sin escribir estado de gameplay ni consumir input. Con escala temporal cero, el controlador de gameplay no avanza; la cámara de autoría sigue independiente. El modo normal no requiere Worker. Ver [checkpoint 0.9.116](docs/EDITOR_09116.md) para pruebas, costes y límites.
 
 ## Editor visual
 
@@ -87,7 +87,9 @@ El editor es una aplicación de autoría separada del runtime. Trabaja sobre el 
 - Prefabs como plantillas de jerarquías independientes, creación de nuevas copias con GUIDs propios, edición explícita de plantillas. Prefabs vinculados y overrides pospuestos.
 - Vista de autoría independiente por escena: posición y rotación del viewport en `editorViewport` dentro del JSON de escena; recuperación al abrir, guardado automático por gesto o ráfaga de rueda, sin historial ni cámara runtime. Escenas antiguas sin metadata usan la vista predeterminada.
 - Autoguardado FIFO, historial Undo/Redo acotado, generación directa de la escena v2 sin construir un documento v1 intermedio, reutilización del JSON de transacción en la solicitud de guardado, comprobación de tamaño UTF-8 sin asignación de Blob cuando el límite está garantizado, escritura de escena atómica por archivo, indicadores de guardado y validación de documentos antes de reconstruir.
-- Play/Pause/Resume/Stop con checkpoint de escena, física y scripts registrados sólo durante simulación, restauración de la jerarquía authored y GUIDs al detener. No es un sandbox de scripts ni una transacción global de todo el runtime.
+- La navegación de autoría (RMB + WASD/Q/E) usa el delta CPU no escalado del Clock antes de la admisión gráfica, no la cadencia de presentación. Sólo registra su consumidor durante el gesto; guarda la pose del viewport con el flujo existente. No necesita un Worker exclusivo para la cámara ni ejecuta scripts de gameplay durante edición.
+- Play en viewport (predeterminado) o nueva pestaña reutiliza el mismo paquete/runtime de exportación en un origen loopback temporal de sólo lectura; permite ejecutar scripts authored sin acceso directo a la API de autoría. El viewport suspende el loop del editor y Stop conserva la escena original. Depuración local registrada mantiene el checkpoint existente. Multihilo experimental seleccionable para escenas compatibles de topología fija, incluidos scripts de confianza con la cabecera estándar del editor o imports nativos relativos. El empaquetador adapta únicamente el primer import exacto de `Script` desde `xactora` en la copia Worker; no modifica el archivo de autoría ni implementa un compilador general. Los módulos se registran solamente en el contexto de simulación elegido. El runtime separa el manifiesto gráfico ya preparado del documento headless. No es modo automático ni sandbox universal. Ver [checkpoint 0.9.131](docs/EDITOR_09131.md).
+- Crear/Abrir proyecto valida la ruta absoluta según el servidor local; una carpeta existente nunca se sobrescribe y el diálogo ofrece abrirla explícitamente, conservando la validación del manifiesto.
 - Auditorías centralizadas en Ayuda, incluida validación WebGPU nativa en equipos compatibles.
 
 ## Inicio rápido
@@ -210,6 +212,38 @@ canvas.addEventListener('click', () => {
 
 En Play, el editor ofrece un botón de captura de mouse; Pause/Stop liberan la captura. No se solicita de manera automática al cargar la escena.
 
+### Worker de simulación experimental
+
+El núcleo exporta `SimulationWorker` y reutiliza el único Clock y la fase fija de Unified Update. `SimulationWorker.openScene(document,{moduleURL,startPaused:true})` admite una escena authored v2 acotada. Los scripts de confianza se registran explícitamente mediante `registerSimulationScripts(scripts)` en un módulo del mismo origen; no se cargan módulos a partir de documentos de proyecto. Un Worker no es sandbox. `pause`, `resume`, `step`, `snapshot` y `close` operan sobre el simulador autoritativo. El llamador controla el ciclo de vida; el protocolo admite una solicitud pendiente y devuelve buffers transferibles reutilizables.
+
+Para una escena compatible con recursos ya resueltos, `createWorkerScenePresentation(renderer,document,{assets})` conserva recursos visuales en el renderer y devuelve `simulationDocument` y `simulationOptions` para `openScene` (opción `simulation`). Se enlazan `bindTargets(client.targets,client.poses,client.morphs)`, se aplica cada estado mediante `apply` y se libera mediante `dispose`; el llamador conserva ownership del cliente y los assets. No se ejecuta otro Animator ni se transfieren mallas, materiales o texturas. Los GLB nativos usan una definición lógica por asset (`getGLBSimulationDefinition(model)` en `src/assets/glb-instances.js`), receta de instanciación compartida e identidad estructural por GUID raíz/nodo de origen, sin alterar la persistencia. El Worker publica matrices locales de descendientes nativos, globales de raíces y paletas completas para el SkinningManager existente. Las capacidades nuevas son optativas:
+
+- `remoteInput:true` en opciones de simulación (y en la proyección si se utiliza) permite `client.sendInput(input)` con `Input` nativo o muestras de controles procesados. Se mantienen ejes, se acumulan deltas y se consume el salto como booleano, igual que el Input convencional; foco perdido y pause/resume limpian estado. El protocolo de bajo nivel requiere enviar las muestras explícitamente; la sesión experimental del motor descrita abajo automatiza la captura. Play/export convencionales aún no están conectados.
+- `interpolatePhysics:true` habilita `client.visualSnapshot(buffer,alpha?)` para escenas rígidas. El productor usa PhysicsPresentation y la fase del mismo Clock, no avanza gameplay ni extrapola. El snapshot autoritativo sigue disponible y sin cambios. No es interpolación de dos snapshots en el hilo gráfico ni interpola rigs/morph.
+- `morph:true` en `getGLBSimulationDefinition(model,{morph:true})` o `createWorkerScenePresentation(renderer,document,{assets,morph:true})` permite pesos morph nativos en la misma captura transferible que matrices y paletas. El renderer consume los pesos calculados en Worker con el MorphState y SkinningManager existentes, sin muestrear el clip localmente. Validado con GLB esquelético y facial nativo, topología fija. No implica soporte general de retarget, grafos authored arbitrarios o morph-only certificado.
+
+- `interpolatePoses:true` en `createWorkerScenePresentation` habilita el muestreo visual esquelético y morph en el consumidor. Se aceptan snapshots exactos mediante `apply`, y `sample(alpha)` usa las dos últimas capturas consecutivas aceptadas, sin pedir otra captura ni avanzar Clock. El protocolo añade TRS locales de los huesos y un indicador de continuidad; las paletas exactas se conservan. Se usan cuaterniones de arco corto y la jerarquía/inverse bind existentes, no interpolación de matrices ni evaluación local de clips. Sólo pistas lineales continuas, matrices externas y activación estables; cortes, saltos de paso, loops, pausa/reanudación, escalas de signo cambiante, STEP/cúbicas y cambios de transformaciones externas conservan el estado exacto. También se admite la combinación optativa descrita a continuación.
+
+- `interpolatePhysics:true` junto con `interpolatePoses:true` habilita movimiento y pose coordinados en una escena GLB compatible. El productor añade un bloque de matrices visuales calculadas por PhysicsPresentation al mismo snapshot exacto; el consumidor usa la fracción `alpha` del productor para interpolar TRS de huesos y morph. No interpola matrices directamente. Requiere estados consecutivos compatibles y pistas lineales; ante saltos, pausa o cambios de matrices sin corrección visual utiliza el estado exacto. Mantiene el modo anterior y aumenta el tamaño del buffer sólo en esta opción. Se ha probado con personaje en movimiento y cámara de seguimiento; no implica soporte universal de animaciones, accesorios ni topología dinámica.
+
+**Sesión experimental del motor (`openWorkerScene`).** Para escenas v2 compatibles, recursos gráficos ya resueltos en `assets` y un motor detenido sin Actantes locales activos:
+
+```js
+const session = await engine.openWorkerScene(document, {
+    assets, remoteInput: true, interpolatePhysics: true
+    // Para GLB skinned compatible: añadir interpolatePoses: true, morph: true si corresponde.
+});
+await session.resume();
+// Pausa y avance manual exacto con escala temporal 1:
+await session.pause();
+await session.step();
+await session.close();
+```
+
+No llamar a `engine.start()` mientras la sesión esté abierta. La sesión crea el Worker y la proyección, vincula sus identidades y utiliza un único rAF para capturar Input y presentar mediante AdaptiveQuality/renderer y la cola GPU existentes. El Clock convencional permanece inactivo (sus parámetros se copian al único Clock autoritativo del Worker); `session.timing`/`engine.time` exponen el informe remoto, con `fixedTime` como tiempo simulado. El límite de FPS y la admisión GPU se evalúan antes de solicitar matrices: `exchange` agrupa input y snapshot, o sólo input/tiempo (`capture:false`) sin transferir el buffer para una imagen descartada. Una solicitud en vuelo; el cierre ordenado espera la solicitud y ejecuta lifecycle remoto. `engine.stop()` es aborto inmediato de esta ruta experimental; `session.close()` es el cierre normal. Pausar/reanudar limpia input; ocultar la pestaña solicita pausa y requiere reanudar explícitamente. El `setTimeScale` se configura antes de abrir la sesión; `setFPS` sigue operando sobre la presentación. No se ejecutan los callbacks locales `frameSystems`/`fixedSystems`, el streaming o el audio del modo convencional durante la sesión. Esta modalidad no implica una migración automática ni otra API de gameplay definitiva.
+
+Estas capacidades son experimentales; manifiestos de recursos, audio remoto, cambios de topología, streaming, clips retargeted, interpolación de movimiento/pose fuera del alcance continuo validado, integración del ciclo Play/export y activación adaptativa siguen pendientes. El modo convencional permanece por defecto. Consultar el [checkpoint y límites](docs/EDITOR_09128.md). El laboratorio Unified Update reúne las comprobaciones en un informe único.
+
 ## Alcance pendiente y objetivos de calidad
 
 La prioridad es completar una base profesional y estable, no acumular efectos o sistemas sin pruebas. Quedan abiertos: integración completa de gameplay y animación, UI táctil personalizable, pinch-to-zoom y control de cámara por gamepad, transiciones y cámaras avanzadas, navegación/avoidance, herramientas de bake y exportación de juegos, UI de juego, audio de música por streaming, certificación de sesiones largas y móviles, y recuperación completa de device lost. Animaciones automáticas Idle/Walk/Run/Jump, Root Motion e IK están pospuestos. La ejecución directa de scripts externos y los prefabs vinculados/overrides requieren autorización explícita. La distribución en un único JS minificado con workers embebidos y BUILD.bat está pendiente de autorización de una herramienta de compilación; las dos entradas actuales siguen cargando ES Modules. Path Tracing Baker, efectos avanzados de GI, WebGL fallback y otras aspiraciones no se anuncian como disponibles.
@@ -248,8 +282,17 @@ Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-a
 - [Autoguardado de proyecto y menú de jerarquía](docs/EDITOR_0963.md), [búsqueda](docs/EDITOR_0964.md) y [controles y ramas](docs/EDITOR_0965.md): contratos de autoría.
 - [Checkpoint 0.9.93](docs/EDITOR_0993.md): edición común de componentes y validación por lotes.
 - [Checkpoint 0.9.99](docs/EDITOR_0999.md): consulta de referencias declaradas y recursos sin referencias detectadas.
-- [Checkpoint vigente 0.9.111](docs/EDITOR_09111.md): laboratorio Unified Update con cadencias independientes y auditoría cruzada.
-- [Continuidad 0.9.111](docs/CONTINUITY_09111.md).
+- [Checkpoint vigente 0.9.119](docs/EDITOR_09119.md): separación de preparación GLB CPU, transferencia inicial de rig y paridad de pose experimental.
+- [Continuidad 0.9.119](docs/CONTINUITY_09119.md).
+- [Checkpoint 0.9.118](docs/EDITOR_09118.md): proyección visual rígida experimental, paridad y límites.
+- [Continuidad 0.9.118](docs/CONTINUITY_09118.md).
+- [Checkpoint 0.9.117](docs/EDITOR_09117.md): escena authored experimental en Worker.
+- [Checkpoint 0.9.116](docs/EDITOR_09116.md): cámara de gameplay independiente de presentación, paridad CPU y regresiones.
+- [Continuidad 0.9.116](docs/CONTINUITY_09116.md).
+- [Laboratorio temporal consolidado](docs/EDITOR_09114.md): un único laboratorio y un informe JSON descargable.
+- [Checkpoint 0.9.113](docs/EDITOR_09113.md): consolidación de pipeline, admisión GPU acotada y diagnóstico A/B, Worker experimental, evaluación diferida.
+- [Continuidad 0.9.113](docs/CONTINUITY_09113.md).
+- [Checkpoint 0.9.112](docs/EDITOR_09112.md): sincronización de gameplay e interpolación temporal, Worker inicial.
 - [Checkpoint 0.9.110](docs/EDITOR_09110.md): API Actant, tasas de Transform, autoría de scripts y exportación autorizada.
 - [Checkpoint 0.9.108](docs/EDITOR_09108.md): exportación web autónoma inicial, HUD 2D, configuración táctil, recuperación de escenas y juego Crystal Run; limitaciones y procedimiento.
 - [Checkpoint 0.9.107](docs/EDITOR_09107.md): liberar raíces gestionadas destruidas directamente y recuperar cámara de escena superviviente.

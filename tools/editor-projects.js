@@ -1,3 +1,4 @@
+import {serveGamePreview} from './game-preview.js';
 import {scriptBindings} from '../src/core/scripts.js';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
@@ -267,13 +268,14 @@ export class EditorProjects {
         }
         return {stored:true};
     }
-    async exportGame(p,data){
+    async exportGame(p,data,previewTarget=null){
         const name=nameOf(data.name),settings=gameSettings(data.settings),startScene=sceneName(data.startScene);
         if(!Array.isArray(data.scenes)||!data.scenes.length||data.scenes.length>1000||!data.scenes.includes(startScene)||new Set(data.scenes).size!==data.scenes.length)throw Error('Invalid export scene selection');
         const assets=new Map(),models=new Set(),scripts=new Set();
         if(data.trustedScripts!==undefined&&typeof data.trustedScripts!=='boolean')throw Error('Invalid script authorization');
-        const parent=join(p.root,'exports');await mkdir(parent,{recursive:true});const canonical=await inside(p.root,'exports');
-        const target=join(canonical,name);await mkdir(target); // exclusive, never overwrite a previous build
+        let target=previewTarget;
+        if(!target){const parent=join(p.root,'exports');await mkdir(parent,{recursive:true});target=join(await inside(p.root,'exports'),name);}
+        await mkdir(target); // exclusive, never overwrite a previous build
         let fileCount=0;
         try{
             await mkdir(join(target,'scenes'));
@@ -300,7 +302,17 @@ export class EditorProjects {
             if(scripts.size)for(const [id,path] of p.registry)if(/\.js$/i.test(path))assets.set(id,path);
             for(const path of assets.values()){ 
                 const source=await inside(p.assets,path,false);if((await lstat(source)).size>ASSET_LIMIT)throw Error('Export asset exceeds byte limit: '+path);
-                await copy(source,'assets/'+path);
+                if(settings.execution==='worker'&&scripts.size&&/\.js$/i.test(path)){
+                    // Native Worker imports do not inherit the document import map.
+                    // Adapt only the exact editor template's first import in the
+                    // derived package. Other module syntax is left to the JS loader.
+                    const bytes=await readFile(source);
+                    const header=/^(\uFEFF?[ \t]*)import[ \t]*\{[ \t]*Script[ \t]*\}[ \t]*from[ \t]*(['"])xactora\2[ \t]*;/.exec(bytes.subarray(0,512).toString('utf8'));
+                    const file=join(target,'assets',path),specifier=relative(dirname(file),join(target,'src','core','scripts.js')).split(sep).join('/');
+                    await mkdir(dirname(file),{recursive:true});
+                    const adapted=header?Buffer.concat([Buffer.from(header[1]+'import { Script } from '+JSON.stringify(specifier)+';'),bytes.subarray(Buffer.byteLength(header[0]))]):bytes;
+                    await writeFile(file,adapted,{flag:'wx'});fileCount++;
+                }else await copy(source,'assets/'+path);
             }
             const engineRoot=fileURLToPath(new URL('../',import.meta.url));
             // Copy source modules only, including worker entrypoints; no editor/tests/audits.
@@ -313,6 +325,11 @@ export class EditorProjects {
             }
             await modules(join(engineRoot,'src'),'src');
             for(const file of ['index.html','game.js','game.css'])await copy(join(engineRoot,'tools','game-export',file),file);
+            if(settings.execution==='worker'&&scripts.size){
+                const entries=[...scripts].map(id=>[id,'./assets/'+assets.get(id).split('/').map(encodeURIComponent).join('/')]);
+                const registration=`import {registerModuleScripts} from './src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
+                await writeFile(join(target,'game-scripts.js'),registration,{flag:'wx'});fileCount++;
+            }
             const manifest={version:1,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(scripts.size?{scripts:[...scripts]}:{})};
             await writeFile(join(target,'game.json'),boundedJSON(manifest),{flag:'wx'});fileCount++; // publish the manifest last
         }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
@@ -324,7 +341,8 @@ export class EditorProjects {
             if(typeof data.base!=='string'||!isAbsolute(data.base))throw Error('Choose an absolute base folder');
             const name=nameOf(data.name),manifestFile=nameOf(name+'.xac'),document={...checkScene(data.document),assets:[]};if(referencedAssets(document).size)throw Error('New project cannot reference unregistered assets');const content=sceneJSON(document);
             this.requireOutsideEngine(resolve(data.base));await mkdir(data.base,{recursive:true});const base=await realpath(data.base),root=join(base,name);this.requireOutsideEngine(root);
-            await mkdir(root); // exclusive; never overwrite an existing project
+            // Exclusive creation remains the authority, including races and non-project folders.
+            try{await mkdir(root);}catch(error){if(error.code!=='EEXIST')throw error;throw Object.assign(Error('Project folder already exists'),{code:'PROJECT_EXISTS',projectPath:root});}
             try{await mkdir(join(root,'assets'));await mkdir(join(root,'scenes'));await writeFile(join(root,manifestFile),json({version:1,name,coordinates:'LH-Y-up-Z-forward',startScene:'Main.json'}),{flag:'wx'});await writeFile(join(root,'scenes','Main.json'),content,{flag:'wx'});}
             catch(error){for(const file of ['scenes/Main.json',manifestFile])await unlink(join(root,file)).catch(()=>{});for(const dir of ['assets','scenes',''])await rmdir(join(root,dir)).catch(()=>{});throw error;}
             return this.activate(await this.project(root),'Main.json');
@@ -335,6 +353,23 @@ export class EditorProjects {
         if(p.root!==data.project)throw Error('Project path changed; reopen it');
         if(op==='projectInfo')return this.projectInfo(p);
         if(op==='gameExport')return this.exportGame(p,data);
+        if(op==='gamePreviewClose'){
+            if(this.preview?.id===data.id){await this.preview.close();this.preview=null;}
+            return {closed:true};
+        }
+        if(op==='gamePreview'){
+            if(!this.previewOrigins?.length)throw Error('Preview server unavailable');
+            if(this.preview&&!this.preview.closed)throw Error('Cerrá la vista previa anterior antes de iniciar otra');
+            if(this.preview)await this.preview.close();
+            this.preview=null;
+            const directory=await mkdtemp(join(tmpdir(),'xe-game-preview-'));
+            try{
+                const target=join(directory,'game');
+                await this.exportGame(p,{...data,name:'Preview'},target);
+                const preview=await serveGamePreview(directory,target,this.previewOrigins);
+                this.preview=preview;return {id:preview.id,url:preview.url};
+            }catch(error){await rm(directory,{recursive:true,force:true});throw error;}
+        }
         if(op==='projectSettings'){
             const patch=data.settings;
             if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout'].includes(k)))throw Error('Invalid project settings');
@@ -611,6 +646,6 @@ export async function editorRequest(req,res,projects){
         const result=await projects.run(op,data,binary?req:null);
         if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='assetRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
         else send(200,result);
-    }catch(error){if(!res.destroyed&&!res.headersSent)send(400,{error:error.message});}
+    }catch(error){if(!res.destroyed&&!res.headersSent){const exists=error.code==='PROJECT_EXISTS';send(exists?409:400,{error:error.message,...(exists?{code:error.code,projectPath:error.projectPath}:{})});}}
     finally{if(binary&&!req.complete&&!req.destroyed)req.resume();}
 }

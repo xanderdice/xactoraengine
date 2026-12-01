@@ -17,3 +17,22 @@ test('blend envelope combines local bounds across clips rather than merely maxim
 test('100 transitioning actors share four poses instead of evaluating per character; no extra evaluations on paused frame',()=>{const {skeleton,a,b}=fixture(),w=new World(),sys=new AnimationSystem(w),actors=Array.from({length:100},(_,i)=>{const e=w.createActant();e.addComponent('animator',{skeleton,clip:a,seek:i%4*.25,updateHz:60});return e;});sys.update(0);for(const [i,e] of actors.entries())e.updateComponent('animator',{clip:b,seek:i%4*.25,fadeDuration:1});sys.update(.25);assert.equal(sys.stats.blendingActors,100);assert.equal(sys.stats.poseEvaluations,4);assert.equal(sys.stats.sharedHits,96);assert.equal(sys.stats.uniquePoses,4);for(const e of actors)e.updateComponent('animator',{playing:false});sys.update(.25);assert.equal(sys.stats.poseEvaluations,0);for(const e of actors)e.destroy();assert.equal(sys.update(0).poseBytes,0);});
 
 test('nested state blend samples up to four local TRS clips, exact endpoints and conservative combined envelope',()=>{const sk=createSkeleton([{},{parent:0}]),make=(joint,path,v)=>createAnimationClip(sk,{duration:1,tracks:[{joint,path,times:[0],values:v}]}),a=make(0,'scale',[10,10,10]),b=make(1,'translation',[100,0,0]),c=make(0,'translation',[20,0,0]),d=make(1,'translation',[40,0,0]);const from={fromClip:a,fromTime:0,weight:.5},to={fromClip:c,fromTime:0,weight:.5},mix={fromClip:b,fromTime:0,fromBlend:from,toBlend:to,weight:.5};const p=samplePose(sk,d,0,{blend:mix});assert.equal(p.tracksEvaluated,4);assert.equal(p.bonesEvaluated,2);assert.equal(p.model[16+12],118.75);assert.deepEqual(samplePose(sk,d,0,{blend:{...mix,weight:0}}).palette,samplePose(sk,b,0,{blend:from}).palette);assert.deepEqual(samplePose(sk,d,0,{blend:{...mix,weight:1}}).palette,samplePose(sk,d,0,{blend:to}).palette);const envelope=clipSkinEnvelope(sk,d,[1],null,[a,b,c]);assert.ok(envelope.offset>=1020);assert.ok(skinRadius(1,p.palette,[1])<=envelope.offset+envelope.scale);});
+
+test('fixed visual animation resolves a requested pose directly, preserving blend, sharing and deferred counters',()=>{
+    const {skeleton,a,b}=fixture(),world=new World(),sys=new AnimationSystem(world),camera=world.createActant();
+    camera.addComponent('camera');
+    const actors=Array.from({length:3},()=>{const e=world.createActant();e.addComponent('animator',{skeleton,clip:a,updateHz:60,_renderOnly:true});return e;});
+    const options={deferRenderPoses:true,simulationHz:60};
+    sys.update(0,camera,options);
+    for(const e of actors)e.updateComponent('animator',{clip:b,fadeDuration:1});
+    for(let i=0;i<30;i++)sys.update(1/60,camera,options);
+    assert.equal(sys.stats.poseEvaluations,0);assert.equal(sys.stats.deferredUnevaluated,3);
+    const actual=sys.getRenderPose(actors[0]);
+    assert.deepEqual(actual.palette,samplePose(skeleton,b,.5,{blend:{fromClip:a,fromTime:.5,weight:.5}}).palette);
+    assert.equal(sys.getRenderPose(actors[1]),actual);
+    assert.equal(sys.stats.deferredResolved,2);assert.equal(sys.stats.deferredUnevaluated,1);
+    assert.ok(sys.isDeferred(actors[2]));assert.equal(sys.stats.poseEvaluations,1);
+    // Metadata-only callers can still defer the pose, then resolve the same data.
+    assert.equal(sys.getSampleTime(actors[2]),.5);assert.equal(sys.stats.deferredUnevaluated,1);
+    assert.equal(sys.getPose(actors[2]),actual);assert.equal(sys.stats.deferredUnevaluated,0);
+});

@@ -67,6 +67,7 @@ test('static server canonicalizes directory URLs and serves relative editor asse
     const home=await fetch(base+'/',{redirect:'manual'});assert.equal(home.headers.get('location'),'/editor/');await home.text();
     const oldAudit=await fetch(base+'/examples/audio-smoke.html');assert.equal(oldAudit.status,200);assert.ok(oldAudit.url.endsWith('/editor/audits/audio-smoke.html'));await oldAudit.text();
     assert.equal((await fetch(base+'/editor/no-such-settings.json')).status,404);
+    const denied=await fetch(base+'/__editor/project',{method:'POST',headers:{Origin:'http://127.0.0.1:1','X-WebGPU-Editor':'1','Content-Type':'application/json'},body:JSON.stringify({op:'defaultBase',data:{}})});assert.equal(denied.status,403);assert.equal(denied.headers.get('access-control-allow-origin'),null);
     const missing = await fetch(base + '/not-found');
     assert.equal(missing.status, 404);
     await missing.text();

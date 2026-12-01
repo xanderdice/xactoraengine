@@ -1,0 +1,5 @@
+# Continuidad 0.9.121
+
+AGENTS.md edición exclusiva del operador; conservar SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`. Leer CODING_RULES, COORDINATES, EDITOR_09121, CONTINUITY/EDITOR_09120 y checkpoints 09119/09118/09117/09116, ROADMAP_1_0, PROJECT_DECISIONS_HISTORY, README y CHANGELOG. 0.9.120 confirmada en GPU física por operador, no pedir repetir.
+
+0.9.121 añade identidad de origen GLB interna scoped a raíz GUID, no migra escenas. Worker emite metadata inicial y el laboratorio resuelve dos rigs de poses distintas, orden invertido y GUID efímeros distintos; no es importación authored completa. 964 Node y 296 sintaxis PASS, tres suites Chromium PASS; Editor DOM incompleto por límite de ejecución, preservar esta limitación. No activar Worker por defecto. Próximos gates en EDITOR_09121: confirmar identidad en navegador mediante Unified Update, completar DOM, integración authored, interpolación, morph y resto P2–P6. Tareas pospuestas y objetivo móvil vigentes.

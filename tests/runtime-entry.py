@@ -122,7 +122,25 @@ with sync_playwright() as p:
     assert page.evaluate('labRates()')=={'fps':30,'scriptHz':5,'fixedHz':60}
     page.evaluate('advanceLab(121,245)')
     assert 'Física 60.0 Hz · Script 5.0 Hz' in page.locator('#status').inner_text(),page.locator('#status').inner_text()
-    page.click('#audit');assert json.loads(page.locator('#result').inner_text())['passed']
+    page.click('#audit');assert json.loads(page.locator('#result').text_content())['passed']
+    # The consolidated button must disable conflicting controls, handle an interrupted
+    # measurement without an uncaught exception, and restore the user's previous cap.
+    page.evaluate('''()=>{
+        let limit=3;
+        labEngine.framePipelineReport=()=>({limit,submitted:0,completed:0,skipped:0,cpuRecoverySkips:0,rafCallbacks:0,pacingSkips:0,fenceTotalMs:0});
+        labEngine.setFrameQueueLimit=n=>{limit=n;};
+    }''')
+    page.click('#runAllAudits')
+    page.wait_for_function("document.querySelector('#auditProgress').textContent.includes('Comparación GPU')")
+    assert page.locator('#fps').is_disabled() and page.locator('#runAllAudits').is_disabled()
+    page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));}''')
+    page.wait_for_function("!document.querySelector('#downloadAuditReport').disabled")
+    report=json.loads(page.locator('#result').text_content());assert report['cpu']['passed'] and report['gpu']['status']=='cancelled' and not report['passed'],report
+    assert page.evaluate('labEngine.framePipelineReport().limit')==3 and page.evaluate('labRates().fps')==30
+    assert page.locator('#fps').is_enabled() and page.locator('#runAllAudits').is_enabled()
+    with page.expect_download() as event: page.click('#downloadAuditReport')
+    assert json.loads(Path(event.value.path()).read_text())==report
     assert not errors,errors
+    print('Unified Update Lab: consolidated button, cancellation, restored controls and downloadable report passed (simulated GPU).')
     print('Unified Update Lab: independent controls and actual script/clock counters passed (no GPU rendering).')
     browser.close()

@@ -104,7 +104,7 @@ test('reference game wins through real physics triggers and resets on reload',as
 
 test('trusted export packages script entries and relative JS dependencies only after explicit consent',async t=>{
     const {p,call,settings}=await fixture(t),entry=await call('assetCreate',{kind:'script',name:'Logic'}),helper=await call('assetCreate',{kind:'script',name:'Helper'});
-    await writeFile(join(p.path,'assets','Logic.js'),'import { value } from "./Helper.js"; export default class Logic { constructor({actant}){this.actant=actant;} onUpdate(){this.actant.name=value;} }');
+    await writeFile(join(p.path,'assets','Logic.js'),'import { value } from "./Helper.js"; import { Script } from "../src/engine.js"; export default class Logic extends Script { static updateHz=5; onUpdate(){this.actant.name=value;this.actant.transform.moveAt(2,0,0).rotateAt(0,1,0).scaleAt(0,.5,0);} }');
     await writeFile(join(p.path,'assets','Helper.js'),'export const value="Loaded script";');
     const doc=scene('Main');doc.entities[doc.root].components.script={enabled:true,bindings:[{asset:entry.id,enabled:true,attributes:{speed:2}}]};await call('sceneSave',{name:'Main.json',document:doc});
     await assert.rejects(call('gameExport',settings),/trusted registration/);
@@ -114,5 +114,31 @@ test('trusted export packages script entries and relative JS dependencies only a
     const original=globalThis.fetch;globalThis.fetch=async url=>{try{return new Response(await readFile(new URL(url)));}catch{return new Response('',{status:404});}};t.after(()=>{globalThis.fetch=original;});
     const engine=fakeEngine();await assert.rejects(openProjectGame({},url,{createEngine:async()=>engine}),/explicit trust/);
     engine.clock={step:1/60};const game=await openProjectGame({},url,{createEngine:async()=>engine,allowProjectScripts:true});
-    engine.scripts.step(1/60);assert.equal(engine.scenes.current.name,'Loaded script');await game.dispose();
+    for(let i=0;i<60;i++)engine.scripts.step(1/60);assert.equal(engine.scenes.current.name,'Loaded script');const tr=engine.scenes.current.transform;assert.ok(Math.abs(tr.position[0]-2)<1e-6);assert.ok(Math.abs(tr.rotation[1]-1)<1e-6);assert.ok(Math.abs(tr.scale[1]-1.5)<1e-6);await game.dispose();
+});
+
+test('preview uses the export package on a separate read-only origin; stop removes it without modifying authored files',async t=>{
+    const {p,call,settings}=await fixture(t);
+    // The test calls the same project service as the real HTTP editor.
+    const service=new EditorProjects();await service.run('open',{path:p.path});
+    service.previewOrigins=['http://127.0.0.1:8918'];
+    t.after(()=>service.preview?.close());
+    const previewCall=(op,data)=>service.run(op,{project:p.path,...data});
+    const script=await call('assetCreate',{kind:'script',name:'PreviewLogic'});
+    await writeFile(join(p.path,'assets','PreviewLogic.js'),'export default class PreviewLogic {onUpdate(){}}');
+    const doc=scene('Main');doc.entities[doc.root].components.script={asset:script.id};await call('sceneSave',{name:'Main.json',document:doc});
+    const before=await readFile(join(p.path,'scenes','Main.json'));
+    await assert.rejects(previewCall('gamePreview',settings),/trusted registration/);
+    const preview=await previewCall('gamePreview',{...settings,trustedScripts:true,settings:{...settings.settings,execution:'worker'}});
+    await assert.rejects(previewCall('gamePreview',{...settings,trustedScripts:true}),/vista previa anterior/);
+    assert.notEqual(new URL(preview.url).origin,service.previewOrigins[0]);
+    const home=await fetch(preview.url);assert.equal(home.status,200);assert.match(home.headers.get('content-security-policy'),/connect-src 'self'/);assert.match(home.headers.get('content-security-policy'),/frame-ancestors http:\/\/127\.0\.0\.1:8918/);assert.equal(home.headers.get('cross-origin-resource-policy'),'cross-origin');assert.match(await home.text(),/game\.js/);
+    const manifest=await (await fetch(new URL('game.json',preview.url))).json();assert.deepEqual(manifest.scripts,[script.id]);assert.equal(manifest.settings.execution,'worker');assert.match(await (await fetch(new URL('game-scripts.js',preview.url))).text(),/registerSimulationScripts/);
+    const module=await fetch(new URL('src/engine.js',preview.url));assert.equal(module.status,200);assert.equal(module.headers.get('cross-origin-resource-policy'),'same-origin');assert.deepEqual(Buffer.from(await module.arrayBuffer()),await readFile(new URL('../src/engine.js',import.meta.url)));
+    for(const path of ['__editor/project','AGENTS.md','../README.md','assets/%2e%2e%2f%2e%2e%2fREADME.md'])assert.equal((await fetch(new URL(path,preview.url))).status,404);
+    const denied=await fetch(new URL('__editor/project',preview.url),{method:'POST',headers:{'X-WebGPU-Editor':'1','Content-Type':'application/json'},body:'{}'});assert.equal(denied.status,404);
+    const crossClose=await fetch(new URL('__preview/close',preview.url),{method:'POST',headers:{Origin:service.previewOrigins[0]}});assert.equal(crossClose.status,404);
+    await previewCall('gamePreviewClose',{id:'wrong'});assert.equal((await fetch(preview.url)).status,200);
+    await previewCall('gamePreviewClose',{id:preview.id});await assert.rejects(fetch(preview.url));
+    assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),before);await assert.rejects(stat(join(p.path,'exports')),{code:'ENOENT'});
 });

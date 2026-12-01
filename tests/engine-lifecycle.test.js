@@ -189,3 +189,124 @@ test('on-demand memory report separates CPU source and GPU logical counters',()=
  const engine={renderer:{textureManager:{report:()=>({sourceBytes:123,residentBytes:456,compactLevels:2})},resourcePolicy:{pendingImportBytes:7,pendingDecodedBytes:8},resources:{bytes:900,peak:1200}},staticStreaming:{sourceBytes:10},visualStreaming:{sourceBytes:11},audio:{activePCMBytes:12}};
  const report=xactoraengine.prototype.memoryReport.call(engine);assert.equal(report.heap,null);assert.equal(report.textureSourceBytes,123);assert.equal(report.textureGPUBytes,456);assert.equal(report.staticGeometrySourceBytes,10);assert.equal(report.terrainSourceBytes,11);assert.equal(report.audioPCMBytes,12);assert.equal(report.gpuTrackedBytes,900);assert.equal(report.gpuTrackedPeakBytes,1200);assert.equal(report.importSourcePendingBytes,7);assert.equal(report.importDecodedPendingBytes,8);
 });
+
+test('opt-in Engine worker scene automatically pumps controls, independent of GPU admission, and closes without a local Clock',async()=>{
+ const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+ const {makeWorkerSessionScene}=await import('../editor/audits/worker-scene-fixture.js');
+ const {auditWorkerSession}=await import('../editor/audits/worker-scene-audit.js');
+ const {e}=construct(),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame,oldWorker=globalThis.Worker;
+ globalThis.requestAnimationFrame=fn=>setTimeout(()=>fn(performance.now()),8);globalThis.cancelAnimationFrame=clearTimeout;
+ const threads=[];
+ globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);return bridge.client.worker;}};
+ const mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);e.renderer.meshes.add(mesh);e.renderer.materials.add(material);
+ e.renderer.render=()=>{e.renderer.renderSerial++;};e.quality.enabled=false;
+ let pressed=false;const input={captureSimulationControls(){return {focused:true,character:{x:0,z:Number(pressed),jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};},clear(){pressed=false;},dispose(){}};
+ e._input=input;const errors=[];e.onError=error=>errors.push(error);
+ try{
+  const result=await auditWorkerSession(e,makeWorkerSessionScene(),assets,value=>{pressed=value;});
+  assert.equal(result.passed,true);assert.equal(result.localClockUnchanged,true);assert.equal(result.graphicsSubmissionsDuringRejection,0);assert.ok(result.inputSamples>=3);assert.deepEqual(errors,[]);console.log('Engine worker runtime',JSON.stringify(result));
+  const active=e.createActant('Local active');await assert.rejects(e.openWorkerScene(makeWorkerSessionScene(),{assets}),/no active local actants/);active.destroy();
+  const unsupported=makeWorkerSessionScene();unsupported.entities['worker-npc'].components.audioSource={enabled:false};
+  await assert.rejects(e.openWorkerScene(unsupported,{assets,remoteInput:true}),/unsupported headless component/);assert.equal(e.world.actants.size,1);assert.equal(e._workerSceneOpening,null);
+ }finally{
+  await e.dispose();await Promise.all(threads.map(worker=>worker.terminate()));globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;globalThis.Worker=oldWorker;
+ }
+});
+
+test('worker scene initialization cancellation and engine disposal release projection and reject local restart until complete',async()=>{
+ const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+ const {makeWorkerSessionScene}=await import('../editor/audits/worker-scene-fixture.js');
+ const {e}=construct(),oldWorker=globalThis.Worker,threads=[];
+ globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);return bridge.client.worker;}};
+ const mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);e.renderer.meshes.add(mesh);e.renderer.materials.add(material);
+ e.renderer.render=()=>{e.renderer.renderSerial++;};e.quality.enabled=false;
+ try{
+  const opening=e.openWorkerScene(makeWorkerSessionScene(),{assets,remoteInput:true});assert.throws(()=>e.start(),/Close worker scene/);e.stop();await assert.rejects(opening,/cancelled/);
+  assert.equal(e.world.actants.size,1);assert.equal(e._workerSceneOpening,null);assert.equal(e.renderer.renderSerial,0);
+  const second=e.openWorkerScene(makeWorkerSessionScene(),{assets,remoteInput:true});const disposing=e.dispose();await assert.rejects(second,/cancelled/);await disposing;
+  assert.equal(e.world.actants.size,1);assert.equal(e._workerSceneOpening,null);assert.equal(e.renderer.renderSerial,0);
+ }finally{await e.dispose();await Promise.all(threads.map(worker=>worker.terminate()));globalThis.Worker=oldWorker;}
+});
+
+// Use the real engine tick, admission and camera direction, not a simulated render loop.
+import {flyDelta} from '../src/core/camera.js';
+test('authoring camera CPU motion is independent of FPS, time scale and GPU admission',async()=>{
+ const oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame;
+ try{
+  for(const [fps,reject,scale] of [[60,false,1],[1,false,1],[.1,false,1],[60,true,1],[60,true,0]]){
+   const {e}=construct(fakeDevice(),{simulationEnabled:false,fps,timeScale:scale});const callbacks=[];
+   globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
+   const camera=e.createActant('Editor view');camera.addComponent('camera');e.camera=camera;
+   e.updateStreaming=()=>{};e.audio.update=()=>{};e.quality.render=()=>{};if(reject)e._gpuInFlight=e._gpuLimit;
+   let ticks=0,frames=0,physics=0,scripts=0;
+   e.unscaledSystems.add(real=>{ticks++;const d=flyDelta(0,0,{forward:1},6*Math.min(.05,real));camera.transform.setPosition(...Array.from(camera.transform.position,(v,i)=>v+d[i]));});
+   e.frameSystems.add(()=>frames++);e.physics.step=()=>physics++;e.scripts.step=()=>scripts++;
+   try{
+    e.start();for(let i=0;i<=60;i++)callbacks.shift()(i*1000/60);
+    assert.equal(ticks,60);assert.ok(Math.abs(camera.transform.position[2]-6)<1e-5);assert.equal(physics,0);assert.equal(scripts,0);
+    if(reject)assert.equal(frames,0);else if(fps===.1)assert.equal(frames,1);else if(fps===1)assert.equal(frames,2);else assert.ok(frames>=60);
+    e.stop();callbacks.shift()(10000);assert.equal(ticks,60);
+    e.start();callbacks.shift()(20000);assert.equal(ticks,60);callbacks.shift()(20000+1000/60);assert.equal(ticks,61);
+   }finally{await e.dispose();}
+  }
+ }finally{globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;}
+});
+
+test('packaged game with authored scripts and material manifest opens the real Worker session and uses the same lifecycle without advancing local Clock',async t=>{
+ const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+ const {makeWorkerSessionScene}=await import('../editor/audits/worker-scene-fixture.js');
+ const {openProjectGame}=await import('../src/assets/project-game.js');
+ const {e}=construct(),oldWorker=globalThis.Worker,oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame,oldFetch=globalThis.fetch,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[];
+ Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://game.invalid/')});
+ const {pathToFileURL}=await import('node:url');
+ globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL)message={...message,moduleURL:pathToFileURL(join(build.path,...new URL(message.moduleURL).pathname.split('/').filter(Boolean).map(decodeURIComponent))).href};post(message,transfer);};return proxy;}};
+ globalThis.requestAnimationFrame=fn=>setTimeout(()=>fn(performance.now()),8);globalThis.cancelAnimationFrame=clearTimeout;
+ const {EditorProjects}=await import('../tools/editor-projects.js'),{mkdtemp,readFile,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const base=await mkdtemp(join(tmpdir(),'xe-worker-package-'));t.after(()=>rm(base,{recursive:true,force:true}));
+ const service=new EditorProjects(base),scene=makeWorkerSessionScene();
+ for(const node of Object.values(scene.entities))if(node.components.render)node.components.render.material='matte';
+ const project=await service.run('create',{base,name:'Worker Game',document:scene}),call=(op,data)=>service.run(op,{project:project.path,...data});
+ const material=await call('assetCreate',{kind:'material',name:'Shared'});
+ const folder='Scripts #1';await call('assetCreate',{kind:'folder',name:folder});
+ const logic=await call('assetCreate',{kind:'script',folder,name:'Motion'}),helper=await call('assetCreate',{kind:'script',folder,name:'Rates'});
+ const authored='import { Script } from "xactora";\nimport { speed } from "./Rates.js";\nexport default class Motion extends Script {static updateHz=5;onUpdate(){this.actant.transform.moveAt(speed,0,0).rotateAt(0,1,0).scaleAt(0,.5,0);}}';
+ const helperSource='// import { Script } from "xactora";\nexport const speed=2;';
+ const scriptPath=join(project.path,'assets',folder,'Motion.js');await writeFile(scriptPath,authored);await writeFile(join(project.path,'assets',folder,'Rates.js'),helperSource);
+ const probe='worker-script-probe';scene.entities[scene.root].children.push(probe);scene.entities[probe]={resource_id:probe,name:'Script probe',parent:scene.root,children:[],enabled:true,position:[0,0,0],rotation:[0,0,0],scale:[1,1,1],components:{render:{enabled:true,mesh:'box',material:material.id},script:{enabled:true,asset:logic.id}}};
+ for(const node of Object.values(scene.entities))if(node.components.render)node.components.render.material=material.id;
+ await call('sceneSave',{name:'Main.json',document:scene});
+ for(const node of Object.values(scene.entities))if(node.components.render)node.components.render.material='matte';
+ await call('sceneCreate',{name:'Second.json',document:scene});
+ const source=join(project.path,'scenes','Main.json'),beforeBytes=await readFile(source);
+ const build=await call('gameExport',{name:'Build',startScene:'Main.json',scenes:['Main.json','Second.json'],trustedScripts:true,settings:{execution:'worker',fps:60}});
+ const packaged=join(build.path,'scenes','Main.json'),packagedBytes=await readFile(packaged);
+ assert.ok(JSON.parse(packagedBytes).assets.some(a=>a.id===material.id));
+ assert.equal(await readFile(scriptPath,'utf8'),authored);assert.match(await readFile(join(build.path,'assets',folder,'Motion.js'),'utf8'),/^import \{ Script \} from "\.\.\/\.\.\/src\/core\/scripts\.js";/);assert.equal(await readFile(join(build.path,'assets',folder,'Rates.js'),'utf8'),helperSource);
+ globalThis.fetch=async url=>{try{return new Response(await readFile(join(build.path,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
+ e.renderer.createMesh=()=>{const mesh={};e.renderer.meshes.add(mesh);return mesh;};e.renderer.createMaterial=()=>{const material={};e.renderer.materials.add(material);return material;};e.renderer.render=()=>{e.renderer.renderSerial++;};e.quality.enabled=false;
+ let pressed=false;e._input={setTouchControls(){},captureSimulationControls(){return {focused:true,character:{x:0,z:Number(pressed),jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};},clear(){pressed=false;},dispose(){}};
+ let game;
+ try{
+  await assert.rejects(openProjectGame({},'https://game.invalid/game.json',{createEngine:async()=>e}),/explicit trust/);
+  game=await openProjectGame({},'https://game.invalid/game.json',{createEngine:async()=>e,allowProjectScripts:true});const first=e._workerScene,local=e.clock.fixedFrame;
+  assert.ok(first);assert.equal(game.running,false);assert.equal(e.renderer.materials.size,2);assert.equal(Object.hasOwn(first.projection.simulationDocument,'assets'),false);
+  const renders=[...e.world.actants.values()].map(a=>a.getComponent('render')).filter(Boolean);assert.equal(renders.length,4);assert.equal(new Set(renders.map(r=>r.material)).size,1);
+  const before=first.timing.fixedFrame;
+  for(let i=0;i<60;i++)await game.step();assert.equal(first.timing.fixedFrame,before+60);assert.equal(e.clock.fixedFrame,local);
+  const matrix=e.world.guids.get(probe).transform.updateSimulation();
+  assert.ok(Math.abs(matrix[12]-2)<1e-5,`script x ${matrix[12]}`);assert.ok(Math.abs(matrix[0]-Math.cos(1))<1e-5);assert.ok(Math.abs(matrix[5]-1.5)<1e-5);assert.equal(e.scripts.types.size,0);assert.equal(e.scripts.records.size,0);
+  assert.equal(await readFile(scriptPath,'utf8'),authored);
+  await game.play();assert.equal(game.running,true);pressed=true;await new Promise(r=>setTimeout(r,120));await game.pause();assert.equal(game.running,false);assert.ok(first.timing.fixedFrame>before+60);assert.equal(e.clock.fixedFrame,local);
+  await game.load('Second.json');assert.ok(first.closed);assert.notEqual(e._workerScene,first);assert.equal(game.running,false);assert.equal(e.renderer.materials.size,1);
+  await game.load('Main.json');assert.equal(e.renderer.materials.size,2);
+  await game.dispose();assert.equal(e._workerScene,null);assert.equal(e.world.actants.size,1);assert.equal(e.disposed,true);assert.deepEqual(await readFile(source),beforeBytes);assert.deepEqual(await readFile(packaged),packagedBytes);
+  // A missing bare specifier in a package must fail explicitly, not run a
+  // second simulation or silently fall back to the main thread.
+  await writeFile(join(build.path,'assets',folder,'Motion.js'),'import "missing-native-module";export default class Motion {}');
+  const failed=construct().e;
+  failed.renderer.createMesh=()=>{const mesh={};failed.renderer.meshes.add(mesh);return mesh;};failed.renderer.createMaterial=()=>{const material={};failed.renderer.materials.add(material);return material;};
+  failed._input={setTouchControls(){},clear(){},dispose(){}};
+  try{await assert.rejects(openProjectGame({},'https://game.invalid/game.json',{createEngine:async()=>failed,allowProjectScripts:true}),/missing-native-module/);assert.ok(!failed._workerScene);assert.equal(failed.world.actants.size,1);assert.equal(failed.disposed,true);assert.equal(await readFile(scriptPath,'utf8'),authored);}finally{await failed.dispose();}
+
+ }finally{await game?.dispose().catch(()=>{});await e.dispose();await Promise.all(threads.map(w=>w.terminate()));globalThis.Worker=oldWorker;globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;globalThis.fetch=oldFetch;if(oldLocation)Object.defineProperty(globalThis,'location',oldLocation);else delete globalThis.location;}
+});

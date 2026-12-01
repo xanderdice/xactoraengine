@@ -17,6 +17,13 @@ export function validateScriptBindings(value){
         return {asset:binding.asset,enabled:binding.enabled,attributes:Object.fromEntries(entries)};
     });
 }
+// Packaged modules are imported only in the selected simulation context.
+export async function registerModuleScripts(registry, entries){
+    for(const [id,url] of entries){
+        try{const {default:Type}=await import(url.href);registry.register(id,Type);}
+        catch(error){throw Error('Script '+url.pathname+': '+error.message,{cause:error});}
+    }
+}
 // Scripts are explicit component entries; only script components are visited.
 export class Script {
     constructor({ engine, actant, attributes }) {

@@ -2,7 +2,7 @@ import {StaticAssetStreaming} from './streaming/static-assets.js';
 export {StaticAssetStreaming} from './streaming/static-assets.js';
 import {VisualStreaming} from './streaming/visual.js';
 export {VisualStreaming} from './streaming/visual.js';
-export {loadGLBAnimationClips} from './assets/glb.js';
+export {loadGLBAnimationClips} from './assets/glb-data.js';
 export {retargetAnimationClip} from './animation/retarget.js';
 export {createBlendTree2D} from './animation/blend-space.js';
 export {createBlendTree,BlendTreeController} from './animation/blend-tree.js';
@@ -22,13 +22,16 @@ export { Actant } from './core/world.js';
 import { ScriptSystem } from './core/scripts.js';
 export { CollisionFlags } from './physics/character.js';
 export { Script } from './core/scripts.js';
+export { SimulationWorker } from './core/simulation-worker.js';
+import {WorkerSceneSession} from './core/worker-scene-session.js';
 import { Clock } from './core/clock.js';
+import { stepSimulation } from './core/simulation-step.js';
 import { PhysicsPresentation } from './core/physics-presentation.js';
-import { Input, cameraRelativeMove } from './core/input.js';
-import { updateCameraController, cameraConsumesMovement } from './core/camera.js';
+import { Input, cameraRelativeMove, readPlayerControls } from './core/input.js';
+import { updateCameraController, cameraUsesInput } from './core/camera.js';
 export { Input } from './core/input.js';
 export { Gizmos } from './renderer/gizmos.js';
-export { serializeScene, instantiateScene, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent,validateSceneComponents,captureSceneComponent, sceneModelRoot, sceneActantCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
+export { serializeScene, instantiateScene, createWorkerScenePresentation, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent,validateSceneComponents,captureSceneComponent, sceneModelRoot, sceneActantCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
 import { inspectBakeLights, captureBakeDependencies, validateBakeDependencies } from './renderer/mobility.js';
 import { inspectBakeCoverage } from './renderer/material-policy.js';
 import { FrameDiagnostics } from './core/frame-diagnostics.js';
@@ -100,7 +103,7 @@ export class xactoraengine {
         this.quality = new AdaptiveQuality(this.renderer);
         this.physics = new Physics(this.world);
         this.physicsPresentation=options.interpolatePhysics===true?new PhysicsPresentation(this.world):null;
-        this._readPlayerInput = () => {const input=this.input,controls=input.readCharacterControls();return cameraConsumesMovement(this.camera,input)?{x:0,z:0,jump:false}:controls;};
+        this._readPlayerInput = () => readPlayerControls(this.camera,this.input);
         this._cameraRelativeMove = (x,z) => cameraRelativeMove(this.camera,x,z);
         this.renderer.particles.physics=this.physics;
         this.visualStreaming = new VisualStreaming(this.renderer,this.world);
@@ -116,7 +119,11 @@ export class xactoraengine {
         this.onError = console.error;
         this.fixedSystems = new Set();
         this.frameSystems = new Set();
+        this.unscaledSystems = new Set();
         this.frameCount = 0;
+        this._gpuInFlight=0;this._gpuSkipped=0;this._gpuPeak=0;
+        this._gpuSubmitted=0;this._gpuCompleted=0;this._gpuFenceTotalMs=0;this._gpuFenceMaxMs=0;this._cpuRecoverySkips=0;
+        this.setFrameQueueLimit(options.frameQueueLimit??4);
         this.frameTimeMs=null; this.cpuGameMs=null;
         this._activeGLBImports=new Set();this.lastGLBImport=null;
         this.deviceLoss=null;
@@ -170,7 +177,7 @@ export class xactoraengine {
     }
     updateOrigin(){
         if(!this.floatingOrigin||!this.camera?.active)return false;
-        const m=this.camera.transform.update(),t=this.originThreshold,step=Math.max(1,Math.floor(t/4));
+        const m=this.camera.transform.updateSimulation(),t=this.originThreshold,step=Math.max(1,Math.floor(t/4));
         if(Math.max(Math.abs(m[12]),Math.abs(m[14]))<t)return false;
         return this.rebaseOrigin(Math.trunc(m[12]/step)*step,Math.trunc(m[14]/step)*step);
     }
@@ -195,8 +202,23 @@ export class xactoraengine {
     setFPS(fps) {
         this.clock.setFPS(fps);
     }
-    get time() { return this.clock.current; }
-    setTimeScale(scale) { this.clock.setTimeScale(scale); }
+    get time() { return this._workerScene?.timing??this.clock.current; }
+    setTimeScale(scale) {
+        if(this._workerScene||this._workerSceneOpening)throw Error('Set time scale before opening a worker scene');
+        this.clock.setTimeScale(scale);
+    }
+    // Experimental, explicitly selected runtime; not editor Play or automatic fallback.
+    async openWorkerScene(scene,options={}){
+        if(this.disposed||this.deviceLoss||this._initializing||!this.renderer||this.running||this._workerScene||this._workerSceneOpening)throw Error('Stop engine before opening a worker scene');
+        if([...this.world.actants.values()].some(a=>a!==this.root&&a.active))throw Error('Worker scene requires no active local actants');
+        if(this.floatingOrigin)throw Error('Worker scene floating origin not supported');
+        const opening=this._workerSceneOpening={cancelled:false};
+        try{
+            const session=await (opening.work=WorkerSceneSession.open(this,scene,options));
+            if(opening.cancelled||this.disposed||this.deviceLoss){session.abort();throw Error('Worker scene opening cancelled');}
+            this._workerScene=session;return session;
+        }finally{this._workerSceneOpening=null;}
+    }
     // Both sources plan and evict every frame; only one may attempt a GPU
     // commit. Alternate first choice to prevent starvation, even on failure.
     updateStreaming() {
@@ -207,6 +229,7 @@ export class xactoraengine {
         second.update(this.camera,{allowUpload:!committed});
     }
     start({singleFrame=false}={}) {
+        if(this._workerScene||this._workerSceneOpening)throw Error('Close worker scene before starting conventional engine');
         if (this.disposed)
             throw Error('Engine disposed');
         if (this._initializing || !this.renderer) throw Error('Engine not initialized');
@@ -217,13 +240,24 @@ export class xactoraengine {
         }
         if(singleFrame&&globalThis.document?.hidden)throw Error('Cannot advance a hidden viewport');
         this.running = true;
-        if(!singleFrame&&this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,0,this.physics);
+        if(!singleFrame&&this.simulationEnabled!==false){
+            // Attach input listeners before the first step, without consuming deltas.
+            if(cameraUsesInput(this.camera))void this.input;
+            updateCameraController(this.camera,null,0,this.physics);
+        }
         this.clock.rebase();
         const diagnostics=this.frameDiagnostics;
         if(!globalThis.document?.hidden)diagnostics?.start();
-        let previousRender=null, gameMs=0;
+        let previousRender=null, gameMs=0, poseReady=false;
+        const unscaledTick=real=>{
+            const t=performance.now();
+            for(const f of this.unscaledSystems)f(real);
+            gameMs+=performance.now()-t;
+            const cpu=this.renderer.cpuProfiler;
+            if(cpu?.enabled&&!this.quality.suspended)cpu.gameMark('frameSystems',t);
+        };
         this.renderer.cpuProfiler?.clearGame();
-        this._visibilityReset = () => { this.clock.rebase(); previousRender=null; gameMs=0; this.renderer.cpuProfiler?.clearGame(); if(globalThis.document?.hidden)diagnostics?.stop();else diagnostics?.start(); };
+        this._visibilityReset = () => { this.clock.rebase(); previousRender=null; gameMs=0; poseReady=false; this.renderer.cpuProfiler?.clearGame(); if(globalThis.document?.hidden)diagnostics?.stop();else diagnostics?.start(); };
         const visibilityReset=this._visibilityReset;
         globalThis.document?.addEventListener?.('visibilitychange',visibilityReset);
         this.quality.resetSampling();
@@ -237,38 +271,41 @@ export class xactoraengine {
                 const cpu=profile?.enabled&&!this.quality.suspended?profile:null;
                 if(!cpu&&profile?.enabled)profile.clearGame();
                 diagnostics?.begin(now,fixedStart);
-                const fixedBudget=1000/Math.min(this.clock.fps||Infinity,this.quality.targetFPS||60)*.35;
+                // Recovery budget is based on simulation, not the render cap.
+                const fixedBudget=this.clock.step*1000*.75;
+                if(this.simulationEnabled!==false&&!poseReady){
+                    this.animation.update(0,this.camera,{simulationHz:1/this.clock.step,deferRenderPoses:true});
+                    // Prepare a complete initial pose, including animated camera targets.
+                    if(singleFrame||this.camera?.getComponent('cameraController')?.target)updateCameraController(this.camera,null,0,this.physics);
+                    poseReady=true;
+                }else if(this.simulationEnabled===false)poseReady=false;
                 this.clock.tick(now, (dt, timing) => {
                     const t=performance.now();let stage=t;
                     this.updateOrigin();
                     if(cpu)stage=cpu.gameMark('fixedOrigin',stage);
                     if(this.simulationEnabled!==false){
-                        this.scripts.step(dt);
-                        if(cpu)stage=cpu.gameMark('fixedScripts',stage);
-                        for (const f of this.fixedSystems) f(dt,timing);
-                        if(cpu)stage=cpu.gameMark('fixedSystems',stage);
-                        this.physicsPresentation?.capture(this.physics,timing.fixedFrame);
-                        this.physics.step(dt,this._readPlayerInput,this._cameraRelativeMove);
-                        this.physicsPresentation?.complete();
-                        if(cpu)cpu.gameMark('physics',stage);
+                        stepSimulation(this,dt,timing,cpu);
                     }
                     gameMs+=performance.now()-t;
                 }, (dt, alpha, gameDt, timing) => {
                     if(this._activeGLBImports?.size)for(const work of this._activeGLBImports)work.observeFrame(timing.unscaledDeltaTime);
                     const t=performance.now();let stage=t;
+                    // Keep raw wall time for diagnostics/UI; gameplay presentation
+                    // uses only time actually simulated, never dropped debt.
+                    const simulation=this.simulationEnabled!==false;
                     for (const f of this.frameSystems)
                         f(dt, alpha, timing.unscaledDeltaTime, timing);
                     if(cpu)stage=cpu.gameMark('frameSystems',stage);
                     try {
-                        if(this.simulationEnabled!==false)this.physicsPresentation?.begin(singleFrame?1:alpha,timing.fixedFrame);
+                        if(this.simulationEnabled!==false)this.physicsPresentation?.begin(singleFrame?1:alpha,timing.fixedFrame,singleFrame);
                         else this.physicsPresentation?.reset();
                         // Evaluate attachments before a camera can follow an animated actant.
                         const preset=this.animation.preset;
                         if(this.quality.enabled&&!this.quality.suspended&&!globalThis.document?.hidden&&this.quality.policy.level>=3)this.animation.preset='performance';
-                        try{this.animation.update(dt, this.camera,{deferRenderPoses:this.renderer.culling&&this.renderer.skinning.cullingEnabled&&this.camera?.getComponent('camera')?.enabled});}finally{this.animation.preset=preset;}
+                        try{if(!simulation)this.animation.update(dt, this.camera,{deferRenderPoses:this.renderer.culling&&this.renderer.skinning?.cullingEnabled&&this.camera?.getComponent('camera')?.enabled});}finally{this.animation.preset=preset;}
                         if(cpu)stage=cpu.gameMark('animation',stage);
-                        if(this.simulationEnabled!==false)updateCameraController(this.camera,this.camera?.getComponent('cameraController')?.enabled?this.input:null,timing.unscaledDeltaTime,this.physics);
-                        this.updateOrigin();
+                        if(simulation&&this.physicsPresentation&&this.world.presentationEpoch)updateCameraController(this.camera,null,0,this.physics,this.physicsPresentation);
+                        if(!simulation)this.updateOrigin();
                         if(cpu)stage=cpu.gameMark('cameraAndOrigin',stage);
                         const streamingStart=diagnostics?performance.now():0;
                         this.updateStreaming();
@@ -280,13 +317,21 @@ export class xactoraengine {
                         if (this.camera?.active && this.camera.getComponent('camera')?.enabled) {
                             this.frameTimeMs=previousRender===null?null:now-previousRender; previousRender=now;
                             this.cpuGameMs=gameMs;gameMs=0;
+                            const serial=this.renderer.renderSerial;
                             this.quality.render(this.camera,{now:performance.now(),frameTimeMs:this.frameTimeMs,cpuGameMs:this.cpuGameMs,fps:this.clock.fps,timing,hidden:globalThis.document?.hidden===true});
+                            if(this.renderer.renderSerial!==serial)this.trackFrameSubmission();
                             if(cpu&&(this.quality.suspended||!cpu.record(this.renderer.renderSerial,this.frameTimeMs,this.cpuGameMs,this.renderer.stats,this.renderer.batches.size,timing,this.clock.fps)))cpu.clearGame();
                             diagnostics?.rendered(this.camera,this.clock.fps,this.renderer.stats,this.renderer.renderSerial);
                             this.frameCount++;
                         }
                     } finally { this.physicsPresentation?.end(); }
-                }, {manualFrame:singleFrame,canStep:()=>performance.now()-fixedStart<fixedBudget});
+                }, {onTick:this.unscaledSystems.size?unscaledTick:undefined,manualFrame:singleFrame,simulationPresentation:this.simulationEnabled!==false,canStep:()=>performance.now()-fixedStart<fixedBudget,canPresent:()=>{
+                    if(!this.canSubmitFrame())return false;
+                    // Prefer recovery to obsolete images, but keep a bounded
+                    // presentation opportunity during sustained CPU overload.
+                    if(this.simulationEnabled!==false&&this.clock.acc>=this.clock.step*2&&previousRender!==null&&now-previousRender<250){this._cpuRecoverySkips=(this._cpuRecoverySkips??0)+1;return false;}
+                    return true;
+                }});
                 if(diagnostics)diagnostics.end(performance.now());
             }
             catch (err) {
@@ -299,7 +344,40 @@ export class xactoraengine {
         if(singleFrame)try{tick(performance.now());}finally{if(this.running)this.stop();}
         else this.raf = requestAnimationFrame(tick);
     }
+    // Do not await GPU work in the simulation loop. Bound regular presentation
+    // submissions; direct renderer/preview submissions retain their contracts.
+    setFrameQueueLimit(limit) {
+        if(!Number.isInteger(limit)||limit<2||limit>4)throw Error('Frame queue limit must be 2–4');
+        this._gpuLimit=limit;
+    }
+    canSubmitFrame() {
+        if((this._gpuInFlight??0)<(this._gpuLimit??4))return true;
+        this._gpuSkipped=(this._gpuSkipped??0)+1;
+        return false;
+    }
+    framePipelineReport() {
+        const completed=this._gpuCompleted??0,remote=this._workerScene?.timing;
+        return {limit:this._gpuLimit??4,inFlight:this._gpuInFlight??0,peak:this._gpuPeak??0,skipped:this._gpuSkipped??0,cpuRecoverySkips:this._cpuRecoverySkips??0,submitted:this._gpuSubmitted??0,completed,fenceTotalMs:this._gpuFenceTotalMs??0,fenceMeanMs:completed?this._gpuFenceTotalMs/completed:null,fenceMaxMs:this._gpuFenceMaxMs??0,rafCallbacks:this._workerScene?.rafCallbacks??this.clock?.rafTicks??0,pacingSkips:this._workerScene?.pacingSkips??this.clock?.pacingSkips??0,presentationSkips:this._workerScene?.presentationSkips??this.clock?.presentationSkips??0,frames:this.frameCount??0,fixedSteps:remote?.fixedFrame??this.clock?.fixedFrame??0,physicsDebt:remote?.physicsDebt??this.clock?.acc??0,droppedSimulationTime:remote?.droppedSimulationTime??this.clock?.droppedTime??0};
+    }
+    trackFrameSubmission() {
+        this._gpuSubmitted=(this._gpuSubmitted??0)+1;
+        const queue=this.device?.queue;
+        if(typeof queue?.onSubmittedWorkDone!=='function')return;
+        this._gpuInFlight=(this._gpuInFlight??0)+1;
+        this._gpuPeak=Math.max(this._gpuPeak??0,this._gpuInFlight);
+        const submittedAt=performance.now();
+        queue.onSubmittedWorkDone().then(()=>{
+            const elapsed=Math.max(0,performance.now()-submittedAt);
+            this._gpuCompleted=(this._gpuCompleted??0)+1;
+            this._gpuFenceTotalMs=(this._gpuFenceTotalMs??0)+elapsed;
+            this._gpuFenceMaxMs=Math.max(this._gpuFenceMaxMs??0,elapsed);
+        },error=>{
+            if(!this.disposed&&!this.deviceLoss){this.stop();this.onError(error);}
+        }).finally(()=>{this._gpuInFlight--;});
+    }
     stop() {
+        if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
+        this._workerScene?.abort();
         this.running = false;
         this._input?.exitPointerLock?.();
         this._input?.clear();
@@ -318,12 +396,13 @@ export class xactoraengine {
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak};
     }
     audit() {
-        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this.clock.report(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.actants.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
+        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this._workerScene?.timing??this.clock.report(),...(this._workerScene?{workerScene:this._workerScene.report()}:{}),framePipeline:this.framePipelineReport(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), physics: {...this.physics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), animation: {...this.animation.stats}, geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.actants.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
     }
     dispose() {
         if(this._disposePromise)return this._disposePromise;
         if(this._initializing)return Promise.reject(Error('Wait for engine initialization before disposal'));
         this.disposed=true;
+        if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
         if(!this.device)return this._disposePromise=Promise.resolve();
         for(const work of this._activeGLBImports)work.abort(Error('GLB import aborted: engine disposed'));
         this.running=false;
@@ -331,6 +410,8 @@ export class xactoraengine {
         this._disposePromise=Promise.resolve().then(async()=>{
             const errors=[];
             const clean=fn=>{try{fn();}catch(error){errors.push(error);}};
+            if(this._workerSceneOpening)await this._workerSceneOpening.work?.catch(()=>{});
+            if(this._workerScene)try{await this._workerScene.close();}catch(error){errors.push(error);}
             clean(()=>this.stop());
             clean(()=>this.device.removeEventListener('uncapturederror',this._gpuError));
             clean(()=>this.physics.streaming.disable());

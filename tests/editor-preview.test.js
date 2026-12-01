@@ -83,6 +83,21 @@ for(const mode of [{},{model:true},{fail:true}])test('preview isolates authored 
     assert.equal(f.engine.world.actants.size,count);assert.deepEqual([...f.resources.loaded.keys()],['existing']);assert.equal(f.renderer.resources.bytes,0);assert.equal(f.scopes(),0);assert.ok(f.engine.running&&f.scene.enabled&&f.gizmos.enabled&&f.renderer.postprocessing.enabled&&f.renderer.environment.background&&f.renderer.environment.weather.enabled&&f.renderer.lod.debug);assert.equal(f.renderer.fog,originalFog);assert.equal(f.renderer.tonemap,'aces');assert.equal(f.renderer.exposure,2);
 });
 
+test('navigation during pending preview readback preserves the editor camera and renders the latest pose',async()=>{
+    const f=fixture(),view=f.engine.camera,create=f.engine.device.createBuffer;
+    let entered,release;const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+    f.engine.device.createBuffer=desc=>{const buffer=create(desc);buffer.mapAsync=async()=>{entered();await gate;};return buffer;};
+    const pending=previewAsset3D(f.resources,'asset',f.scene,f.gizmos);
+    await ready;
+    try{
+        assert.equal(f.engine.running,false);assert.equal(f.engine.camera,view);assert.notEqual(f.calls[0].camera,view);
+        view.transform.setPosition(2,3,4);
+    }finally{release();}
+    await pending;
+    assert.equal(f.engine.camera,view);assert.deepEqual(f.calls[1].position,[2,3,4]);
+    assert.ok(f.engine.running&&f.scene.enabled);assert.equal(f.renderer.resources.bytes,0);
+});
+
 test('interactive preview changes camera orbit and distance, preserves default and releases resources',async()=>{
     const f=fixture({model:true}),count=f.engine.world.actants.size;
     const canonical=previewView();assert.deepEqual(previewView({yaw:0,pitch:0,zoom:1}),canonical);
