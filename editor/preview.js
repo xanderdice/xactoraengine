@@ -115,7 +115,7 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
             if(isolated){
                 sceneRoot.setEnabled(previous.sceneEnabled);gizmos.enabled=previous.gizmos;r.postprocessing.enabled=previous.post;r.environment.background=previous.background;r.environment.weather.enabled=previous.weather;r.fog=previous.fog;r.clearColor=previous.clear;r.tonemap=previous.tonemap;r.exposure=previous.exposure;r.lod.debug=previous.debug;
                 if(!engine.disposed&&!engine.deviceLoss){
-                    try{if(engine.camera?.active)r.render(engine.camera);}finally{if(previous.running)engine.start();}
+                    try{if(engine.camera?.active)r.render(engine.camera);}finally{if(previous.running)engine.startPreview();}
                 }
             }
         }

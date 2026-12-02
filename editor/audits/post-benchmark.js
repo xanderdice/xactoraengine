@@ -10,7 +10,7 @@ export async function waitForGPUProfile(r){
  while(p.pending){if(performance.now()-start>5000)throw Error('Tiempo de espera de timestamp agotado');await new Promise(resolve=>setTimeout(resolve,1));}
 }
 const effects=['ao','bloom','streak','flare','vignette','autoExposure','grading','lut','aa','sharpen'];
-export async function benchmarkPost(engine,camera,{samples=48}={}){
+export async function benchmarkPost(engine,camera,{samples=48,resume=()=>engine.startPreview()}={}){
  const r=engine.renderer,post=r.postprocessing,p=r.profiler;
  if(!p.supported)throw Error('La GPU no ofrece timestamp-query; FPS no sustituye tiempos GPU.');
  if(!post.available)throw Error(post.error||'Postprocessing no disponible');
@@ -44,5 +44,5 @@ export async function benchmarkPost(engine,camera,{samples=48}={}){
   for(const mode of modes){const a=records[mode],keys=[...new Set(a.flatMap(v=>Object.keys(v.passes)))];result.profiles[mode]={gpuMs:summarizeSamples(a.map(v=>v.gpu)),cpuSubmitMs:summarizeSamples(a.map(v=>v.cpu)),postBytes:Math.max(...a.map(v=>v.postBytes)),flags:a.at(-1).flags,aoMode:a.at(-1).aoMode??null,draws:a.at(-1).draws,dispatches:a.at(-1).dispatches,passesP50:Object.fromEntries(keys.map(k=>[k,summarizeSamples(a.map(v=>v.passes[k]??0)).p50]))};}
   const baseline=result.profiles.off.gpuMs.p50;for(const mode of modes.slice(1)){const t=result.profiles[mode];t.deltaMs=t.gpuMs.p50-baseline;t.deltaPercent=baseline>0?100*t.deltaMs/baseline:null;t.budget60Percent=t.gpuMs.p95/16.6666667*100;t.budget30Percent=t.gpuMs.p95/33.3333333*100;t.budgetMetric='p95';t.budget60P50Percent=t.gpuMs.p50/16.6666667*100;t.budget30P50Percent=t.gpuMs.p50/33.3333333*100;}
   return result;
- }finally{restore();post.enabled=saved.enabled;post.debug=saved.debug;r.lod.debug=saved.lodDebug;r.geometryMetricsInterval=saved.metrics;p.interval=saved.interval;if(saved.running)engine.start();}
+ }finally{restore();post.enabled=saved.enabled;post.debug=saved.debug;r.lod.debug=saved.lodDebug;r.geometryMetricsInterval=saved.metrics;p.interval=saved.interval;if(saved.running)resume();}
 }

@@ -15,7 +15,7 @@ export function cameraRelativeMove(camera, x, z) {
     return {x:x*fz+z*fx,z:z*fz-x*fx};
 }
 
-// Both execution modes use the same routing rule, including fly-camera capture.
+// Input and simulation share the same routing rule, including fly-camera capture.
 export function readPlayerControls(camera,input){
     const controls=input.readCharacterControls();
     return cameraConsumesMovement(camera,input)?{x:0,z:0,jump:false}:controls;

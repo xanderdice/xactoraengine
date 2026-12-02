@@ -1,10 +1,10 @@
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
-import {makeWorkerSessionScene} from '../editor/audits/worker-scene-fixture.js';
+import {makeWorkerSessionScene,makeWorkerAudioScene} from '../editor/audits/worker-scene-fixture.js';
 const sample={focused:true,character:{x:0,z:0,jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};
 const {client,worker}=openTestWorker();
-const results=[];
+const results=[],audio=process.argv.includes('--audio');
 try{
-    const ready=await client.request('init',{scene:makeWorkerSessionSceneForBenchmark(),options:{remoteInput:true},startPaused:true});Object.assign(client,ready);
+    const ready=await client.request('init',{scene:makeWorkerSessionSceneForBenchmark(),options:{remoteInput:true,...(audio?{remoteAudio:true}:{})},startPaused:true});Object.assign(client,ready);
     let buffer;
     async function once(mode){
         if(mode==='combined')buffer=(await client.exchange(buffer,{input:sample})).buffer;
@@ -19,5 +19,5 @@ try{
     console.log(JSON.stringify(results));
 }finally{await client.close();await worker.terminate();}
 function makeWorkerSessionSceneForBenchmark(){
-    const document=makeWorkerSessionScene();for(const entity of Object.values(document.entities)){delete entity.components.render;delete entity.components.light;}return document;
+    const document=audio?makeWorkerAudioScene():makeWorkerSessionScene();for(const entity of Object.values(document.entities)){delete entity.components.render;delete entity.components.light;}return document;
 }

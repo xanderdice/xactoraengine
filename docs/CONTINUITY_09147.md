@@ -1,0 +1,7 @@
+# Continuidad 0.9.147
+
+Base física aprobada .146; candidata .147 consolida la arquitectura multihilo vigente por pedido explícito de eliminar técnicas obsoletas y destacar el feature en README. Leer AGENTS.md íntegro y conservar byte por byte SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`, CODING_RULES, COORDINATES, EDITOR_09147, CONTINUITY_09146, ROADMAP_1_0, README, CHANGELOG y PROJECT_DECISIONS_HISTORY. Clock intacto SHA-256 `476d8d32dcdc2b33af13d8c3b933a42fd5b0ef4fa60b0a21a984d18b582862c3`.
+
+No reintroducir opciones `dynamicTopology` ni `modelLocalMatrices`: una sola topología authored revisionada, descendientes GLB locales, roster audio dinámico, proyección y retiro por fence únicos. El Worker diagnóstico de targets explícitos y ejecución local útil se conservan porque cumplen responsabilidades activas; no son rutas de rollback. Recursos WebGPU exclusivos de main, transferibles binarios, sin geometría al Worker simulación, planificador de streaming compartido, GUID no reutilizados por sesión. Formatos persistentes intactos. README actualizado con arquitectura, evidencia física .146, uso actual y límites.
+
+Ver EDITOR_09147.md para mediciones y contratos. Regresión 1002/1002 Node, 299 JS, Chromium PASS con GPU simulada; núcleo -4030 B. Falta informe único Unified Update completo de .147 con GPU física. No declarar superioridad universal ni eliminar main útil; continuar estabilización sin nuevo sistema de streaming o Clock. Sin dependencias nuevas ni validation/.

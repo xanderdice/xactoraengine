@@ -2,6 +2,58 @@
 
 Contenido específico trasladado de AGENTS.md por decisión del operador. Las entradas describen contratos de sus respectivas versiones; cuando haya diferencias, prevalece la decisión vigente del operador y la documentación técnica más reciente. Las reglas universales y de autorización permanecen en AGENTS.md.
 
+## 0.9.146 — Integración autorizada de recursos y simulación
+
+- Operador autoriza integración bajo un único planificador, propiedad WebGPU exclusiva main, retirada por fence y transferibles zero-copy cuando se intercambian buffers; auditoría con descarga real `.glb`, cancelación en vuelo y memoria GPU al descargar celdas. Reutilizar turno `Engine.updateStreaming(camera)`, sin geometría en simulación ni duplicar planificador. Se mantiene distinción entre streaming espacial GPU, fuente CPU y descarga de archivo monolítico. Ver EDITOR_09146.md.
+
+## 0.9.145 — Consolidación de la carga diferida
+
+- Segundo informe .144 aprobado. Cancelar preparación pendiente antes de drenar en cierre y transición; no tratar cancelación voluntaria como fallo del asset. Reintento si falla destino antes de sustituir origen. Mensaje de cancelación sólo en pausa y solicitud entregada; preservar serialización, rollback, fence y Clock. Sin cambio de API de gameplay ni modo predeterminado. Dos comparaciones físicas no justifican selección universal. Ver EDITOR_09145.md.
+
+## 0.9.144 — Admisión diferida e Inspector de ejecución
+
+- Conservar modo residente por defecto y permitir carga diferida elegida en el proyecto. Los scripts consultan disponibilidad sin suspender el paso fijo; el propietario prepara y valida, luego registra el documento y las referencias lógicas en ambos lados. Una carga pendiente; cancelar y limpiar al cerrar. No duplicar importador ni enviar geometría. No expulsar automáticamente dentro de la escena. Inspector de Play Worker pausado con TRS/enable de hojas rígidas seguras y lectura para el resto, no persiste en authored. Selección de ejecución explícita porque la comparación física .143 no certifica ventaja universal.
+
+## 0.9.143 — Componentes dinámicos de audio y vista
+
+- Ampliar el layout autorizado para luz y presencia de cámara en Actantes rígidos, conservar prioridad del registro del productor; la cámara activa viaja por el snapshot existente. Mantener audio habilitado con roster inicialmente vacío si se solicitó y detectar reemplazo de componente aunque GUID/clip sean iguales. No duplicar mixer, Clock, renderer ni ECS. Prefabs con referencias locales de controlador de cámara; no modificar modelos nativos internos. Agrupar liberaciones durante render de un layout nuevo con el mecanismo existente. No habilitar selección adaptativa sin medición real.
+
+## 0.9.142 — Consulta autoritativa y comparación de runtimes
+
+- Ampliación acotada del protocolo estructural autorizado: `inspectActant(guid)` es una lectura puntual de la simulación, nunca del espejo visual. Una petición pendiente como máximo, sin consultas automáticas, cancelación al pausar/cerrar y ausencia tras destrucción. No se envía código ni recursos nativos. Conserva los guards y el historial de GUID por sesión. Comparar los bucles reales en el laboratorio único, misma escena, calidad fija, orden ABBA, medir sin inferir FPS de pantalla o decidir automáticamente. No se alteran el Clock ni el modo predeterminado.
+
+## 0.9.141 — Ciclo de vida completo de modelos GLB residentes
+
+- Dentro de la ampliación estructural autorizada, permitir instanciación de modelos nativos completos por el codec v1 de prefabs y retirada completa de raíz, sin modificar jerarquía interna o sustituir sus componentes. Misma revisión de roster, validación de grupos/offsets y presupuesto; no otro ECS o Animator visual. El consumidor clona sólo la representación gráfica compacta del asset residente y mantiene sus buffers de deformación vivos hasta la fence cuando retira el modelo. El catálogo incluye referencias de modelos y dependencias aunque no aparezcan en la escena inicial. No implica carga diferida, streaming ni retirada global persistente de identidades entre sesiones. Main no se elimina ni se fuerza selección automática.
+
+## 0.9.140 — Topología rígida dinámica junto a GLB nativos fijos
+
+- Se admite la combinación de catálogo de prefabs rígidos con modelos GLB authored residentes; ambos usan el mismo World de simulación. Se mantiene identidad y jerarquía de cada modelo nativo y su orden de rig. Revisiones de roster reajustan los offsets del bloque de deformación y descartan muestras incompatibles; no copian geometría ni clips por frame. La retirada de modelos al cerrar/abortar la sesión conserva el contrato de fence. No confundir soporte mixto con altas/bajas de modelos nativos completos. No activar selección automática sin evidencia comparable.
+
+## 0.9.139 — Catálogo explícito de prefabs rígidos de ejecución
+
+- Selección persistente de GUID de archivos prefab para Play y exportación, override explícito al exportar. Empaquetador y recursos existentes, autorización de scripts intacta. Se precarga el conjunto seleccionado y se conserva entre escenas para instanciar por GUID de forma síncrona sin nuevos fetch por instancia; no es streaming. Documentos en init del Worker, no por frame. Catálogo acotado; Worker requiere escena rígida v2. Mantener protección de identidad y retirada GPU, no habilitar GLB dinámico ni eliminar main.
+
+## 0.9.138 — Prefabs rígidos residentes
+
+- Dentro de la autorización estructural existente, instanciación de documentos v1 independientes de prefab en la escena gestionada mediante SceneManager, con el mismo codec y referencias a su registro de assets, sin ownership adicional. Cada instancia recibe nuevos GUID; se preserva el guard de identidades emitidas del Worker. Sólo componentes rígidos dinámicos admitidos; preparación de scripts registrados sin evaluar módulos nuevos. No se amplía el protocolo, no se introduce prefab vinculado ni selección automática de catálogo. Se mantiene la retirada GPU diferida de .136/.137.
+
+## 0.9.137 — Render rígido residente y retirada al crecer lotes
+
+- Dentro de la autorización estructural vigente se admiten altas y cambios de render rígido mediante las operaciones existentes y referencias lógicas de assets authored iniciales residentes. No se transfiere geometría ni se replica ownership. Reconciliación revisada antes de efectos; quitar render no destruye el Actante ni recicla GUID. El crecimiento de lotes también difiere releases efectivas por fence de cola. No se amplía a GLB dinámico ni se redefine identidad authored.
+
+## 0.9.136 — Identidad retirada y lifetime GPU
+
+- Operador autoriza ampliación del protocolo estructural y reconciliación de recursos, exige explícitamente «nunca reutilice un GUID destruido» y que la destrucción en Worker no libere instancias GPU antes de terminar el trabajo WebGPU del frame que las utiliza. Contrato inicial: registro de identidades emitidas por World Worker, validación del consumidor, retiro lógico inmediato y retiro físico por fence de cola (no scanout). Se mantiene memoria pendiente contabilizada y no se bloquea simulación. El registro no redefine identidad authored al restaurar documentos en el editor o en otra sesión. Presupuesto por sesión y rechazo explícito ante agotamiento. No se afirma que exista aún creación visual dinámica o streaming en Worker.
+
+## 0.9.135 — Alcance de reparentado rígido
+
+- Implementación incremental sobre la representación existente: `parent.addChild(actant)` para Actantes rígidos existentes dentro de una escena gestionada. No replica jerarquía authored en renderer ni introduce protocolo estructural, no aumenta layout, no añade API. El espejo plano recibe la matriz global; audio recibe estado exacto. Cortes invalidan interpolación y la topología nativa GLB permanece protegida. No se interpreta como autorización ni certificación de reconciliación estructural general. Los cambios de cardinalidad, componentes, ownership y streaming quedan sujetos a diseño seguro y las reglas del operador.
+
+## 0.9.134 — Contrato autorizado de audio authored
+
+- Operador autoriza ampliar API y protocolo para consolidar multihilo, retirar únicamente código realmente obsoleto. `playClip(actant)`, `stopClip(actant)`, `setClipBusVolume(bus,volume)` son órdenes de gameplay; mismo contrato en main y Worker. Propietario nativo único, sin retorno de nodos ni transferencia PCM. Se mantiene API nativa y guard de topología hasta contar con reemplazo validado. No se interpreta autorización como certificación ni se reactivan ramas aplazadas.
+
 ## Reglas específicas de Xactora Engine
 
 - Leer `docs/CODING_RULES.md`, `docs/COORDINATES.md`, `docs/ROADMAP_1_0.md` y los checkpoints `docs/EDITOR_0910.md` y `docs/EDITOR_0911.md` y `docs/EDITOR_0912.md`. Ante conflicto, aplicar las reglas universales de autorización.
@@ -170,3 +222,15 @@ Contenido específico trasladado de AGENTS.md por decisión del operador. Las en
 - 0.9.130: operador confirmó funcionamiento de Play convencional y Worker y solicitó eliminar técnicas obsoletas, completar multihilo y medir rendimiento. 0.9.131 retira prohibición general de scripts Worker; reutiliza registro de módulos de confianza y adapta sólo cabecera estándar en copia de exportación, sin modificar fuentes. Conserva aislamiento, validación de topología y ejecución convencional necesaria para capacidades aún no soportadas. Ver EDITOR_09131.md. No constituye certificación de paridad universal, autorización de parser/compilador general o retirada destructiva de funcionalidades.
 
 - 0.9.132: conflicto de creación de proyecto no sobrescribe carpeta ni abre automáticamente. El formulario propone Abrir con ruta devuelta por el servidor; el manifiesto sigue sujeto a validación. La ruta relativa se rechaza antes del envío según convención del servidor.
+
+- 0.9.133 (candidata, no aprobación física): transporte optativo de estado audio authored exacto por GUID separado de imágenes; AudioSystem/ProjectResources existentes, invalidación de voz, cancelación de playback del consumidor y liberación. No cambia contrato público de Script ni se quita guard topológico. Ver EDITOR_09133.md.
+
+
+## 0.9.147 — consolidación del multihilo
+
+Operador aprobó continuar desde .146, pidió destacar multihilo en README y eliminar técnicas obsoletas sin conservar código por eventual rollback. Se retira el protocolo authored fijo y variantes redundantes de matrices/audio; no se retiran funcionalidades activas, formatos persistentes ni ejecución local útil. Un solo layout revisionado y retirada GPU segura; sin cambios de Clock o planificador. Candidata, pendiente aceptación física; ver EDITOR_09147.md.
+
+
+## 0.9.148 — Único runtime de juego
+
+El operador autoriza expresamente erradicar el modo convencional en motor, editor y exportación: multihilo es el nuevo estándar, no una opción. No mantener fallback local ni selección adaptativa Main/Worker. Preservar autoría, recursos GPU exclusivos de main y pruebas diferenciales aisladas; no confundirlas con gameplay. Paquetes anteriores requieren reexportación. Ver EDITOR_09148.md.

@@ -6,7 +6,7 @@ import {maxVertexError} from '../editor/audits/animated-glb-audit.js';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 import {parseGLB,loadGLB} from '../src/assets/glb.js';import {World} from '../src/core/world.js';import {AnimationSystem} from '../src/animation/animator.js';import {Resources} from '../src/gpu/resources.js';import {SkinningManager} from '../src/renderer/skinning.js';import {Renderer} from '../src/renderer/renderer.js';
 const bytes=await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url));
-async function setup(input=bytes,configure=()=>{}){globalThis.GPUBufferUsage={STORAGE:1,COPY_SRC:2,COPY_DST:4,INDEX:8,VERTEX:16,INDIRECT:32};const device={limits:{maxStorageBufferBindingSize:1e7,maxBufferSize:1e7,maxComputeWorkgroupsPerDimension:65535},createBuffer:({size})=>({size,destroy(){}}),queue:{writeBuffer(b,offset,data){if(offset===0)b.data=data.slice();}},createBindGroup:x=>x,createComputePipelineAsync:async()=>({getBindGroupLayout:()=>({})})};const world=new World(),r={world,device,resources:new Resources(device),animation:new AnimationSystem(world),nextId:1,meshes:new Set(),materials:new Set(),batches:new Map(),casterRevision:0,occluderRevision:0,compute:{getBindGroupLayout:()=>({})},lod:{release(){},renderGroup(){}},shadows:{releaseBatch(){},resetBatch(){}},occlusion:{resetBatch(){}},releaseBatch:Renderer.prototype.releaseBatch,revision:-1,createMaterial(o){const m={...o,id:this.nextId++,alphaMode:o.alphaMode.toLowerCase(),buffer:this.resources.buffer('material',64,4)};this.materials.add(m);return m;}};const s=r.skinning=new SkinningManager(r);await s.init(async()=>({}));const engine={world,renderer:r,createActant:n=>world.createActant(n)};configure(r);const source=await loadGLB(engine,input);const frame=(dt=0)=>{r.animation.update(dt);s.prune();const changed=s.resolveShared();if(changed||r.revision!==world.revision)Renderer.prototype.rebuild.call(r);s.prepare();s.render({beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}};}});};const cleanup=()=>{frame();assert.equal(s.assets.size,0);assert.equal(s.meshes.size,0);assert.equal(s.slots.size,0);assert.equal(r.materials.size,0);assert.equal(r.resources.bytes,0);assert.equal(world.actants.size,1);};return {r,s,source,world,frame,cleanup,engine};}
+async function setup(input=bytes,configure=()=>{}){globalThis.GPUBufferUsage={STORAGE:1,COPY_SRC:2,COPY_DST:4,INDEX:8,VERTEX:16,INDIRECT:32};const device={limits:{maxStorageBufferBindingSize:1e7,maxBufferSize:1e7,maxComputeWorkgroupsPerDimension:65535},createBuffer:({size})=>({size,destroy(){}}),queue:{writeBuffer(b,offset,data){if(offset===0)b.data=data.slice();},async onSubmittedWorkDone(){}},createBindGroup:x=>x,createComputePipelineAsync:async()=>({getBindGroupLayout:()=>({})})};const world=new World(),r={world,device,resources:new Resources(device),animation:new AnimationSystem(world),nextId:1,meshes:new Set(),materials:new Set(),batches:new Map(),casterRevision:0,occluderRevision:0,compute:{getBindGroupLayout:()=>({})},lod:{release(){},renderGroup(){}},shadows:{releaseBatch(){},resetBatch(){}},occlusion:{resetBatch(){}},releaseBatch:Renderer.prototype.releaseBatch,rebuild:Renderer.prototype.rebuild,revision:-1,createMaterial(o){const m={...o,id:this.nextId++,alphaMode:o.alphaMode.toLowerCase(),buffer:this.resources.buffer('material',64,4)};this.materials.add(m);return m;}};const s=r.skinning=new SkinningManager(r);await s.init(async()=>({}));const engine={world,renderer:r,createActant:n=>world.createActant(n)};configure(r);const source=await loadGLB(engine,input);const frame=(dt=0)=>{r.animation.update(dt);s.prune();const changed=s.resolveShared();if(changed||r.revision!==world.revision)Renderer.prototype.rebuild.call(r);s.prepare();s.render({beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}};}});};const cleanup=()=>{frame();assert.equal(s.assets.size,0);assert.equal(s.meshes.size,0);assert.equal(s.slots.size,0);assert.equal(r.materials.size,0);assert.equal(r.resources.bytes,0);assert.equal(world.actants.size,1);};return {r,s,source,world,frame,cleanup,engine};}
 const pause=m=>{m.playAnimation(1,{playing:false,seek:.25});for(const a of m.animators)a.updateComponent('animator',{updateHz:60});};
 test('GLB instances share asset, materials, skeleton and deformation; independent transforms and final owner release',async()=>{const {r,s,source,world,frame,cleanup}=await setup();const clones=Array.from({length:100},(_,i)=>source.instantiate({name:'clone '+i,compact:true}));const asset=source.meshes[0].skinAsset,mat=source.materials[0];for(const [i,m] of [source,...clones].entries()){m.root.transform.setPosition(i,0,0);pause(m);assert.equal(m.meshes[0].skinAsset,asset);assert.equal(m.materials[0],mat);}frame();assert.equal(s.assets.size,1);assert.equal(s.slots.size,1);assert.equal(r.batches.size,1);assert.equal([...r.batches.values()][0].items.length,101);assert.deepEqual([...world.query('render')].map(c=>c.actant.transform.update()[12]),Array.from({length:101},(_,i)=>i));const buffer=source.meshes[0].vertex;source.destroy();frame();assert.equal(s.assets.size,1);assert.equal(s.slots.size,1);assert.equal(clones[0].meshes[0].vertex,buffer);const extra=clones[0].instantiate();pause(extra);frame();assert.equal(s.slots.size,1);for(const m of [...clones,extra])m.destroy();cleanup();});
 test('GLB instances isolate manual morph and playback then merge on reset',async()=>{const {s,source,frame,cleanup}=await setup();const other=source.instantiate(),independent=source.instantiate({sharePose:false});for(const m of [source,other,independent])pause(m);frame();const node=source.morphs[0].node;assert.equal(source.meshes[0].vertex,other.meshes[0].vertex);assert.notEqual(source.meshes[0].vertex,independent.meshes[0].vertex);other.setMorphWeights(node,[.9,.1]);frame();assert.equal(s.slots.size,2);assert.deepEqual([...source.getMorphWeights(node)],[.25,.75]);assert.notEqual(other.meshes[0].vertex,source.meshes[0].vertex);other.resetMorphWeights(node);frame();assert.equal(s.slots.size,1);other.playAnimation(1,{playing:false,seek:.5});frame();assert.equal(s.slots.size,2);pause(other);frame();assert.equal(s.slots.size,1);for(const m of [other,source,independent])m.destroy();cleanup();});
@@ -186,9 +186,9 @@ test('authored Worker scene drives compact GLB presentation with exact world mat
         });
         assert.equal(result.maxMatrixError,0);assert.equal(result.maxPoseError,0);assert.equal(result.comparedSnapshots,61);assert.equal(projection.simulationOptions,null);
         console.log('Authored GLB presentation',JSON.stringify(result));
-        projection.dispose();projection=null;frame();
+        projection.dispose({gpuIdle:true});projection=null;frame();
         assert.equal(world.actants.size,baseline.actants);assert.equal(r.skinning.meshes.size,baseline.meshes);assert.equal(r.skinning.assets.size,baseline.assets);
-    }finally{client?.dispose();await worker?.terminate();projection?.dispose();source.destroy();cleanup();}
+    }finally{client?.dispose();await worker?.terminate();projection?.dispose({gpuIdle:true});source.destroy();cleanup();}
 });
 
 test('authored GLB morph weights and palettes cross a real worker once, drive existing skin buffers and release',async()=>{
@@ -225,7 +225,7 @@ test('authored GLB morph weights and palettes cross a real worker once, drive ex
         });
         assert.equal(result.maxMorphError,0);assert.equal(result.maxPoseError,0);assert.equal(samples,10);assert.ok(maxVertex<1e-5);assert.ok(changedWeights);
         console.log('Authored remote morph',JSON.stringify({headless,presentation:result,maxVertex,samples,changedWeights}));await close();
-    }finally{client?.dispose();await worker?.terminate();projection?.dispose();source.destroy();cleanup();}
+    }finally{client?.dispose();await worker?.terminate();projection?.dispose({gpuIdle:true});source.destroy();cleanup();}
 });
 
 test('consumer interpolates actual Worker GLB local poses and morph, preserves authority and snaps discontinuities',async()=>{
@@ -264,7 +264,7 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
         assert.throws(()=>projection.sample(-.1),/fraction/);
         assert.throws(()=>projection.apply({...state,poseEpoch:state.poseEpoch-1}),/stale pose epoch/);
         console.log('Consumer GLB interpolation',JSON.stringify({...result,maxVertexErrorObserved,samples}));
-        await close();projection.dispose();projection=null;
+        await close();projection.dispose({gpuIdle:true});projection=null;
         // Real moving scene: a trusted script rotates the authored parent;
         // never blend a rig against mismatched external matrices.
         const moving=makeWorkerMorphScene();moving.entities[moving.root].components.script={enabled:true,bindings:[{asset:'asset-00000000-0000-0000-0000-000000000102',enabled:true,attributes:{rate:2}}]};
@@ -277,7 +277,7 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
             const values=new Float32Array(buffer).slice(0,client.targets.length*17);
             if(previous&&values.some((v,k)=>v!==previous[k])){assert.equal(projection.sample(.5).interpolatedRigs,0);changed++;}previous=values;
         }
-        assert.ok(changed>0);await close();projection.dispose();projection=null;
+        assert.ok(changed>0);await close();projection.dispose({gpuIdle:true});projection=null;
         const cuts=makeWorkerMorphScene();cuts.entities[cuts.root].components.script={enabled:true,bindings:[{asset:'asset-00000000-0000-0000-0000-000000000101',enabled:true,attributes:{change:'pose'}}]};
         await open(cuts,{models:[['robot',definition]],interpolatePoses:true},new URL('./fixtures/worker-scene-lifecycle.js',import.meta.url).href);
         const flagFor=id=>{const target=client.targets.find(t=>t.source?.rootGuid===id&&t.source.key==='skin:0'),p=client.poses.find(p=>p.guid===target.guid);return p.localOffset+p.joints*10;};
@@ -291,7 +291,7 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
         await client.snapshot();await client.step();const stepState=await client.snapshot();
         assert.equal(new Float32Array(stepState.buffer)[flagFor('worker-glb-a')],0);assert.equal(new Float32Array(stepState.buffer)[flagFor('worker-glb-b')],0);
         await close();
-    }finally{client?.dispose();await worker?.terminate();projection?.dispose();source.destroy();cleanup();}
+    }finally{client?.dispose();await worker?.terminate();projection?.dispose({gpuIdle:true});source.destroy();cleanup();}
 });
 
 test('Engine-owned animated session combines producer movement/camera with consumer joint and morph interpolation',async()=>{
@@ -305,7 +305,7 @@ test('Engine-owned animated session combines producer movement/camera with consu
     globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);return bridge.client.worker;}};
     globalThis.requestAnimationFrame=fn=>setTimeout(()=>fn(performance.now()),8);globalThis.cancelAnimationFrame=clearTimeout;
     let pressed=false;const errors=[];
-    Object.assign(engine,{world,root:world.root,renderer:r,clock:new Clock(),frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},quality:{resetSampling(){},render(){r.renderSerial++;}},onError:error=>errors.push(error),_input:{clear(){pressed=false;},captureSimulationControls(){return {focused:true,character:{x:0,z:Number(pressed),jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};}}});
+    Object.assign(engine,{world,root:world.root,renderer:r,device:r.device,clock:new Clock(),frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},quality:{resetSampling(){},render(){r.renderSerial++;}},onError:error=>errors.push(error),_input:{clear(){pressed=false;},captureSimulationControls(){return {focused:true,character:{x:0,z:Number(pressed),jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};}}});
     r.renderSerial=0;
     try{
         const scene=makeWorkerAnimatedSessionScene();
@@ -321,4 +321,27 @@ test('Engine-owned animated session combines producer movement/camera with consu
         });assert.equal(vertexSamples,8);assert.ok(vertexError<1e-5);assert.equal(result.visualSamples,12);assert.equal(result.interpolatedRigs,24);assert.ok(result.maxPoseError<1e-5);console.log('Combined animated session',JSON.stringify({...result,vertexError,vertexSamples}));
         const live=await auditWorkerSession(engine,scene,assets,v=>{pressed=v;},{interpolatePhysics:true,interpolatePoses:true,morph:true});assert.equal(live.passed,true);assert.deepEqual(errors,[]);console.log('Autonomous animated session',JSON.stringify(live));
     }finally{engine.stop();await Promise.all(threads.map(w=>w.terminate()));globalThis.Worker=oldWorker;globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;r.meshes.delete(mesh);r.materials.delete(material);source.destroy();cleanup();}
+});
+
+// Native descendants retain source-local matrices and model ownership. Moving a
+// native child out of its root invalidates lookup, so use the identity at bind.
+test('Worker hierarchy cuts still reject reparenting native GLB owners or descendants',async()=>{
+    const input=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const {source,cleanup}=await setup(input);
+    const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
+    const {makeWorkerAuthoredGLBScene}=await import('../editor/audits/worker-scene-fixture.js');
+    const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+    const definition=getGLBSimulationDefinition(source);
+    try{
+        for(const change of ['nativeReparent','nativeRootReparent']){
+            const scene=makeWorkerAuthoredGLBScene(),{client,worker}=openTestWorker();
+            scene.entities[scene.root].components.script={enabled:true,bindings:[{asset:'asset-00000000-0000-0000-0000-000000000101',enabled:true,attributes:{change}}]};
+            try{
+                await client.request('init',{scene,startPaused:true,moduleURL:new URL('./fixtures/worker-scene-lifecycle.js',import.meta.url).href,options:{models:[['robot',definition]]}});
+                await client.snapshot();await assert.rejects(client.step(),/topology changes not supported/);
+                await assert.rejects(client.snapshot(),/topology changes not supported/);
+                await client.close();
+            }finally{client.dispose();await worker.terminate();}
+        }
+    }finally{source.destroy();cleanup();}
 });

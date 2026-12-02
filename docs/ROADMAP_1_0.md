@@ -1,3 +1,67 @@
+# Xactora Engine 0.9.148 — Candidata Worker-only Gameplay
+
+- [Checkpoint](EDITOR_09148.md): por decisión expresa del operador se elimina ejecución convencional de juego y selección adaptativa Main/Worker. Único runtime Worker, main propietario de recursos y autoría. Estabilizar Play/export y capacidades complejas dentro del Worker, residencia CPU y expulsión general, sonido audible, sesiones largas y móvil. .146 último checkpoint físico; aceptar .148 con informe único. Los apartados anteriores son historial, no requisitos vigentes.
+
+# Xactora Engine 0.9.147 — Candidata Unified Worker Architecture
+
+- [Checkpoint vigente](EDITOR_09147.md): .146 aprobada físicamente; arquitectura multihilo congelada y consolidada, sin variantes authored obsoletas. Priorizar estabilidad y eliminación de redundancias demostradas, no quitar capacidades activas. P3 streaming visual compartido validado en alcance; pendientes residencia CPU y expulsión general; P4 paridad compleja, P5 selección explícita hasta evidencia suficiente, P6 sonido audible, estabilidad sostenida, móvil y aceptación .147.
+
+# Xactora Engine 0.9.146 — Candidata Shared Spatial Streaming
+
+- [Checkpoint vigente](EDITOR_09146.md): .145 aprobada; P3 integra streaming espacial estático nativo y procedural existente con cámara Worker y retiro GPU, real HTTP GLB, cancelación/reintento y descarga de celdas comprobadas con GPU simulada. Queda aceptación física de la ruta nueva, expulsión general de otros recursos, compatibilidad restante/API e Inspector complejo (P4), selección explícita hasta evidencia suficiente (P5), sonido audible, uso prolongado y móviles (P6). No migrar escenas planas ni anunciar paridad universal.
+
+# Xactora Engine 0.9.145 — Candidata Deferred Lifecycle Hardening
+
+- [Checkpoint vigente](EDITOR_09145.md): .144 aprobada; estabilización de carga diferida/cierre/cambio de escena, cancelación recuperable, 40 cambios de escena adicionales Node con residencia estable. P3 carga diferida funcional, streaming espacial y expulsión intraescena pendientes; P4 Inspector básico validado, paridad restante y edición compleja pendientes; P5 dos A/B físicos sin superioridad universal, selección explícita; P6 aceptación .145, audio audible, estabilidad sostenida y móvil. No declarar paridad universal ni ampliar alcance ajeno al cierre.
+
+# Xactora Engine 0.9.144 — Candidata Deferred Prefabs & Runtime Inspector
+
+- [Checkpoint vigente](EDITOR_09144.md): .143 aprobada; P3 carga diferida opcional de catálogo, recursos preparados residentes hasta cambio de escena; P4 Inspector Play con edición segura en pausa; P5 evidencia A/B física sin superioridad universal, selección explícita; P6 validación física .144, sonido, estabilidad prolongada y móvil. Pendientes streaming espacial/expulsión intraescena, paridad API restante y edición de componentes complejos. No convertir pendientes en nuevas líneas de investigación ni declarar resuelta la paridad universal.
+
+# Xactora Engine 0.9.143 — Candidata Dynamic Audio & View Components
+
+- [Checkpoint vigente](EDITOR_09143.md): se cierra la implementación de componentes authored rígidos restantes de luz/cámara/audio; pendiente aceptación física. P3 carga bajo demanda/streaming; P4 paridad API fuera de este alcance, Inspector UI y edición; P5 selección adaptativa condicionada a informe comparativo real; P6 audio audible, estabilidad prolongada y móvil. Main predeterminado. Informe .142 no recibido: no declarar checkpoint físico posterior a .141 hasta nueva evidencia.
+
+# Xactora Engine 0.9.142 — Candidata Authoritative Inspection & Runtime Comparison
+
+- [Checkpoint vigente](EDITOR_09142.md): .141 aprobada físicamente; P4 añade consulta autoritativa de sólo lectura, P5 añade comparación A/B real del runtime (pendiente ejecutar en hardware del operador). No confundir la consulta con Inspector UI completo ni medición de escena de laboratorio con certificación de juego/móvil. P3 pendientes carga bajo demanda/streaming y componentes dinámicos restantes; P4 paridad API e Inspector UI/edición; P5 selección adaptativa condicionada a evidencia; P6 sonido audible, estabilidad prolongada y móvil. Main sigue disponible y predeterminado.
+
+# Xactora Engine 0.9.141 — Candidata Resident Native GLB Lifecycle
+
+- [Checkpoint vigente](EDITOR_09141.md): .140 aprobada por operador. P3/P4 avanzan con alta y baja completa de GLB residentes por prefab, incluso sin rigs iniciales, poses y morph revisionados, retirada de deformación con fence y empaquetado de GLB exclusivo de catálogo. Guards de jerarquía y componentes internos conservados. Pendientes: carga diferida/streaming (no confundir residencia de catálogo con streaming), altas de luz/cámara/audio, API/imports/Inspector remoto; comparación real y adaptación P5, estabilidad prolongada, sonido audible, móvil y release P6. Main sigue disponible y predeterminado; no anunciar cierre total del multihilo.
+
+# Xactora Engine 0.9.140 — Candidata Mixed Rigid / Native GLB Runtime
+
+- [Checkpoint vigente](EDITOR_09140.md): .139 aprobada mediante informe físico completo. P3/P4 avanzan: topología rígida y catálogo por GUID compatibles con modelos nativos residentes fijos en la misma escena, offsets de deformación revisionados, cortes de interpolación, empaquetado mixto y retirada GPU. Todavía no paridad de altas/bajas nativas, streaming/carga diferida, altas de luz/cámara/audio, imports/API e Inspector. P5/P6 abiertos: medición comparable del juego completo, selección adaptativa, sonido audible, móvil y release. Priorizar los bloqueos del multihilo, no ampliar efectos ni eliminar main útil.
+
+# Xactora Engine 0.9.139 — Candidata Packaged Rigid Prefab Catalog
+
+- [Checkpoint vigente](EDITOR_09139.md): .138 aprobada por operador. P3/P4 parciales: catálogo seleccionado de prefabs v1 rígidos por GUID, dependencias empaquetadas, carga única del catálogo y assets residentes entre escenas, mismo runtime Play/export y registro de scripts. Worker catálogo sólo escenas rígidas v2. Pendientes carga diferida y streaming, GLB dinámico, altas de luz/cámara/audio, imports/API, Inspector remoto y sonido audible. P5/P6 abiertos: benchmark de juego real, selección adaptativa, certificación móvil y release. No retirar main ni guard de GLB.
+
+# Xactora Engine 0.9.138 — Candidata Resident Rigid Runtime Prefabs
+
+- [Checkpoint vigente](EDITOR_09138.md): .137 aprobada mediante informe JSON completo. P3 parcial ampliado: prefabs v1 rígidos residentes mediante documento suministrado al SceneManager, con GUID nuevos, scripts, colliders, lifecycle y mismo protocolo estructural; no se habilitan modelos nativos dinámicos. P4 parcial: runtime compartido, pendiente selección y empaquetado explícito de archivos prefab/dependencias, altas luz/cámara/audio, GLB dinámico, streaming, imports/API general, Inspector y audio audible. P5/P6 abiertos: juego real main/Worker, adaptación, móvil y release. Conservar ruta convencional y guard de GLB fijo.
+
+# Xactora Engine 0.9.137 — Candidata Resident Rigid Visual Topology
+
+- [Checkpoint vigente](EDITOR_09137.md): .136 global PASS, informe truncado. P3 parcial ampliado: render rígido dinámico con assets residentes inicialmente referenciados, revisión de descriptores, retirada de buffers por fence durante crecimiento. P4 parcial; faltan altas de luz/cámara/audio, otros assets, prefabs/GLB dinámicos, streaming, imports/API, Inspector, sonido audible. P5/P6 abiertos: juego real main/Worker, adaptación y móvil. P95 churn aislado superior; medir antes de afirmar mejora. Mantener main y GLB fijo.
+
+# Xactora Engine 0.9.136 — Candidata Dynamic Identities & GPU Retirement
+
+- [Checkpoint vigente](EDITOR_09136.md): .135 aprobada en el alcance reportado; autorización de protocolo estructural y retirada GPU. P3 parcial ampliado: creación lógica, destrucción rígida, componentes lógicos, revisiones y GUID nunca reasignados dentro de la sesión Worker, memoria GPU retirada tras fence. Falta alta visual/nativa/prefabs, cambios de componentes visuales y audio, streaming, imports/API, Inspector, audio audible, benchmark de juego real, adaptación y móvil. P4 parcial, P5/P6 abiertos. Mantener main por defecto y protecciones de GLB hasta reemplazo validado; no introducir otra arquitectura paralela.
+
+# Xactora Engine 0.9.135 — Candidata Authored Rigid Reparenting
+
+- [Checkpoint vigente](EDITOR_09135.md): 0.9.134 aprobada físicamente, incluidas órdenes de audio (no audible). P3 parcial: reparentado rígido intraescena sin cambio de layout, validación de matrices/activación/cámara/audio y cortes. Pendientes topología general (alta/baja de identidades/componentes, native GLB), streaming, imports/API general, Inspector remoto, sonido audible, A/B de juego real, selección adaptativa y móvil. No activar Worker automáticamente ni retirar main. P4 parcial; P5/P6 abiertos. El siguiente cambio significativo de protocolo/ownership requiere diseño y autorización específica conforme a AGENTS.md.
+
+# Xactora Engine 0.9.134 — Candidata Authored Audio Commands
+
+- [Checkpoint vigente](EDITOR_09134.md): reproducción de clips authored desde scripts main/Worker integrada en paquete, con órdenes acotadas y lifecycle; 0.9.133 aprobada en Unified Update físico. P3 avanza; validar sonido real y casos de audio/buses en navegador. Topología dinámica, streaming, otras API/imports, Inspector remoto, A/B real main/Worker, selección adaptativa y móvil siguen abiertos. No retirar main ni activar Worker automáticamente sin evidencia. P4 parcial; P5/P6 abiertos.
+
+# Xactora Engine 0.9.133 — Candidata parcial Worker Audio State & Lifecycle
+
+- [Checkpoint vigente](EDITOR_09133.md): estado authored de audio de topología fija independiente de snapshots gráficos; reproducción explícita mediante API de consumidor de paquete existente, invalidación de voces, cancelación y liberación. P3 parcial, audio de scripts headless y paridad completa siguen abiertos. P4 parcial; P5/P6, topología dinámica, streaming, Inspector remoto, selección adaptativa y móvil pendientes. Conservar modo convencional; no activar Worker por defecto.
+
 # Xactora Engine 0.9.132 — Candidata correctiva
 
 - [Checkpoint vigente](EDITOR_09132.md): script authored estándar 0.9.131 confirmado visualmente por operador. Corrección de diálogo Crear/Abrir sin modificar núcleo. Pendientes audio, topología dinámica, streaming, paridad de API/imports, Inspector remoto, rendimiento comparativo, selección adaptativa y certificación móvil; mantener ruta convencional.

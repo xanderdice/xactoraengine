@@ -1,3 +1,4 @@
+import {startReferenceLoop,prepareReferenceLoop} from './reference-loop.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../src/assets/glb-identity.js';
 import {samplePose} from '../../src/animation/pose.js';
 import {World} from '../../src/core/world.js';
@@ -8,18 +9,21 @@ import {AnimationSystem} from '../../src/animation/animator.js';
 import {SceneManager} from '../../src/core/scene-manager.js';
 import {cameraViewTarget,updateCameraController} from '../../src/core/camera.js';
 import {stepSimulation} from '../../src/core/simulation-step.js';
-import {registerSimulationScripts} from './worker-scene-fixture.js';
+import {registerSimulationScripts,makeRuntimePrefabCatalog} from './worker-scene-fixture.js';
+import {releaseGLBResources} from '../../src/assets/glb-instances.js';
 
 // Compare the real thread with the conventional codec/scene manager and fixed
-// phase, using a renderer-free *test* reference (no render assets in document).
-export async function auditWorkerScene(client,document,{presentation=null,renderer=null,assets=null}={}){
-    const world=new World(),clock=new Clock({fps:0,fixedHz:client.fixedHz}),engine={world,root:world.root,renderer:{},clock,physics:new Physics(world),animation:new AnimationSystem(world),camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+// phase, using a non-rendering test reference with shared asset identities.
+export async function auditWorkerScene(client,document,{presentation=null,renderer=null,assets=null,reparent=false}={}){
+    const world=new World(),clock=new Clock({fps:0,fixedHz:client.fixedHz}),engine={world,root:world.root,renderer:{meshes:renderer?.meshes??new Set(),materials:renderer?.materials??new Set()},clock,physics:new Physics(world),animation:new AnimationSystem(world),camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
     engine.scripts=new ScriptSystem(engine);engine.scenes=new SceneManager(engine);
     registerSimulationScripts(engine.scripts);
     const ids=Object.keys(document.entities),source=JSON.stringify(document),roundTrips=[];
     let maxError=0,referenceMs=0,workerStepMs=0,bytes=0,buffer,markerActivated=false,markerDeactivated=false,mirrorMs=0,mirrorMaxError=0;
+    let reparentCuts=0,rejectedPolls=0,cutError=0,audioError=0,audioInvalidations=0;
+    const cuts=reparent?new Map([[1,['probe','marker']],[2,['probe','floor']],[3,['probe','arm']],[4,['tip','floor']],[5,['tip','arm']],[6,['probe','scene']]]):null;
     try{
-        engine.scenes.load(document,{prepareScripts:true,validateGameplay:true,requireCamera:true});
+        engine.scenes.load(document,{assets:assets??new Map(),prepareScripts:true,validateGameplay:true,requireCamera:true});
         engine.animation.update(0,engine.camera,{simulationHz:client.fixedHz,deferRenderPoses:true});
         updateCameraController(engine.camera,null,0,engine.physics);
         if(client.targets.length!==ids.length||new Set(client.targets.map(t=>t.guid)).size!==ids.length||client.targets.some(t=>!ids.includes(t.guid)))throw Error('Worker scene identity mismatch');
@@ -28,6 +32,21 @@ export async function auditWorkerScene(client,document,{presentation=null,render
             if(i){let start=performance.now();clock.tick(start,(dt,t)=>stepSimulation(engine,dt,t),()=>{},{manualFrame:true});referenceMs+=performance.now()-start;
                 start=performance.now();const stepped=await client.step();workerStepMs+=performance.now()-start;
                 if(stepped.timing.fixedFrame!==i||!stepped.paused)throw Error('Worker scene manual step mismatch');}
+            if(cuts?.has(i)){
+                const poll=await client.exchange(undefined,{capture:false});
+                if(poll.buffer!==undefined||poll.timing.fixedFrame!==i)throw Error('Hierarchy poll transferred a graphic snapshot');
+                rejectedPolls++;
+                const source=world.guids.get('worker-reparent-probe'),sample=poll.audio?.[0];
+                if(poll.audio?.length!==1||sample.guid!==source.guid||sample.active!==source.active||sample.stopRevision!==1)throw Error('Hierarchy audio identity or invalidation mismatch');
+                const matrix=source.transform.updateSimulation();
+                for(let k=0;k<16;k++)audioError=Math.max(audioError,Math.abs(matrix[k]-sample.matrix[k]));
+                if(!Number.isFinite(audioError)||audioError>1e-6)throw Error('Hierarchy audio matrix mismatch');
+                if(presentation){
+                    const stopped=presentation.applyAudio(poll.audio);
+                    audioInvalidations+=stopped.length;
+                    if(stopped.length!==Number(i===1))throw Error('Hierarchy audio replay or lost invalidation');
+                }
+            }
             const start=performance.now(),snapshot=await client.snapshot(buffer);roundTrips.push(performance.now()-start);buffer=snapshot.buffer;bytes+=buffer.byteLength;
             if(!snapshot.paused||snapshot.timing.fixedFrame!==clock.fixedFrame||snapshot.timing.droppedSimulationTime!==0||buffer.byteLength!==ids.length*68)throw Error('Worker scene snapshot timing/layout mismatch');
             const values=new Float32Array(buffer);
@@ -37,8 +56,19 @@ export async function auditWorkerScene(client,document,{presentation=null,render
                 if(a.active){const matrix=a.transform.updateSimulation();for(let k=0;k<16;k++)maxError=Math.max(maxError,Math.abs(values[offset+1+k]-matrix[k]));}
                 else if(values.subarray(offset+1,offset+17).some(v=>v!==0))throw Error('Inactive matrix contains stale data');
             }
+            if(cuts?.has(i)){
+                const [subject,parent]=cuts.get(i),guid=subject==='probe'?'worker-reparent-probe':'worker-'+subject,a=world.guids.get(guid),index=client.targets.findIndex(t=>t.guid===guid);
+                if(a.parent?.guid!=='worker-'+parent||Boolean(values[index*17])!==(i!==1))throw Error('Hierarchy fixture did not execute expected cut');
+                if(client.interpolatePhysics){
+                    const visual=await client.visualSnapshot(undefined,.5),sample=new Float32Array(visual.buffer);
+                    for(let k=0;k<values.length;k++)cutError=Math.max(cutError,Math.abs(values[k]-sample[k]));
+                    if(!Number.isFinite(cutError)||cutError>1e-6)throw Error('Hierarchy cut did not snap to exact state');
+                }
+                reparentCuts++;
+            }
             if(snapshot.camera?.guid!==engine.camera.guid)throw Error('Worker scene camera identity mismatch');
             if(presentation){
+                if(reparent&&presentation.applyAudio(snapshot.audio).length)throw Error('Hierarchy audio replay on snapshot');
                 const start=performance.now(),camera=presentation.apply(snapshot);mirrorMs+=performance.now()-start;
                 if(camera?.guid!==engine.camera.guid||camera.getComponent('cameraController'))throw Error('Presentation camera mismatch');
                 for(const [j,t] of client.targets.entries()){
@@ -63,7 +93,7 @@ export async function auditWorkerScene(client,document,{presentation=null,render
         const player=world.guids.get('worker-npc'),ball=world.guids.get('worker-ball');
         if(JSON.stringify(document)!==source||!markerActivated||!markerDeactivated||Math.abs(player.transform.position[0]-2)>1e-4||!(ball.transform.position[1]<2))throw Error('Worker scene fixture did not exercise gameplay');
         roundTrips.sort((a,b)=>a-b);
-        return {passed:true,scope:'authored v2 scene; conventional fixed phase vs actual Worker; no GPU, remote input or runtime topology changes',actants:ids.length,steps:60,comparedSnapshots:roundTrips.length,maxError,markerActivated,markerDeactivated,positionX:player.transform.position[0],ballY:ball.transform.position[1],snapshotBytes:buffer.byteLength,transferredSnapshotBytes:bytes,referenceStepMs:referenceMs,workerStepRoundTripMs:workerStepMs,snapshotP50Ms:roundTrips[Math.floor(roundTrips.length*.5)],snapshotP95Ms:roundTrips[Math.ceil(roundTrips.length*.95)-1],snapshotMaxMs:roundTrips.at(-1),...(presentation?{presentation:{passed:true,mirrors:presentation.mirrorCount,maxError:mirrorMaxError,applyTotalMs:mirrorMs,sharedAssets:true}}:{})};
+        return {passed:true,scope:reparent?'authored rigid hierarchy cuts inside one managed scene; unchanged identities and components; conventional fixed phase vs actual Worker':'authored v2 scene; conventional fixed phase vs actual Worker; no GPU, remote input or runtime topology changes',...(reparent?{reparentCuts,rejectedPolls,cutError,audioError,audioInvalidations}:{}),actants:ids.length,steps:60,comparedSnapshots:roundTrips.length,maxError,markerActivated,markerDeactivated,positionX:player.transform.position[0],ballY:ball.transform.position[1],snapshotBytes:buffer.byteLength,transferredSnapshotBytes:bytes,referenceStepMs:referenceMs,workerStepRoundTripMs:workerStepMs,snapshotP50Ms:roundTrips[Math.floor(roundTrips.length*.5)],snapshotP95Ms:roundTrips[Math.ceil(roundTrips.length*.95)-1],snapshotMaxMs:roundTrips.at(-1),...(presentation?{presentation:{passed:true,mirrors:presentation.mirrorCount,maxError:mirrorMaxError,applyTotalMs:mirrorMs,sharedAssets:true}}:{})};
     }finally{try{engine.scenes.dispose();}finally{engine.scripts.dispose();}}
 }
 
@@ -143,7 +173,7 @@ export async function auditWorkerAuthoredGLB(client,renderer,template,document,r
             for(const [j,a] of targets.entries()){
                 const o=j*17,m=values.subarray(o+1,o+17);
                 if(values[o]!==Number(a.active))throw Error('Authored GLB activation mismatch');
-                if(a.active)maxMatrixError=Math.max(maxMatrixError,compare(m,a.transform.updateSimulation()));
+                if(a.active){const matrix=a.transform.updateSimulation();maxMatrixError=Math.max(maxMatrixError,compare(m,client.targets[j].localMatrix?a.transform.local:matrix));}
                 else{disabledTargets++;if(m.some(v=>v!==0))throw Error('Inactive GLB matrix not cleared');}
             }
             const activePalettes=[];
@@ -203,7 +233,7 @@ export async function auditWorkerAuthoredPresentation(client,renderer,presentati
         comparedSnapshots++;
         await onFrame?.(active,i,reference,state);
     }
-    return {passed:true,scope:'authored GLB visual binding, fixed topology, no local animator or interpolation',mirrors:visual.length,registeredMeshes:meshes.length,activeMeshes:2,comparedSnapshots,maxMatrixError,maxPoseError,...(client.morphs?.length?{morphStates:client.morphs.length,maxMorphError}:{}),applyTotalMs,sharedAssets:true,localAnimator:false,snapshotBytes:buffer.byteLength};
+    return {passed:true,scope:'authored GLB visual binding, unchanged roster, no local animator or interpolation',mirrors:visual.length,registeredMeshes:meshes.length,activeMeshes:2,comparedSnapshots,maxMatrixError,maxPoseError,...(client.morphs?.length?{morphStates:client.morphs.length,maxMorphError}:{}),applyTotalMs,sharedAssets:true,localAnimator:false,snapshotBytes:buffer.byteLength};
 }
 
 // Actual worker vs conventional fixed phase, with processed input and the
@@ -265,7 +295,7 @@ export async function auditWorkerInput(client,document){
         if(Math.hypot(final[0]-initial[0],final[2]-initial[2])<.1||peakY<.2||!changedSamples)throw Error('Input or visual interpolation fixture did not exercise motion');
         const exact=await client.snapshot(buffer),paused=await client.visualSnapshot();
         if(new Float32Array(paused.buffer).some((v,k)=>v!==new Float32Array(exact.buffer)[k]))throw Error('Paused presentation must be exact by default');
-        return {passed:true,scope:'processed input, fixed topology rigid scene, existing source-side TRS/rate interpolation; no skinned interpolation or autonomous browser input pumping',steps:90,snapshots,visualSnapshots,changedSamples,maxError,maxVisualError,peakY,initial,final,snapshotBytes:paused.buffer.byteLength,inputRoundTripTotalMs:inputMs,visualRoundTripTotalMs:visualMs};
+        return {passed:true,scope:'processed input, unchanged roster rigid scene, existing source-side TRS/rate interpolation; no skinned interpolation or autonomous browser input pumping',steps:90,snapshots,visualSnapshots,changedSamples,maxError,maxVisualError,peakY,initial,final,snapshotBytes:paused.buffer.byteLength,inputRoundTripTotalMs:inputMs,visualRoundTripTotalMs:visualMs};
     }finally{engine.scenes.dispose();engine.scripts.dispose();}
 }
 
@@ -329,7 +359,7 @@ export async function auditWorkerPoseInterpolation(client,renderer,presentation,
     await client.pause();const reset=await client.snapshot(skipped.buffer);presentation.apply(reset);
     const pauseSnap=presentation.sample(.5).interpolatedRigs===0;
     if(!skippedSnap||!pauseSnap||!exactPreserved||!changedSamples)throw Error('Pose interpolation discontinuity or fixture coverage');
-    return {passed:true,scope:'consumer-side sampled local TRS and morph; fixed topology, unchanged external matrices, continuous linear tracks only',comparedSnapshots:exact.comparedSnapshots,visualSamples,interpolatedRigs,changedSamples,maxPoseError,maxMorphError,maxMatrixError,exactPreserved,loopSnap,skippedSnap,pauseSnap,snapshotBytes:exact.snapshotBytes,sampleTotalMs,localAnimator:false};
+    return {passed:true,scope:'consumer-side sampled local TRS and morph; unchanged roster, unchanged external matrices, continuous linear tracks only',comparedSnapshots:exact.comparedSnapshots,visualSamples,interpolatedRigs,changedSamples,maxPoseError,maxMorphError,maxMatrixError,exactPreserved,loopSnap,skippedSnap,pauseSnap,snapshotBytes:exact.snapshotBytes,sampleTotalMs,localAnimator:false};
 }
 
 // Exercise the public engine runtime, not a manually stepped worker protocol.
@@ -342,18 +372,38 @@ export async function auditWorkerSession(engine,document,assets,driveInput=null,
     const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const wait=async predicate=>{const deadline=performance.now()+5000;while(!predicate()){if(performance.now()>deadline)throw Error('Worker session did not advance');await delay(10);}};
     const drive=driveInput??(pressed=>{canvas.tabIndex=0;canvas.focus({preventScroll:true});canvas.dispatchEvent(new KeyboardEvent(pressed?'keydown':'keyup',{code:'KeyW',bubbles:true}));});
-    let session;
+    let session,audioMetrics=null;
     try{
         session=await engine.openWorkerScene(document,{assets,remoteInput:true,...options});
+        if(options.remoteAudio){
+            const apply=session.projection.applyAudio,encoder=new TextEncoder();
+            if(!apply||engine.audio.remoteMatrices!==session.projection.audioMatrices)throw Error('Worker audio ownership');
+            audioMetrics={samples:0,jsonEquivalentBytes:0,applyMs:0};
+            session.projection.applyAudio=state=>{
+                const start=performance.now(),stopped=apply(state);audioMetrics.applyMs+=performance.now()-start;
+                audioMetrics.samples++;audioMetrics.jsonEquivalentBytes+=encoder.encode(JSON.stringify(state)).byteLength;
+                return stopped;
+            };
+        }
         if(session.running||session.timing.fixedFrame!==0||engine.clock.fixedFrame!==before)throw Error('Worker session initial ownership');
-        let conventionalRejected=false;try{engine.start();}catch(error){if(!/Close worker scene/.test(error.message))throw error;conventionalRejected=true;}
-        if(!conventionalRejected)throw Error('Conventional simulation was allowed during worker session');
+        let previewRejected=false;try{engine.startPreview();}catch(error){if(!/Close worker scene/.test(error.message))throw error;previewRejected=true;}
+        if(!previewRejected)throw Error('Authoring preview was allowed during worker session');
         const first=await session.step();if(first.fixedFrame!==1||session.running)throw Error('Worker session step mismatch');
         const start=world.guids.get('worker-npc').transform.updateSimulation().slice(),submitted=session.submitted,published=session.published,snapshots=session.samples,snapshotBytes=session.snapshotBytes;
         // Force graphic backpressure, while input and simulation still run.
         engine.canSubmitFrame=()=>false;engine.setFPS(1);
         await session.resume();drive(true);
         await wait(()=>session.timing.fixedFrame>=first.fixedFrame+15&&session.inputSamples>=3);
+        const requested=session.inspectActant('worker-npc');
+        let bounded=false;try{await session.inspectActant('worker-camera');}catch(error){bounded=/unavailable/.test(error.message);}
+        const inspected=await requested,inspectedMatrix=inspected.actant?.worldMatrix;
+        if(!bounded||inspected.fixedFrame<first.fixedFrame+15||!inspectedMatrix||Math.hypot(inspectedMatrix[12]-start[12],inspectedMatrix[14]-start[14])<.05||session.samples!==snapshots)throw Error('Remote inspection depends on graphics or has stale state');
+        if(audioMetrics){
+            const actor=world.guids.get('worker-npc'),matrix=session.projection.audioMatrices.get(actor),graphic=actor.transform.updateSimulation();
+            const moved=Math.hypot(matrix[12]-start[12],matrix[14]-start[14]);
+            if(moved<.05||graphic.some((v,i)=>v!==start[i])||session.samples!==snapshots||session.published!==published||session.submitted!==submitted)throw Error('Worker audio coupled to graphics');
+            Object.assign(audioMetrics,{movementWhileRejected:moved,graphicUnchanged:true,transportScope:'exact audio metadata; JSON-equivalent bytes, not structured-clone wire bytes; no audible playback'});
+        }
         drive(false);await session.pause();
         const end=world.guids.get('worker-npc').transform.updateSimulation(),movement=Math.hypot(end[12]-start[12],end[14]-start[14]);
         const paused=session.report(),pausedBytes=session.buffer.byteLength;
@@ -365,15 +415,40 @@ export async function auditWorkerSession(engine,document,assets,driveInput=null,
         await session.resume();await wait(()=>session.timing.fixedFrame>=stepped.fixedFrame+4&&session.submitted>submitted);
         const live=session.report();await session.close();const count=session.samples;
         await delay(60);
-        if(!session.closed||session.samples!==count||engine._workerScene||world.actants.size!==initialOwners||engine.renderer.meshes.size!==meshCount||engine.renderer.materials.size!==materialCount||engine.clock.fixedFrame!==before)throw Error('Worker session close/resource mismatch');
+        if(!session.closed||session.samples!==count||engine._workerScene||options.remoteAudio&&engine.audio.remoteMatrices!==null||world.actants.size!==initialOwners||engine.renderer.meshes.size!==meshCount||engine.renderer.materials.size!==materialCount||engine.clock.fixedFrame!==before)throw Error('Worker session close/resource mismatch');
         // Immediate engine stop must also prevent stale callbacks and release mirrors.
         session=await engine.openWorkerScene(document,{assets,remoteInput:true,...options});await session.resume();engine.stop();await delay(50);
         if(!session.closed||engine._workerScene||world.actants.size!==initialOwners)throw Error('Worker session abort mismatch');
-        return {passed:true,scope:'engine-owned opt-in '+(options.interpolatePoses?'animated GLB':'rigid')+' scene; autonomous Worker and rAF input/snapshot pump, native input handlers or test processed controls; fixed topology',conventionalRejected,initialStep:first.fixedFrame,stepsWhileGraphicsRejected:paused.timing.fixedFrame-first.fixedFrame,inputSamples:paused.inputSamples,movement,graphicsSubmissionsDuringRejection:paused.submitted-submitted,visualPublicationsDuringRejection:paused.published-published-1,snapshotsDuringRejection:paused.samples-snapshots-1,transferredBytesDuringRejection:paused.snapshotBytes-snapshotBytes-pausedBytes,timingPolls:paused.polls,dropped:paused.timing.droppedSimulationTime,pausedStable:true,manualStep:true,resumed:true,submitted:live.submitted,localClockUnchanged:true,closed:true,aborted:true,sharedAssets:true,...(options.interpolatePoses?{interpolatedRigs:live.interpolatedRigs,interpolatedSamples:live.interpolatedSamples}:{})};
+        return {passed:true,scope:'engine-owned opt-in '+(options.interpolatePoses?'animated GLB':'rigid')+' scene; autonomous Worker and rAF input/snapshot pump, native input handlers or test processed controls; unchanged roster',previewRejected,inspection:{passed:true,bounded,withoutGraphics:true,fixedFrame:inspected.fixedFrame},initialStep:first.fixedFrame,stepsWhileGraphicsRejected:paused.timing.fixedFrame-first.fixedFrame,inputSamples:paused.inputSamples,movement,graphicsSubmissionsDuringRejection:paused.submitted-submitted,visualPublicationsDuringRejection:paused.published-published-1,snapshotsDuringRejection:paused.samples-snapshots-1,transferredBytesDuringRejection:paused.snapshotBytes-snapshotBytes-pausedBytes,timingPolls:paused.polls,dropped:paused.timing.droppedSimulationTime,pausedStable:true,manualStep:true,resumed:true,submitted:live.submitted,localClockUnchanged:true,closed:true,aborted:true,sharedAssets:true,...(audioMetrics?{audio:{...audioMetrics,released:engine.audio.remoteMatrices===null}}:{}),...(options.interpolatePoses?{interpolatedRigs:live.interpolatedRigs,interpolatedSamples:live.interpolatedSamples}:{})};
     }finally{
         engine.canSubmitFrame=originalAdmission;engine.setFPS(originalFPS);await session?.close();
         if(!driveInput&&canvas)canvas.tabIndex=tabIndex;
     }
+}
+
+// Paused inspection and editing use authoritative state, not renderer mirrors.
+export async function auditWorkerInspection(engine,document,assets){
+    const {world}=engine,owners=world.actants.size,localFrame=engine.clock.fixedFrame,admission=engine.canSubmitFrame;
+    let session;
+    try{
+        engine.canSubmitFrame=()=>false;
+        session=await engine.openWorkerScene(document,{assets,remoteInput:true,interpolatePhysics:true});
+        const id='worker-marker',before=await session.inspectActant(id),mirror=world.guids.get(id),samples=session.samples;
+        if(!before.actant?.editable||!mirror||before.actant.enabled)throw Error('Missing editable worker marker');
+        const patch={position:[7,2,3],rotation:[0,.5,0],scale:[2,1,1],enabled:true};
+        const after=await session.editActant(id,patch);
+        const t=after.actant.transform;
+        if(!after.actant.enabled||!after.actant.active||after.fixedFrame!==before.fixedFrame||session.timing.fixedFrame!==before.fixedFrame||session.samples!==samples+1||session.submitted!==0||!mirror.active||t.position.some((v,i)=>v!==patch.position[i])||t.rotation.some((v,i)=>v!==patch.rotation[i])||t.scale.some((v,i)=>v!==patch.scale[i])||mirror.transform.updateSimulation().some((v,i)=>v!==after.actant.worldMatrix[i]))throw Error('Worker edit did not publish exact paused state');
+        const invalid=[[id,{position:[8,2,3],scale:[1,NaN,1]}],[id,{position:Array(3)}],[id,{enabled:1}],[id,{guid:'replacement'}],['worker-npc',{position:[0,0,0]}],['worker-scene',{enabled:false}],['missing-guid',{enabled:true}]];
+        let rejected=0;
+        for(const [guid,change] of invalid){try{await session.editActant(guid,change);}catch(error){if(!/Invalid worker|paused, editable rigid leaf/.test(error.message))throw error;rejected++;}}
+        if(rejected!==invalid.length||session.samples!==samples+1||JSON.stringify(await session.inspectActant(id))!==JSON.stringify(after))throw Error('Invalid edit altered authoritative state');
+        await session.resume();let liveRejected=false;
+        try{await session.editActant(id,{enabled:false});}catch(error){liveRejected=/Pause worker scene/.test(error.message);}
+        await session.pause();if(!liveRejected||!(await session.inspectActant(id)).actant.enabled)throw Error('Live edit was allowed');
+        await session.close();if(world.actants.size!==owners||engine.clock.fixedFrame!==localFrame)throw Error('Inspector ownership leak');
+        return {passed:true,scope:'paused rigid leaf TRS/enable, authoritative edit and exact presentation under graphic rejection; unsafe targets read only',invalidRejected:rejected,liveRejected,exactMirror:true,unchangedClock:true,graphicSubmissions:0,released:true};
+    }finally{engine.canSubmitFrame=admission;await session?.close();}
 }
 
 // Combined mode has distinct exact and sampled matrix blocks. Check controlled
@@ -433,6 +508,602 @@ export async function auditWorkerCombinedMotion(engine,document,assets,onSample=
         const pauseSnap=projection.sample(.5).interpolatedRigs===0;
         if(!skippedSnap||!pauseSnap)throw Error('Combined discontinuity interpolated');
         await session.close();if(world.actants.size!==owners)throw Error('Combined resources not released');
-        return {passed:true,scope:'authored moving GLB, camera and morph; fixed topology; controlled producer phase and consumer joint interpolation',steps:12,visualSamples,interpolatedRigs,movement,maxMotionError,maxCameraError,maxPoseError,maxMorphError,exactPreserved,skippedSnap,pauseSnap,invalidRejected:true,snapshotBytes:bytes,localClockUnchanged:true};
+        return {passed:true,scope:'authored moving GLB, camera and morph; unchanged roster; controlled producer phase and consumer joint interpolation',steps:12,visualSamples,interpolatedRigs,movement,maxMotionError,maxCameraError,maxPoseError,maxMorphError,exactPreserved,skippedSnap,pauseSnap,invalidRejected:true,snapshotBytes:bytes,localClockUnchanged:true};
     }finally{await session?.close();}
+}
+
+// Controlled authored commands travel on polls, not graphical snapshots.
+// The native mixer remains locked: this checks state/lifecycle, not audible sound.
+export async function auditWorkerAudioCommands(engine,document,assets,moduleURL){
+    const audio=engine.audio,originalLoader=audio.clipLoader,admission=engine.canSubmitFrame;
+    if(audio.context||audio.active.size||audio.needsUpdate)throw Error('Audio command audit requires a fresh, locked audio owner');
+    let session;const samples=[],localFrame=engine.clock.fixedFrame;
+    try{
+        audio.clipLoader=()=>{throw Error('Locked audio must not decode');};
+        engine.canSubmitFrame=()=>false;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,remoteInput:true,remoteAudio:true,interpolatePhysics:true});
+        const actor=engine.world.guids.get('worker-npc');
+        const check=(step,sequence,pending,active)=>{
+            if(session.timing.fixedFrame!==step||session.audioSequence!==sequence||audio.pendingClips.has(actor)!==pending||actor.active!==active||audio.context||audio.clipLoad)throw Error('Audio command lifecycle mismatch at '+step);
+            samples.push({step,sequence,pending,active});
+        };
+        const pollStep=async()=>{await session.client.step();await session.capture(false);};
+        await pollStep();check(1,1,true,true);
+        const poll=await session.client.exchange(undefined,{capture:false});
+        if(poll.audioCommands!==undefined||poll.buffer!==undefined)throw Error('Audio command replay or graphic payload on poll');
+        if(audio.pendingBusVolumes.get('sfx')!==.35)throw Error('Audio bus command missing');
+        await pollStep();check(2,2,false,true);
+        await pollStep();check(3,3,true,true);
+        await pollStep();check(4,3,false,false);
+        await session.step();check(5,4,true,true);
+        if(session.submitted!==0||session.polls!==4||session.samples!==2||audio.active.size||engine.clock.fixedFrame!==localFrame)throw Error('Audio command admission mismatch');
+        await session.close();
+        if(audio.pendingClips.size||audio.pendingBusVolumes.size||audio.remoteMatrices!==null)throw Error('Audio command owner not released');
+        return {passed:true,scope:'actual Worker authored script; locked Web Audio owner; manual step and replay-free poll; no decode or audible output',samples,commandBatches:4,pollsWithoutGraphics:4,graphicSubmissions:0,replay:false,busVolume:.35,released:true};
+    }finally{await session?.close();audio.clipLoader=originalLoader;engine.canSubmitFrame=admission;}
+}
+
+// Exercise the actual remote mixer owner without unlocking Web Audio or
+// capturing a graphical snapshot. Component replacement is a voice cut even
+// when the clip GUID and Actant GUID are unchanged.
+export async function auditWorkerDynamicAudio(engine,document,assets,moduleURL){
+    const {audio,world}=engine,loader=audio.clipLoader,admission=engine.canSubmitFrame,owners=world.actants.size,localFrame=engine.clock.fixedFrame;
+    if(audio.context||audio.needsUpdate)throw Error('Dynamic audio audit requires locked audio');
+    let session,mirror;const samples=[];
+    try{
+        audio.clipLoader=()=>{throw Error('Locked audio must not decode');};engine.canSubmitFrame=()=>false;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,remoteInput:true,remoteAudio:true});
+        if(!session.projection.audioMatrices||session.projection.audioMatrices.size)throw Error('Expected empty remote audio owner');
+        const expected=[[true,true,'worker-marker',1],[true,false,'worker-camera',1],[true,true,'worker-camera',2],[false,false,'worker-marker',2],[true,true,'worker-marker',3],[false,false,null,3],[false,false,null,4]];
+        for(let i=0;i<expected.length;i++){
+            await session.client.step();await session.capture(false);
+            const actor=world.guids.get('worker-audio-spawn'),source=!!actor?.getComponent('audioSource'),pending=audio.pendingClips.has(actor);
+            const listener=[...audio.remoteMatrices.keys()].find(a=>a.active&&a.getComponent('audioListener')?.enabled)?.guid??null;
+            const [expectedSource,expectedPending,expectedListener,sequence]=expected[i];
+            if(source!==expectedSource||pending!==expectedPending||listener!==expectedListener||session.audioSequence!==sequence||session.timing.fixedFrame!==i+1)throw Error('Dynamic audio lifecycle mismatch at '+(i+1));
+            if(i===0)mirror=actor;
+            if(i<5&&(actor!==mirror||source&&audio.remoteMatrices.get(actor)[14]!==4)||i>=5&&(!mirror.destroyed||actor))throw Error('Dynamic audio identity or spatial mismatch');
+            samples.push({step:i+1,source,pending,listener,sequence});
+        }
+        if(session.submitted||session.published!==1||session.polls!==7||audio.remoteMatrices.size||audio.pendingClips.size||audio.pendingBusVolumes.get('sfx')!==.6||engine.clock.fixedFrame!==localFrame)throw Error('Dynamic audio admission mismatch');
+        await session.close();
+        if(world.actants.size!==owners||audio.remoteMatrices!==null||audio.needsUpdate)throw Error('Dynamic audio owner leaked');
+        return {passed:true,scope:'actual Worker dynamic audioSource/audioListener, locked audio, no decode or audible output',samples,pollsWithoutGraphics:7,graphicSubmissions:0,replacementCancelled:true,identityPreserved:true,released:true,localClockUnchanged:true};
+    }finally{await session?.close();audio.clipLoader=loader;engine.canSubmitFrame=admission;}
+}
+
+export async function auditWorkerDynamicView(engine,document,assets,moduleURL){
+    const {renderer,world}=engine,resources=renderer.resources,admission=engine.canSubmitFrame,owners=world.actants.size,localFrame=engine.clock.fixedFrame;
+    const refWorld=new World(),clock=new Clock({fps:0}),ref={world:refWorld,root:refWorld.root,clock,renderer,physics:new Physics(refWorld),animation:new AnimationSystem(refWorld),camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+    ref.scripts=new ScriptSystem(ref);ref.scenes=new SceneManager(ref);registerSimulationScripts(ref.scripts);
+    let session,firstCamera,firstLight,maxError=0,compared=0;const samples=[];
+    try{
+        ref.scenes.load(document,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});
+        engine.canSubmitFrame=()=>true;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,remoteInput:true});
+        for(let i=1;i<=6;i++){
+            clock.tick(performance.now(),(dt,t)=>stepSimulation(ref,dt,t),()=>{},{manualFrame:true});
+            await session.client.step();
+            if(i===2||i===3||i===5){engine.canSubmitFrame=()=>false;const count=session.submitted;await session.capture(false);if(session.submitted!==count)throw Error('Dynamic view poll submitted graphics');}
+            engine.canSubmitFrame=()=>true;await session.capture(false,true);
+            const light=world.guids.get('worker-live-light'),camera=world.guids.get('worker-live-camera');
+            if(i===1){firstCamera=camera;firstLight=light;}
+            if(i<5&&(camera!==firstCamera||light!==firstLight)||i>=5&&(camera||light||!firstCamera.destroyed||!firstLight.destroyed))throw Error('Dynamic view identity mismatch');
+            const expected=[...refWorld.query('light')],actual=[...world.query('light')];
+            if(expected.length!==actual.length||expected.some((c,j)=>c.actant.guid!==actual[j].actant.guid||c.intensity!==actual[j].intensity||c.castShadows!==actual[j].castShadows))throw Error('Dynamic light state/order mismatch');
+            const view=session.camera,c=view?.getComponent('camera'),refCamera=ref.camera,rc=refCamera.getComponent('camera');
+            if(view?.guid!==refCamera.guid||c.near!==(rc.near??.1)||c.far!==(rc.far??1000)||c.fov!==(rc.fov??60))throw Error('Dynamic camera state mismatch');
+            for(const a of [...expected.map(c=>c.actant),refCamera]){
+                const m=a.transform.updateSimulation(),n=world.guids.get(a.guid).transform.updateSimulation();
+                for(let j=0;j<16;j++)maxError=Math.max(maxError,Math.abs(m[j]-n[j]));compared++;
+            }
+            if(!Number.isFinite(maxError)||maxError>1e-6)throw Error('Dynamic view matrix mismatch '+maxError);
+            samples.push({step:i,lights:actual.map(c=>c.actant.guid),camera:view.guid,revision:session.topologyRevisions});
+        }
+        if(session.polls!==3||session.submitted!==7||session.topologyRevisions!==5||engine.clock.fixedFrame!==localFrame)throw Error('Dynamic view lifecycle mismatch');
+        await session.close();await resources.waitForRetirements();if(world.actants.size!==owners||resources.retiringBytes)throw Error('Dynamic view owner leak');
+        return {passed:true,scope:'actual Worker dynamic light/camera/controller, main parity and registration order',samples,compared,maxError,pollsWithoutGraphics:3,graphicSubmissions:7,released:true,localClockUnchanged:true};
+    }finally{engine.canSubmitFrame=admission;try{await session?.close();}finally{ref.scenes.dispose();ref.scripts.dispose();}}
+}
+
+// Observe retirement synchronously, before the real queue fence can resolve.
+// The delayed-fence regression separately proves lifetime under a held queue.
+export async function auditWorkerTopology(engine,document,assets,moduleURL){
+    const {renderer,world,audio}=engine,resources=renderer.resources,admission=engine.canSubmitFrame,loader=audio.clipLoader,defer=resources.deferReleases;
+    if(audio.context||audio.active.size||audio.needsUpdate)throw Error('Topology audit requires locked audio');
+    const owners=world.actants.size,localFrame=engine.clock.fixedFrame,meshes=renderer.meshes.size,materials=renderer.materials.size;
+    let session,retiringBytes=0,retained=false,oldBuffers=[];
+    try{
+        audio.clipLoader=()=>{throw Error('Locked audio must not decode');};
+        engine.canSubmitFrame=()=>true;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,remoteAudio:true,interpolatePhysics:true});
+        const actor=world.guids.get('worker-retired-probe');
+        const batch=[...renderer.batches.values()].find(b=>b.items.some(c=>c.actant===actor));
+        if(!batch||batch.items.length!==1||session.submitted!==1)throw Error('Missing retirement batch');
+        oldBuffers=[batch.instances,batch.visible,batch.args];
+        resources.deferReleases=function(work,onError){const result=defer.call(this,work,onError);retiringBytes=this.retiringBytes;retained=oldBuffers.every(b=>this.live.get(b)?.retiring);return result;};
+        engine.canSubmitFrame=()=>false;
+        const poll=async()=>{await session.client.step();await session.capture(false);};
+        await poll();const inspected=await session.inspectActant('worker-dynamic-first');if(inspected.fixedFrame!==1||inspected.actant?.guid!=='worker-dynamic-first'||!inspected.actant.components.some(c=>c.type==='collider'))throw Error('Missing authoritative inspection');
+        if(session.topologyRevisions!==1||!audio.pendingClips.has(actor)||!session.client.targets.some(t=>t.guid==='worker-dynamic-first'))throw Error('Dynamic creation missing');
+        await poll();const retired=await session.inspectActant(actor.guid);if(retired.fixedFrame!==2||retired.actant!==null)throw Error('Stale destroyed inspection');
+        if(session.topologyRevisions!==2||!actor.destroyed||audio.pendingClips.has(actor)||world.guids.has(actor.guid)||[...renderer.batches.values()].some(b=>b.items.some(c=>c.actant===actor))||!retained||!retiringBytes)throw Error('Unsafe GPU retirement or stale audio');
+        resources.deferReleases=defer;
+        await poll();if(session.topologyRevisions!==3||session.client.targets.some(t=>t.guid==='worker-dynamic-first')||!session.client.targets.some(t=>t.guid==='worker-dynamic-second'))throw Error('Dynamic identity replacement mismatch');
+        await resources.waitForRetirements();if(oldBuffers.some(b=>resources.live.has(b)))throw Error('GPU retirement not completed');
+        await session.step();
+        if(session.timing.fixedFrame!==4||session.samples!==2||session.polls!==3||session.submitted!==1||session.retiredMirrors!==1||!world.guids.get('worker-marker').active||renderer.meshes.size!==meshes||renderer.materials.size!==materials||engine.clock.fixedFrame!==localFrame||session.timing.droppedSimulationTime!==0)throw Error('Topology lifecycle mismatch');
+        const snapshotBytes=session.buffer.byteLength;
+        await session.close();if(world.actants.size!==owners||audio.remoteMatrices!==null||resources.retiringBytes!==0)throw Error('Topology owner leak');
+        return {passed:true,scope:'actual Worker rigid authored scene; logical creation/destruction and components; real renderer queue retirement; locked audio, no new visual assets',steps:4,topologyRevision:3,inspection:{created:true,destroyedAbsent:true,withoutGraphics:true},retiredMirrors:1,pollsWithoutGraphics:3,submissionsDuringRejection:0,retainedUntilFence:retained,retiringBytes,retiredBuffers:oldBuffers.length,snapshotBytes,sharedAssets:true,localClockUnchanged:true,released:true};
+    }finally{resources.deferReleases=defer;engine.canSubmitFrame=admission;audio.clipLoader=loader;await session?.close();}
+}
+
+
+// Compare the same authored script with real asset handles on main and logical
+// handles in the Worker. Presentation uses the production renderer and session.
+export async function auditWorkerVisualTopology(engine,document,assets,moduleURL){
+    const {renderer,world}=engine,resources=renderer.resources,admission=engine.canSubmitFrame,defer=resources.deferReleases;
+    const owners=world.actants.size,localFrame=engine.clock.fixedFrame,meshes=renderer.meshes.size,materials=renderer.materials.size;
+    const refWorld=new World(),clock=new Clock({fps:0}),ref={world:refWorld,root:refWorld.root,clock,renderer,physics:new Physics(refWorld),animation:new AnimationSystem(refWorld),camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+    ref.scripts=new ScriptSystem(ref);ref.scenes=new SceneManager(ref);registerSimulationScripts(ref.scripts);
+    let session,firstMirror,oldBuffers=[],retained=false,retiringBytes=0,maxError=0,layoutBytes=0,compared=0;
+    const batchesFor=a=>[...renderer.batches.values()].filter(b=>b.items.some(c=>c.actant===a));
+    try{
+        ref.scenes.load(document,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});
+        ref.animation.update(0,ref.camera,{simulationHz:1/clock.step,deferRenderPoses:true});updateCameraController(ref.camera,null,0,ref.physics);
+        engine.canSubmitFrame=()=>true;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,interpolatePhysics:true});
+        const initial=batchesFor(world.guids.get('worker-tip'))[0];
+        if(!initial||initial.capacity>=initial.items.length+3)throw Error('Visual topology fixture does not force batch growth');
+        oldBuffers=[initial.instances,initial.visible,initial.args];
+        const baseCapacity=initial.capacity,baseCount=initial.items.length;
+        let grownCapacity=0;
+        for(let i=1;i<=5;i++){
+            clock.tick(performance.now(),(dt,t)=>stepSimulation(ref,dt,t),()=>{},{manualFrame:true});
+            const before=session.report();engine.canSubmitFrame=()=>false;
+            await session.client.step();await session.capture(false);
+            if(session.samples!==before.samples||session.submitted!==before.submitted||session.topologyRevisions!==Math.min(i,4))throw Error('Visual topology poll mismatch');
+            if(i<=4)layoutBytes+=JSON.stringify(session.client.targets).length;
+            const first=world.guids.get('worker-visual-1');
+            if(i===1){
+                firstMirror=first;
+                if(!first||first.active||batchesFor(first).length||oldBuffers.some(b=>!resources.live.has(b)))throw Error('New mirror published before image');
+                resources.deferReleases=function(work,onError){
+                    const result=defer.call(this,work,onError);
+                    retained=oldBuffers.every(b=>this.live.get(b)?.retiring);retiringBytes=this.retiringBytes;return result;
+                };
+            }
+            if(i===2&&(!first||first!==firstMirror||first.getComponent('render')||batchesFor(first).length))throw Error('Render component removal did not preserve identity');
+            if(i===3&&(first!==firstMirror||!first.getComponent('render')||world.guids.has('worker-visual-2')||world.guids.has('worker-visual-3')))throw Error('Reattached render or destruction mismatch');
+            if(i>=4&&(!firstMirror.destroyed||first||world.guids.get('worker-npc')?.getComponent('render')))throw Error('Final visual topology mismatch');
+            engine.canSubmitFrame=()=>true;await session.capture(false,true);
+            resources.deferReleases=defer;
+            if(i===1){
+                const grown=batchesFor(first)[0];grownCapacity=grown?.capacity??0;
+                if(!retained||!retiringBytes||grownCapacity<=baseCapacity||grown.items.length!==baseCount+3)throw Error('Unsafe batch growth retirement');
+            }
+            for(const source of refWorld.actants.values()){
+                if(source===refWorld.root)continue;
+                const c=source.getComponent('render'),mirror=world.guids.get(source.guid),actual=mirror?.getComponent('render');
+                if(!!c!==!!actual)throw Error('Render component parity mismatch');
+                if(!c)continue;
+                if(actual.mesh!==c.mesh||actual.material!==c.material||actual.castShadows!==c.castShadows||actual.enabled!==c.enabled||actual.color?.some((v,j)=>v!==c.color?.[j])||mirror.active!==source.active)throw Error('Render asset/state parity mismatch');
+                if(source.active){
+                    const a=source.transform.updateSimulation(),b=mirror.transform.updateSimulation();
+                    for(let k=0;k<16;k++)maxError=Math.max(maxError,Math.abs(a[k]-b[k]));
+                    if(!Number.isFinite(maxError)||maxError>1e-6||batchesFor(mirror).length!==1)throw Error('Visual topology transform or batch mismatch');
+                }
+                compared++;
+            }
+        }
+        await resources.waitForRetirements();
+        if(oldBuffers.some(b=>resources.live.has(b))||session.retiredMirrors!==3||session.polls!==5||session.submitted!==6||renderer.meshes.size!==meshes||renderer.materials.size!==materials||engine.clock.fixedFrame!==localFrame||session.timing.droppedSimulationTime!==0)throw Error('Visual topology lifetime mismatch');
+        const snapshotBytes=session.buffer.byteLength;
+        await session.close();if(world.actants.size!==owners||resources.retiringBytes!==0)throw Error('Visual topology leak');
+        return {passed:true,scope:'authored rigid resident render handles; same script main vs Worker; production renderer batch growth and deferred retirement',steps:5,topologyRevisions:4,pollsWithoutGraphics:5,compared,baseCapacity,grownCapacity,retainedUntilFence:retained,retiringBytes,retiredMirrors:3,maxError,layoutJSONEquivalentBytes:layoutBytes,snapshotBytes,sharedAssets:true,localClockUnchanged:true,released:true};
+    }finally{resources.deferReleases=defer;engine.canSubmitFrame=admission;try{await session?.close();}finally{ref.scenes.dispose();ref.scripts.dispose();}}
+}
+
+// Independent prefab instances have different GUIDs in each simulation. Compare
+// the authored names and transforms, while checking uniqueness within each run.
+export async function auditWorkerPrefabTopology(engine,document,assets,moduleURL,{catalog=false,nativeFrames=null,onNativeSample=null}={}){
+    const {renderer,world}=engine,resources=renderer.resources,admission=engine.canSubmitFrame,defer=resources.deferReleases;
+    const owners=world.actants.size,localFrame=engine.clock.fixedFrame,meshes=renderer.meshes.size,materials=renderer.materials.size;
+    const refWorld=new World(),clock=new Clock({fps:0}),ref={world:refWorld,root:refWorld.root,clock,renderer,physics:new Physics(refWorld),animation:new AnimationSystem(refWorld),camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+    ref.scripts=new ScriptSystem(ref);ref.scenes=new SceneManager(ref);registerSimulationScripts(ref.scripts);
+    const issued=new Set(),live=new Set();let session,compared=0,maxError=0,oldBuffers=[],retained=false,retiringBytes=0,layoutBytes=0,catalogMaterial=null,catalogOpenMs=0,nativeCompared=0,maxNativeMatrixError=0,maxNativePoseError=0,maxNativeMorphError=0,cutSnaps=0,interpolatedSamples=0,rejectedNativeLayouts=0,sessionMeshes=0,sessionMaterials=0,nativeOwners=null,nativeRoster=null;
+    const batchFor=a=>[...renderer.batches.values()].find(b=>b.items.some(c=>c.actant===a));
+    try{
+        const prefabs=catalog?makeRuntimePrefabCatalog():[];
+        if(catalog){
+            catalogMaterial=renderer.createMaterial({color:[.1,.9,.2,1]});
+            assets=new Map([...assets,['catalog-material',catalogMaterial]]);
+            ref.scenes.setPrefabCatalog(prefabs,assets);
+        }
+        // Rigid reference still uses the conventional scene codec and scripts.
+        // Native deformation reference comes from the same previously sampled
+        // native scene (only the outer identity group is added to this scene).
+        let refDocument=document;
+        if(nativeFrames){
+            refDocument=structuredClone(document);
+            const group=refDocument.entities['worker-glb-scene'];
+            for(const id of [group.resource_id,...group.children])delete refDocument.entities[id];
+            refDocument.entities[refDocument.root].children=refDocument.entities[refDocument.root].children.filter(id=>id!==group.resource_id);
+        }
+        ref.scenes.load(refDocument,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});
+        engine.canSubmitFrame=()=>true;
+        const start=performance.now();
+        session=await engine.openWorkerScene(document,{assets,moduleURL,interpolatePhysics:true,prefabs,...(nativeFrames?{interpolatePoses:true,morph:true}:{})});
+        catalogOpenMs=performance.now()-start;
+        sessionMeshes=renderer.meshes.size;sessionMaterials=renderer.materials.size;
+        if(nativeFrames){
+            nativeRoster=new Map(session.client.targets.filter(t=>t.source).map(t=>[t.guid,t.source.rootGuid+'/'+t.source.key]));
+            nativeOwners=new Map([...world.actants.values()].filter(a=>nativeFrames[0].has(authoredIdentity(a))&&getGLBSourceIdentity(a)).map(a=>[authoredIdentity(a),a]));
+            if(nativeRoster.size!==36||nativeOwners.size!==9||session.client.poses.length!==3||session.client.morphs.length!==3)throw Error('Mixed initial native roster mismatch');
+        }
+        const compare=(a,b)=>{if(!a||!b||a.length!==b.length||a.some(v=>!Number.isFinite(v)))throw Error('Invalid mixed native state');return a.reduce((max,v,i)=>Math.max(max,Math.abs(v-b[i])),0);};
+        for(let i=1;i<=6;i++){
+            clock.tick(performance.now(),(dt,t)=>stepSimulation(ref,dt,t),()=>{},{manualFrame:true});
+            const before=session.report();engine.canSubmitFrame=()=>false;
+            if(i===5){
+                const batch=batchFor([...world.actants.values()].find(a=>a.name==='Prefab A'));
+                if(!batch)throw Error('Missing prefab retirement batch');
+                oldBuffers=[batch.instances,batch.visible,batch.args];
+                resources.deferReleases=function(work,onError){const result=defer.call(this,work,onError);retained=oldBuffers.every(b=>this.live.get(b)?.retiring);retiringBytes=this.retiringBytes;return result;};
+            }
+            await session.client.step();await session.capture(false);resources.deferReleases=defer;
+            if(session.samples!==before.samples||session.submitted!==before.submitted||session.timing.fixedFrame!==i)throw Error('Prefab poll transferred graphics');
+            if(session.topologyRevisions!==before.topologyRevision)layoutBytes+=JSON.stringify(session.client.targets).length;
+            const targets=session.client.targets.filter(t=>t.name.startsWith('Prefab ')),next=new Set(targets.map(t=>t.guid));
+            if(next.size!==targets.length||targets.length!==(i<=4?4:0))throw Error('Prefab roster mismatch');
+            for(const guid of next){if(!live.has(guid)&&issued.has(guid))throw Error('Prefab GUID reused');issued.add(guid);}
+            live.clear();for(const guid of next)live.add(guid);
+            if(i===3&&issued.size!==6)throw Error('Recreated prefab did not receive fresh identities');
+            if(i===5&&(!retained||!retiringBytes))throw Error('Prefab GPU resources retired prematurely');
+            engine.canSubmitFrame=()=>true;await session.capture(false,true);
+            if(nativeFrames){
+                const {client,projection}=session,reference=nativeFrames[i];
+                if(client.targets.filter(t=>t.source).length!==nativeRoster.size||client.targets.some(t=>t.source&&nativeRoster.get(t.guid)!==t.source.rootGuid+'/'+t.source.key))throw Error('Mixed native identities changed');
+                if(i===1){
+                    const layout={topologyRevision:session.topologyRevisions+1,targets:client.targets,poses:client.poses,morphs:client.morphs};
+                    for(const invalid of [
+                        {...layout,targets:layout.targets.filter(t=>t.guid!==client.poses[0].guid)},
+                        {...layout,poses:layout.poses.map((p,j)=>j?p:{...p,offset:p.offset+1})},
+                        {...layout,morphs:layout.morphs.map((m,j)=>j?m:{...m,offset:m.offset+1})}
+                    ]){
+                        let rejected=false;try{projection.reconcileTopology(invalid);}catch(error){if(!/native worker topology removed|invalid worker topology pose layout|invalid worker topology morph layout/.test(error.message))throw error;rejected=true;}
+                        if(!rejected)throw Error('Invalid mixed layout accepted');rejectedNativeLayouts++;
+                    }
+                }
+                for(const [key,a] of nativeOwners){
+                    const expected=reference.get(key);
+                    if(a.destroyed||authoredIdentity(a)!==key||a.active!==expected?.active)throw Error('Mixed native identity or activation mismatch');
+                    if(a.active){
+                        maxNativeMatrixError=Math.max(maxNativeMatrixError,compare(a.transform.updateSimulation(),expected.matrix));
+                        const mesh=a.getComponent('render')?.mesh;
+                        if(mesh?.skinActor){
+                            const rig=mesh.skinActor;
+                            if(rig.getComponent('animator')||!mesh.morphState?.external)throw Error('Mixed local animator active');
+                            maxNativePoseError=Math.max(maxNativePoseError,compare(renderer.skinning.poseFor(mesh).palette,reference.get(authoredIdentity(rig)).palette));
+                            maxNativeMorphError=Math.max(maxNativeMorphError,compare(mesh.morphState.output,expected.weights));
+                            nativeCompared++;
+                        }
+                    }
+                }
+                if(Math.max(maxNativeMatrixError,maxNativePoseError,maxNativeMorphError)>1e-5)throw Error('Mixed native exact state parity');
+                await onNativeSample?.(session.camera,i,reference);
+                const visual=await client.visualSnapshot(undefined,.5);
+                projection.apply(visual);
+                const sample=projection.sample(.5);
+                if(session.topologyRevisions!==before.topologyRevision){
+                    if(sample.interpolatedRigs!==0)throw Error('Mixed topology cut blended stale poses');cutSnaps++;
+                }else if(sample.interpolatedRigs)interpolatedSamples++;
+                projection.sample(1);
+            }
+            const refs=[...refWorld.actants.values()].filter(a=>a.name.startsWith('Prefab '));
+            if(refs.length!==targets.length)throw Error('Prefab main/Worker count mismatch');
+            for(const source of refs){
+                const target=targets.find(t=>t.name===source.name),mirror=world.guids.get(target?.guid),c=source.getComponent('render'),actual=mirror?.getComponent('render');
+                if(!actual||actual.mesh!==c.mesh||actual.material!==c.material||mirror.active!==source.active)throw Error('Prefab render parity mismatch');
+                if(source.active){
+                    const a=source.transform.updateSimulation(),b=mirror.transform.updateSimulation();
+                    for(let k=0;k<16;k++)maxError=Math.max(maxError,Math.abs(a[k]-b[k]));
+                    if(!batchFor(mirror)||!Number.isFinite(maxError)||maxError>1e-6)throw Error('Prefab transform/batch parity mismatch');
+                    if(i===2&&source.name==='Prefab A'&&a[12]<=2)throw Error('Prefab script did not update');
+                }
+                compared++;
+            }
+        }
+        await resources.waitForRetirements();
+        if(issued.size!==6||session.retiredMirrors!==6||session.polls!==6||oldBuffers.some(b=>resources.live.has(b))||renderer.meshes.size!==sessionMeshes||renderer.materials.size!==sessionMaterials||engine.clock.fixedFrame!==localFrame||session.timing.droppedSimulationTime!==0||!refWorld.guids.get('worker-marker').active)throw Error('Prefab lifecycle mismatch');
+        if(nativeFrames&&(!cutSnaps||!nativeCompared))throw Error('Mixed topology test did not cover layout cuts');
+        await session.close();if(world.actants.size!==owners||resources.retiringBytes!==0||renderer.meshes.size!==meshes||renderer.materials.size!==materials+Number(catalog))throw Error('Prefab resource leak');
+        return {passed:true,scope:nativeFrames?'rigid catalog and fixed native GLB rigs; exact matrices, palettes and morphs across layout changes; renderer queue retirement':catalog?'registered rigid prefab GUIDs and exclusive resident catalog material; same scripts main/Worker; renderer queue retirement':'same v1 resident rigid prefab document and authored scripts in main and Worker; independent runtime GUIDs; renderer queue retirement',...(catalog?{catalogPrefabs:prefabs.length,catalogJSONEquivalentBytes:JSON.stringify(prefabs).length}:{}),...(nativeFrames?{nativeCompared,maxNativeMatrixError,maxNativePoseError,maxNativeMorphError,cutSnaps,interpolatedSamples,rejectedNativeLayouts,nativeTargets:nativeRoster.size,nativeMirrors:nativeOwners.size}:{}),sessionOpenMs:catalogOpenMs,steps:6,instancesCreated:3,issuedGuids:issued.size,retiredMirrors:6,pollsWithoutGraphics:6,compared,maxError,retainedUntilFence:retained,retiringBytes,layoutJSONEquivalentBytes:layoutBytes,sharedAssets:true,localClockUnchanged:true,released:true};
+    }finally{resources.deferReleases=defer;engine.canSubmitFrame=admission;try{await session?.close();}finally{try{ref.scenes.dispose();ref.scripts.dispose();}finally{if(catalogMaterial)releaseGLBResources(renderer,[],[catalogMaterial],[]);}}}
+}
+
+// Retire complete native source groups while presentation is rejected. Compare
+// surviving native actors against the independent exact native scene oracle.
+export async function auditWorkerNativeRetirement(engine,document,assets,moduleURL,referenceFrames){
+    const {renderer,world}=engine,resources=renderer.resources,admission=engine.canSubmitFrame,defer=resources.deferReleases;
+    const skin=renderer.skinning,ownerCount=world.actants.size,meshCount=renderer.meshes.size,skinCount=skin.meshes.size,assetCount=skin.assets.size,frame=engine.clock.fixedFrame;
+    const ids=['worker-glb-a','worker-glb-disabled','worker-glb-b'];
+    let session,retiredBuffers=0,retiringBytes=0,compared=0,maxError=0;
+    const roster=[],snapshotBytes=[];
+    const error=(a,b)=>{if(!a||!b||a.length!==b.length||a.some(v=>!Number.isFinite(v)))throw Error('Invalid surviving native state');return a.reduce((max,v,i)=>Math.max(max,Math.abs(v-b[i])),0);};
+    try{
+        engine.canSubmitFrame=()=>true;
+        session=await engine.openWorkerScene(document,{assets,moduleURL,interpolatePhysics:true,interpolatePoses:true,morph:true});
+        const {client,projection}=session,initial=client.targets.filter(t=>t.source),oldGuids=new Set(initial.map(t=>t.guid));
+        if(initial.length!==36||client.poses.length!==3||client.morphs.length!==3)throw Error('Native retirement initial layout mismatch');
+        const nativeMirrors=[...world.actants.values()].filter(a=>initial.some(t=>t.source.rootGuid+'/'+t.source.key===authoredIdentity(a)));
+        for(let step=1;step<=6;step++){
+            const rootGuid=step%2?ids[(step-1)/2]:null,before=session.report(),oldSkin=[...skin.meshes].filter(m=>getGLBSourceIdentity(m.skinActor)?.rootGuid===rootGuid);
+            const outputs=new Set(oldSkin.flatMap(m=>{const out=skin.resolveMesh(m);return out?[out.vertex,out.palette,out.morphWeights].filter(Boolean):[];}));
+            const retired=new Set();
+            resources.deferReleases=function(work,onError){const result=defer.call(this,work,onError);for(const b of outputs)if(this.live.get(b)?.retiring)retired.add(b);retiringBytes=Math.max(retiringBytes,this.retiringBytes);return result;};
+            engine.canSubmitFrame=()=>false;
+            await client.step();await session.capture(false);resources.deferReleases=defer;
+            if(session.samples!==before.samples||session.submitted!==before.submitted||session.timing.fixedFrame!==step)throw Error('Native retirement poll transferred graphics');
+            if(rootGuid&&(client.targets.some(t=>t.source?.rootGuid===rootGuid)||oldSkin.some(m=>skin.meshes.has(m))))throw Error('Native retirement retained active owner');
+            if(rootGuid&&outputs.size&&retired.size!==outputs.size)throw Error('Native output retired before GPU fence');
+            retiredBuffers+=retired.size;
+            await resources.waitForRetirements();
+            if([...retired].some(b=>resources.live.has(b)))throw Error('Native output retirement leak');
+            const rigs=3-Math.ceil(step/2);
+            if(client.poses.length!==rigs||client.morphs.length!==rigs||client.targets.filter(t=>t.source).length!==rigs*12||client.targets.some(t=>t.source&&!oldGuids.has(t.guid)))throw Error('Native retirement layout mismatch');
+            engine.canSubmitFrame=()=>true;await session.capture(false,true);
+            const reference=referenceFrames[step];
+            for(const a of nativeMirrors){
+                if(a.destroyed)continue;
+                const expected=reference.get(authoredIdentity(a));
+                if(!expected||a.active!==expected.active)throw Error('Native survivor activation mismatch');
+                if(!a.active)continue;
+                maxError=Math.max(maxError,error(a.transform.updateSimulation(),expected.matrix));
+                const mesh=a.getComponent('render')?.mesh;
+                if(mesh?.skinActor){maxError=Math.max(maxError,error(skin.poseFor(mesh).palette,reference.get(authoredIdentity(mesh.skinActor)).palette),error(mesh.morphState.output,expected.weights));compared++;}
+            }
+            if(maxError>1e-5)throw Error('Native survivor parity');
+            const visual=await client.visualSnapshot(undefined,.5);projection.apply(visual);projection.sample(.5);projection.sample(1);
+            roster.push(rigs);snapshotBytes.push(visual.buffer.byteLength);
+        }
+        if(!compared||!retiredBuffers||!retiringBytes||session.timing.droppedSimulationTime!==0||engine.clock.fixedFrame!==frame||skin.meshes.size!==skinCount||skin.assets.size!==assetCount||nativeMirrors.some(a=>!a.destroyed))throw Error('Native retirement lifecycle mismatch');
+        await session.close();
+        if(world.actants.size!==ownerCount||renderer.meshes.size!==meshCount||resources.retiringBytes)throw Error('Native retirement resource leak');
+        return {passed:true,scope:'whole resident GLB roots, surviving exact pose/morph/matrices, native GPU output retirement; no new native roots',steps:6,retiredRoots:3,roster,snapshotBytes,compared,maxError,retiredBuffers,retiringBytes,retainedUntilFence:true,sharedAssets:true,localClockUnchanged:true,released:true};
+    }finally{resources.deferReleases=defer;engine.canSubmitFrame=admission;await session?.close();}
+}
+
+// Independent main/Worker instances: compare by authored prefab name and
+// source key, never by the independently issued runtime GUID.
+export async function auditWorkerNativeSpawn(engine,document,assets,moduleURL,prefabs,{deferred=false}={}){
+    const {renderer,world}=engine,{resources,skinning:skin}=renderer,admission=engine.canSubmitFrame,defer=resources.deferReleases;
+    const baseline={owners:world.actants.size,meshes:renderer.meshes.size,skin:skin.meshes.size,assets:skin.assets.size},frame=engine.clock.fixedFrame;
+    const clock=new Clock({fps:0}),ref={world,root:world.root,clock,renderer,physics:new Physics(world),animation:renderer.animation,camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+    ref.scripts=new ScriptSystem(ref);ref.scenes=new SceneManager(ref);registerSimulationScripts(ref.scripts);
+    const frames=[],key=a=>{const s=getGLBSourceIdentity(a);return s&&world.guids.get(s.rootGuid)?.name+'/'+s.key;};
+    const compare=(a,b)=>{if(!a||!b||a.length!==b.length||a.some(v=>!Number.isFinite(v)))throw Error('Invalid native prefab state');return a.reduce((max,v,i)=>Math.max(max,Math.abs(v-b[i])),0);};
+    let session,compared=0,maxError=0,retiredBuffers=0,retiringBytes=0,rejected=0,retained=false;
+    const issued=new Set(),live=new Set(),roster=[],snapshotBytes=[];
+    let unblock,requests=0,waitingSteps=0,cancellations=0;const gate=new Promise(resolve=>unblock=resolve);
+    try{
+        ref.scenes.setPrefabCatalog(prefabs,assets);
+        const root=ref.scenes.load(document,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});
+        for(let i=1;i<=6;i++){
+            clock.tick(performance.now(),(dt,t)=>stepSimulation(ref,dt,t),()=>{},{manualFrame:true});
+            const nodes=[root],state=new Map();
+            for(let j=0;j<nodes.length;j++){
+                const a=nodes[j],id=key(a);nodes.push(...a.children);
+                if(!id||!a.active)continue;
+                const mesh=a.getComponent('render')?.mesh,c=mesh?.skinActor?.getComponent('animator');
+                state.set(id,{matrix:a.transform.updateSimulation().slice(),palette:ref.animation.getPose(a)?.palette.slice(),weights:c&&mesh.morphState?.sample(c.clip,ref.animation.getSampleTime(mesh.skinActor),ref.animation.getBlendSample(mesh.skinActor)).slice()});
+            }
+            frames.push(state);
+        }
+    }finally{ref.scenes.dispose();ref.scripts.dispose();}
+    try{
+        engine.canSubmitFrame=()=>true;
+        const available=deferred?new Map(assets):assets;
+        if(deferred)available.delete('robot');
+        session=await engine.openWorkerScene(document,{assets:available,moduleURL,prefabs:deferred?[]:prefabs,interpolatePhysics:true,interpolatePoses:true,morph:true,...(deferred?{deferredPrefabs:prefabs.map(([id])=>id),preparePrefab:async(id,signal)=>{
+            requests++;
+            if(requests===1)await new Promise((_,reject)=>{
+                const cancel=()=>{cancellations++;reject(signal.reason);};
+                if(signal.aborted)cancel();else signal.addEventListener('abort',cancel,{once:true});
+            });
+            await gate;signal.throwIfAborted();available.set('robot',assets.get('robot'));
+            return {document:prefabs.find(([key])=>key===id)[1],rollback:()=>available.delete('robot')};
+        }}:{})});
+        const {client,projection}=session;
+        if(client.poses.length||client.morphs.length)throw Error('Native prefab initial layout not empty');
+        if(deferred){
+            engine.canSubmitFrame=()=>false;const initial=session.report();
+            for(let i=0;i<3;i++){
+                await client.step();await session.capture(false);waitingSteps++;
+                if(i===0){await session.finishPrefabLoad({cancelPending:true});if(cancellations!==1||session.prefabLoad)throw Error('Deferred native prefab cancellation failed');}
+            }
+            if(requests!==2||client.poses.length||client.morphs.length||session.samples!==initial.samples||session.submitted!==initial.submitted||session.timing.fixedFrame!==waitingSteps)throw Error('Deferred native prefab blocked simulation, failed to retry or published early');
+            unblock();await session.finishPrefabLoad();
+        }
+        for(let i=1;i<=6;i++){
+            const before=session.report(),oldSkin=[...skin.meshes].filter(m=>key(m.skinActor)?.startsWith('Native ')),outputs=new Set(oldSkin.flatMap(m=>{const out=skin.resolveMesh(m);return out?[out.vertex,out.palette,out.morphWeights].filter(Boolean):[];})),retired=new Set();
+            resources.deferReleases=function(work,onError){const result=defer.call(this,work,onError);for(const b of outputs)if(this.live.get(b)?.retiring)retired.add(b);retiringBytes=Math.max(retiringBytes,this.retiringBytes);return result;};
+            if(i===1){
+                const reconcile=projection.reconcileTopology;
+                projection.reconcileTopology=(state,options)=>{
+                    if(!state.targets)return reconcile(state,options);
+                    projection.reconcileTopology=reconcile;
+                    const count=world.actants.size;
+                    for(const targets of [state.targets.map(t=>t.modelAsset?{...t,modelAsset:'invalid'}:t),state.targets.filter(t=>t.source?.key!=='skin:0')]){
+                        let failed=false;try{reconcile({...state,targets},options);}catch{failed=true;}
+                        if(!failed||world.actants.size!==count)throw Error('Invalid native prefab layout published');rejected++;
+                    }
+                    return reconcile(state,options);
+                };
+            }
+            engine.canSubmitFrame=()=>false;
+            await client.step();await session.capture(false);resources.deferReleases=defer;
+            if(session.samples!==before.samples||session.submitted!==before.submitted||session.timing.fixedFrame!==i+waitingSteps)throw Error('Native spawn poll transferred graphics');
+            const next=new Set(client.targets.filter(t=>t.source).map(t=>t.guid));
+            for(const guid of next){if(!live.has(guid)&&issued.has(guid))throw Error('Native prefab GUID reused');issued.add(guid);}
+            live.clear();for(const guid of next)live.add(guid);
+            retiredBuffers+=retired.size;retained||=retired.size>0;
+            await resources.waitForRetirements();if([...retired].some(b=>resources.live.has(b)))throw Error('Native prefab retirement leak');
+            engine.canSubmitFrame=()=>true;await session.capture(false,true);
+            const expected=frames[i-1],actual=[...world.actants.values()].filter(a=>a.active&&key(a)?.startsWith('Native '));
+            if(actual.length!==expected.size/4||next.size!==expected.size)throw Error('Native prefab active roster mismatch '+actual.length+'/'+expected.size);
+            for(const a of actual){
+                const e=expected.get(key(a));if(!e)throw Error('Native prefab source missing');
+                maxError=Math.max(maxError,compare(a.transform.updateSimulation(),e.matrix));
+                const mesh=a.getComponent('render')?.mesh;
+                if(mesh?.skinActor){maxError=Math.max(maxError,compare(skin.poseFor(mesh).palette,expected.get(key(mesh.skinActor)).palette),compare(mesh.morphState.output,e.weights));compared++;}
+            }
+            if(maxError>1e-5)throw Error('Native prefab parity '+maxError);
+            roster.push(client.poses.length);snapshotBytes.push(session.buffer.byteLength);
+        }
+        if(roster.join()!=='1,2,1,2,0,0'||issued.size!==36||!retained||!compared||rejected!==2||engine.clock.fixedFrame!==frame||session.timing.droppedSimulationTime)throw Error('Native prefab lifecycle mismatch '+JSON.stringify({roster,issued:issued.size,retained,compared,rejected}));
+        await session.close();
+        if(world.actants.size!==baseline.owners||renderer.meshes.size!==baseline.meshes||skin.meshes.size!==baseline.skin||skin.assets.size!==baseline.assets||resources.retiringBytes)throw Error('Native prefab resource leak');
+        return {passed:true,scope:deferred?'deferred native GLB admission with delayed owner availability (not file I/O); exact matrices/skin/morph and GPU retirement':'resident native GLB prefab from empty scene; same authored script main/Worker; exact matrices/skin/morph and GPU retirement',...(deferred?{waitingSteps,requests,cancellations}:{}),steps:6,issuedGuids:issued.size,roster,snapshotBytes,compared,maxError,rejectedLayouts:rejected,retiredBuffers,retiringBytes,retainedUntilFence:retained,localClockUnchanged:true,released:true};
+    }finally{unblock();resources.deferReleases=defer;engine.canSubmitFrame=admission;await session?.close();}
+}
+
+// Compare the production loops, not manual step round trips. Every window
+// starts from the same authored document and uses the same renderer and cap.
+// This is an audit, not a policy for automatically selecting execution.
+export async function auditRuntimeComparison(engine,document,assets,moduleURL,{interpolatePoses=false,windowMs=2000,warmupMs=500,onProgress=()=>{}}={}){
+    const {renderer,world}=engine,visibility=globalThis.document,originalCamera=engine.camera,originalFPS=engine.clock.fps;
+    if(engine.running||engine._workerScene||engine.scenes.current||[...world.actants.values()].some(a=>a!==world.root&&a.active))throw Error('Runtime comparison requires an isolated stopped viewport');
+    const owners=world.actants.size,meshCount=renderer.meshes.size,materialCount=renderer.materials.size;
+    const hadReference=Object.hasOwn(engine,'fixedSystems');if(!hadReference)prepareReferenceLoop(engine,{interpolatePhysics:true});
+    const oldTypes=new Set(engine.scripts.types.keys()),oldFrames=[...engine.frameSystems],track=engine.trackFrameSubmission,oldError=engine.onError;
+    const releaseQuality=engine.quality.suspend(),results=[];
+    let session,root,error=null,hidden=!!visibility?.hidden,samples=null,startup=null;
+    const onVisibility=()=>{if(visibility.hidden)hidden=true;};
+    const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const check=()=>{if(hidden||visibility?.hidden)throw Error('Runtime comparison interrupted: hidden tab');if(error)throw error;if(engine.disposed||engine.deviceLoss)throw Error('Runtime comparison interrupted: device unavailable');};
+    const stats=values=>{if(!values.length)return null;values.sort((a,b)=>a-b);const q=p=>values[Math.min(values.length-1,Math.ceil(values.length*p)-1)];return {samples:values.length,p50:q(.5),p95:q(.95),p99:q(.99),max:values.at(-1)};};
+    async function cleanup(){
+        samples=null;startup=null;
+        if(session){await session.close();session=null;}
+        else engine.stop();
+        if(!engine.deviceLoss&&!engine.disposed)await engine.device.queue.onSubmittedWorkDone();
+        if(root){engine.scenes.unload(root);root=null;}
+        if(!engine.deviceLoss&&!engine.disposed)renderer.rebuild();
+    }
+    visibility?.addEventListener('visibilitychange',onVisibility);
+    engine.onError=e=>{error=e;};
+    engine.frameSystems.clear();
+    engine.trackFrameSubmission=function(){
+        if(startup&&startup.first===null)startup.first=performance.now();
+        if(samples){const now=performance.now();if(samples.last!==null)samples.intervals.push(now-samples.last);samples.last=now;
+            const ms=renderer.stats.cpuSubmitMs;if(Number.isFinite(ms))samples.submit.push(ms);
+        }
+        return track.call(this);
+    };
+    try{
+        registerSimulationScripts(engine.scripts);engine.setFPS(60);
+        for(const mode of ['main','worker','worker','main']){
+            check();onProgress(mode,results.length+1);
+            const localBefore=engine.clock.fixedFrame,openStart=performance.now();startup={first:null};
+            if(mode==='worker'){
+                session=await engine.openWorkerScene(document,{assets,moduleURL,interpolatePhysics:true,morph:true,interpolatePoses,remoteAudio:true});
+                await session.resume();
+            }else{
+                root=engine.scenes.load(document,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});startReferenceLoop.call(engine);
+            }
+            const startReturnMs=performance.now()-openStart;
+            await delay(warmupMs);check();
+            const before=engine.framePipelineReport(),remoteBefore=session?.report(),start=performance.now();
+            samples={last:null,intervals:[],submit:[]};
+            await delay(windowMs);check();
+            const seconds=(performance.now()-start)/1000,after=engine.framePipelineReport(),remoteAfter=session?.report(),measured=samples;samples=null;
+            if(mode==='worker'&&(!session.running||engine.clock.fixedFrame!==localBefore)||mode==='main'&&!engine.running)throw Error('Runtime comparison simulation ownership');
+            const frames=after.submitted-before.submitted,fixedSteps=after.fixedSteps-before.fixedSteps,dropped=after.droppedSimulationTime-before.droppedSimulationTime;
+            if(frames<2||fixedSteps<1||dropped<0)throw Error('Runtime comparison did not advance');
+            results.push({mode,seconds,startReturnMs,firstSubmissionMs:startup.first===null?null:startup.first-openStart,frames,submissionsPerSecond:frames/seconds,fixedSteps,fixedStepsPerSecond:fixedSteps/seconds,droppedSimulationTime:dropped,
+                queueSkips:after.skipped-before.skipped,cpuRecoverySkips:after.cpuRecoverySkips-before.cpuRecoverySkips,
+                frameIntervalsMs:stats(measured.intervals),cpuSubmitMs:stats(measured.submit),gpuTrackedBytes:renderer.resources.bytes,
+                snapshotBytes:remoteAfter?remoteAfter.snapshotBytes-remoteBefore.snapshotBytes:0});
+            await cleanup();check();
+            if(world.actants.size!==owners||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Runtime comparison resource leak');
+        }
+        const mean=(mode,read)=>{const values=results.filter(r=>r.mode===mode).map(read);return values.every(Number.isFinite)?values.reduce((a,b)=>a+b,0)/values.length:null;};
+        const comparisons={};
+        for(const [key,read] of Object.entries({submissionsPerSecond:r=>r.submissionsPerSecond,fixedStepsPerSecond:r=>r.fixedStepsPerSecond,frameP95Ms:r=>r.frameIntervalsMs?.p95,cpuSubmitP50Ms:r=>r.cpuSubmitMs?.p50,firstSubmissionMs:r=>r.firstSubmissionMs,gpuTrackedBytes:r=>r.gpuTrackedBytes})){
+            const main=mean('main',read),worker=mean('worker',read);comparisons[key]={main,worker,workerChangePercent:main>0&&worker!==null?(worker/main-1)*100:null};
+        }
+        return {passed:true,scope:'same authored scene and viewport, fixed quality, capped 60 submissions/s; test-only main-thread CPU reference vs autonomous Worker; no alternative production runtime; not display FPS or physical memory',authoredActants:Object.keys(document.entities).length,results,comparisons};
+    }finally{
+        try{await cleanup();}finally{
+            engine.trackFrameSubmission=track;engine.onError=oldError;engine.camera=originalCamera;engine.setFPS(originalFPS);releaseQuality();
+            for(const id of engine.scripts.types.keys())if(!oldTypes.has(id))engine.scripts.unregister(id);
+            for(const callback of oldFrames)engine.frameSystems.add(callback);
+            if(!hadReference)for(const key of ['simulationEnabled','physicsPresentation','_readPlayerInput','_cameraRelativeMove','fixedSystems'])delete engine[key];
+            visibility?.removeEventListener('visibilitychange',onVisibility);
+        }
+    }
+}
+
+// Actual HTTP GLB, actual partition worker and the production simulation session.
+// Fences are awaited only by this audit, to measure retired cell allocations.
+export async function auditWorkerStreaming(engine,{scene,id,document},moduleURL,url,{slowURL=new URL('?auditSlow=1',url)}={}){
+    const r=engine.renderer,s=engine.staticStreaming,v=engine.visualStreaming,res=r.resources,policy=r.resourcePolicy;
+    if(s.sources.size||v.enabled)throw Error('Streaming audit requires an isolated viewport');
+    await res.waitForRetirements();await r.device.queue.onSubmittedWorkDone();
+    const baseline={actants:engine.world.actants.size,meshes:r.meshes.size,materials:r.materials.size,clock:engine.clock.fixedFrame,source:s.sourceBytes,input:policy.pendingImportBytes,decoded:policy.pendingDecodedBytes};
+    const assets=new Map(),admission=engine.canSubmitFrame,partitionWorkers=s.partitionWorkers,transferred=s.jobs?.report().transferredBytes??0;
+    let session,model,requests=0,cancellations=0,maxCommits=0,near,far,returned,oldBuffers=[],retiringBytes=0,retainedUntilFence=false,stepsDuringDownload=0;
+    const preparePrefab=async(_,signal)=>{
+        requests++;
+        try{model=await engine.loadGLB(requests===1?slowURL:url,{signal,autoLOD:false,autoImpostor:false,streaming:'auto'});}
+        catch(error){if(signal.aborted&&error.name==='AbortError')cancellations++;throw error;}
+        model.root.setEnabled(false);assets.set('stream-world',model);
+        return {document,rollback:()=>{assets.delete('stream-world');model.destroy();model=null;}};
+    };
+    const cellBuffers=()=>[...new Set([...s.resident.keys()].map(p=>p.mesh).concat([...v.tiles.values()].flatMap(t=>t.meshes)).flatMap(m=>[m.vertex,m.index,m.uv2]).filter(Boolean))];
+    const sample=()=>({residentPages:s.resident.size,proceduralChunks:v.tiles.size,geometryBytes:s.bytes+v.bytes,cellGPUBytes:cellBuffers().reduce((n,b)=>n+(res.live.get(b)?.bytes??0),0),trackedGPUBytes:res.bytes});
+    const pollStep=async()=>{await session.client.step();await session.capture(false);};
+    const fence=async()=>{await res.waitForRetirements();await r.device.queue.onSubmittedWorkDone();};
+    try{
+        session=await engine.openWorkerScene(scene,{assets,moduleURL,deferredPrefabs:[id],preparePrefab,interpolatePhysics:true});
+        engine.canSubmitFrame=()=>false;
+        await pollStep();
+        const deadline=performance.now()+5000;
+        while(policy.pendingImportBytes<=baseline.input&&!session.prefabLoad?.done&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+        if(!session.prefabLoad||session.prefabLoad.done||policy.pendingImportBytes<=baseline.input)throw Error('Slow GLB HTTP response did not remain in flight');
+        const reservedBytes=policy.pendingImportBytes-baseline.input,start=session.timing.fixedFrame,published=session.published;
+        await pollStep();await pollStep();stepsDuringDownload=session.timing.fixedFrame-start;
+        if(stepsDuringDownload!==2||session.published!==published||session.prefabLoad.done)throw Error('Simulation did not continue during GLB download');
+        await session.finishPrefabLoad({cancelPending:true});
+        if(cancellations!==1||session.prefabLoad||model||assets.size||policy.pendingImportBytes!==baseline.input||policy.pendingDecodedBytes!==baseline.decoded||s.sourceBytes!==baseline.source)throw Error('HTTP GLB cancellation leaked resources');
+        await pollStep();await session.finishPrefabLoad();
+        if(requests!==2||model?.streaming.primitives!==1||s.partitionWorkers!==partitionWorkers+1||s.resident.size||model.importPerformance?.input.bytes!==reservedBytes)throw Error('GLB retry did not partition actual file');
+        const initial=s.report(),material=model.materials[0];
+        const geometryModule=new URL('../../src/renderer/geometry.js',import.meta.url),items=geometry=>[{geometry,material,position:[16,3,16]}];
+        const {boxGeometry}=await import(geometryModule.href);
+        v.configure({contains:(x,z)=>x===0&&z===0,source:()=>items(boxGeometry()),worker:{module:geometryModule,exportName:'boxGeometry',resolve:items}});
+        engine.canSubmitFrame=()=>true;
+        let targetCount,proceduralTransferred=0;const submittedBefore=session.submitted,frameBefore=session.timing.fixedFrame;
+        const originalDefer=res.deferReleases;
+        for(let phase=1;phase<=34;phase++){
+            const loaded=s.loaded+v.loaded;
+            if(phase===16)res.deferReleases=function(work,onError){const result=originalDefer.call(this,work,onError);if(oldBuffers.length&&oldBuffers.every(b=>this.live.get(b)?.retiring)){retainedUntilFence=true;retiringBytes=this.retiringBytes;}return result;};
+            try{await session.step();}finally{if(phase===16)res.deferReleases=originalDefer;}
+            maxCommits=Math.max(maxCommits,s.loaded+v.loaded-loaded);
+            if(phase===1)targetCount=session.client.targets.length;
+            if(phase<34&&session.client.targets.length!==targetCount)throw Error('Visual cells entered simulation roster');
+            await v.waitForPreparation();await fence();
+            if(phase===15){near=sample();oldBuffers=cellBuffers();if(!near.residentPages||!near.proceduralChunks||!near.cellGPUBytes||near.residentPages>=initial.totalPages)throw Error('Mixed spatial residency missing: '+JSON.stringify({near,static:s.report(),visual:v.report()}));}
+            if(phase===16){far=sample();if(far.geometryBytes||far.cellGPUBytes||far.residentPages||far.proceduralChunks||!retainedUntilFence||oldBuffers.some(b=>res.live.has(b)))throw Error('Cell GPU retirement failed: '+JSON.stringify({far,retainedUntilFence,retiringBytes}));}
+            if(phase===33){returned=sample();proceduralTransferred=v.jobs.report().transferredBytes;if(returned.cellGPUBytes!==near.cellGPUBytes||returned.residentPages!==near.residentPages||!proceduralTransferred||cellBuffers().some(b=>oldBuffers.includes(b)))throw Error('Spatial reload did not restore residency');}
+        }
+        if(s.resident.size||s.failures||v.errors.size||maxCommits!==1||session.submitted-submittedBefore!==34||session.timing.fixedFrame-frameBefore!==34||session.timing.droppedSimulationTime!==0||engine.clock.fixedFrame!==baseline.clock)throw Error('Streaming session invariant failed');
+        const partitionTransferredBytes=s.jobs.report().transferredBytes-transferred,sourceBytes=s.sourceBytes,loadedPages=s.loaded,unloadedPages=s.unloaded;
+        if(partitionTransferredBytes<=0)throw Error('Missing transferable partition output');
+        await session.close();session=null;model.destroy();model=null;assets.clear();await fence();
+        if(s.sources.size||s.assets.size||s.bytes||s.sourceBytes!==baseline.source||v.enabled||v.bytes||res.retiringBytes||engine.world.actants.size!==baseline.actants||r.meshes.size!==baseline.meshes||r.materials.size!==baseline.materials)throw Error('Streaming session resources not released');
+        return {passed:true,scope:'real HTTP GLB cancellation and retry, simulation Worker and existing resource Workers, shared main-owned spatial planner; tracked GPU buffer bytes, not physical VRAM',fileBytes:reservedBytes,requests,cancellations,stepsDuringDownload,partitionWorkers:1,partitionTransferredBytes,proceduralTransferredBytes:proceduralTransferred,sourceBytes,totalPages:initial.totalPages,near,far,returned,maxCommitsPerTick:maxCommits,retainedUntilFence,retiringBytes,loadedPages,unloadedPages,localClockUnchanged:true,visualCellsExcludedFromSimulation:true,steps:34,submissions:34,droppedSimulationTime:0,released:true};
+    }finally{engine.canSubmitFrame=admission;await session?.close();model?.destroy();assets.clear();if(v.enabled)v.disable();await fence();}
 }

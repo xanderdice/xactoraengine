@@ -45,26 +45,35 @@ function fakeEngine(){
     const engine={world,root:world.root,renderer,physics:new Physics(world),camera:null,running:false,input:{setTouchControls(v){this.touch=v;}},stop(){this.running=false;},start(){this.running=true;},async dispose(){this.disposed=true;renderer.meshes.clear();renderer.materials.clear();}};
     engine.scripts=new ScriptSystem(engine);engine.scenes=new SceneManager(engine);return engine;
 }
+// Package URL adapter and real simulation thread; no local gameplay fallback.
+async function packageHarness(t,packagePath){
+    const {openTestWorker}=await import('./fixtures/simulation-worker-node.js'),{WorkerSceneSession}=await import('../src/core/worker-scene-session.js'),{Clock}=await import('../src/core/clock.js'),{AudioSystem}=await import('../src/audio/audio.js'),{pathToFileURL}=await import('node:url');
+    const previousWorker=globalThis.Worker,previousLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),previousFetch=globalThis.fetch,threads=[];
+    Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://package.invalid/')});
+    globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL)message={...message,moduleURL:pathToFileURL(join(packagePath,'game-scripts.js')).href};post(message,transfer);};return proxy;}};
+    globalThis.fetch=async url=>{try{return new Response(await readFile(join(packagePath,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
+    t.after(async()=>{globalThis.fetch=previousFetch;globalThis.Worker=previousWorker;if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else delete globalThis.location;await Promise.all(threads.map(thread=>thread.terminate()));});
+    const engine=fakeEngine();engine.renderer.world=engine.world;engine.clock=new Clock();engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
+    let session;engine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));
+    const open=allowProjectScripts=>openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>engine,allowProjectScripts});
+    return {engine,open,get session(){return session;}};
+}
 test('standalone package loads and transitions 100 times, rejects invalid scene and disposes',async t=>{
     const {call,settings}=await fixture(t),result=await call('gameExport',settings);
-    const original=globalThis.fetch;globalThis.fetch=async url=>{
-        const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);
-        try{return new Response(await readFile(join(result.path,...path)));}catch{return new Response('',{status:404});}
-    };t.after(()=>{globalThis.fetch=original;});
-    const engine=fakeEngine(),game=await openProjectGame({},'https://test.invalid/game.json',{createEngine:async()=>engine});
+    const h=await packageHarness(t,result.path),{engine}=h,game=await h.open(false);
     assert.deepEqual(engine.renderer.resolution,[360,640]);assert.equal(engine.input.touch,true);
+    assert.equal(game.manifest.version,2);assert.equal(Object.hasOwn(game.manifest.settings,'execution'),false);
     const initial=engine.world.actants.size;
-    engine.start();
     for(let i=0;i<100;i++){
-        const before=engine.scenes.current,root=await game.load(i%2?'Main.json':'Second.json');
-        assert.ok(before.destroyed);assert.equal(root.name,i%2?'Main':'Second');assert.equal(engine.world.actants.size,initial);assert.equal(engine.scenes.loaded.length,1);assert.ok(engine.running);
+        const before=h.session,next=await game.load(i%2?'Main.json':'Second.json');
+        assert.ok(before.closed);assert.ok(next.client.targets.some(a=>a.name===(i%2?'Main':'Second')));assert.equal(engine.world.actants.size,initial);assert.equal(engine.scenes.loaded.length,0);await game.step();
     }
-    const before=engine.scenes.current;
-    await assert.rejects(game.load('../Main.json'),/not included/);assert.equal(engine.scenes.current,before);
+    const before=h.session;
+    await assert.rejects(game.load('../Main.json'),/not included/);assert.equal(h.session,before);
     const invalid=JSON.parse(await readFile(join(result.path,'scenes','Second.json')));delete invalid.entities[Object.keys(invalid.entities).find(id=>id!==invalid.root)].components.camera;
     await writeFile(join(result.path,'scenes','Second.json'),JSON.stringify(invalid));
-    await assert.rejects(game.load('Second.json'),/active camera/);assert.equal(engine.scenes.current,before);assert.equal(engine.world.actants.size,initial);assert.equal(engine.world.guids.get(before.guid),before);assert.ok(engine.running);
-    await game.dispose();await game.dispose();assert.equal(engine.world.actants.size,1);assert.equal(engine.renderer.meshes.size,0);assert.equal(engine.renderer.materials.size,0);assert.equal(engine.running,false);
+    await assert.rejects(game.load('Second.json'),/active camera/);assert.equal(h.session,before);assert.equal(before.closed,false);assert.equal(engine.world.actants.size,initial);await game.step();
+    await game.dispose();await game.dispose();await engine.audio.dispose();assert.equal(engine.world.actants.size,1);assert.equal(engine.renderer.meshes.size,0);assert.equal(engine.renderer.materials.size,0);assert.equal(engine.running,false);
 });
 test('explicit backup survives edits and recovery never overwrites original scene',async t=>{
     const {p,call}=await fixture(t),source=join(p.path,'scenes','Main.json'),before=await readFile(source);
@@ -89,17 +98,15 @@ test('HUD and touch settings survive export; validation rejects invalid edits',a
 });
 
 test('reference game wins through real physics triggers and resets on reload',async t=>{
-    const {referenceScene,createReferenceGame}=await import('../tools/create-reference-game.js'),{installReferenceGame}=await import('../tools/reference-game.js');
+    const {createReferenceGame}=await import('../tools/create-reference-game.js');
     const base=await mkdtemp(join(tmpdir(),'xe-reference-'));t.after(()=>rm(base,{recursive:true,force:true}));const result=await createReferenceGame(base);
-    assert.match(await readFile(join(result.path,'game.js'),'utf8'),/installReferenceGame/);
-    const engine=fakeEngine();engine.fixedSystems=new Set();const assets=new Map([['box',engine.renderer.createMesh()],['sphere',engine.renderer.createMesh()],['matte',engine.renderer.createMaterial()]]);
-    const doc=referenceScene(),root=engine.scenes.load(doc,{assets,validateGameplay:true,requireCamera:true});
-    const player=[...root.children].find(e=>e.tags.has('player')),hud={setText(){},setProgress(id,v){this.value=v;}};
-    const sample=installReferenceGame({engine},hud);engine.physics.setCharacterMove(player,0,1);
-    for(let i=0;i<150;i++){for(const fn of engine.fixedSystems)fn();engine.physics.step(1/60);}
-    assert.equal(sample.score,3);assert.equal(sample.won,true);assert.equal(hud.value,1);
-    const next=engine.scenes.load(doc,{assets,validateGameplay:true,requireCamera:true});assert.ok(root.destroyed);for(const fn of engine.fixedSystems)fn();assert.equal(sample.score,0);assert.equal(sample.won,false);assert.equal(hud.value,0);assert.equal([...next.children].filter(e=>e.tags.has('crystal')).length,3);
-    sample.dispose();assert.equal(engine.fixedSystems.size,0);engine.scenes.clear();assert.equal(engine.world.actants.size,1);
+    assert.match(await readFile(join(result.path,'game-scripts.js'),'utf8'),/registerSimulationScripts/);
+    const h=await packageHarness(t,result.path),game=await h.open(true);
+    const sample={focused:true,character:{x:0,z:1,jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};
+    for(let i=0;i<150;i++){await h.session.client.sendInput(sample);await game.step();}
+    assert.equal(game.inspectorTargets.filter(a=>/^Crystal [123]$/.test(a.name)).length,0);assert.ok(game.inspectorTargets.some(a=>a.name==='Victory'));
+    const old=h.session;await game.load('Main.json');assert.ok(old.closed);assert.equal(game.inspectorTargets.filter(a=>/^Crystal [123]$/.test(a.name)).length,3);assert.equal(game.inspectorTargets.some(a=>a.name==='Victory'),false);
+    await game.dispose();await h.engine.audio.dispose();assert.equal(h.engine.world.actants.size,1);
 });
 
 test('trusted export packages script entries and relative JS dependencies only after explicit consent',async t=>{
@@ -110,11 +117,9 @@ test('trusted export packages script entries and relative JS dependencies only a
     await assert.rejects(call('gameExport',settings),/trusted registration/);
     const result=await call('gameExport',{...settings,trustedScripts:true}),manifest=JSON.parse(await readFile(join(result.path,'game.json')));
     assert.deepEqual(manifest.scripts,[entry.id]);assert.equal(manifest.assets[helper.id],'Helper.js');
-    const {pathToFileURL}=await import('node:url'),url=pathToFileURL(join(result.path,'game.json'));
-    const original=globalThis.fetch;globalThis.fetch=async url=>{try{return new Response(await readFile(new URL(url)));}catch{return new Response('',{status:404});}};t.after(()=>{globalThis.fetch=original;});
-    const engine=fakeEngine();await assert.rejects(openProjectGame({},url,{createEngine:async()=>engine}),/explicit trust/);
-    engine.clock={step:1/60};const game=await openProjectGame({},url,{createEngine:async()=>engine,allowProjectScripts:true});
-    for(let i=0;i<60;i++)engine.scripts.step(1/60);assert.equal(engine.scenes.current.name,'Loaded script');const tr=engine.scenes.current.transform;assert.ok(Math.abs(tr.position[0]-2)<1e-6);assert.ok(Math.abs(tr.rotation[1]-1)<1e-6);assert.ok(Math.abs(tr.scale[1]-1.5)<1e-6);await game.dispose();
+    const h=await packageHarness(t,result.path);await assert.rejects(h.open(false),/explicit trust/);
+    const game=await h.open(true);for(let i=0;i<60;i++)await game.step();
+    const {actant}=await game.inspectActant(doc.root);assert.equal(actant.name,'Loaded script');const tr=actant.transform;assert.ok(Math.abs(tr.position[0]-2)<1e-6);assert.ok(Math.abs(tr.rotation[1]-1)<1e-6);assert.ok(Math.abs(tr.scale[1]-1.5)<1e-6);await game.dispose();await h.engine.audio.dispose();
 });
 
 test('preview uses the export package on a separate read-only origin; stop removes it without modifying authored files',async t=>{
@@ -129,11 +134,11 @@ test('preview uses the export package on a separate read-only origin; stop remov
     const doc=scene('Main');doc.entities[doc.root].components.script={asset:script.id};await call('sceneSave',{name:'Main.json',document:doc});
     const before=await readFile(join(p.path,'scenes','Main.json'));
     await assert.rejects(previewCall('gamePreview',settings),/trusted registration/);
-    const preview=await previewCall('gamePreview',{...settings,trustedScripts:true,settings:{...settings.settings,execution:'worker'}});
+    const preview=await previewCall('gamePreview',{...settings,trustedScripts:true,settings:{...settings.settings}});
     await assert.rejects(previewCall('gamePreview',{...settings,trustedScripts:true}),/vista previa anterior/);
     assert.notEqual(new URL(preview.url).origin,service.previewOrigins[0]);
     const home=await fetch(preview.url);assert.equal(home.status,200);assert.match(home.headers.get('content-security-policy'),/connect-src 'self'/);assert.match(home.headers.get('content-security-policy'),/frame-ancestors http:\/\/127\.0\.0\.1:8918/);assert.equal(home.headers.get('cross-origin-resource-policy'),'cross-origin');assert.match(await home.text(),/game\.js/);
-    const manifest=await (await fetch(new URL('game.json',preview.url))).json();assert.deepEqual(manifest.scripts,[script.id]);assert.equal(manifest.settings.execution,'worker');assert.match(await (await fetch(new URL('game-scripts.js',preview.url))).text(),/registerSimulationScripts/);
+    const manifest=await (await fetch(new URL('game.json',preview.url))).json();assert.deepEqual(manifest.scripts,[script.id]);assert.equal(Object.hasOwn(manifest.settings,'execution'),false);assert.match(await (await fetch(new URL('game-scripts.js',preview.url))).text(),/registerSimulationScripts/);
     const module=await fetch(new URL('src/engine.js',preview.url));assert.equal(module.status,200);assert.equal(module.headers.get('cross-origin-resource-policy'),'same-origin');assert.deepEqual(Buffer.from(await module.arrayBuffer()),await readFile(new URL('../src/engine.js',import.meta.url)));
     for(const path of ['__editor/project','AGENTS.md','../README.md','assets/%2e%2e%2f%2e%2e%2fREADME.md'])assert.equal((await fetch(new URL(path,preview.url))).status,404);
     const denied=await fetch(new URL('__editor/project',preview.url),{method:'POST',headers:{'X-WebGPU-Editor':'1','Content-Type':'application/json'},body:'{}'});assert.equal(denied.status,404);
@@ -141,4 +146,160 @@ test('preview uses the export package on a separate read-only origin; stop remov
     await previewCall('gamePreviewClose',{id:'wrong'});assert.equal((await fetch(preview.url)).status,200);
     await previewCall('gamePreviewClose',{id:preview.id});await assert.rejects(fetch(preview.url));
     assert.deepEqual(await readFile(join(p.path,'scenes','Main.json')),before);await assert.rejects(stat(join(p.path,'exports')),{code:'ENOENT'});
+});
+
+test('selected runtime prefabs package dependencies and register GUIDs once across main scene transitions',async t=>{
+    const {p,call,settings}=await fixture(t);
+    const material=await call('assetCreate',{kind:'material',name:'SpawnMaterial'});
+    const script=await call('assetCreate',{kind:'script',name:'SpawnLogic'});
+    await writeFile(join(p.path,'assets','SpawnLogic.js'),'import { Script } from "../src/core/scripts.js"; export default class SpawnLogic extends Script { onUpdate(){this.actant.transform.moveAt(3,0,0);} }');
+    const node={parent:-1,name:'Spawned',enabled:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:[{type:'render',data:{enabled:true,mesh:'box',material:material.id}},{type:'script',data:{enabled:true,asset:script.id}}]};
+    const document={version:1,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],nodes:[node]},source=Buffer.from(JSON.stringify(document));
+    const prefab=await call('assetImport',{name:'Spawn.prefab.json',base64:source.toString('base64')});
+    const unused=await call('assetImport',{name:'Unused.prefab.json',base64:Buffer.from(JSON.stringify({...document,nodes:[{...node,components:[]}]})).toString('base64')});
+    const info=await call('projectSettings',{settings:{runtimePrefabs:[prefab.id]}});assert.deepEqual(info.runtimePrefabs,[prefab.id]);
+    await assert.rejects(call('projectSettings',{settings:{runtimePrefabs:[prefab.id,prefab.id]}}),/invalid runtime prefab selection/i);
+    await assert.rejects(call('projectSettings',{settings:{runtimePrefabs:[material.id]}}),/Expected runtime prefab/);
+    assert.deepEqual((await call('projectInfo')).runtimePrefabs,[prefab.id]);
+    await assert.rejects(call('gameExport',settings),/trusted registration/);
+    const result=await call('gameExport',{...settings,trustedScripts:true}),manifest=JSON.parse(await readFile(join(result.path,'game.json')));
+    assert.deepEqual(manifest.prefabs,[prefab.id]);assert.deepEqual(manifest.scripts,[script.id]);assert.equal(manifest.assets[material.id],'SpawnMaterial.mat');
+    assert.equal(manifest.assets[unused.id],undefined);assert.deepEqual(await readFile(join(result.path,'assets','Spawn.prefab.json')),source);
+    assert.deepEqual(await readFile(join(p.path,'assets','Spawn.prefab.json')),source);
+    const without=await call('gameExport',{...settings,name:'Without',prefabs:[]});
+    assert.equal(JSON.parse(await readFile(join(without.path,'game.json'))).prefabs,undefined);
+    assert.equal(without.assets,0);
+    const spawn=await call('assetCreate',{kind:'script',name:'Spawner'});
+    await writeFile(join(p.path,'assets','Spawner.js'),'import { Script } from "xactora"; export default class Spawner extends Script { onUpdate(){if(!this.instance)this.instance=this.engine.scenes.instantiatePrefab('+JSON.stringify(prefab.id)+');} }');
+    const workerDoc=scene('Main');workerDoc.entities[workerDoc.root].components.script={enabled:true,asset:spawn.id};await call('sceneSave',{name:'Main.json',document:workerDoc});
+    const worker=await call('gameExport',{...settings,name:'Worker',trustedScripts:true,settings:{...settings.settings}});
+    const wm=JSON.parse(await readFile(join(worker.path,'game.json')));assert.deepEqual(wm.prefabs,[prefab.id]);assert.deepEqual(wm.scripts,[script.id,spawn.id]);
+    assert.match(await readFile(join(worker.path,'game-scripts.js'),'utf8'),/registerSimulationScripts/);
+    const {pathToFileURL}=await import('node:url');
+    const original=globalThis.fetch;t.after(()=>{globalThis.fetch=original;});
+    // Use the packaged registration module and production session in a real
+    // Node thread. Only browser URL transport and renderer allocations are mocked.
+    const {openTestWorker}=await import('./fixtures/simulation-worker-node.js'),{WorkerSceneSession}=await import('../src/core/worker-scene-session.js'),{Clock}=await import('../src/core/clock.js'),{AudioSystem}=await import('../src/audio/audio.js');
+    const previousWorker=globalThis.Worker,previousLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[];let packagePath=worker.path;
+    Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://package.invalid/')});
+    globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL){assert.equal(message.moduleURL,'https://package.invalid/game-scripts.js');message={...message,moduleURL:pathToFileURL(join(packagePath,'game-scripts.js')).href};}post(message,transfer);};return proxy;}};
+    t.after(async()=>{globalThis.Worker=previousWorker;if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else delete globalThis.location;await Promise.all(threads.map(thread=>thread.terminate()));});
+    globalThis.fetch=async url=>{try{return new Response(await readFile(join(packagePath,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
+    const remote=fakeEngine();remote.renderer.world=remote.world;remote.clock=new Clock();remote.audio=new AudioSystem(remote.world);remote.canSubmitFrame=()=>false;
+    remote.openWorkerScene=(document,options)=>WorkerSceneSession.open(remote,document,options);
+    const remoteGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>remote,allowProjectScripts:true});
+    await remoteGame.step();await remoteGame.step();
+    const spawned=[...remote.world.actants.values()].find(actor=>actor.name==='Spawned');assert.ok(spawned);assert.equal(spawned.getComponent('render').material!==undefined,true);assert.ok(spawned.transform.updateSimulation()[12]>0);
+    await remoteGame.load('Second.json');assert.ok(spawned.destroyed);assert.equal([...remote.world.actants.values()].some(actor=>actor.name==='Spawned'),false);
+    await remoteGame.load('Main.json');await remoteGame.step();const replacement=[...remote.world.actants.values()].find(actor=>actor.name==='Spawned');assert.ok(replacement&&replacement.guid!==spawned.guid);
+    await remoteGame.dispose();await remote.audio.dispose();assert.equal(remote.world.actants.size,1);assert.equal(remote.renderer.materials.size,0);
+    // Deferred package: the real worker keeps stepping while the asset owner is blocked.
+    await writeFile(join(p.path,'assets','Spawner.js'),'import { Script } from "xactora"; export default class Spawner extends Script { onUpdate(){if(!this.instance&&this.engine.scenes.requestPrefab('+JSON.stringify(prefab.id)+'))this.instance=this.engine.scenes.instantiatePrefab('+JSON.stringify(prefab.id)+');} }');
+    const lazy=await call('gameExport',{...settings,name:'Deferred',trustedScripts:true,settings:{...settings.settings,deferPrefabs:true}});
+    packagePath=lazy.path;let materialReads=0,releaseRead;const gate=new Promise(resolve=>releaseRead=resolve);
+    globalThis.fetch=async (url,options)=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat'){materialReads++;await gate;options?.signal?.throwIfAborted();}try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
+    const lazyEngine=fakeEngine();lazyEngine.renderer.world=lazyEngine.world;lazyEngine.clock=new Clock();lazyEngine.audio=new AudioSystem(lazyEngine.world);lazyEngine.canSubmitFrame=()=>false;
+    let session;lazyEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(lazyEngine,doc,options));
+    const lazyGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>lazyEngine,allowProjectScripts:true});
+    assert.equal(lazyGame.manifest.settings.deferPrefabs,true);assert.equal(materialReads,0);
+    await lazyGame.step();await lazyGame.step();await lazyGame.step();
+    assert.equal(session.timing.fixedFrame,3);assert.equal(materialReads,1);assert.equal(session.submitted,0);assert.equal([...lazyEngine.world.actants.values()].some(a=>a.name==='Spawned'),false);
+    releaseRead();await session.finishPrefabLoad();await lazyGame.step();
+    const deferredActor=[...lazyEngine.world.actants.values()].find(a=>a.name==='Spawned');assert.ok(deferredActor);assert.equal(materialReads,1);
+    await lazyGame.load('Second.json');assert.ok(deferredActor.destroyed);await lazyGame.load('Main.json');assert.equal(materialReads,1);await lazyGame.step();await session.finishPrefabLoad();await lazyGame.step();
+    const deferredReplacement=[...lazyEngine.world.actants.values()].find(a=>a.name==='Spawned');assert.ok(deferredReplacement&&deferredReplacement.guid!==deferredActor.guid);assert.equal(materialReads,2);
+    // Repeated scene transitions exercise actual thread lifecycle and ensure
+    // deferred resources return to the same baseline instead of accumulating.
+    const lazyIssued=new Set([deferredActor.guid,deferredReplacement.guid]),mainOwners=lazyEngine.world.actants.size,mainMaterials=lazyEngine.renderer.materials.size;
+    let secondOwners;
+    for(let i=0;i<20;i++){
+        const old=session;
+        await lazyGame.load('Second.json');assert.equal(old.closed,true);assert.equal(lazyEngine.renderer.materials.size,1);
+        secondOwners??=lazyEngine.world.actants.size;assert.equal(lazyEngine.world.actants.size,secondOwners);
+        await lazyGame.load('Main.json');await lazyGame.step();await session.finishPrefabLoad();await lazyGame.step();
+        const next=[...lazyEngine.world.actants.values()].find(a=>a.name==='Spawned');assert.ok(next&&!lazyIssued.has(next.guid));lazyIssued.add(next.guid);
+        assert.equal(lazyEngine.world.actants.size,mainOwners);assert.equal(lazyEngine.renderer.materials.size,mainMaterials);
+    }
+    assert.equal(lazyIssued.size,22);assert.equal(materialReads,22);
+    await lazyGame.dispose();await lazyEngine.audio.dispose();assert.equal(lazyEngine.world.actants.size,1);assert.equal(lazyEngine.renderer.materials.size,0);
+    // Owner errors are reported explicitly by the same synchronous request API.
+    globalThis.fetch=async url=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat')return new Response('',{status:404});try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
+    const failedEngine=fakeEngine();failedEngine.renderer.world=failedEngine.world;failedEngine.clock=new Clock();failedEngine.audio=new AudioSystem(failedEngine.world);failedEngine.canSubmitFrame=()=>false;
+    failedEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(failedEngine,doc,options));
+    const failedGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>failedEngine,allowProjectScripts:true});
+    await failedGame.step();await session.finishPrefabLoad();await assert.rejects(failedGame.step(),/Runtime prefab preparation failed/);
+    await failedGame.dispose();await failedEngine.audio.dispose();assert.equal(failedEngine.world.actants.size,1);
+    let cancelled=false;
+    globalThis.fetch=async (url,options)=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat')await new Promise((resolve,reject)=>{const signal=options.signal;const abort=()=>{cancelled=true;reject(signal.reason);};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
+    const cancelEngine=fakeEngine();cancelEngine.renderer.world=cancelEngine.world;cancelEngine.clock=new Clock();cancelEngine.audio=new AudioSystem(cancelEngine.world);cancelEngine.canSubmitFrame=()=>false;
+    cancelEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(cancelEngine,doc,options));
+    const cancelGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>cancelEngine,allowProjectScripts:true});
+    await cancelGame.step();session.abort();await cancelGame.dispose();await cancelEngine.audio.dispose();assert.equal(cancelled,true);assert.equal(cancelEngine.world.actants.size,1);assert.equal(cancelEngine.renderer.materials.size,0);
+    // Graceful close must interrupt a concurrent drain of an unfinished read.
+    // The fetch never completes normally, so waiting for busy before aborting
+    // would deadlock. Keep the immediate-abort case above independently covered.
+    cancelled=false;
+    const drainGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>{
+        const engine=fakeEngine();engine.renderer.world=engine.world;engine.clock=new Clock();engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
+        engine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));return engine;
+    },allowProjectScripts:true});
+    let deadline;
+    try{
+        await drainGame.step();const drain=session.finishPrefabLoad();await Promise.resolve();
+        const close=session.close();
+        await Promise.race([Promise.all([drain,close]),new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('Graceful close waited for blocked prefab I/O')),2000);})]);
+        assert.equal(cancelled,true);assert.equal(session.closed,true);assert.equal(session.prefabLoad,null);
+    }finally{clearTimeout(deadline);session.abort();await drainGame.dispose();await drainGame.engine.audio.dispose();}
+    assert.equal(drainGame.engine.world.actants.size,1);assert.equal(drainGame.engine.renderer.materials.size,0);
+    // A scene change cancels an unfinished load. If the next document fails,
+    // the previous paused scene must be able to request the same prefab again.
+    let blockMaterial=true,missingSecond=true,transitionReads=0,transitionCancels=0;
+    globalThis.fetch=async (url,options)=>{
+        const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);
+        if(path.at(-1)==='Second.json'&&missingSecond)return new Response('',{status:404});
+        if(path.at(-1)==='SpawnMaterial.mat'){
+            transitionReads++;
+            if(blockMaterial)await new Promise((_,reject)=>{const signal=options.signal;const abort=()=>{transitionCancels++;reject(signal.reason);};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});
+        }
+        try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}
+    };
+    const transitionEngine=fakeEngine();transitionEngine.renderer.world=transitionEngine.world;transitionEngine.clock=new Clock();transitionEngine.audio=new AudioSystem(transitionEngine.world);transitionEngine.canSubmitFrame=()=>false;
+    transitionEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(transitionEngine,doc,options));
+    const transitionGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>transitionEngine,allowProjectScripts:true});
+    try{
+        await transitionGame.step();const previous=session;
+        const failed=assert.rejects(transitionGame.load('Second.json'),/HTTP 404/);
+        await Promise.race([failed,new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error('Scene transition waited for blocked prefab I/O')),2000);})]);clearTimeout(deadline);
+        assert.equal(session,previous);assert.equal(previous.closed,false);assert.equal(previous.prefabLoad,null);assert.equal(transitionCancels,1);
+        await assert.rejects(previous.client.request('cancelPrefab',{prefab:prefab.id}),/Unexpected runtime prefab cancellation/);
+        await assert.rejects(previous.client.request('cancelPrefab',{prefab:null}),/Unexpected runtime prefab cancellation/);
+        await transitionGame.step();assert.equal(transitionReads,2);
+        missingSecond=false;
+        await transitionGame.load('Second.json');assert.equal(previous.closed,true);assert.equal(transitionCancels,2);
+        blockMaterial=false;await transitionGame.load('Main.json');await transitionGame.step();await session.finishPrefabLoad();await transitionGame.step();
+        assert.equal(transitionReads,3);assert.ok([...transitionEngine.world.actants.values()].some(a=>a.name==='Spawned'));
+    }finally{clearTimeout(deadline);session.abort();await transitionGame.dispose();await transitionEngine.audio.dispose();}
+    assert.equal(transitionEngine.world.actants.size,1);assert.equal(transitionEngine.renderer.materials.size,0);
+    // Mixed scenes may package a fixed native character alongside a rigid catalog.
+    const robot=await call('assetImport',{name:'Robot.glb',base64:(await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url))).toString('base64')});
+    const nativeWorld=new World(),native=nativeWorld.createActant('Robot');
+    const nativeDoc=serializeScene(native,{format:'entities'}),nativeNode=nativeDoc.entities[nativeDoc.root];
+    nativeNode.parent=workerDoc.root;nativeNode.model={asset:robot.id,clip:0};workerDoc.entities[nativeDoc.root]=nativeNode;
+    await call('sceneSave',{name:'Main.json',document:workerDoc});
+    const mixed=await call('gameExport',{...settings,name:'Mixed',trustedScripts:true,settings:{...settings.settings}});
+    const mixedManifest=JSON.parse(await readFile(join(mixed.path,'game.json')));
+    assert.deepEqual(mixedManifest.prefabs,[prefab.id]);assert.ok(mixedManifest.assets[robot.id]);
+    assert.deepEqual(mixedManifest.scripts,[script.id,spawn.id]);
+    assert.deepEqual(JSON.parse(await readFile(join(mixed.path,'scenes','Main.json'))).entities[nativeDoc.root].model,nativeNode.model);
+    // A model referenced solely by a catalog prefab must also be packaged.
+    const nativePrefab={...document,nodes:[{...node,components:[],model:{asset:robot.id,clip:1}}]};
+    const nativeSource=Buffer.from(JSON.stringify(nativePrefab));
+    const nativeAsset=await call('assetImport',{name:'Native.prefab.json',base64:nativeSource.toString('base64')});
+    delete workerDoc.entities[nativeDoc.root];
+    await call('sceneSave',{name:'Main.json',document:workerDoc});
+    const nativePackage=await call('gameExport',{...settings,name:'NativeCatalog',prefabs:[nativeAsset.id,prefab.id],trustedScripts:true,settings:{...settings.settings}});
+    const nativeManifest=JSON.parse(await readFile(join(nativePackage.path,'game.json')));
+    assert.deepEqual(nativeManifest.prefabs,[nativeAsset.id,prefab.id]);assert.ok(nativeManifest.assets[robot.id]);
+    assert.deepEqual(await readFile(join(nativePackage.path,'assets','Native.prefab.json')),nativeSource);
+
 });

@@ -42,7 +42,7 @@ export function createGLBInstances(engine, source, shared){
  const actorIds=new Map([...source.actors].map(([key,e])=>[key,ids.get(e)]));
  const morphInfo=new Map([...source.morphStates].map(([node,state])=>[node,{defaults:state.defaults,names:state.names,tracks:state.tracks,name:morphNodes.get(node).name}]));
  function simulationDefinition({morph=false}={}){
-  if(morphInfo.size&&!morph||nodes.some(d=>d.stream)||animations.some(a=>!Number.isInteger(a.sourceIndex)))throw Error('GLB simulation does not support morph, streaming or retargeted clips');
+  if(morphInfo.size&&!morph||nodes.some(d=>d.stream?.config.lightmap)||animations.some(a=>!Number.isInteger(a.sourceIndex)))throw Error('GLB simulation does not support morph, regional baked streaming or retargeted clips');
   const definitions=[],rigByNode=new Map();
   for(const [key,i] of actorIds){const rig=rigs.get(key);rigByNode.set(i,definitions.length);definitions.push(getAnimationRigDefinition(rig.skeleton,rig.clips));}
   const morphs=[...morphInfo].map(([node,m])=>{
@@ -79,8 +79,11 @@ export function createGLBInstances(engine, source, shared){
     alive();if(!materialList.includes(previous))return false;
     if(!ownedMaterials||ownedMaterials.includes(previous)||ownedMaterials.includes(next)||!r.materials.has(next))throw Error('Invalid borrowed GLB material replacement');
     if(previous===next)return true;
+    if(nodes.some(d=>d.stream?.config.material===previous)&&next.alphaMode!=='opaque')throw Error('Streamed GLB requires opaque material');
     // Update both the immutable import recipe's material references and live renders.
-    for(const d of nodes)if(d.render?.config.material===previous)d.render.config.material=next;
+    for(const d of nodes){if(d.render?.config.material===previous)d.render.config.material=next;if(d.stream?.config.material===previous)d.stream.config.material=next;}
+    const rootIds=new Set([...roots].map(root=>root.guid));
+    for(const source of engine.staticStreaming?.sources??[])if(source.config.material===previous&&rootIds.has(getGLBSourceIdentity(source.actant)?.rootGuid))source.config.material=next;
     materialList=Object.freeze(materialList.map(m=>m===previous?next:m));
     for(const modelRoot of roots){const queue=[modelRoot];for(let i=0;i<queue.length;i++){const e=queue[i];if(e.getComponent('render')?.material===previous)e.updateComponent('render',{material:next});for(const child of e.children)queue.push(child);}}
     return true;

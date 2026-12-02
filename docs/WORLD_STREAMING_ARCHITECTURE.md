@@ -1,5 +1,8 @@
 # World streaming: engine-owned architecture (requirements)
 
+**Checkpoint .146:** la cámara proyectada por Worker dirige el mismo turno `Engine.updateStreaming(camera)` del hilo principal, incluidas celdas GLB nativas estáticas y proveedor procedural. Preparación en Workers existentes mediante transferibles; retirada por fence. Prueba HTTP real y aceptación física pendiente: [EDITOR_09146.md](EDITOR_09146.md). La descarga inicial monolítica no es streaming de red por celda. Las notas históricas siguientes no describen todas las capacidades actuales.
+
+
 Scene examples supply content, never their own residency, performance scheduler, or automatic quality policy. The core must work with arbitrary static geometry, procedural sources, imported GLB worlds, and mixed scenes. Device tiers are capability/budget hints, not fixed per-scene tuning. Preserve JS ES modules, WGSL, no mandatory external runtime dependencies.
 
 ## Current state (0.3.26)

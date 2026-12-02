@@ -56,3 +56,40 @@ test('direct destruction unregisters managed roots and recovers the surviving sc
     for(let i=0;i<100;i++){const root=engine.scenes.load(doc,{additive:true});root.destroy();assert.equal(engine.scenes.current,a);assert.equal(engine.scenes.unload(root),false);}
     a.destroy();assert.equal(engine.scenes.current,null);assert.equal(engine.camera,null);assert.equal(engine.scenes.loaded.length,0);assert.equal(world.actants.size,1);assert.equal(world.guids.size,1);
 });
+
+test('runtime prefab instantiates independent v1 subtrees with resident assets and registered scripts; rejects invalid templates atomically',async()=>{
+    const {makeRuntimePrefab}=await import('../editor/audits/worker-scene-fixture.js');
+    const {world,engine,doc}=fixture(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
+    engine.renderer.meshes.add(mesh);engine.renderer.materials.add(material);
+    const root=engine.scenes.load(doc,{assets});const prefab=makeRuntimePrefab(),id=prefab.nodes[0].components[1].data.bindings[0].asset;
+    const before=world.actants.size,original=JSON.stringify(prefab);
+    assert.throws(()=>engine.scenes.instantiatePrefab(prefab),/no registrado/);assert.equal(world.actants.size,before);
+    let initialized=0,destroyed=0;class Probe{onInitialize(){initialized++;}onDestroy(){destroyed++;}}
+    engine.scripts.register(id,Probe);
+    for(const mutate of [p=>p.nodes[1].components[0].data.mesh='missing',p=>p.nodes[1].components.push({type:'light',data:{enabled:true,type:'invalid-light'}}),p=>p.nodes[0].components[1].data.bindings=[]]){
+        const invalid=structuredClone(prefab);mutate(invalid);const revision=world.revision;
+        assert.throws(()=>engine.scenes.instantiatePrefab(invalid));assert.equal(world.actants.size,before);assert.equal(world.revision,revision);
+    }
+    const outside=world.createActant('Outside');assert.throws(()=>engine.scenes.instantiatePrefab(prefab,{parent:outside}),/managed scene/);outside.destroy();
+    const viewPrefab=structuredClone(prefab);viewPrefab.nodes[1].components.push({type:'light',data:{enabled:true,type:'point'}},{type:'audioSource',data:{enabled:true,clip:'asset-audio'}},{type:'camera',data:{enabled:true}},{type:'cameraController',data:{enabled:true,mode:'lookAt',target:0}});
+    const a=engine.scenes.instantiatePrefab(prefab),b=engine.scenes.instantiatePrefab(viewPrefab,{parent:root});
+    const child=[...b.children][0];assert.equal(child.getComponent('light').type,'point');assert.equal(child.getComponent('audioSource').clip,'asset-audio');assert.ok(child.getComponent('camera'));assert.equal(child.getComponent('cameraController').target,b.guid);
+    const issued=new Set([a.guid,b.guid,...[...a.children,...b.children].map(c=>c.guid)]);assert.equal(issued.size,4);
+    assert.equal(a.parent,root);assert.equal(a.getComponent('render').mesh,mesh);assert.equal([...b.children][0].getComponent('render').material,material);
+    engine.scripts.step(1/60);assert.equal(initialized,2);a.destroy();engine.scripts.step(1/60);assert.equal(destroyed,1);
+    const c=engine.scenes.instantiatePrefab(prefab);assert.ok(!issued.has(c.guid)&&![...c.children].some(a=>issued.has(a.guid)));assert.equal(JSON.stringify(prefab),original);
+    engine.scenes.clear();assert.equal(world.actants.size,1);assert.equal(engine.scripts.records.size,0);assert.equal(destroyed,2);
+});
+
+test('runtime prefab budget ignores detached templates but rejects overflow of the managed subtree',async()=>{
+    const {makeRuntimePrefab}=await import('../editor/audits/worker-scene-fixture.js'),{sceneLimits}=await import('../src/core/scene.js');
+    const {world,engine,doc}=fixture(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
+    engine.renderer.meshes.add(mesh);engine.renderer.materials.add(material);
+    const root=engine.scenes.load(doc,{assets}),prefab=makeRuntimePrefab();prefab.nodes[0].components.pop();
+    const detached=Array.from({length:sceneLimits.maxActants-4},()=>world.createActant('Template',false));
+    const a=engine.scenes.instantiatePrefab(prefab);assert.equal(a.parent,root);a.destroy();
+    for(const e of detached)root.addChild(e);
+    const before=world.actants.size,revision=world.revision;
+    assert.throws(()=>engine.scenes.instantiatePrefab(prefab),/hierarchy limit|invalid node count/);assert.equal(world.actants.size,before);assert.equal(world.revision,revision);
+    engine.scenes.clear();assert.equal(world.actants.size,1);
+});

@@ -23,7 +23,7 @@ export async function hudImage(read,id,signal){
 // Keep the actual importer ownership alive, without rendering its template root.
 // All authored instances reference the same engine-owned meshes and materials.
 export class ProjectResources {
-    constructor(engine,builtins,read,modelLinks=async()=>[]){this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
+    constructor(engine,builtins,read,modelLinks=async()=>[],{streamNativeModels=false}={}){this.streamNativeModels=streamNativeModels;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
     async prepare(document,session=null,signal){
         const retained=new Set(this.loaded.keys()),staged=[];
         try{
@@ -35,24 +35,36 @@ export class ProjectResources {
             }
             const nodes=document.version===2?Object.values(document.entities??{}):document.nodes??[];
             const models=new Set(nodes.filter(n=>n.model).map(n=>n.model.asset));
-            for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false}))await this.load(id,{signal,forScene:models.has(id)});
+            const flat=this.streamNativeModels?new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0])):null;
+            for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false})){
+                if(flat?.has(id)&&this.loaded.get(id)?.model?.streaming?.primitives)throw Error('Streamed GLB cannot also resolve flattened subresources: '+id);
+                await this.load(id,{signal,forScene:models.has(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id)});
+            }
         }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
         for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
         for(const render of renderDocuments(document))if(render?.material){const item=this.loaded.get(render.material.split(':')[0]);if(item?.aliases?.has(render.material))render.material=item.aliases.get(render.material);}
         return staged.length;
     }
     // Audio references are authored metadata, not resident renderer resources.
-    async playAudio(actant){
+    async playAudio(actant,{signal,reuseActive=false}={}){
+        signal?.throwIfAborted();
         const source=actant.getComponent('audioSource'),id=source?.clip,audio=this.engine.audio;
         if(!id||!source.enabled||!actant.active)throw Error('No active audio clip');
-        await audio.unlock();
+        await audio.unlock();signal?.throwIfAborted();
+        if(actant.getComponent('audioSource')!==source||source.clip!==id||!source.enabled||!actant.active)throw Error('Audio target changed during load');
+        // Immutable game packages may reuse an already-resident authored clip.
+        // No new persistent PCM cache; native arbitrary AudioBuffers are excluded.
+        if(reuseActive)for(const voice of audio.active.values())if(voice.authoredClip===id){
+            const result=audio.play(actant,voice.source.buffer);result.authoredClip=id;return result;
+        }
         const policy=this.engine.renderer.resourcePolicy,limit=Math.min(LEGACY_ASSET_LIMIT,policy.streamingSourceBudget());
-        const file=await this.read(id,limit);
+        const file=await this.read(id,limit,signal);signal?.throwIfAborted();
         if(!isAudioAsset(file.path))throw Error('Expected an audio asset');
         const bytes=assetBytes(file);if(!bytes.length||bytes.byteLength>limit)throw Error('Audio exceeds source budget');
         const buffer=await audio.decode(bytes.byteOffset===0&&bytes.byteLength===bytes.buffer.byteLength?bytes.buffer:bytes.slice().buffer);
-        if(actant.getComponent('audioSource')?.clip!==id||!actant.active)throw Error('Audio target changed during load');
-        return audio.play(actant,buffer);
+        signal?.throwIfAborted();
+        if(actant.getComponent('audioSource')!==source||source.clip!==id||!source.enabled||!actant.active)throw Error('Audio target changed during load');
+        const voice=audio.play(actant,buffer);if(voice)voice.authoredClip=id;return voice;
     }
     async buildMaterial(document,previous=null,read=this.read,signal){
         signal?.throwIfAborted();
@@ -88,12 +100,12 @@ export class ProjectResources {
         }catch(error){r.textureManager?.releaseOwner(owner,h=>materialUsesTexture(r.materials,h));throw error;}
         finally{signal?.removeEventListener('abort',abort);work.releaseInput();work.releaseDecoded();}
     }
-    async load(id,{signal,forPreview=false,forScene=false}={}){
+    async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false}={}){
         signal?.throwIfAborted();
         if(this.loaded.has(id)){
             const item=this.loaded.get(id);
-            if(item.nativeInstance&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
-            if(forScene&&item.nativeInstance&&!this.assets.has(id)){this.assets.set(id,item.model);item.keys.push(id);}
+            if(item.nativeInstance&&!forPreview&&!forScene)throw Error(item.model.streaming?.primitives?'Streamed GLB requires a native model instance':'Animated GLB requires a native model instance');
+            if(forScene&&item.kind==='model'&&(item.nativeInstance||this.streamNativeModels)&&!this.assets.has(id)){this.assets.set(id,item.model);item.keys.push(id);}
             return item;
         }
         const file=await this.read(id,Infinity,signal),bytes=assetBytes(file);signal?.throwIfAborted();
@@ -104,7 +116,7 @@ export class ProjectResources {
         if(!/\.glb$/i.test(file.path))throw Error('Expected GLB or material asset');
         let animated;
         const canonical=new Map();
-        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:false,autoImpostor:false,
+        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,
             prepareImport:async(json,signal)=>{
                 animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
                 if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
@@ -124,8 +136,8 @@ export class ProjectResources {
             }});
         const keys=[],aliases=new Map();
         try{
-            if(animated){
-                // Animated models retain native ownership; never flatten animator or skin into a rigid scene.
+            if(animated||model.streaming?.primitives){
+                // Animated and partitioned models retain native ownership; never flatten animator or skin into a rigid scene.
                 model.root.setEnabled(false);
                 if(forScene){this.assets.set(id,model);keys.push(id);}
                 const item={kind:'model',id,model,keys,aliases,nativeInstance:true};this.loaded.set(id,item);return item;
@@ -134,6 +146,7 @@ export class ProjectResources {
                 const key=`${id}:${kind}:${index}`;if(kind==='material'&&canonical.has(resource)){aliases.set(key,canonical.get(resource));continue;}if(this.assets.has(key))throw Error('Duplicate imported resource');this.assets.set(key,resource);keys.push(key);
             }
             const document=serializeScene(model.root,{assets:this.assets});model.root.setEnabled(false);
+            if(forScene&&this.streamNativeModels){this.assets.set(id,model);keys.push(id);}
             const item={kind:'model',model,document,keys,aliases};this.loaded.set(id,item);return item;
         }catch(error){for(const key of keys)this.assets.delete(key);model.destroy();throw error;}
     }

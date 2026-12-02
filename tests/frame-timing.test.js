@@ -1,3 +1,4 @@
+import {startReferenceLoop} from '../editor/audits/reference-loop.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import {Clock} from '../src/core/clock.js';
 import {CPUFrameProfiler} from '../src/gpu/profiler.js';import {xactoraengine} from '../src/engine.js';
@@ -10,7 +11,7 @@ const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-7,`${a} != ${b}`);
 test('dropped 500ms frames advance directly to the expected skeletal pose at both 60 and 15 FPS',()=>{const a=auditFrameTiming();assert.equal(a.stall.presentations,3);assert.equal(a.stall.samples[1].time,.5);close(a.stall.samples[1].hand[1],1);assert.equal(a.stall.maxSteps,5);assert.equal(a.skippedFrames,58);});
 test('irregular cadence does not double count scheduling remainder or lose time on FPS change',()=>{const c=new Clock({fps:30});let sum=0,last=0;for(const t of [0,17,38,59,87,101,126,148,171,189,222,251,300,400,1000]){if(t===101)c.setFPS(60);c.tick(t,()=>{},dt=>{sum+=dt;close(sum,(t-last+last)/1000);last=t;});}close(sum,1);});
 test('pause/reset discards background elapsed and bounds variable gameplay delta',()=>{const c=new Clock({fps:0,maxSteps:3});let steps=0;const d=[];const tick=t=>c.tick(t,()=>steps++,(...a)=>d.push(a));tick(0);tick(1000);assert.equal(steps,3);assert.equal(d[1][0],1);assert.equal(d[1][2],.25);c.reset();tick(20000);assert.equal(d[2][0],0);tick(20016);close(d[3][0],.016);});
-test('engine render loop routes completed simulation time to gameplay and animation, preserves raw wall delta',()=>{const saved={raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};let next;globalThis.requestAnimationFrame=f=>{next=f;return 1;};globalThis.cancelAnimationFrame=()=>{};try{const e=Object.create(xactoraengine.prototype),w=new World(),anim=new AnimationSystem(w),actor=w.createActant(),sk=createSkeleton([{}]),clip=createAnimationClip(sk,{duration:2,tracks:[{joint:0,path:'translation',times:[0,2],values:[0,0,0,2,0,0]}]});actor.addComponent('animator',{skeleton:sk,clip,updateHz:60});let fixed=0,game,real;Object.assign(e,{clock:new Clock(),animation:anim,quality:{enabled:false,resetSampling(){}},scripts:{step(){}},fixedSystems:new Set(),unscaledSystems:new Set(),frameSystems:new Set([(dt,a,elapsed)=>{game=dt;real=elapsed;}]),physics:{step(){fixed++;}},visualStreaming:{uploadBytes:0,update(){}},staticStreaming:{update(){}},renderer:{culling:false},audio:{update(){}},camera:null,onError:e=>{throw e;}});e.start();next(0);next(1000);assert.equal(fixed,5);close(game,5/60);assert.equal(real,1);close(anim.getSampleTime(actor),5/60);close(anim.getPose(actor).model[12],5/60);e.stop();e.start();next(50000);close(anim.getSampleTime(actor),5/60);e.stop();}finally{globalThis.requestAnimationFrame=saved.raf;globalThis.cancelAnimationFrame=saved.caf;}});
+test('engine render loop routes completed simulation time to gameplay and animation, preserves raw wall delta',()=>{const saved={raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};let next;globalThis.requestAnimationFrame=f=>{next=f;return 1;};globalThis.cancelAnimationFrame=()=>{};try{const e=Object.create(xactoraengine.prototype),w=new World(),anim=new AnimationSystem(w),actor=w.createActant(),sk=createSkeleton([{}]),clip=createAnimationClip(sk,{duration:2,tracks:[{joint:0,path:'translation',times:[0,2],values:[0,0,0,2,0,0]}]});actor.addComponent('animator',{skeleton:sk,clip,updateHz:60});let fixed=0,game,real;Object.assign(e,{clock:new Clock(),animation:anim,quality:{enabled:false,resetSampling(){}},scripts:{step(){}},fixedSystems:new Set(),unscaledSystems:new Set(),frameSystems:new Set([(dt,a,elapsed)=>{game=dt;real=elapsed;}]),physics:{step(){fixed++;}},visualStreaming:{uploadBytes:0,update(){}},staticStreaming:{update(){}},renderer:{culling:false},audio:{update(){}},camera:null,onError:e=>{throw e;}});startReferenceLoop.call(e);next(0);next(1000);assert.equal(fixed,5);close(game,5/60);assert.equal(real,1);close(anim.getSampleTime(actor),5/60);close(anim.getPose(actor).model[12],5/60);e.stop();startReferenceLoop.call(e);next(50000);close(anim.getSampleTime(actor),5/60);e.stop();}finally{globalThis.requestAnimationFrame=saved.raf;globalThis.cancelAnimationFrame=saved.caf;}});
 
 test('60 Hz jitter does not skip refreshes or alter game time; 120 Hz still respects 30/60 caps',()=>{
  const c=new Clock({fps:60});let n=0,t=0,sum=0;const render=dt=>{n++;sum+=dt;};c.tick(0,()=>{},render);
@@ -30,7 +31,7 @@ test('real engine loop suppresses authored physics and scripts in editing, enabl
     const raf=globalThis.requestAnimationFrame,caf=globalThis.cancelAnimationFrame;let next;globalThis.requestAnimationFrame=f=>{next=f;return 1;};globalThis.cancelAnimationFrame=()=>{};
     const engine=Object.create(xactoraengine.prototype);let scripts=0,fixed=0,frames=0;
     Object.assign(engine,{clock:new Clock(),animation:new AnimationSystem(w),quality:{enabled:false,resetSampling(){}},scripts:{step(){scripts++;}},fixedSystems:new Set([()=>fixed++]),unscaledSystems:new Set(),frameSystems:new Set([()=>frames++]),physics:new Physics(w),visualStreaming:{uploadBytes:0,update(){}},staticStreaming:{update(){}},renderer:{culling:false},audio:{update(){}},camera:null,onError:e=>{throw e;},simulationEnabled:false});
-    try{engine.start();next(0);next(100);assert.equal(body.transform.position[1],3);assert.equal(body.getComponent('rigidbody').velocity,undefined);assert.equal(scripts,0);assert.equal(fixed,0);assert.ok(frames>0);
+    try{startReferenceLoop.call(engine);next(0);next(100);assert.equal(body.transform.position[1],3);assert.equal(body.getComponent('rigidbody').velocity,undefined);assert.equal(scripts,0);assert.equal(fixed,0);assert.ok(frames>0);
         engine.simulationEnabled=true;next(200);assert.ok(body.transform.position[1]<3);assert.ok(scripts>0&&fixed>0);engine.stop();
     }finally{engine.stop();globalThis.requestAnimationFrame=raf;globalThis.cancelAnimationFrame=caf;}
 });
@@ -65,12 +66,12 @@ test('single frame runs real engine pipeline once and does not schedule RAF or r
     globalThis.requestAnimationFrame=()=>{requests++;return requests;};globalThis.cancelAnimationFrame=()=>{};
     Object.assign(engine,{clock:new Clock({fps:15}),animation:new AnimationSystem(w),quality:{enabled:false,resetSampling(){},render(c,{timing}){assert.equal(c,camera);assert.equal(timing.isFixed,false);stages.push('render');}},scripts:{step(){stages.push('onUpdate');}},fixedSystems:new Set(),unscaledSystems:new Set(),frameSystems:new Set(),physics:new Physics(w),visualStreaming:{update(){}},staticStreaming:{update(){}},renderer:{culling:false},audio:{update(){stages.push('audio');}},camera,frameCount:0,onError:e=>{throw e;},simulationEnabled:true});
     try{
-        engine.start({singleFrame:true});engine.start({singleFrame:true});
+        startReferenceLoop.call(engine,{singleFrame:true});startReferenceLoop.call(engine,{singleFrame:true});
         assert.deepEqual(stages,['onUpdate','audio','render','onUpdate','audio','render']);
         assert.ok(body.transform.position[1]<3);assert.equal(engine.frameCount,2);
         assert.equal(engine.clock.frame,2);assert.equal(engine.clock.fixedFrame,2);assert.equal(requests,0);assert.equal(engine.running,false);assert.equal(engine.raf,null);
-        engine.start();assert.throws(()=>engine.start({singleFrame:true}),/Pause/);engine.stop();
-        engine.frameSystems.add(()=>{throw Error('injected failure');});assert.throws(()=>engine.start({singleFrame:true}),/injected failure/);assert.equal(engine.running,false);assert.equal(engine.raf,null);assert.equal(requests,1);
+        startReferenceLoop.call(engine);assert.throws(()=>startReferenceLoop.call(engine,{singleFrame:true}),/Pause/);engine.stop();
+        engine.frameSystems.add(()=>{throw Error('injected failure');});assert.throws(()=>startReferenceLoop.call(engine,{singleFrame:true}),/injected failure/);assert.equal(engine.running,false);assert.equal(engine.raf,null);assert.equal(requests,1);
     }finally{engine.stop();globalThis.requestAnimationFrame=raf;globalThis.cancelAnimationFrame=caf;}
 });
 
@@ -85,9 +86,9 @@ test('engine CPU capture attributes fixed steps across skipped presentations and
  const quality={enabled:false,suspended:0,resetSampling(){},render(){profile.begin(++renderer.renderSerial,now);for(let i=0;i<9;i++)profile.mark(now+=.125);}};
  Object.assign(engine,{clock:new Clock({fps:15}),animation:{update(){now+=.75;}},quality,scripts:{step(){now+=.25;}},fixedSystems:new Set([()=>now+=.125]),unscaledSystems:new Set(),frameSystems:new Set([()=>now+=.375]),physics:{step(){physicsSteps++;now+=.5;}},visualStreaming:{update(){now+=.25;}},staticStreaming:{update(){now+=.125;}},renderer,audio:{update(){now+=.125;}},camera,frameCount:0,onError:e=>{throw e;}});
  try{
-  engine.start();next(0);next(17);next(34);next(51);assert.equal(profile.report().samples,1);assert.equal(physicsSteps,3);next(68);
+  startReferenceLoop.call(engine);next(0);next(17);next(34);next(51);assert.equal(profile.report().samples,1);assert.equal(physicsSteps,3);next(68);
   const second=profile.report().spikes.find(s=>s.frame===2);assert.equal(second.physics,2);assert.equal(second.fixedScripts,1);assert.equal(second.fixedSystems,.5);assert.equal(second.updateScripts,0);assert.equal(second.frameSystems,.375);assert.equal(second.streaming,.375);assert.equal(second.animation,3);assert.equal(second.audio,.125);assert.equal(second.rafCallbacks,4);
-  next(85);engine.stop();engine.start();next(1000);assert.equal(profile.report().spikes.find(s=>s.frame===3).physics,0);
+  next(85);engine.stop();startReferenceLoop.call(engine);next(1000);assert.equal(profile.report().spikes.find(s=>s.frame===3).physics,0);
   engine.simulationEnabled=false;next(1068);const editing=profile.report().spikes.find(s=>s.frame===4);assert.equal(editing.physics,0);assert.equal(editing.updateScripts,0);assert.equal(editing.animation,.75);
   quality.suspended=1;next(1136);assert.equal(profile.report().samples,4);quality.suspended=0;next(1204);assert.equal(profile.report().samples,5);
   profile.configure(false);next(1272);assert.equal(profile.rows,null);assert.equal(profile.gameStages,null);
@@ -159,11 +160,22 @@ test('gameplay camera and input remain fixed when GPU admission rejects every pr
                 _readPlayerInput:()=>({x:0,z:1,jump:false}),_cameraRelativeMove:(x,z)=>cameraRelativeMove(camera,x,z),
                 canSubmitFrame:()=>admit,renderer:{culling:false},audio:{update(){}},visualStreaming:{update(){}},staticStreaming:{update(){}},
                 onError:e=>{throw e;},simulationEnabled:true,frameCount:0});
-            engine.start();for(let i=0;i<=1200;i++)next(i*1000/120);engine.stop();
+            startReferenceLoop.call(engine);for(let i=0;i<=1200;i++)next(i*1000/120);engine.stop();
             assert.equal(reads,600);assert.equal(engine.clock.fixedFrame,600);assert.equal(engine.clock.droppedTime,0);assert.ok(!world.presentationEpoch);
             assert.equal(renders,admit?601:0);
             return [...player.transform.position,...camera.transform.updateSimulation(),...camera.getComponent('cameraController').viewDelta];
         };
         assert.deepEqual(run(true),run(false));
     }finally{globalThis.requestAnimationFrame=raf;globalThis.cancelAnimationFrame=caf;}
+});
+
+
+test('conventional audio keeps updating once per CPU callback even at low FPS and total GPU rejection',()=>{
+    const w=new World(),camera=w.createActant();camera.addComponent('camera');
+    const engine=Object.create(xactoraengine.prototype);let next,calls=0,rendered=0;
+    const raf=globalThis.requestAnimationFrame,caf=globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame=f=>{next=f;return 1;};globalThis.cancelAnimationFrame=()=>{};
+    Object.assign(engine,{clock:new Clock({fps:.1}),animation:new AnimationSystem(w),quality:{enabled:false,resetSampling(){},render(){rendered++;}},scripts:{step(){}},fixedSystems:new Set(),unscaledSystems:new Set(),frameSystems:new Set(),physics:new Physics(w),visualStreaming:{update(){}},staticStreaming:{update(){}},renderer:{culling:false},audio:{context:{},update(){calls++;}},camera,frameCount:0,canSubmitFrame:()=>false,onError:e=>{throw e;},simulationEnabled:true});
+    try{startReferenceLoop.call(engine);for(let i=0;i<=60;i++)next(i*1000/60);assert.equal(calls,61);assert.equal(rendered,0);assert.equal(engine.clock.fixedFrame,60);}
+    finally{engine.stop();globalThis.requestAnimationFrame=raf;globalThis.cancelAnimationFrame=caf;}
 });

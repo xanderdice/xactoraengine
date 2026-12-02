@@ -1,10 +1,13 @@
 export class Resources {
+    #retirementBatch;
+    #retirements=new Set();
     constructor(device) {
         this.device = device;
         this.live = new Map();
         this.bytes = 0;
         this.peak = 0;
         this.optionalLODBytes = 0;
+        this.retiringBytes = 0;
     }
     track(resource, bytes, label) {
         this.live.set(resource, { bytes, label });
@@ -37,19 +40,47 @@ export class Resources {
     }
     release(resource) {
         const info = this.live.get(resource);
-        if (!info)
-            return;
+        if (!info||info.retiring)return;
+        if(this.#retirementBatch){
+            info.retiring=true;this.retiringBytes+=info.bytes;
+            this.#retirementBatch.push(resource);return;
+        }
+        this.#destroyTracked(resource,info);
+    }
+    #destroyTracked(resource,info){
         resource.destroy();
+        if(info.retiring)this.retiringBytes-=info.bytes;
         this.live.delete(resource);
         this.bytes -= info.bytes;
         if(info.optionalLOD)this.optionalLODBytes-=info.bytes;
     }
+    // Rebuild detaches old GPU buffers synchronously, but their physical
+    // lifetime extends through all previously submitted queue work. One fence
+    // per retirement batch, not one fence per resource or ordinary frame.
+    deferReleases(work,onError){
+        if(this.#retirementBatch||typeof onError!=='function'||typeof this.device.queue?.onSubmittedWorkDone!=='function')throw Error('GPU retirement unavailable');
+        const batch=this.#retirementBatch=[];
+        try{return work();}
+        finally{
+            this.#retirementBatch=null;
+            if(batch.length){
+                const completion=this.device.queue.onSubmittedWorkDone().then(()=>{
+                    for(const resource of batch){const info=this.live.get(resource);if(info)this.#destroyTracked(resource,info);}
+                });
+                this.#retirements.add(completion);
+                completion.then(()=>this.#retirements.delete(completion),error=>{
+                    this.#retirements.delete(completion);onError(error);
+                });
+            }
+        }
+    }
+    async waitForRetirements(){await Promise.all(this.#retirements);}
     report() {
-        return { allocatedBytes: this.bytes, peakBytes: this.peak, resources: this.live.size, byLabel: [...this.live.values()] };
+        return { retiringBytes:this.retiringBytes,allocatedBytes: this.bytes, peakBytes: this.peak, resources: this.live.size, byLabel: [...this.live.values()] };
     }
     dispose() {
-        for (const r of this.live.keys())
-            this.release(r);
+        // Device teardown is the terminal owner, even after a rejected fence.
+        for (const [r,info] of this.live)this.#destroyTracked(r,info);
     }
 }
 // Shared ownership guard: no temporary array of every material on release.

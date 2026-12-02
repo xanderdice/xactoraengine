@@ -7,7 +7,7 @@ function fail(error){$('status').className='error';$('status').textContent=Strin
 function dispose(){if(disposed)return;disposed=true;cancelAnimationFrame(raf);client?.dispose();void engine?.dispose();}
 window.addEventListener('pagehide',dispose,{once:true});
 try{
-    engine=await xactoraengine.create($('view'),{simulationEnabled:false,bakingLights:'off'});
+    engine=await xactoraengine.create($('view'),{bakingLights:'off'});
     engine.onError=fail;
     const r=engine.renderer,mesh=r.createMesh(boxGeometry()),material=r.createMaterial({roughness:.7});
     function box(name,parent,position,scale,color){const a=engine.createActant(name);if(parent)parent.addChild(a);a.transform.setPosition(...position).setScale(...scale);a.addComponent('render',{mesh,material,color});return a;}

@@ -6,6 +6,20 @@ import {Script} from '../../src/core/scripts.js';
 
 const patrol='asset-00000000-0000-0000-0000-000000000101';
 const beacon='asset-00000000-0000-0000-0000-000000000102';
+const audioProbe='asset-00000000-0000-0000-0000-000000000103';
+const dynamicViewProbe='asset-00000000-0000-0000-0000-000000000115';
+const dynamicAudioProbe='asset-00000000-0000-0000-0000-000000000114';
+const reparentProbe='asset-00000000-0000-0000-0000-000000000104';
+const topologyProbe='asset-00000000-0000-0000-0000-000000000105';
+const visualTopologyProbe='asset-00000000-0000-0000-0000-000000000106';
+const prefabProbe='asset-00000000-0000-0000-0000-000000000107';
+const prefabMotion='asset-00000000-0000-0000-0000-000000000108';
+const nativeSpawnProbe='asset-00000000-0000-0000-0000-000000000112';
+const streamingProbe='asset-00000000-0000-0000-0000-000000000116';
+const streamingPrefab='asset-00000000-0000-0000-0000-000000000117';
+const nativePrefabId='asset-00000000-0000-0000-0000-000000000113';
+const nativeRetirementProbe='asset-00000000-0000-0000-0000-000000000111';
+const prefabIds={A:'asset-00000000-0000-0000-0000-000000000109',B:'asset-00000000-0000-0000-0000-000000000110'};
 const binding=(asset,attributes)=>({bindings:[{asset,enabled:true,attributes}]});
 // An authored v2 scene, produced by the production codec, with persistent GUIDs,
 // nested transforms, a character, dynamic body, colliders and registered scripts.
@@ -35,7 +49,173 @@ export function registerSimulationScripts(scripts){
         static updateHz=15;
         onUpdate(){this.actant.transform.rotateAt(0,this.attributes.rate,0);}
     }
-    scripts.register(patrol,Patrol);scripts.register(beacon,Beacon);
+    class AudioProbe extends Script{
+        onUpdate(){
+            const {audio,clock,world}=this.engine,a=world.guids.get('worker-npc');
+            switch(clock.fixedFrame){
+                case 1:audio.setClipBusVolume('sfx',.35);audio.playClip(a);break;
+                case 2:audio.stopClip(a);break;
+                case 3:audio.playClip(a);break;
+                case 4:a.setEnabled(false);break;
+                case 5:a.setEnabled(true);audio.playClip(a);break;
+            }
+        }
+    }
+    class DynamicAudioProbe extends Script{
+        onUpdate(){
+            const {audio,clock,world,scenes}=this.engine;
+            const a=world.guids.get('worker-audio-spawn'),marker=world.guids.get('worker-marker'),camera=world.guids.get('worker-camera');
+            const source={clip:'asset-worker-audio',bus:'sfx',volume:.5,spatial:true};
+            switch(clock.fixedFrame){
+                case 1:{
+                    marker.setEnabled(true);marker.addComponent('audioListener');camera.addComponent('audioListener');
+                    const actor=world.createActant('Spawned audio',true,{guid:'worker-audio-spawn'});scenes.current.addChild(actor);actor.transform.setPosition(2,3,4);actor.addComponent('audioSource',source);
+                    audio.setClipBusVolume('sfx',.4);audio.playClip(actor);break;
+                }
+                case 2:
+                    a.removeComponent('audioSource');a.addComponent('audioSource',source);marker.removeComponent('audioListener');break;
+                case 3:audio.playClip(a);marker.addComponent('audioListener');break;
+                case 4:a.removeComponent('audioSource');camera.removeComponent('audioListener');break;
+                case 5:a.addComponent('audioSource',source);audio.playClip(a);break;
+                case 6:a.destroy();marker.removeComponent('audioListener');break;
+                case 7:audio.setClipBusVolume('sfx',.6);break;
+            }
+        }
+    }
+    class DynamicViewProbe extends Script{
+        onUpdate(){
+            const {world,clock,scenes}=this.engine,marker=world.guids.get('worker-marker'),original=world.guids.get('worker-camera');
+            const light=world.guids.get('worker-live-light'),camera=world.guids.get('worker-live-camera');
+            const addLight=a=>a.addComponent('light',{type:'spot',direction:[0,-1,0],range:12,intensity:2,castShadows:true});
+            const addCamera=a=>{a.addComponent('camera',{near:.2,far:80,fov:50});a.addComponent('cameraController',{mode:'lookAt',target:'worker-npc'});this.engine.camera=a;};
+            switch(clock.fixedFrame){
+                case 1:{
+                    marker.setEnabled(true);marker.addComponent('light',{type:'ambient',intensity:.3});
+                    const l=world.createActant('Runtime light',true,{guid:'worker-live-light'});scenes.current.addChild(l);l.transform.setPosition(1,4,2);addLight(l);
+                    const c=world.createActant('Runtime camera',true,{guid:'worker-live-camera'});scenes.current.addChild(c);c.transform.setPosition(6,4,-8);addCamera(c);break;
+                }
+                case 2:light.updateComponent('light',{intensity:3,castShadows:false});marker.removeComponent('light');marker.addComponent('light',{type:'ambient',intensity:.4});camera.updateComponent('camera',{near:.3,fov:55});break;
+                case 3:light.removeComponent('light');camera.removeComponent('cameraController');camera.removeComponent('camera');this.engine.camera=original;break;
+                case 4:addLight(light);addCamera(camera);break;
+                case 5:light.destroy();camera.destroy();marker.removeComponent('light');this.engine.camera=original;break;
+            }
+        }
+    }
+    class ReparentProbe extends Script{
+        onUpdate(){
+            const {world,clock}=this.engine,probe=world.guids.get('worker-reparent-probe'),tip=world.guids.get('worker-tip');
+            const parent=guid=>world.guids.get('worker-'+guid);
+            switch(clock.fixedFrame){
+                case 1:parent('marker').addChild(probe);break;
+                case 2:parent('floor').addChild(probe);break;
+                case 3:parent('arm').addChild(probe);break;
+                case 4:parent('floor').addChild(tip);break;
+                case 5:parent('arm').addChild(tip);break;
+                case 6:parent('scene').addChild(probe);break;
+            }
+        }
+    }
+    class Spawned extends Script{
+        onUpdate(){this.actant.transform.moveAt(1,0,0);}
+        onDestroy(){this.engine.world.guids.get('worker-marker')?.setEnabled(true);}
+    }
+    class TopologyProbe extends Script{
+        onUpdate(){
+            const {world,clock,audio,scenes,scripts}=this.engine;
+            const spawn=guid=>{const a=world.createActant('Dynamic logic',true,{guid});scenes.current.addChild(a);a.transform.setPosition(2,1,3);a.addComponent('npc');return a;};
+            switch(clock.fixedFrame){
+                case 1:{
+                    const a=spawn('worker-dynamic-first');a.addComponent('collider',{type:'sphere',radius:.2,trigger:true});scripts.add(a,Spawned);
+                    audio?.playClip(world.guids.get('worker-retired-probe'));break;
+                }
+                case 2:
+                    world.guids.get('worker-retired-probe').destroy();world.guids.get('worker-dynamic-first').removeComponent('collider');break;
+                case 3:
+                    world.guids.get('worker-dynamic-first').destroy();spawn(this.attributes.reuse?'worker-dynamic-first':'worker-dynamic-second');break;
+                case 4:world.guids.get('worker-dynamic-second').addComponent('collider',{type:'sphere',radius:.3});break;
+            }
+        }
+    }
+    class VisualTopologyProbe extends Script{
+        onUpdate(){
+            const {world,clock,scenes}=this.engine;
+            const source=world.guids.get('worker-tip').getComponent('render');
+            const addRender=a=>a.addComponent('render',{mesh:this.attributes.invalid?{id:'box',kind:'mesh'}:source.mesh,material:source.material,color:[...source.color]});
+            const get=i=>world.guids.get('worker-visual-'+i);
+            switch(clock.fixedFrame){
+                case 1:
+                    for(let i=1;i<=3;i++){
+                        const a=world.createActant('Visual '+i,true,{guid:'worker-visual-'+i});
+                        scenes.current.addChild(a);a.transform.setPosition(i,1,3);addRender(a);
+                    }
+                    break;
+                case 2:
+                    get(1).removeComponent('render');get(2).updateComponent('render',{color:[.1,.2,.3,1],castShadows:false});addRender(this.actant);break;
+                case 3:
+                    addRender(get(1));get(2).destroy();get(3).destroy();break;
+                case 4:
+                    get(1).destroy();this.actant.removeComponent('render');break;
+            }
+        }
+    }
+    class PrefabProbe extends Script{
+        onUpdate(){
+            const {clock,scenes,physics}=this.engine;
+            const spawn=slot=>scenes.instantiatePrefab(this.attributes.catalog?prefabIds[slot]:makeRuntimePrefab(slot));
+            if(clock.fixedFrame===1){this.first=spawn('A');this.second=spawn('B');}
+            if(clock.fixedFrame===3){
+                for(const root of [this.first,this.second]){
+                    const child=[...root.children][0],m=child.transform.updateSimulation();
+                    if(physics.raycast([m[12],m[13],m[14]-1],[0,0,1],{maxDistance:2,layerMask:4,includeTriggers:true})?.actant!==child)throw Error('Runtime prefab collider not registered');
+                }
+                this.first.destroy();this.third=spawn('A');
+            }
+            if(clock.fixedFrame===4)this.second.setEnabled(false);
+            if(clock.fixedFrame===5){this.second.destroy();this.third.destroy();}
+        }
+    }
+    class NativeRetirementProbe extends Script{
+        onUpdate(){
+            const {world,clock}=this.engine;
+            const id=({1:'worker-glb-a',3:'worker-glb-disabled',5:'worker-glb-b'})[clock.fixedFrame];
+            if(id){const root=world.guids.get(id);if(this.attributes.partial)[...root.children][0].destroy();else root.destroy();}
+        }
+    }
+    class NativeSpawnProbe extends Script{
+        onUpdate(){
+            const {scenes}=this.engine;
+            if(!scenes.requestPrefab(nativePrefabId))return;
+            this.step=(this.step??0)+1;
+            const spawn=name=>{const a=scenes.instantiatePrefab(nativePrefabId);a.name=name;return a;};
+            switch(this.step){
+                case 1:this.a=spawn('Native A');break;
+                case 2:this.b=spawn('Native B');this.b.transform.setPosition(4,0,3);break;
+                case 3:this.a.destroy();break;
+                case 4:this.a=spawn('Native A');break;
+                case 5:this.a.destroy();this.b.destroy();break;
+            }
+        }
+    }
+    class StreamingProbe extends Script{
+        onUpdate(){
+            const {scenes,world}=this.engine;
+            if(!scenes.requestPrefab(streamingPrefab))return;
+            const camera=world.guids.get('stream-camera');
+            switch(this.phase=(this.phase??0)+1){
+                case 1:this.instance=scenes.instantiatePrefab(streamingPrefab);break;
+                case 16:camera.transform.setPosition(5000,8,5000);break;
+                case 18:camera.transform.setPosition(16,8,16);break;
+                case 34:this.instance.destroy();break;
+            }
+        }
+    }
+    scripts.register(streamingProbe,StreamingProbe);
+    scripts.register(nativeSpawnProbe,NativeSpawnProbe);
+    scripts.register(nativeRetirementProbe,NativeRetirementProbe);
+    scripts.register(prefabMotion,Spawned);scripts.register(prefabProbe,PrefabProbe);
+    scripts.register(visualTopologyProbe,VisualTopologyProbe);
+    scripts.register(topologyProbe,TopologyProbe);
+    scripts.register(patrol,Patrol);scripts.register(beacon,Beacon);scripts.register(audioProbe,AudioProbe);scripts.register(dynamicAudioProbe,DynamicAudioProbe);scripts.register(dynamicViewProbe,DynamicViewProbe);scripts.register(reparentProbe,ReparentProbe);
 }
 
 // All render IDs are resolved against existing renderer-owned assets by the
@@ -45,6 +225,87 @@ export function makeWorkerVisualScene(){
     for(const id of ['worker-floor','worker-tip','worker-ball','worker-marker'])scene.entities[id].components.render={enabled:true,mesh:'box',material:'mat',color:[.7,.8,.9,1]};
     scene.entities['worker-scene'].components.light={enabled:true,type:'directional',direction:[-.4,-.9,-.2],intensity:3};
     return scene;
+}
+
+// Move existing visual and collider owners within the same managed scene.
+export function makeWorkerReparentScene(){
+    const scene=makeWorkerVisualScene(),guid='worker-reparent-probe',root=scene.entities[scene.root];
+    root.children.push(guid);
+    scene.entities[guid]={resource_id:guid,name:'Reparent probe',enabled:true,parent:scene.root,children:[],position:[1,2,3],rotation:[0,.2,0],scale:[1,2,1],components:{render:{...scene.entities['worker-tip'].components.render},audioSource:{enabled:true,clip:'asset-worker-audio',bus:'sfx',volume:.5,spatial:true}}};
+    scene.entities['worker-npc'].components.script.bindings.push({asset:reparentProbe,enabled:true,attributes:{}});
+    return scene;
+}
+
+// One separate GPU instance batch, with audio, is retired while graphics are rejected.
+export function makeWorkerTopologyScene(reuse=false){
+    const scene=makeWorkerVisualScene(),guid='worker-retired-probe';
+    scene.entities[scene.root].children.push(guid);
+    scene.entities[guid]={resource_id:guid,name:'Retirement probe',enabled:true,parent:scene.root,children:[],position:[2,1,3],rotation:[0,0,0],scale:[1,1,1],components:{render:{...scene.entities['worker-tip'].components.render,castShadows:false},audioSource:{enabled:true,clip:'asset-worker-audio',bus:'sfx',volume:.5,spatial:true}}};
+    scene.entities['worker-npc'].components.script.bindings.push({asset:topologyProbe,enabled:true,attributes:{reuse}});
+    return scene;
+}
+
+// Authored render handles are copied using the existing component API in both modes.
+export function makeWorkerVisualTopologyScene(invalid=false){
+    const scene=makeWorkerVisualScene();
+    scene.entities['worker-npc'].components.script.bindings.push({asset:visualTopologyProbe,enabled:true,attributes:{invalid}});
+    return scene;
+}
+
+// A portable v1 prefab (the editor's existing independent subtree format).
+export function makeRuntimePrefab(slot='A'){
+    const transform=(position=[0,0,0])=>({position,rotation:[0,0,0],scale:[1,1,1]});
+    return {version:1,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],nodes:[
+        {parent:-1,name:'Prefab '+slot,enabled:true,transform:transform([slot==='B'?4:2,1,3]),tags:['prefab'],components:[{type:'render',data:{enabled:true,mesh:'box',material:'mat',castShadows:false,color:[.4,.5,.6,1]}},{type:'script',data:{enabled:true,...binding(prefabMotion,{})}}]},
+        {parent:0,name:'Prefab '+slot+' child',enabled:true,transform:transform([0,1,0]),tags:['prefab'],components:[{type:'render',data:{enabled:true,mesh:'box',material:'mat',castShadows:false,color:[.7,.8,.9,1]}},{type:'collider',data:{enabled:true,type:'sphere',radius:.15,trigger:true,layer:4}}]}
+    ]};
+}
+export function makeRuntimePrefabCatalog(){
+    return Object.entries(prefabIds).map(([slot,id])=>{
+        const document=makeRuntimePrefab(slot);
+        for(const node of document.nodes)node.components.find(c=>c.type==='render').data.material='catalog-material';
+        return [id,document];
+    });
+}
+export function makeWorkerPrefabScene(catalog=false){
+    const scene=makeWorkerVisualScene();
+    scene.entities['worker-npc'].components.script.bindings.push({asset:prefabProbe,enabled:true,attributes:catalog?{catalog:true}:{}});
+    return scene;
+}
+
+// The same catalog workload beside authored native models. Preserve the GLB
+// scene's group transform so the existing exact pose/morph oracle is reusable.
+export function makeWorkerMixedPrefabScene(){
+    const scene=makeWorkerPrefabScene(true),native=makeWorkerMorphScene();
+    native.entities[native.root].parent=scene.root;
+    scene.entities[scene.root].children.push(native.root);
+    Object.assign(scene.entities,native.entities);
+    return scene;
+}
+
+
+export function makeWorkerNativeRetirementScene(partial=false){
+    const scene=makeWorkerVisualScene(),native=makeWorkerMorphScene();
+    native.entities[native.root].parent=scene.root;
+    scene.entities[scene.root].children.push(native.root);
+    Object.assign(scene.entities,native.entities);
+    scene.entities[scene.root].components.script={enabled:true,...binding(nativeRetirementProbe,{partial})};
+    return scene;
+}
+
+export function makeWorkerNativeSpawnScene(){
+    const scene=makeWorkerVisualScene();
+    scene.entities[scene.root].components.script={enabled:true,...binding(nativeSpawnProbe,{})};
+    return scene;
+}
+export function makeWorkerNativePrefabCatalog(){
+    return [[nativePrefabId,{version:1,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],nodes:[{parent:-1,name:'Native prefab',enabled:true,transform:{position:[2,0,3],rotation:[0,.15,0],scale:[1,1,1]},components:[],model:{asset:'robot',clip:1}}]}]];
+}
+
+export function makeWorkerStreamingScene(){
+    const world=new World(),root=world.createActant('Streaming scene',true,{guid:'stream-scene'}),camera=world.createActant('Streaming camera',true,{guid:'stream-camera'});
+    root.addChild(camera);camera.transform.setPosition(16,8,16);camera.addComponent('camera',{far:70,fov:60,target:[64,0,64]});root.addComponent('script',binding(streamingProbe,{}));
+    return {scene:serializeScene(root,{format:'entities'}),id:streamingPrefab,document:{version:1,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],nodes:[{parent:-1,name:'Streamed world',enabled:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:[],model:{asset:'stream-world'}}]}};
 }
 
 // Trusted fixture: initialize one detached GLB rig, then publish poses using
@@ -129,4 +390,45 @@ export function makeWorkerAnimatedSessionScene(){
         scene.entities[id]={...models.entities[id],parent};scene.entities[parent].children.push(id);
     }
     return scene;
+}
+
+export function makeWorkerAudioScene(){
+    const scene=makeWorkerSessionScene();
+    scene.entities['worker-npc'].components.audioSource={enabled:true,clip:'asset-worker-audio',bus:'sfx',volume:.5,loop:true,spatial:true};
+    scene.entities['worker-camera'].components.audioListener={enabled:true};
+    return scene;
+}
+
+export function makeWorkerAudioCommandScene(){
+    const scene=makeWorkerAudioScene();
+    // The script stays active when the source is disabled.
+    scene.entities[scene.root].components.script={enabled:true,...binding(audioProbe,{})};
+    return scene;
+}
+
+export function makeWorkerDynamicAudioScene(){
+    const scene=makeWorkerSessionScene();
+    scene.entities[scene.root].components.script={enabled:true,...binding(dynamicAudioProbe,{})};
+    return scene;
+}
+
+export function makeWorkerDynamicViewScene(){
+    const scene=makeWorkerSessionScene();
+    scene.entities[scene.root].components.script={enabled:true,...binding(dynamicViewProbe,{})};
+    return scene;
+}
+
+// Fixed, input-independent mixed workload for the same-viewport A/B audit.
+export function makeWorkerComparisonScene(){
+    const comparison=makeWorkerAnimatedSessionScene();
+    comparison.entities['worker-npc'].components.character.playerInput=false;
+    comparison.entities['worker-camera'].components.cameraController.mode='lookAt';
+    comparison.entities['worker-arm'].components.script=makeWorkerVisualScene().entities['worker-arm'].components.script;
+    // Add shared rigid instances so the test isn't dominated by a tiny scene.
+    for(let i=0;i<128;i++){
+        const guid='comparison-box-'+i;
+        comparison.entities[comparison.root].children.push(guid);
+        comparison.entities[guid]={resource_id:guid,name:'Comparison box',enabled:true,parent:comparison.root,children:[],position:[(i%16-8)*.6,.25,Math.floor(i/16)*.6+3],rotation:[0,0,0],scale:[.3,.5,.3],components:{render:{...comparison.entities['worker-floor'].components.render,castShadows:false}}};
+    }
+    return comparison;
 }

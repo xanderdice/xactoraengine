@@ -26,9 +26,13 @@ export async function createReferenceGame(base){
     const call=(op,data)=>service.run(op,{project:project.path,...data});
     const item=(id,type,text,x,y,width)=>({id,type,text,x,y,width,anchor:'top-left'});
     await call('projectSettings',{settings:{hud:[item('score','text','Cristales: 0/3',.03,.03,.6),{...item('progress','progress','Cristales',.03,.14,.4),value:0},{...item('replay','button','Reiniciar',.72,.03,.25),action:'restart'}]}});
-    const result=await call('gameExport',{name:'Game',startScene:'Main.json',scenes:['Main.json'],settings:{quality:'auto',fps:60,resolution:null,touch:true}});
-    await copyFile(new URL('./reference-game.js',import.meta.url),join(result.path,'reference-game.js'));
-    await appendFile(join(result.path,'game.js'),"\nimport { installReferenceGame } from './reference-game.js';\nif(game){const reference=installReferenceGame(game,hud);window.addEventListener('pagehide',event=>{if(!event.persisted)reference.dispose();});}\n");
+    const script=await call('assetCreate',{kind:'script',name:'CrystalRun'});
+    await copyFile(new URL('./reference-game.js',import.meta.url),join(project.path,'assets','CrystalRun.js'));
+    const document=referenceScene();document.entities[document.root].components.script={enabled:true,asset:script.id};
+    await call('sceneSave',{name:'Main.json',document});
+    const result=await call('gameExport',{name:'Game',trustedScripts:true,startScene:'Main.json',scenes:['Main.json'],settings:{quality:'auto',fps:60,resolution:null,touch:true}});
+    // HUD is a read-only view of the published roster; gameplay runs in CrystalRun.
+    await appendFile(join(result.path,'game.js'),"\nif(game){const update=()=>{const targets=game.inspectorTargets;if(!targets.length)return;const score=3-targets.filter(a=>/^Crystal [123]$/.test(a.name)).length;const won=targets.some(a=>a.name==='Victory');hud?.setText('score',won?'¡Ganaste! Reiniciá para volver a jugar':`Cristales: ${score}/3`);hud?.setProgress('progress',score/3);};update();const timer=setInterval(update,200);window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(timer);});}\n");
     return result;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

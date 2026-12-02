@@ -18,10 +18,10 @@ export {Gizmos} from './renderer/gizmos.js';
 export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,validateSceneComponents,captureSceneComponent,sceneModelRoot,sceneActantCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
 export class xactoraengine {
  static async create(canvas,options){const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
- constructor(canvas,options={}){this.clock=new Clock();this.simulationEnabled=options.simulationEnabled!==false;this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.unscaledSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
+ constructor(canvas,options={}){this.clock=new Clock();this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.unscaledSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
  createActant(n){return this.world.createActant(n);}
- start({singleFrame=false}={}){if(this.running)return;this.running=true;if(this.simulationEnabled)updateCameraController(this.camera,this.input,0,this.physics);const tick=()=>{if(!this.running)return;if(!singleFrame)for(const f of this.unscaledSystems)f(1/60);if(this.simulationEnabled){this.scripts.step(1/60);this.physics.step(1/60,()=>{const controls=this.input.readCharacterControls();return cameraConsumesMovement(this.camera,this.input)?{x:0,z:0,jump:false}:controls;},(x,z)=>cameraRelativeMove(this.camera,x,z));}for(const f of this.frameSystems)f(1/60,0,1/60);if(this.simulationEnabled)updateCameraController(this.camera,this.input,1/60,this.physics);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}if(singleFrame)this.stop();else this.raf=requestAnimationFrame(tick);};if(singleFrame)tick();else this.raf=requestAnimationFrame(tick);}
+ startPreview(){if(this.running)return;this.running=true;const tick=()=>{if(!this.running)return;for(const f of this.unscaledSystems)f(1/60);for(const f of this.frameSystems)f(1/60,0,1/60);if(this.camera){const r=this.renderer,m=this.camera.transform.update(),c=this.camera.getComponent('camera'),p=Array.from(m.slice(12,15));r.cameraF.set(p,16);r.view=lookAt(p,cameraViewTarget(this.camera,m));r.proj=perspective((c.fov??60)*Math.PI/180,Math.max(1,r.canvas.clientWidth)/Math.max(1,r.canvas.clientHeight),c.near??.1,c.far??1000);r.vp=multiply(r.proj,r.view);r.gizmos?.build();}this.raf=requestAnimationFrame(tick);};this.raf=requestAnimationFrame(tick);}
  memoryReport(){return {heap:null,textureSourceBytes:this.renderer.textureManager.report().sourceBytes,gpuTrackedBytes:this.renderer.resources.bytes};}
  stop(){this.running=false;cancelAnimationFrame(this.raf);this.input.clear();}
  dispose(){this.stop();this.scripts.dispose();this.input.dispose();this.disposed=true;return Promise.resolve();}
@@ -139,9 +139,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.locator('#savingIndicator').wait_for(state='hidden')
                 authored=(project/'scenes/Main.json').read_bytes()
                 assert page.locator('#gameDestination').input_value()=='viewport'
+                assert page.locator('#gameExecution, #gameDestination option[value=registered], #gameExportForm [name=execution]').count()==0
                 page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
                 url=frame.get_attribute('src');assert url.startswith('http://127.0.0.1:') and url.endswith('?preview=1&embedded=1')
                 assert frame.get_attribute('sandbox')=='allow-scripts allow-same-origin allow-pointer-lock'
+                from urllib.parse import urljoin
+                with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response: manifest=json.load(response)
+                assert manifest['version']==2 and 'execution' not in manifest['settings']
                 assert not page.evaluate('__testEngine.running');assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled()
                 assert page.locator('#sceneCanvas').evaluate("el=>getComputedStyle(el).visibility")=='hidden'
                 # Synthetic messages exercise the allowlist only; they do not
@@ -360,10 +364,9 @@ with tempfile.TemporaryDirectory() as tmp:
             viewport_command(floor,'contextLock');assert child.locator('..').get_attribute('data-view-locked')==''
             assert page.evaluate("id=>!__testEngine.renderer.gizmos.pickFilter(__testEngine.world.guids.get(id))",child_id)
             assert (project/'scenes/Main.json').read_bytes()==branch_before
-            page.locator('#gameDestination').select_option('registered')
-            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            assert page.evaluate("id=>{const e=__testEngine;return !e.renderer.renderFilter&&!e.renderer.gizmos.pickFilter&&e.world.guids.get(id).active}",child_id)
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
+            page.locator('#gamePlay').click();page.locator('#gamePreviewFrame').wait_for()
+            assert not page.evaluate('__testEngine.running');assert page.evaluate("id=>__testEngine.world.guids.get(id).active",child_id)
+            page.locator('#gameStop').click();page.locator('#gamePreviewFrame').wait_for(state='detached');page.wait_for_function('__testEngine.running')
             assert page.evaluate("id=>{const r=__testEngine.renderer,c=__testEngine.world.guids.get(id);return !r.renderFilter(c)&&!r.gizmos.pickFilter(c)}",child_id)
             viewport_command(floor,'contextHide');assert child.locator('..').get_attribute('data-view-hidden') is None and child.locator('..').get_attribute('data-view-locked')==''
             viewport_command(floor,'contextClearView');assert child.locator('..').get_attribute('data-view-locked') is None
@@ -669,41 +672,34 @@ with tempfile.TemporaryDirectory() as tmp:
             for axis in [1,2]:pos.nth(axis).fill('0');pos.nth(axis).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             assert json.loads((project/'scenes/Main.json').read_text())['entities'][guid]['position']==[2,0,0]
             print('Incremental TRS: live vector, stable inspector/tree/scenes and disk passed',flush=True)
-            # Real ECS/codec and UI, simulated renderer/RAF. Mutate only gameplay state.
+            # Play stages an isolated package. Child execution is covered by the real Worker tests.
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
-            assert page.evaluate('()=>!__testEngine.simulationEnabled')
             assert page.locator('#gameStep').is_disabled()
             page.locator('#gameAspect').select_option('360x640')
-            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            ratio="()=>{const c=document.querySelector('#sceneCanvas').getBoundingClientRect();return c.width/c.height;}"
-            assert abs(page.evaluate(ratio)-9/16)<.01;assert page.evaluate('()=>__testEngine.renderer.canvasResolution')==[360,640]
-            page.locator('#gameAspect').select_option('1280x720');assert abs(page.evaluate(ratio)-16/9)<.01;assert page.evaluate('()=>__testEngine.renderer.canvasResolution')==[1280,720]
-            assert page.locator('#gameStep').is_disabled()
-            assert page.evaluate('(id)=>__testEngine.camera.guid===id&&__testEngine.simulationEnabled&&__testEngine.running&&!__testEngine.renderer.gizmos.enabled',camera_guid)
-            assert page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
-            page.evaluate("""id=>{const e=__testEngine.world.guids.get(id);e.name='Runtime only';e.transform.setPosition(99,2,3);const child=__testEngine.createActant('Runtime child');e.parent.addChild(child);window.__runtimeGuid=child.guid;document.querySelector('#save').click();document.querySelector('#remove').click();}""",guid)
-            page.locator('#gamePause').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='paused'")
-            assert page.evaluate('()=>!__testEngine.running');assert scene_path.read_bytes()==authored
-            assert page.locator('#gameAspect').is_disabled();assert not page.locator('#gameStep').is_disabled()
-            page.evaluate('()=>{window.__manualFrames=0;__testEngine.frameSystems.add(()=>window.__manualFrames++);}')
-            page.locator('#gameStep').click();page.wait_for_function('()=>__manualFrames===1');page.wait_for_timeout(100)
-            assert page.evaluate('()=>__manualFrames===1&&!__testEngine.running');assert scene_path.read_bytes()==authored
-            assert page.locator('#viewport').get_attribute('data-game')=='paused'
-            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            assert page.evaluate("id=>__testEngine.running&&__testEngine.world.guids.get(id).name==='Runtime only'",guid)
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
-            assert page.evaluate("id=>__testEngine.running&&!__testEngine.simulationEnabled&&__testEngine.camera.name==='Editor camera'&&__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2&&!__testEngine.world.guids.has(window.__runtimeGuid)",guid)
+            def preview_state(state):
+                page.evaluate("state=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state}}));}",state)
+            page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
+            from urllib.parse import urljoin
+            with urllib.request.urlopen(urljoin(frame.get_attribute('src'),'game.json'),timeout=10) as response: manifest=json.load(response)
+            assert manifest['settings']['resolution']==[360,640] and manifest['version']==2 and 'execution' not in manifest['settings']
+            assert not page.evaluate('__testEngine.running');assert page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
+            preview_state('playing');assert not page.locator('#gamePause').is_disabled();page.locator('#gamePause').click();preview_state('paused');assert not page.locator('#gameStep').is_disabled()
+            page.locator('#gameStep').click();preview_state('paused');page.locator('#gamePlay').click();preview_state('playing')
+            page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running')
             assert scene_path.read_bytes()==authored;assert not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
             assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled();assert page.locator('#gameStep').is_disabled()
-            assert page.evaluate("()=>{const c=document.querySelector('#sceneCanvas'),p=c.parentElement;return c.clientWidth===p.clientWidth&&c.clientHeight===p.clientHeight;}")
-            assert page.evaluate('()=>__testEngine.renderer.canvasResolution===null');page.locator('#gameAspect').select_option('auto')
-            print('Game mode: Play/Pause/Step/Resume/Stop, mobile aspect, GUID restore, runtime mutation discarded, disk byte-identical, authoring locked',flush=True)
+            assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2",guid)
+            page.locator('#gameAspect').select_option('auto')
+            print('Packaged Play: portrait manifest, simulated child state, authoring locked, Stop byte-identical',flush=True)
             if os.environ.get('XE_PLAY_STRESS')=='1':
-                before=scene_path.read_bytes()
-                result=page.evaluate('''async()=>{const counts=()=>[__testEngine.world.actants.size,__testEngine.world.guids.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size,__testEngine.scripts.records.size],expected=counts(),start=performance.now();for(let i=0;i<100;i++){await document.querySelector('#gamePlay').onclick();if(document.querySelector('#viewport').dataset.game!=='playing')throw Error('Play failed '+i);await document.querySelector('#gameStop').onclick();if(document.querySelector('#viewport').dataset.game!=='editing'||JSON.stringify(counts())!==JSON.stringify(expected))throw Error('Stop mismatch '+i);}return {cycles:100,counts:expected,ms:performance.now()-start};}''')
-                assert scene_path.read_bytes()==before;print('Play/Stop stress JSON '+json.dumps(result),flush=True)
-            # Real CPU physics in the test RAF, real component controls, actual HTTP/disk persistence.
+                before=scene_path.read_bytes();start=__import__('time').monotonic()
+                counts=lambda:page.evaluate('()=>[__testEngine.world.actants.size,__testEngine.world.guids.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size,__testEngine.scripts.records.size]')
+                expected=counts()
+                for i in range(100):
+                    page.locator('#gamePlay').click();frame.wait_for();page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert counts()==expected
+                assert scene_path.read_bytes()==before;print('Packaged Play/Stop stress JSON '+json.dumps({'cycles':100,'counts':expected,'ms':(__import__('time').monotonic()-start)*1000}),flush=True)
+            # Component authoring, actual HTTP/disk persistence. Worker gameplay is covered separately.
             def add_gameplay(kind):
                 panel=page.locator('#inspector details[data-section="Añadir componente"]');
                 if not panel.evaluate('el=>el.open'):panel.locator('summary').click()
@@ -716,36 +712,12 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("id=>__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
             authored=scene_path.read_bytes();y=page.evaluate('id=>__testEngine.world.guids.get(id).transform.position[1]',guid)
             page.wait_for_timeout(100);assert page.evaluate('id=>__testEngine.world.guids.get(id).transform.position[1]',guid)==y
-            page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[1]<-.01",arg=guid)
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
+            page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
             assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[1]===0&&__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
             rb.locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody') is None
             add_gameplay('character');assert saved_component('character')['height']==1.8;cc=page.locator('#inspector details[data-section="Character Controller"]');speed=cc.locator('label').filter(has_text='speed').filter(has_not_text='jump').locator('input');speed.fill('3');speed.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['speed']==3
             cc.locator('label').filter(has_text='Control del jugador').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['playerInput'] is True
-            page.locator('#gameAspect').select_option('720x1280')
-            authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
-            page.keyboard.down('d');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[0]>2.1',arg=guid);page.keyboard.up('d')
-            # Use real DOM PointerEvents, synthetic touch hardware, on the active game canvas.
-            page.evaluate("""()=>{const c=document.querySelector('#sceneCanvas'),r=c.getBoundingClientRect();window.__touch=(type,id,x,y)=>c.dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType:'touch',clientX:r.left+x*r.width,clientY:r.top+y*r.height,buttons:type==='pointerup'?0:1}));__touch('pointerdown',101,.25,.65);__touch('pointermove',101,.25,.25);}""")
-            page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[2]>.1",arg=guid)
-            page.evaluate("()=>{__touch('pointerup',101,.25,.25);__touch('pointerdown',102,.9,.9);__touch('pointerup',102,.9,.9);}")
-            page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
-            assert page.evaluate("()=>__testEngine.input.touchEnabled&&__testEngine.input.pointers.size===0")
-            print('Touch controls: portrait game canvas movement, jump and independent release passed',flush=True)
-            page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
-            page.keyboard.press('Space');page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').verticalVelocity>0",arg=guid)
-            page.locator('#gamePause').click();assert not page.evaluate('()=>__testEngine.input.touchEnabled');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').moveInput?.every(v=>v===0)",arg=guid);assert page.evaluate('()=>__testEngine.input.touchEnabled')
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
-            assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[0]===2&&__testEngine.world.guids.get(id).getComponent('character').moveInput===undefined&&!__testEngine.input.touchEnabled",guid)
-            page.locator('#gameAspect').select_option('auto')
             cc.locator('label').filter(has_text='Movimiento relativo a cámara').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['cameraRelative'] is True
-            authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
-            page.evaluate("()=>{const cam=__testEngine.camera;const m=cam.transform.update();cam.getComponent('camera').target=[m[12]+1,m[13],m[14]];}")
-            page.keyboard.down('w');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[0]>2.1',arg=guid);page.keyboard.up('w')
-            assert page.evaluate('id=>Math.abs(__testEngine.world.guids.get(id).transform.position[2])<.001',guid)
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
-            assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[0]===2&&__testEngine.world.guids.get(id).getComponent('character').cameraRelative===true",guid)
-            print('Camera-relative controls: Inspector, W towards +X, authored camera/player restored, disk byte-identical',flush=True)
             page.locator(f'#tree .tree-row[data-guid="{camera_guid}"] .tree-label').click()
             add=page.locator('#inspector details[data-section="Añadir componente"]');add.locator('summary').click() if not add.evaluate('(e)=>e.open') else None
             add.locator('select').select_option('cameraController');add.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
@@ -754,29 +726,14 @@ with tempfile.TemporaryDirectory() as tmp:
             follow.locator('label').filter(has_text='Target').locator('button').click();page.locator('#materialDialog').wait_for(state='visible')
             page.locator('#materialFilter').fill(guid);page.locator(f'#materialChoices button[data-id="{guid}"]').click();page.locator('#applyMaterial').click();page.locator('#savingIndicator').wait_for(state='hidden')
             authored=scene_path.read_bytes();config=json.loads(authored)['entities'][camera_guid];assert config['components']['cameraController']['target']==guid and config['components']['cameraController']['mode']=='thirdPerson'
-            page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).getComponent('character').grounded===true",arg=guid)
-            page.keyboard.down('w');page.wait_for_function('id=>__testEngine.world.guids.get(id).transform.position[2]>.1',arg=guid);page.keyboard.up('w')
-            assert page.evaluate("id=>{const p=__testEngine.world.guids.get(id).transform.update(),c=__testEngine.camera.transform.update();return Math.abs(c[12]-p[12])<.001&&Math.abs(c[14]-p[14]+5)<.001&&Math.abs(c[13]-p[13]-2)<.001}",guid)
-            # Move a runtime obstacle between frames, without changing the authored scene.
-            page.evaluate("""id=>{const e=__testEngine,p=e.world.guids.get(id),m=p.transform.update();const wall=e.createActant('Runtime camera obstacle');p.parent.addChild(wall);wall.transform.setPosition(m[12],m[13]+1,m[14]-3);wall.addComponent('collider',{type:'box',halfExtents:[1,.5,.5]});const c=e.camera.getComponent('cameraController');c.collision=true;c.height=1;window.__cameraWall=wall.guid;window.__boom=()=>p.transform.update()[14]-e.camera.transform.update()[14];}""",guid)
-            page.wait_for_function("()=>__boom()>2&&__boom()<2.5")
-            page.evaluate("()=>{const wall=__testEngine.world.guids.get(__cameraWall);wall.transform.setPosition(50,1,0);}")
-            page.wait_for_function("()=>Math.abs(__boom()-5)<.001")
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
-            assert page.evaluate("([id,p])=>{const e=__testEngine.world.guids.get(id);return e.transform.position.every((v,i)=>Math.abs(v-p[i])<.001)&&!e.getComponent('cameraController').controlState&&!__testEngine.world.guids.has(__cameraWall);}",[camera_guid,config['position']])
-            print('Camera collision: moved runtime collider, smooth recovery and checkpoint cleanup passed',flush=True)
+            page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
+            assert page.evaluate("([id,p])=>__testEngine.world.guids.get(id).transform.position.every((v,i)=>Math.abs(v-p[i])<.001)",[camera_guid,config['position']])
             follow.locator('label').filter(has_text='mode').locator('select').select_option('wasdFly');page.locator('#savingIndicator').wait_for(state='hidden')
-            authored=scene_path.read_bytes();page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            page.evaluate("()=>{window.__camStart=Array.from(__testEngine.camera.transform.position);window.__playerStart=Array.from(__testEngine.world.guids.get('"+guid+"').transform.position);}")
-            canvas=page.locator('#sceneCanvas');rect=canvas.bounding_box();page.mouse.move(rect['x']+rect['width']/2,rect['y']+rect['height']/2);page.mouse.down(button='right');page.keyboard.down('w')
-            page.wait_for_function("()=>Math.hypot(...__testEngine.camera.transform.position.map((v,i)=>v-window.__camStart[i]))>.1")
-            assert page.evaluate("id=>{const p=__testEngine.world.guids.get(id).transform.position;return Math.abs(p[0]-window.__playerStart[0])<.001&&Math.abs(p[2]-window.__playerStart[2])<.001}",guid)
-            page.keyboard.up('w');page.mouse.up(button='right');page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'");assert scene_path.read_bytes()==authored
             follow.locator('label').filter(has_text='mode').locator('select').select_option('fixed');page.locator('#savingIndicator').wait_for(state='hidden')
-            print('Camera Controller: virtual target selection, third person and RMB flight, checkpoint and disk restored',flush=True)
+            print('Camera Controller: virtual target selection, authored modes and packaged Play, disk unchanged',flush=True)
             page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click()
             cc.locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character') is None
-            print('Gameplay components: real CPU solver, inspector, autosave, undo/redo, edit frozen, Play simulation, Stop byte-identical and runtime state discarded',flush=True)
+            print('Gameplay components: inspector, autosave, undo/redo, isolated Play, Stop byte-identical',flush=True)
 
 
             page.locator('[data-tree-tab=scenes]').click();assert page.locator('#sceneList button .count').inner_text()==page.locator('#actantCount').inner_text();assert page.locator('#addScene').evaluate("el=>el.closest('.panel-tools').previousElementSibling.id==='sceneList'");page.locator('#sceneList button[data-scene-node]').first.click();check_inspector('Scene');page.locator('[data-tree-tab=hierarchy]').click()
@@ -1154,9 +1111,8 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_timeout(400);page.locator('#savingIndicator').wait_for(state='hidden');empty_pose=page.evaluate(pose_js)
             assert empty_pose!=default_pose and json.loads((project/'scenes/Empty.json').read_text())['editorViewport']==empty_pose
             # No camera in the empty scene: Play must leave editing intact.
-            page.locator('#gameDestination').select_option('registered')
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('necesita una cámara')")
-            assert page.evaluate("()=>__testEngine.running&&!__testEngine.simulationEnabled&&document.querySelector('#viewport').dataset.game==='editing'")
+            assert page.evaluate("()=>__testEngine.running&&document.querySelector('#viewport').dataset.game==='editing'")
             # Both project properties autosave without changing the currently edited scene.
             page.locator('#sceneList [data-project-node]').click();startup=page.locator('#inspector [data-project-setting=startScene]');startup.select_option('Empty.json');page.locator('#savingIndicator').wait_for(state='hidden')
             assert json.loads((project/'Test.xac').read_text())['startScene']=='Empty.json';assert page.evaluate("localStorage.getItem('xeProjectScene')")=='Empty.json'
@@ -1232,19 +1188,13 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(script_path.read_text())['entities'][root_id]['components']['script']['asset']==script_id
             page=restart(page);page.locator('#inspector button[data-script-id]').wait_for();assert page.locator('#inspector button[data-script-id]').get_attribute('data-script-id')==script_id
             authored=script_path.read_bytes();assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0')
-            page.locator('#gameDestination').select_option('registered')
-            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Script no registrado')");assert page.locator('#viewport').get_attribute('data-game')=='editing';assert script_path.read_bytes()==authored
-            page.evaluate("""id=>{window.__scriptEvents=[];class Trusted {constructor({actant}){this.actant=actant;}onInitialize(){__scriptEvents.push('init');window.__scriptPulses=0;this.listener=()=>__scriptPulses++;window.addEventListener('xe-test-script',this.listener);this.timer=setInterval(this.listener,10);}onEnable(){__scriptEvents.push('enable');}onUpdate(){if(arguments.length||this.dt!==1/60)throw Error('Unified Update contract');this.actant.name='Runtime script';this.actant.transform.setPosition(99,0,0);}onDisable(){__scriptEvents.push('disable');}onDestroy(){window.removeEventListener('xe-test-script',this.listener);clearInterval(this.timer);__scriptEvents.push('destroy');}}__testEngine.scripts.register(id,Trusted);}""",script_id)
-            assert page.evaluate('()=>__scriptEvents.length===0');page.locator('#gamePlay').click();page.wait_for_function("id=>__testEngine.world.guids.get(id).transform.position[0]===99",arg=root_id)
-            page.locator('#gamePause').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='paused'");assert page.evaluate("()=>__scriptEvents.join(',')==='init,enable'")
-            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='playing'")
-            page.evaluate("()=>{const w=__testEngine.world,create=w.createActant;w.createActant=function(...args){w.createActant=create;throw Error('Injected Stop reconstruction');};}")
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Injected Stop reconstruction')");assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled();assert script_path.read_bytes()==authored
-            assert page.evaluate("()=>__testEngine.scripts.records.size===0&&__scriptEvents.join(',')==='init,enable,disable,destroy'")
-            page.locator('#gameStop').click();page.wait_for_function("document.querySelector('#viewport').dataset.game==='editing'")
-            pulses=page.evaluate("()=>{const before=__scriptPulses;window.dispatchEvent(new Event('xe-test-script'));return before;}");page.wait_for_timeout(60);assert page.evaluate('()=>__scriptPulses')==pulses
-            assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Audio'&&__testEngine.world.guids.get(id).transform.position[0]===0&&__testEngine.scripts.records.size===0&&__scriptEvents.join(',')==='init,enable,disable,destroy'&&!window.__assetExecuted",root_id);assert script_path.read_bytes()==authored;assert not errors
-            print('Script DOM: asset never executed, virtual picker, manifest, Undo/Redo, reopen, unregistered Play rejected, explicit registered class lifecycle, Pause/Stop cleanup, timer/listener cleanup via destroy, failed Stop retry and byte-identical disk',flush=True)
+            page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
+            assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0&&!__testEngine.running')
+            with urllib.request.urlopen(urljoin(frame.get_attribute('src'),'game.json'),timeout=10) as response: manifest=json.load(response)
+            assert script_id in manifest['scripts'] and 'execution' not in manifest['settings']
+            page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running')
+            assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0');assert script_path.read_bytes()==authored;assert not errors
+            print('Script DOM: asset never executed in editor, picker, manifest, Undo/Redo, reopen and isolated Play',flush=True)
             # Persistent independent prefab template, real binary HTTP and codec.
             page.locator('#primitiveMenu').click();page.locator('#actantContextMenu').get_by_role('menuitem',name='3D',exact=True).hover();page.locator('#create-box').click();page.locator('#savingIndicator').wait_for(state='hidden')
             original_guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid');before_prefab=script_path.read_bytes()

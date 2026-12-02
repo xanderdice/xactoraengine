@@ -1,3 +1,4 @@
+import {validGuid} from './world.js';
 // Main-thread client. At most one outstanding request, with optional transfer
 // of the consumed snapshot buffer back to its sole producer.
 export class SimulationWorker {
@@ -25,7 +26,12 @@ export class SimulationWorker {
         worker.addEventListener('message',({data})=>{
             const p=this.pending;if(!p||p.id!==data?.id)return;
             this.pending=null;clearTimeout(p.timeout);
-            if(data.ok)p.resolve(data);else p.reject(Error(data.error));
+            if(data.ok){
+                if(data.targets!==undefined)this.targets=data.targets;
+                if(data.poses!==undefined)this.poses=data.poses;
+                if(data.morphs!==undefined)this.morphs=data.morphs;
+                p.resolve(data);
+            }else p.reject(Error(data.error));
         });
         worker.addEventListener('error',event=>{this.dispose(Error(event.message||'Simulation worker failed'));});
         worker.addEventListener('messageerror',()=>this.dispose(Error('Invalid simulation worker message')));
@@ -69,6 +75,8 @@ export class SimulationWorker {
             return this.request('snapshot',{buffer,visual,...controls},buffer?[buffer]:[]);
         }catch(error){return Promise.reject(error);}
     }
+    inspectActant(guid){if(!validGuid(guid))return Promise.reject(Error('Invalid actant GUID'));return this.request('inspect',{guid}).then(state=>state.inspection);}
+    editActant(guid,patch){if(!validGuid(guid))return Promise.reject(Error('Invalid actant GUID'));return this.request('editActant',{guid,patch}).then(state=>state.inspection);}
     pause(){return this.request('pause');}
     resume(){return this.request('resume');}
     step(){return this.request('step');}

@@ -1,28 +1,30 @@
 import {SimulationWorker} from './simulation-worker.js';
 import {createWorkerScenePresentation} from './scene.js';
+import {validGuid} from './world.js';
 
-// Opt-in execution of a compatible scene. The Worker is the only simulation
+// Gameplay execution of a compatible scene. The Worker is the only simulation
 // owner; rAF schedules input/presentation, never advances a simulation Clock.
 export class WorkerSceneSession {
-    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false}={}){
+    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null}={}){
         let projection,client,session;
         try{
-            projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses});
+            if(deferredPrefabs.length&&typeof preparePrefab!=='function')throw Error('Deferred prefab loader required');
+            projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses,remoteAudio,prefabs,deferredPrefabs});
             const clock=engine.clock;
             client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale},simulation:projection.simulationOptions});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
-            session=new WorkerSceneSession(engine,client,projection);
+            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             return session;
         }catch(error){
-            if(session)session.abort();else{try{if(client)await client.close();}finally{projection?.dispose();}}
+            if(session){session.abort();await session.close();}else{try{if(client)await client.close();}finally{projection?.dispose({terminal:!!(engine.deviceLoss||engine.disposed),onError:error=>engine.onError(error)});}}
             throw error;
         }
     }
-    constructor(engine,client,projection){
-        this.engine=engine;this.client=client;this.projection=projection;
-        this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
+    constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
+        this.engine=engine;this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
+        this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
         this.timing=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
@@ -32,12 +34,47 @@ export class WorkerSceneSession {
     }
     async initialize(){
         this.projection.bindTargets(this.client.targets,this.client.poses,this.client.morphs);
+        if(this.projection.audioMatrices)this.engine.audio.remoteMatrices=this.projection.audioMatrices;
         await this.capture(false,true);
         globalThis.document?.addEventListener('visibilitychange',this.visibility);
     }
     clearInput(){this.engine._input?.exitPointerLock?.();this.engine._input?.clear();}
-    cancelFrame(){this.running=false;if(this.raf!==null)globalThis.cancelAnimationFrame(this.raf);this.raf=null;}
+    cancelFrame(){if(this.inspection){this.inspection.reject(Error('Worker inspection cancelled'));this.inspection=null;}this.audioAbort?.abort();this.audioAbort=null;if(this.projection.applyAudio)this.engine.audio.cancelClipCommands();this.running=false;if(this.raf!==null)globalThis.cancelAnimationFrame(this.raf);this.raf=null;}
+    beginPrefabLoad(id){
+        if(!this.deferredPrefabs?.has(id)||this.prefabLoad)throw Error('Unexpected Worker prefab request');
+        const job=this.prefabLoad={id,controller:new AbortController(),done:false};
+        // Import is owned by main; the fixed Worker continues while this is pending.
+        job.promise=Promise.resolve().then(()=>this.preparePrefab(id,job.controller.signal)).then(prepared=>{job.prepared=prepared;},error=>{job.error=error;}).finally(()=>{job.done=true;});
+    }
+    async flushPrefabLoad(){
+        const job=this.prefabLoad;
+        if(!job?.done||this.closing||this.closed)return;
+        try{
+            if(job.error)throw job.error;
+            const {document,rollback}=job.prepared;
+            const staged=this.projection.stagePrefab(document);
+            await this.client.request('registerPrefab',{prefab:job.id,document,renderAssets:staged.renderAssets,models:staged.models});
+            staged.commit();this.deferredPrefabs.delete(job.id);
+        }catch(error){
+            await job.prepared?.rollback?.();
+            if(!this.closing&&!this.closed)await this.client.request('prefabFailed',{prefab:job.id,error:String(error.message??error).slice(0,512)});
+        }finally{if(this.prefabLoad===job)this.prefabLoad=null;}
+    }
+    finishPrefabLoad({cancelPending=false}={}){return this.exclusive(async()=>{
+        if(this.running)throw Error('Pause worker scene before draining prefab preparation');
+        const job=this.prefabLoad;
+        if(cancelPending&&job&&!job.done){
+            await this.cancelPrefabLoad();
+            if(!this.closed&&!this.closing)await this.client.request('cancelPrefab',{prefab:job.id});
+        }else{await job?.promise;await this.flushPrefabLoad();}
+    });}
+    async cancelPrefabLoad(){
+        const job=this.prefabLoad;if(!job)return;
+        job.controller.abort();await job.promise;
+        if(this.prefabLoad===job){this.prefabLoad=null;await job.prepared?.rollback?.();}
+    }
     async capture(live,force=false){
+        if(this.prefabLoad?.done)await this.flushPrefabLoad();
         const engine=this.engine,requestedAt=performance.now(),fps=engine.clock.fps,interval=fps?1000/fps:0;
         const input=live&&this.client.remoteInput?engine.input:null;
         // Admission precedes packing. A skipped image needs only an input/timing
@@ -49,6 +86,18 @@ export class WorkerSceneSession {
         const state=await this.client.exchange(this.buffer,{input,capture,visual:capture&&live&&this.client.interpolatePhysics});
         if(this.closed||this.closing)return;
         this.timing=state.timing;if(input)this.inputSamples++;
+        if(state.prefabRequest!==undefined)this.beginPrefabLoad(state.prefabRequest);
+        this.retiredMirrors+=this.projection.reconcileTopology(state,{onRemove:a=>{engine.audio.cancelPendingClip(a);engine.audio.stop(a);},onError:error=>this.fault(error)});
+        this.topologyRevisions=state.topologyRevision;
+        if(this.projection.applyAudio){
+            for(const a of this.projection.applyAudio(state.audio)){engine.audio.cancelPendingClip(a);engine.audio.stop(a);}
+            if(state.audioCommands!==undefined){
+                const {sequence,commands}=state.audioCommands;
+                if(sequence!==this.audioSequence+1||!Array.isArray(commands)||!commands.length)throw Error('Invalid worker audio command sequence');
+                engine.audio.acceptClipCommands(commands,true);this.audioSequence=sequence;
+            }
+            engine.audio.update({allowPlayback:live&&this.running});
+        }
         if(!capture){this.polls++;return;}
         this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;
         if(!force&&(!this.running||globalThis.document?.hidden))return;
@@ -63,8 +112,18 @@ export class WorkerSceneSession {
         engine.frameTimeMs=this.lastSubmit===null?null:now-this.lastSubmit;
         // Main-thread cost only, excluding the async transport wait and worker CPU.
         engine.cpuGameMs=null;
-        engine.quality.render(this.camera,{now,frameTimeMs:engine.frameTimeMs,fps,timing:{...state.timing,time:state.timing.fixedTime}});
-        if(engine.renderer.renderSerial!==serial){this.lastSubmit=now;engine.trackFrameSubmission();engine.frameCount++;this.submitted++;}
+        const streaming=engine.visualStreaming?.enabled||engine.staticStreaming?.sources?.size>0;
+        const render=()=>{
+            // The accepted simulation camera drives the existing shared visual
+            // planner; its cells and all GPU resources remain main-owned.
+            if(streaming)engine.updateStreaming(this.camera);
+            engine.quality.render(this.camera,{now,frameTimeMs:engine.frameTimeMs,fps,timing:{...state.timing,time:state.timing.fixedTime}});
+        };
+        // Enabling a freshly published mirror may grow an existing batch. Keep
+        // replaced buffers alive through the submitted work, just as for removals.
+        if(streaming||(this.renderedTopologyRevision!==this.topologyRevisions||(engine.renderer.batches?.size||engine.renderer.shadows?.texture)&&engine.renderer.revision!==engine.world.revision))engine.renderer.resources.deferReleases(render,error=>this.fault(error));
+        else render();
+        if(engine.renderer.renderSerial!==serial){this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;engine.trackFrameSubmission();engine.frameCount++;this.submitted++;}
     }
     schedule(){
         if(!this.running||this.closed||this.closing)return;
@@ -74,10 +133,32 @@ export class WorkerSceneSession {
             if(!this.running||this.closed||this.closing)return;
             this.rafCallbacks++;
             if(globalThis.document?.hidden){this.visibility();return;}
-            const work=this.capture(true);this.inFlight=work;
+            const work=this.inspection?this.capture(true).then(()=>this.flushInspection()):this.capture(true);this.inFlight=work;
             work.then(()=>{if(this.inFlight===work)this.inFlight=null;this.schedule();},error=>{if(this.inFlight===work)this.inFlight=null;this.fault(error);});
         });
         this.raf=handle;
+    }
+    // Explicit single-flight query, independent of visual admission. During
+    // live play it runs after the current exchange, never races the transport.
+    inspectActant(guid){
+        if(!validGuid(guid)||this.closed||this.closing||this.busy||this.inspection)return Promise.reject(Error('Worker inspection unavailable or invalid GUID'));
+        if(!this.running)return this.exclusive(()=>this.client.inspectActant(guid));
+        return new Promise((resolve,reject)=>{this.inspection={guid,resolve,reject};});
+    }
+    editActant(guid,patch){return this.exclusive(async()=>{
+        if(this.running||!validGuid(guid))throw Error('Pause worker scene before editing a valid Actant');
+        const state=await this.client.editActant(guid,patch);
+        // Refresh the existing projection without advancing the simulation.
+        // If the GPU rejects presentation, the exact mirror is still updated.
+        try{await this.capture(false,true);}catch(error){this.fault(error);throw error;}
+        return state;
+    });}
+    async flushInspection(){
+        const request=this.inspection;
+        if(!request||!this.running||this.closed||this.closing)return;
+        try{request.resolve(await this.client.inspectActant(request.guid));}
+        catch(error){request.reject(error);}
+        finally{if(this.inspection===request)this.inspection=null;}
     }
     exclusive(operation){
         if(this.closed||this.closing||this.busy)return Promise.reject(Error('Worker scene session unavailable or transitioning'));
@@ -88,37 +169,83 @@ export class WorkerSceneSession {
         if(this.running)return;
         if(globalThis.document?.hidden)throw Error('Cannot resume a hidden worker scene');
         if(this.client.remoteInput)void this.engine.input;
-        this.clearInput();await this.client.resume();
+        this.clearInput();
+        if(this.projection.applyAudio&&this.engine.audio.unlocked&&this.engine.audio.context?.state==='suspended')await this.engine.audio.context.resume();
+        try{if(this.prefabLoad?.done)await this.flushPrefabLoad();await this.client.resume();}catch(error){await this.suspendAudio();throw error;}
         if(this.closed||this.closing)return;
-        if(globalThis.document?.hidden){await this.client.pause();return;}
+        if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
+        if(this.projection.applyAudio)this.audioAbort=new AbortController();
         this.lastSubmit=null;this.engine.quality.resetSampling();this.running=true;this.schedule();
     });}
+    async suspendAudio(){
+        if(this.projection.applyAudio&&this.engine.audio.context?.state==='running')await this.engine.audio.context.suspend();
+    }
     pause(){return this.exclusive(async()=>{
         this.cancelFrame();this.clearInput();await this.inFlight;
         if(this.closed||this.closing)return;
-        await this.client.pause();await this.capture(false,true);
+        await this.client.pause();await this.suspendAudio();
+        await this.capture(false,true);
+        if(this.projection.applyAudio)this.engine.audio.cancelClipCommands();
     });}
     step(){return this.exclusive(async()=>{
         if(this.running)throw Error('Pause worker scene before stepping');
         if(globalThis.document?.hidden)throw Error('Cannot step a hidden worker scene');
-        await this.client.step();await this.capture(false,true);return this.timing;
+        if(this.prefabLoad?.done)await this.flushPrefabLoad();await this.client.step();await this.capture(false,true);return this.timing;
     });}
+    async waitForGPU(){
+        if(this.engine.deviceLoss)return false;
+        await this.engine.renderer.resources?.waitForRetirements?.();
+        if(this.submitted||this.engine._gpuInFlight>0)await this.engine.device?.queue?.onSubmittedWorkDone?.();
+        return true;
+    }
     close(){
         if(this.closePromise)return this.closePromise;
-        if(this.closed)return Promise.resolve();
+        // An immediate abort may already have retired buffers. A later close
+        // still waits before the caller releases shared scene resources.
+        if(this.closed)return this.closePromise=Promise.resolve(this.prefabCleanup).then(()=>this.cancelPrefabLoad()).then(()=>this.waitForGPU()).then(()=>{});
         this.closing=true;this.cancelFrame();this.clearInput();
+        // A concurrent finishPrefabLoad may be waiting for owner I/O. Signal
+        // cancellation before draining it; rollback still happens after drain.
+        this.prefabLoad?.controller.abort();
         return this.closePromise=(async()=>{
-            try{await this.busy?.catch(()=>{});await this.inFlight?.catch(()=>{});if(!this.closed)await this.client.close();}
-            finally{this.abort();}
+            let gpuIdle=false;
+            try{await this.busy?.catch(()=>{});await this.inFlight?.catch(()=>{});await this.cancelPrefabLoad();if(!this.closed)await this.client.close();}
+            finally{
+                try{
+                    // Normal scene transitions may release shared package assets next.
+                    gpuIdle=await this.waitForGPU();
+                }finally{this.abort({gpuIdle});}
+            }
         })();
     }
-    abort(){
+    abort({gpuIdle=false}={}){
         if(this.closed)return;
-        this.closed=true;this.cancelFrame();globalThis.document?.removeEventListener('visibilitychange',this.visibility);
+        this.closed=true;this.prefabLoad?.controller.abort();
+        if(this.prefabLoad){
+            this.prefabCleanup=Promise.allSettled([this.busy,this.inFlight]).then(()=>this.cancelPrefabLoad());
+            this.prefabCleanup.catch(error=>{if(!this.engine.deviceLoss&&!this.engine.disposed)this.engine.onError(error);});
+        }
+        this.cancelFrame();globalThis.document?.removeEventListener('visibilitychange',this.visibility);
         try{this.clearInput();this.client.dispose();}finally{
-            try{this.projection.dispose();}finally{this.buffer=null;this.camera=null;if(this.engine._workerScene===this)this.engine._workerScene=null;}
+            try{
+                try{
+                    if(this.projection.audioMatrices){
+                        this.engine.audio.remoteMatrices=null;
+                        for(const a of this.projection.audioMatrices.keys())this.engine.audio.stop(a);
+                    }
+                }finally{
+                    const engine=this.engine,stream=engine.visualStreaming;
+                    try{
+                        if(stream?.enabled){
+                            const clear=()=>{stream.disable();if(!engine.renderer.disposed&&!engine.disposed&&!engine.deviceLoss)engine.renderer.rebuild();};
+                            if(gpuIdle||engine.deviceLoss||engine.disposed)clear();
+                            else engine.renderer.resources.deferReleases(clear,error=>engine.onError(error));
+                        }
+                    }finally{this.projection.dispose({gpuIdle,terminal:!!(engine.deviceLoss||engine.disposed),onError:error=>{if(!engine.deviceLoss&&!engine.disposed)engine.onError(error);}});}
+                }
+            }finally{this.buffer=null;this.camera=null;if(this.engine._workerScene===this)this.engine._workerScene=null;}
         }
     }
     fault(error){if(this.closed||this.closing)return;try{this.abort();}finally{this.engine.onError(error);}}
-    report(){return {running:this.running,closed:this.closed,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,submitted:this.submitted,timing:this.timing};}
+    report(){return {running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,submitted:this.submitted,timing:this.timing};}
 }

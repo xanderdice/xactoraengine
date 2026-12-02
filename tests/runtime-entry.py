@@ -88,6 +88,7 @@ with sync_playwright() as p:
 # Lab controls: real clock, script system and physics; renderer and frame submission
 # are deliberately simulated. No claim of GPU or real display smoothness.
 lab=module(root/'editor/audits/unified-update-lab.js')
+modules['@project/editor/audits/reference-loop.js']='data:text/javascript;base64,'+base64.b64encode(b'export function prepareReferenceLoop(){};export function startReferenceLoop(){this.running=true;}').decode()
 world=module(root/'src/core/world.js')
 clock=module(root/'src/core/clock.js')
 scripts=module(root/'src/core/scripts.js')
@@ -103,8 +104,8 @@ with sync_playwright() as p:
         const [{xactoraengine},{World},{Clock},{ScriptSystem},{Physics}]=await Promise.all(refs.slice(0,5).map(x=>import(x)));
         xactoraengine.create=async(canvas,options)=>{
             const e=new xactoraengine();e.world=new World();e.clock=new Clock(options);e.scripts=new ScriptSystem(e);e.physics=new Physics(e.world);e.frameSystems=new Set();
-            e.renderer={createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
-            e.start=()=>{e.running=true};e.stop=()=>{e.running=false};e.dispose=()=>{e.scripts.dispose();return Promise.resolve()};
+            e.renderer={canvas,createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
+            e.stop=()=>{e.running=false;};e.dispose=()=>{e.scripts.dispose();return Promise.resolve()};
             window.labEngine=e;return e;
         };
         await import(refs[5]);
@@ -143,4 +144,31 @@ with sync_playwright() as p:
     assert not errors,errors
     print('Unified Update Lab: consolidated button, cancellation, restored controls and downloadable report passed (simulated GPU).')
     print('Unified Update Lab: independent controls and actual script/clock counters passed (no GPU rendering).')
+    browser.close()
+
+# Preview inspector UI with a deterministic session double; the actual Worker
+# mutation and validation are independently exercised in engine-lifecycle.test.js.
+with sync_playwright() as p:
+    browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),headless=True,args=['--no-sandbox'])
+    page=browser.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
+    html=(root/'tools/game-export/index.html').read_text()
+    code=(root/'tools/game-export/game.js').read_text()
+    code=code.replace("import { openProjectGame } from './src/assets/project-game.js';",'''async function openProjectGame(){
+        let running=false;const state={fixedFrame:7,actant:{guid:'editable',name:'Box',enabled:true,active:true,editable:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:{render:{mesh:'box'}}}};
+        return {manifest:{name:'Preview test',scenes:['Main'],startScene:'Main',settings:{},hud:[]},engine:{world:{components:new Map()},audio:{},input:{}},get running(){return running;},play:async()=>{running=true},pause:async()=>{running=false},dispose:async()=>{},inspectorTargets:[{guid:'editable',name:'Box'},{guid:'readonly',name:'Rig'}],inspectActant:async guid=>guid==='editable'?state:{fixedFrame:7,actant:{...state.actant,guid,editable:false}},editActant:async(guid,patch)=>{window.lastPatch=patch;state.actant.enabled=patch.enabled;Object.assign(state.actant.transform,patch);return state;}};
+    }''').replace("import { mountGameHUD } from './src/core/game-ui.js';",'const mountGameHUD=()=>{};')
+    # Browser navigation is restricted; run the real form/module in the test document.
+    code=code.replace('location.search',"'?preview=1'").replace('import.meta.url',"'https://preview.invalid/game.js'")
+    page.set_content(html.replace('<script type="module" src="game.js"></script>',''))
+    page.add_script_tag(content=code,type='module')
+    page.wait_for_function("!document.querySelector('#pause').disabled")
+    assert page.locator('#inspect').is_disabled()
+    page.click('#pause');page.click('#inspect');page.wait_for_function("!document.querySelector('#runtimeApply').disabled")
+    page.fill('[name=positionX]','7');page.click('#runtimeApply');page.wait_for_function('window.lastPatch?.position[0]===7')
+    assert page.evaluate('lastPatch.position')==[7,0,0]
+    page.select_option('#runtimeActant','readonly');page.wait_for_function("document.querySelector('#runtimeInfo').textContent.includes('Solo lectura')")
+    assert page.locator('#runtimeApply').is_disabled()
+    page.click('#runtimeClose');assert not page.locator('#runtimeInspector').is_visible()
+    assert not errors,errors
+    print('Preview runtime inspector: pause guard, selection, edited TRS and read-only state passed (session double).')
     browser.close()

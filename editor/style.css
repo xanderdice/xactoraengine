@@ -245,15 +245,6 @@ button.active,button[aria-pressed=true],button:focus-visible { box-shadow:inset 
     touch-action:none;
     outline:none;
 }
-/* Non-interactive hints match the input's canvas zones; never intercept a pointer. */
-.touch-hints { display:none; }
-@media (any-pointer:coarse) {
-    #viewport[data-game="playing"] .touch-hints { display:block; position:absolute; inset:0; pointer-events:none; color:white; text-shadow:0 1px 3px black; font-size:.85rem; }
-    .touch-hints span { position:absolute; transform:translate(-50%,-50%); background:#0006; border-radius:.35rem; padding:.25rem .5rem; }
-    .touch-hints span:nth-child(1) { left:25%; top:75%; }
-    .touch-hints span:nth-child(2) { left:75%; top:50%; }
-    .touch-hints span:nth-child(3) { left:87.5%; top:87.5%; }
-}
 .view-stats {
     position:absolute;
     right:.5rem;
@@ -756,8 +747,9 @@ body:has(#viewport.expanded:not([hidden])) > :is(header,footer) { display:none; 
 .asset-linked::before { width:.85rem; height:.85rem; }
 [data-icon="linked"] { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2'/%3E%3C/svg%3E"); }
 
-#materialChoices { height:min(40vh,20rem); overflow:auto; border:1px solid var(--line); }
-#materialChoices button { text-align:left; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#materialChoices, #runtimePrefabChoices { height:min(40vh,20rem); overflow:auto; border:1px solid var(--line); }
+#runtimePrefabChoices { height:min(24vh,9rem); }
+#materialChoices button, #runtimePrefabChoices button { text-align:left; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #materialDialog { width:min(520px,92vw); }
 
 [data-icon="game-play"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%222%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M8%205l12%207-12%207z%22%2F%3E%3C%2Fsvg%3E"); }
@@ -770,7 +762,6 @@ body:has(#viewport.expanded:not([hidden])) > :is(header,footer) { display:none; 
 /* Project tree and hierarchy context share existing editor menu styles. */
 .project-scenes { display:flex; flex-direction:column; gap:4px; margin-left:.85rem; padding-left:.35rem; border-left:1px solid var(--line); }
 #inspector textarea { width:100%; resize:vertical; }
-#viewport:not([data-game="playing"]) #gamePointerLock { display:none; }
 
 /* Cascading context menus are independent of the hierarchy's scroll/clip. */
 #actantContextMenu { position:fixed; inset:0; z-index:50; pointer-events:none; }
@@ -796,13 +787,6 @@ body:has(#viewport.expanded:not([hidden])) > :is(header,footer) { display:none; 
 
 [data-icon="game-step"] { --icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2'%3E%3Cpath d='M5 5l11 7-11 7zM19 5v14'/%3E%3C/svg%3E"); }
 #gameAspect { width:auto; max-width:100%; }
-#viewport[data-aspect] .canvas-container { container-type:size; }
-#viewport[data-aspect] .canvas-container :is(canvas,.touch-hints,.xe-game-hud) {
-    position:absolute; inset:0; margin:auto;
-    width:min(100cqw,calc(100cqh * var(--game-aspect)));
-    height:min(100cqh,calc(100cqw / var(--game-aspect)));
-}
-
 .tree-row[data-view-hidden] .tree-label { opacity:.5; }
 .tree-row[data-view-locked] .tree-label { text-decoration:underline dotted; text-underline-offset:.2em; }
 

@@ -4,12 +4,14 @@ import { readAssetBytes } from './asset-input.js';
 import { resourcePlan } from '../gpu/resource-policy.js';
 import { touchLayout } from '../core/input.js';
 import { gameHUD } from '../core/game-ui.js';
-import { registerModuleScripts } from '../core/scripts.js';
+import { scriptBindings } from '../core/scripts.js';
+import { isPrefabAsset, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget, sceneLimits, validateWorkerGameScene } from '../core/scene.js';
+import { referencedAssets, scriptDocuments } from '../core/scene-references.js';
 
-export function gameSettings({quality='auto',fps=60,resolution=null,touch=true,execution='main'}={}){
+export function gameSettings({quality='auto',fps=60,resolution=null,touch=true,deferPrefabs=false}={}){
     resourcePlan(quality);
-    if(!['main','worker'].includes(execution)||![30,60,120,0].includes(fps)||typeof touch!=='boolean'||resolution!==null&&(!Array.isArray(resolution)||resolution.length!==2||!resolution.every(n=>Number.isInteger(n)&&n>0&&n<=4096)))throw Error('Invalid game settings');
-    return {quality,fps,resolution,touch,...(execution==='worker'?{execution}:{})};
+    if(![30,60,120,0].includes(fps)||typeof touch!=='boolean'||typeof deferPrefabs!=='boolean'||resolution!==null&&(!Array.isArray(resolution)||resolution.length!==2||!resolution.every(n=>Number.isInteger(n)&&n>0&&n<=4096)))throw Error('Invalid game settings');
+    return {quality,fps,resolution,touch,...(deferPrefabs?{deferPrefabs:true}:{})};
 }
 const safePath=(path)=>{
     if(typeof path!=='string'||!path||path.split('/').some(part=>!part||part==='.'||part==='..'||/[\\\x00-\x1f]/.test(part)))throw Error('Invalid packaged path');
@@ -19,19 +21,21 @@ const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(byte
 
 // One runtime owner for a packaged project's resources. SceneManager remains
 // responsible for reconstruction, GUIDs, script preparation and scene lifetime.
-export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,registerScripts=null,allowProjectScripts=false,onError=console.error}={}){
+export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,onError=console.error}={}){
     const url=new URL(manifestURL,globalThis.location?.href),base=new URL('./',url);
     const read=(path,maxBytes,signal)=>readAssetBytes(new URL(safePath(path),base),{maxBytes,label:'Game package',signal});
     const manifest=decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
-    if(manifest.version!==1||!Array.isArray(manifest.scenes)||!manifest.scenes.includes(manifest.startScene)||!manifest.assets||!manifest.modelLinks)throw Error('Invalid game manifest');
+    if(manifest.version!==2||!Array.isArray(manifest.scenes)||!manifest.scenes.includes(manifest.startScene)||!manifest.assets||!manifest.modelLinks)throw Error('Invalid game manifest; export again with the current engine');
+    const prefabIds=runtimePrefabSelection(manifest.prefabs);
+    if(prefabIds.some(id=>!Object.hasOwn(manifest.assets,id)||!isPrefabAsset(manifest.assets[id])))throw Error('Invalid packaged prefab');
+    const prefabs=[],prefabAssets=new Set(),deferredDocuments=new Map();
     const scripts=manifest.scripts??[];
     if(!Array.isArray(scripts)||scripts.length>10000||new Set(scripts).size!==scripts.length||scripts.some(id=>typeof id!=='string'||!Object.hasOwn(manifest.assets,id)||!/\.js$/i.test(manifest.assets[id])))throw Error('Invalid packaged scripts');
     if(scripts.length&&!allowProjectScripts)throw Error('Packaged scripts require explicit trust');
     const settings=gameSettings(manifest.settings),layout=touchLayout(manifest.touchLayout);manifest.hud=gameHUD(manifest.hud);
-    const workerMode=settings.execution==='worker';
-    if(workerMode&&registerScripts)throw Error('Worker package requires module-based script registration');
-    const scriptModule=workerMode&&scripts.length?new URL('game-scripts.js',base):undefined;
-    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,bakingLights:'off',interpolatePhysics:true});
+    const scriptModule=scripts.length?new URL('game-scripts.js',base):undefined;
+    // Every exported game owns one authoritative Worker. Main owns resources only.
+    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,bakingLights:'off'});
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
     async function readAsset(id,maxBytes=Infinity,signal){
@@ -39,58 +43,68 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         const path=manifest.assets[id];
         return {path,bytes:await read('assets/'+path,Math.min(maxBytes,engine.renderer.resourcePolicy.streamingSourceBudget()),signal)};
     }
-    function isRunning(){return workerMode?!!worker?.running:engine.running;}
-    async function pause(){if(workerMode){if(worker?.running)await worker.pause();}else engine.stop();}
-    async function play(){if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');if(workerMode){if(!worker||worker.closed)throw Error('No worker scene loaded');await worker.resume();}else engine.start();}
-    async function step(){if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');if(workerMode){if(!worker||worker.closed)throw Error('No worker scene loaded');return worker.step();}return engine.start({singleFrame:true});}
+    async function preparePrefab(id,signal){
+        const source=deferredDocuments.get(id);if(!source)throw Error('Unknown deferred runtime prefab');
+        const document=structuredClone(source),retained=new Set(resources.loaded.keys());
+        const rollback=()=>resources.releaseExcept(retained);
+        try{
+            await resources.prepare(document,null,signal);signal.throwIfAborted();
+            const renderer=engine.renderer;
+            if(renderer.resources?.bytes>renderer.resourcePolicy.plan?.trackedTarget)throw Error('Deferred prefab exceeds tracked GPU resource target');
+            return {document,rollback};
+        }catch(error){rollback();throw error;}
+    }
+    function isRunning(){return !!worker?.running;}
+    async function pause(){if(worker?.running)await worker.pause();}
+    function requireWorker(){if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');if(!worker||worker.closed)throw Error('No worker scene loaded');return worker;}
+    async function play(){await requireWorker().resume();}
+    async function step(){return requireWorker().step();}
     async function load(name){
         if(disposed||engine.deviceLoss)throw Error('Game unavailable');
         if(pending)throw Error('Scene operation in progress');
         if(!manifest.scenes.includes(name))throw Error('Scene not included in package');
-        const abort=controller=new AbortController(),signal=abort.signal,old=engine.scenes.current,previousWorker=worker,wasRunning=isRunning();
-        const retained=new Set(resources.loaded.keys());
+        const abort=controller=new AbortController(),signal=abort.signal,previousWorker=worker,wasRunning=isRunning();
+        let retained;
         pending=(async()=>{
             let document;
             try{
-                await pause();signal.throwIfAborted();
+                await pause();
+                if(previousWorker)await previousWorker.finishPrefabLoad({cancelPending:true});
+                retained=new Set(resources.loaded.keys());signal.throwIfAborted();
                 document=decode(await read('scenes/'+name,8*1024*1024,signal));
                 await resources.prepare(document,null,signal);signal.throwIfAborted();
-                if(workerMode){
-                    // ProjectResources has resolved the visual assets. The derived
-                    // authoring manifest is not part of the simulation document.
-                    if(document.assets!==undefined&&!Array.isArray(document.assets))throw Error('Invalid scene assets');
-                    delete document.assets;
-                    const nodes=document.version===2?Object.values(document.entities):document.nodes;
-                    const hasRigs=nodes.some(node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length);
-                    // The previous Worker must release its projections before a
-                    // different scene can acquire the same persistent GUIDs.
-                    if(worker){await worker.close();worker=null;}
-                    signal.throwIfAborted();
-                    worker=await engine.openWorkerScene(document,{assets:resources.assets,moduleURL:scriptModule,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs});
-                    if(!worker.camera||signal.aborted){await worker.close();worker=null;signal.throwIfAborted();throw Error('Scene requires an active camera');}
-                    resources.releaseUnused(document);return worker;
-                }
-                const root=engine.scenes.load(document,{assets:resources.assets,prepareScripts:true,validateGameplay:true,requireCamera:true});
-                resources.releaseUnused(document);return root;
+                // ProjectResources has resolved the visual assets. The derived
+                // authoring manifest is not part of the simulation document.
+                if(document.assets!==undefined&&!Array.isArray(document.assets))throw Error('Invalid scene assets');
+                delete document.assets;
+                if(document.version!==2)throw Error('Worker game requires v2 scene identities; save the scene in the editor and export again');
+                validateWorkerGameScene(engine,document,resources.assets);
+                const nodes=Object.values(document.entities);
+                const hasRigs=nodes.some(node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length)||prefabs.some(([,doc])=>doc.nodes.some(node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length))||[...deferredDocuments.values()].some(doc=>doc.nodes.some(node=>node.model));
+                // The previous Worker must release its projections before a
+                // different scene can acquire the same persistent GUIDs.
+                if(worker){await worker.close();worker=null;}
+                signal.throwIfAborted();
+                worker=await engine.openWorkerScene(document,{assets:resources.assets,moduleURL:scriptModule,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs,remoteAudio:true,prefabs,...(deferredDocuments.size?{deferredPrefabs:prefabIds,preparePrefab}:{})});
+                if(!worker.camera||signal.aborted){await worker.close();worker=null;signal.throwIfAborted();throw Error('Scene requires an active camera');}
+                resources.releaseUnused(document,[prefabAssets]);return worker;
             }catch(error){
-                // Cleanup callbacks may fail after SceneManager has committed.
-                if(workerMode){if(!worker)resources.releaseExcept(new Set());else if(worker===previousWorker)resources.releaseExcept(retained);}
-                else if(engine.scenes.current===old)resources.releaseExcept(retained);
-                else if(document)resources.releaseUnused(document);
+                if(retained){if(!worker)resources.releaseUnused({version:1,nodes:[]},[prefabAssets]);else if(worker===previousWorker)resources.releaseExcept(retained);}
                 throw error;
             }
         })();
         try{return await pending;}
-        finally{pending=null;controller=null;if(wasRunning&&!disposed&&!engine.deviceLoss&&(workerMode?worker&&!worker.closed:engine.scenes.current))await play();}
+        finally{pending=null;controller=null;if(wasRunning&&!disposed&&!engine.deviceLoss&&worker&&!worker.closed)await play();}
     }
     function dispose(){
         if(disposePromise)return disposePromise;
-        disposed=true;controller?.abort();if(!workerMode)engine.stop();
+        disposed=true;controller?.abort();worker?.prefabLoad?.controller.abort();
         return disposePromise=(async()=>{
             await pending?.catch(()=>{});
             const errors=[];
             try{if(worker)await worker.close();}catch(error){errors.push(error);}finally{worker=null;}
             try{engine.scenes.clear();}catch(error){errors.push(error);}
+            if(engine.audio){engine.audio.cancelClipCommands();engine.audio.clipLoader=null;}
             try{resources?.dispose();}catch(error){errors.push(error);}
             try{await engine.dispose();}catch(error){errors.push(error);}
             if(errors.length)throw new AggregateError(errors,'Game cleanup failed');
@@ -102,10 +116,32 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         resources=new ProjectResources(engine,createBuiltinAssets(engine.renderer),readAsset,async(id,signal)=>{
             const links=Object.hasOwn(manifest.modelLinks,id)?manifest.modelLinks[id]:[];
             const result=[];for(const key of links)result.push(decode((await readAsset(key,2*1024*1024,signal)).bytes));return result;
-        });
-        if(registerScripts)await registerScripts(engine,manifest);
-        if(!workerMode)await registerModuleScripts(engine.scripts,scripts.map(id=>[id,new URL('assets/'+safePath(manifest.assets[id]),base)]));
+        },{streamNativeModels:true});
+        if(engine.audio)engine.audio.clipLoader=(actant,options)=>resources.playAudio(actant,{...options,reuseActive:true});
+        let prefabBytes=0,prefabNodes=0;
+        const registeredScripts=new Set(scripts);
+        for(const id of prefabIds){
+            const {bytes}=await readAsset(id,Math.min(2*1024*1024,runtimePrefabBudget-prefabBytes));
+            prefabBytes+=bytes.byteLength;
+            const document=runtimePrefabDocument(decode(bytes));
+            if((prefabNodes+=document.nodes.length)>sceneLimits.maxActants)throw Error('Runtime prefab catalog node budget exceeded');
+            for(const component of scriptDocuments(document))for(const binding of scriptBindings(component))if(!registeredScripts.has(binding.asset))throw Error('Undeclared packaged prefab script: '+binding.asset);
+            if(settings.deferPrefabs)deferredDocuments.set(id,document);
+            else{
+                await resources.prepare(document);
+                for(const key of referencedAssets(document))prefabAssets.add(key);
+                prefabs.push([id,document]);
+            }
+        }
         await load(manifest.startScene);
-        return {engine,manifest,load,dispose,play,pause,step,get running(){return isRunning();},playAudio:actant=>{if(workerMode)throw Error('Worker audio not supported');return resources.playAudio(actant);},imageURL:(id,signal)=>hudImage(readAsset,id,signal)};
+        return {engine,manifest,load,dispose,play,pause,step,get running(){return isRunning();},
+            get inspectorTargets(){return worker&&!worker.closed&&!pending&&!disposed?worker.client.targets.map(({guid,name})=>({guid,name})):[];},
+            inspectActant(guid){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.inspectActant(guid);},
+            editActant(guid,patch){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.editActant(guid,patch);},
+            playAudio:async actant=>{
+            if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');
+            if(!worker?.running||!worker.audioAbort||!worker.projection.audioMatrices?.has(actant))throw Error('Worker audio requires a running scene and its audio target');
+            return resources.playAudio(actant,{signal:worker.audioAbort.signal});
+        },imageURL:(id,signal)=>hudImage(readAsset,id,signal)};
     }catch(error){try{await dispose();}catch(cleanup){throw new AggregateError([error,cleanup],'Game initialization failed');}throw error;}
 }

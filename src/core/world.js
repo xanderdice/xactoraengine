@@ -6,6 +6,7 @@ function newGuid(){
     const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
     const h=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
+export const workerIdentityLimit=100000;
 export const validGuid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)&&!['__proto__','constructor','prototype'].includes(id);
 // Tags are authored, case-sensitive labels; no frame polling or second actant registry.
 export function validateTags(values){
@@ -197,6 +198,7 @@ export class Actant {
         if ('actant' in patch)
             throw Error('Cannot change component owner');
         Object.assign(c, patch);
+        this.world.componentDataRevision++;
         this.world.revision++;
         return c;
     }
@@ -242,7 +244,9 @@ export class Actant {
     }
 }
 export class World {
-    constructor() {
+    #issuedGuids;
+    constructor({retireGuids=false}={}) {
+        if(retireGuids)this.#issuedGuids=new Set();
         this.actants = new Map();
         this.guids = new Map();
         this.components = new Map();
@@ -250,6 +254,7 @@ export class World {
         this.origin = Object.freeze([0,0,0]);
         this.originShifts = 0;
         this.revision = 0;
+        this.componentDataRevision = 0; // component patch or explicit data refresh
         this.touchRevision = 0; // explicit full renderer refresh
         this.root = this.createActant('World', false);
     }
@@ -278,12 +283,15 @@ export class World {
     }
     createActant(name = 'Actant', attach = true, identity = null) {
         let guid=identity?.guid;
-        if(guid===undefined){do{guid=newGuid();}while(this.guids.has(guid));}
+        if(this.#issuedGuids?.size>=workerIdentityLimit)throw Error('Worker lifetime identity budget exhausted');
+        if(guid===undefined){do{guid=newGuid();}while(this.guids.has(guid)||this.#issuedGuids?.has(guid));}
         if(!validGuid(guid))throw Error('Invalid actant GUID');
+        if(this.#issuedGuids?.has(guid))throw Error('Worker actant GUID already issued');
         const previous=this.guids.get(guid);
         if(previous&&previous!==identity?.replace)throw Error('Duplicate actant GUID');
         const e = new Actant(this, this.nextId++, name, guid);
         if(previous)e._guidPrevious=previous;
+        this.#issuedGuids?.add(guid);
         this.guids.set(guid,e);
         this.actants.set(e.id, e);
         if (attach)
@@ -308,6 +316,7 @@ export class World {
                 yield c;
     }
     touch() {
+        this.componentDataRevision++;
         this.touchRevision++;
         this.revision++;
     }

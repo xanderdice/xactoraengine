@@ -110,13 +110,13 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
     // Trusted authoring callers resolve borrowed materials from the admitted JSON.
     // Keep the source reservation and cancellation alive across this preparation.
     if(prepareImport!==null){
-        if(typeof prepareImport!=='function'||materialOverrides!==null||bakedLightmaps||streaming!==false||autoImpostor)throw Error('Invalid GLB import preparation');
+        if(typeof prepareImport!=='function'||materialOverrides!==null||bakedLightmaps||autoImpostor)throw Error('Invalid GLB import preparation');
         await work.checkpoint();
         const prepared=await prepareImport(j,work.signal);work.check();
         if(!prepared||typeof prepared.autoLOD!=='boolean'||!(prepared.materialOverrides===null||prepared.materialOverrides instanceof Map))throw Error('Invalid GLB import preparation result');
         ({materialOverrides,autoLOD}=prepared);
     }
-    if(materialOverrides&&(!(materialOverrides instanceof Map)||bakedLightmaps||streaming!==false||autoImpostor))throw Error('Material overrides require a non-streamed, unbaked import without automatic impostors');
+    if(materialOverrides&&(!(materialOverrides instanceof Map)||bakedLightmaps||autoImpostor))throw Error('Material overrides require an unbaked import without automatic impostors');
     if(animatedLOD===undefined)animatedLOD=autoLOD;
     const borrowed=materialOverrides?new Set(materialOverrides.values()):null;
     const ownedMaterials=()=>borrowed?[...materials.values()].filter(m=>!borrowed.has(m)):materials.values();
@@ -169,9 +169,9 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
             child._streamAsset={asset:regional.assets.get(key),config:{material:mat,...(claim?{lightmap:claim}:{})}};
             if(claim)bakeActants.set(index+':'+i,child);continue;
         }
-        if(eligible&&!geometry?.uv2&&(j.materials?.[primitives[i].material]?.alphaMode??'OPAQUE')==='OPAQUE'){
+        if(eligible&&!geometry?.uv2&&(j.materials?.[primitives[i].material]?.alphaMode??'OPAQUE')==='OPAQUE'&&(!materialOverrides?.has(primitives[i].material)||mat.alphaMode==='opaque')){
             if(!streamed.has(key)){
-                let result;try{result=await manager.prepare(geometry,streamingOptions);}catch(error){if(engine.disposed||manager.closed)throw error;warnings.push('Static partition fallback: '+String(error.message??error));result={geometry:primitiveGeometry(asset,primitives[i],{allowMorphFallback:true})};}
+                let result;try{result=await manager.prepare(geometry,streamingOptions,work.signal);}catch(error){work.check();if(manager.closed)throw error;warnings.push('Static partition fallback: '+String(error.message??error));result={geometry:primitiveGeometry(asset,primitives[i],{allowMorphFallback:true})};}
                 streamed.set(key,result.asset??null);if(result.asset)geometries.delete(key);else geometries.set(key,result.geometry);
             }
             const pageAsset=streamed.get(key);if(pageAsset){const child=engine.createActant(`Primitive ${i}`);owner.addChild(child);registerGLBSourceActant(root,child,`primitive:${index}:${i}`);child._streamAsset={asset:pageAsset,config:{material:mat}};continue;}

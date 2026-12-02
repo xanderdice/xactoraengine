@@ -23,5 +23,6 @@ export function stepSimulation(engine, dt, timing, cpu = null) {
         updateCameraController(engine.camera,cameraUsesInput(engine.camera)?engine.input:null,dt,engine.physics);
     }
     engine.physicsPresentation?.complete();
+    engine.audio?.fixedStep?.();
     if(cpu)cpu.gameMark('cameraAndOrigin',stage);
 }

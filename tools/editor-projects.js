@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
 import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
-import { sceneLimits, validateEditorViewport } from '../src/core/scene.js';
+import { sceneLimits, validateEditorViewport, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget } from '../src/core/scene.js';
 import { sceneCount, referencedAssets, renderDocuments, audioDocuments, scriptDocuments, isPrefabAsset, prefabDocument } from '../editor/scenes.js';
 import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -108,11 +108,13 @@ export class EditorProjects {
         if(manifest.version!==1||manifest.coordinates!=='LH-Y-up-Z-forward'||!nameValid(manifest.name)||manifestFile!=='project.json'&&manifestFile!==manifest.name+'.xac')throw Error('Unsupported project format');
         sceneName(manifest.startScene);const {registry,paths}=records(manifest);
         if(manifest.hud!==undefined)gameHUD(manifest.hud);if(manifest.touchLayout!==undefined)touchLayout(manifest.touchLayout);
+        if(manifest.deferRuntimePrefabs!==undefined&&typeof manifest.deferRuntimePrefabs!=='boolean')throw Error('Invalid runtime prefab loading mode');
+        for(const id of runtimePrefabSelection(manifest.runtimePrefabs))if(!isPrefabAsset(registeredPath(registry,id)))throw Error('Expected runtime prefab asset');
         if(manifest.description!==undefined&&(typeof manifest.description!=='string'||manifest.description.length>4096))throw Error('Invalid project description');
         const assets=await inside(root,'assets'),scenes=await inside(root,'scenes');
         return {root,manifest,manifestFile,manifestPath,assets,scenes,registry,paths};
     }
-    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:p.registry.size,legacy:p.manifestFile==='project.json',...(p.manifest.hud===undefined?{}:{hud:p.manifest.hud}),...(p.manifest.touchLayout===undefined?{}:{touchLayout:p.manifest.touchLayout})};}
+    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:p.registry.size,...(p.manifest.runtimePrefabs===undefined?{}:{runtimePrefabs:p.manifest.runtimePrefabs}),...(p.manifest.deferRuntimePrefabs===undefined?{}:{deferRuntimePrefabs:p.manifest.deferRuntimePrefabs}),legacy:p.manifestFile==='project.json',...(p.manifest.hud===undefined?{}:{hud:p.manifest.hud}),...(p.manifest.touchLayout===undefined?{}:{touchLayout:p.manifest.touchLayout})};}
     async listing(project){const result=[];for(const entry of await readdir(project.scenes,{withFileTypes:true})){if(!entry.isFile()||!nameValid(entry.name)||extname(entry.name).toLowerCase()!=='.json')continue;const s=await lstat(join(project.scenes,entry.name));let count=null;try{count=sceneCount(checkScene(await readJSON(join(project.scenes,entry.name),SCENE_LIMIT)));}catch{/* Invalid external scene remains visible and cannot be counted. */}result.push({name:entry.name,bytes:s.size,modified:s.mtime.toISOString(),count});}return result.sort((a,b)=>a.name.localeCompare(b.name));}
     // sceneDocument replaces only derived assets; compare those rather than serializing the entire scene twice.
     async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,project.registry,previous);if(JSON.stringify(previous.assets)!==JSON.stringify(document.assets))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
@@ -216,7 +218,7 @@ export class EditorProjects {
             if(!/\.glb$/i.test(registeredPath(registry,model)))throw Error('Invalid source model');
             record('assets/'+registry.get(model),model,[id]);
         };
-        record(p.manifestFile,null,gameHUD(p.manifest.hud).filter(widget=>widget.type==='image').map(widget=>widget.asset));
+        record(p.manifestFile,null,[...gameHUD(p.manifest.hud).filter(widget=>widget.type==='image').map(widget=>widget.asset),...runtimePrefabSelection(p.manifest.runtimePrefabs)]);
         for(const entry of await readdir(p.scenes,{withFileTypes:true})){
             if(!nameValid(entry.name)||!entry.name.toLowerCase().endsWith('.json')||entry.isDirectory())continue;
             if(++scenes>10000)throw Error('Scene catalogue exceeds 10000 entries');
@@ -269,25 +271,41 @@ export class EditorProjects {
         return {stored:true};
     }
     async exportGame(p,data,previewTarget=null){
-        const name=nameOf(data.name),settings=gameSettings(data.settings),startScene=sceneName(data.startScene);
+        const name=nameOf(data.name),settings=gameSettings({deferPrefabs:p.manifest.deferRuntimePrefabs??false,...data.settings}),startScene=sceneName(data.startScene);
         if(!Array.isArray(data.scenes)||!data.scenes.length||data.scenes.length>1000||!data.scenes.includes(startScene)||new Set(data.scenes).size!==data.scenes.length)throw Error('Invalid export scene selection');
-        const assets=new Map(),models=new Set(),scripts=new Set();
+        const assets=new Map(),models=new Set(),scripts=new Set(),prefabs=runtimePrefabSelection(Object.hasOwn(data,'prefabs')?data.prefabs:p.manifest.runtimePrefabs),prefabFiles=new Map();
         if(data.trustedScripts!==undefined&&typeof data.trustedScripts!=='boolean')throw Error('Invalid script authorization');
+        const collectDocument=async(source,name)=>{
+            for(const component of scriptDocuments(source))for(const binding of scriptBindings(component)){
+                if(data.trustedScripts!==true)throw Error('Export of authored scripts requires explicit trusted registration: '+name);
+                scripts.add(binding.asset);
+            }
+            const document=await this.sceneDocument(p,p.registry,source);
+            for(const entry of document.assets){assets.set(entry.id,entry.path);if(/\.glb$/i.test(entry.path))models.add(entry.id);}
+            return document;
+        };
         let target=previewTarget;
         if(!target){const parent=join(p.root,'exports');await mkdir(parent,{recursive:true});target=join(await inside(p.root,'exports'),name);}
         await mkdir(target); // exclusive, never overwrite a previous build
         let fileCount=0;
         try{
             await mkdir(join(target,'scenes'));
+            let prefabBytes=0,prefabNodes=0;
+            for(const id of prefabs){
+                const path=registeredPath(p.registry,id);
+                if(!isPrefabAsset(path))throw Error('Expected runtime prefab asset');
+                const bytes=await readBinaryAsset(await inside(p.assets,path,false),Math.min(JSON_LIMIT,runtimePrefabBudget-prefabBytes));
+                prefabBytes+=bytes.length;
+                const source=runtimePrefabDocument(JSON.parse(bytes.toString('utf8')));
+                if((prefabNodes+=source.nodes.length)>sceneLimits.maxActants)throw Error('Runtime prefab catalog node budget exceeded');
+                await collectDocument(source,path);
+                assets.set(id,path);prefabFiles.set(path,bytes);
+            }
             for(const scene of data.scenes){
                 const source=checkScene(await readJSON(await inside(p.scenes,sceneName(scene),false),SCENE_LIMIT));
-                for(const component of scriptDocuments(source))for(const binding of scriptBindings(component)){
-                    if(data.trustedScripts!==true)throw Error('Export of authored scripts requires explicit trusted registration: '+scene);
-                    scripts.add(binding.asset);
-                }
-                const document=await this.sceneDocument(p,p.registry,source);
+                if(source.version!==2)throw Error('Worker games require v2 scene identities; save the scene in the editor before export');
+                const document=await collectDocument(source,scene);
                 delete document.editorCursor;delete document.editorViewport;
-                for(const entry of document.assets){assets.set(entry.id,entry.path);if(/\.glb$/i.test(entry.path))models.add(entry.id);}
                 await writeFile(join(target,'scenes',scene),sceneJSON(document),{flag:'wx'});fileCount++;
             }
             const hud=gameHUD(p.manifest.hud),layout=touchLayout(p.manifest.touchLayout);
@@ -302,7 +320,8 @@ export class EditorProjects {
             if(scripts.size)for(const [id,path] of p.registry)if(/\.js$/i.test(path))assets.set(id,path);
             for(const path of assets.values()){ 
                 const source=await inside(p.assets,path,false);if((await lstat(source)).size>ASSET_LIMIT)throw Error('Export asset exceeds byte limit: '+path);
-                if(settings.execution==='worker'&&scripts.size&&/\.js$/i.test(path)){
+                if(prefabFiles.has(path)){const file=join(target,'assets',path);await mkdir(dirname(file),{recursive:true});await writeFile(file,prefabFiles.get(path),{flag:'wx'});fileCount++;}
+                else if(scripts.size&&/\.js$/i.test(path)){
                     // Native Worker imports do not inherit the document import map.
                     // Adapt only the exact editor template's first import in the
                     // derived package. Other module syntax is left to the JS loader.
@@ -325,12 +344,12 @@ export class EditorProjects {
             }
             await modules(join(engineRoot,'src'),'src');
             for(const file of ['index.html','game.js','game.css'])await copy(join(engineRoot,'tools','game-export',file),file);
-            if(settings.execution==='worker'&&scripts.size){
+            if(scripts.size){
                 const entries=[...scripts].map(id=>[id,'./assets/'+assets.get(id).split('/').map(encodeURIComponent).join('/')]);
                 const registration=`import {registerModuleScripts} from './src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
                 await writeFile(join(target,'game-scripts.js'),registration,{flag:'wx'});fileCount++;
             }
-            const manifest={version:1,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(scripts.size?{scripts:[...scripts]}:{})};
+            const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
             await writeFile(join(target,'game.json'),boundedJSON(manifest),{flag:'wx'});fileCount++; // publish the manifest last
         }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
         return {path:target,scenes:data.scenes.length,assets:assets.size,files:fileCount};
@@ -372,7 +391,8 @@ export class EditorProjects {
         }
         if(op==='projectSettings'){
             const patch=data.settings;
-            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout'].includes(k)))throw Error('Invalid project settings');
+            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout','runtimePrefabs','deferRuntimePrefabs'].includes(k)))throw Error('Invalid project settings');
+            if(Object.hasOwn(patch,'deferRuntimePrefabs')&&typeof patch.deferRuntimePrefabs!=='boolean')throw Error('Invalid runtime prefab loading mode');
             if(Object.hasOwn(patch,'description')&&(typeof patch.description!=='string'||patch.description.length>4096))throw Error('Invalid project description');
             if(Object.hasOwn(patch,'startScene'))checkScene(await readJSON(await inside(p.scenes,sceneName(patch.startScene),false),SCENE_LIMIT));
             const manifest={...p.manifest,...patch};
@@ -383,6 +403,15 @@ export class EditorProjects {
                 }
             }
             if(Object.hasOwn(patch,'touchLayout'))manifest.touchLayout=touchLayout(patch.touchLayout);
+            if(Object.hasOwn(patch,'runtimePrefabs')){
+                let bytes=0,nodes=0;
+                for(const id of runtimePrefabSelection(patch.runtimePrefabs)){
+                    const path=registeredPath(p.registry,id);if(!isPrefabAsset(path))throw Error('Expected runtime prefab asset');
+                    const source=await readBinaryAsset(await inside(p.assets,path,false),Math.min(JSON_LIMIT,runtimePrefabBudget-bytes));
+                    bytes+=source.length;
+                    if((nodes+=runtimePrefabDocument(JSON.parse(source.toString('utf8'))).nodes.length)>sceneLimits.maxActants)throw Error('Runtime prefab catalog node budget exceeded');
+                }
+            }
             if(JSON.stringify(manifest)!==JSON.stringify(p.manifest))await atomicJSON(p.manifestPath,manifest);
             return this.projectInfo({...p,manifest});
         }

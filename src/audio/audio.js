@@ -1,6 +1,56 @@
 export const audioBuses = Object.freeze(['master', 'music', 'sfx', 'voice']);
 export const isAudioAsset = path => /\.(wav|mp3|ogg|m4a|flac|aac)$/i.test(path);
 
+// Authored clip intent is identical in both simulation contexts. Native nodes
+// remain on the Web Audio owner. One bounded, ordered batch per exchange.
+const MAX_AUDIO_COMMANDS = 256;
+export class AudioClipCommands {
+    constructor(world, beforeCommand = null) {
+        this.world = world;
+        this.beforeCommand = beforeCommand;
+        this.queue = [];
+    }
+    get hasPending() { return this.queue.length>0; }
+    enqueue(command, actant = null) {
+        this.beforeCommand?.(actant);
+        if(this.queue.length >= MAX_AUDIO_COMMANDS) throw Error('Audio command budget exceeded');
+        this.queue.push({command,actant,source:actant?.getComponent('audioSource')});
+    }
+    playClip(actant) {
+        const c = actant?.getComponent('audioSource');
+        if(actant?.world !== this.world || !actant.active || !c?.enabled || !c.clip) throw Error('No active audio clip');
+        this.enqueue({type:'play',guid:actant.guid,clip:c.clip},actant);
+    }
+    stopClip(actant) {
+        if(actant?.world !== this.world) throw Error('Invalid audio source');
+        if(actant.destroyed||!actant.getComponent('audioSource'))return;
+        this.enqueue({type:'stop',guid:actant.guid},actant);
+    }
+    setClipBusVolume(bus, volume) {
+        if(!audioBuses.includes(bus) || !Number.isFinite(volume) || volume<0 || volume>1) throw Error('Invalid audio bus volume');
+        this.enqueue({type:'bus',bus,volume});
+    }
+    invalidate(actant) {
+        if(this.hasPending)this.queue=this.queue.filter(entry=>entry.command.type!=='play'||entry.actant!==actant);
+    }
+    drain() {
+        if(!this.queue.length) return undefined;
+        const batch=this.queue;this.queue=[];
+        const commands=[];
+        for(const {command,actant,source} of batch){
+            if(actant){
+                const c=actant.getComponent('audioSource');
+                if(!c||actant.destroyed||this.world.guids.get(actant.guid)!==actant)continue;
+                if(command.type==='play'&&(c!==source||!actant.active||!c.enabled||c.clip!==command.clip))continue;
+            }
+            commands.push(command);
+        }
+        return commands.length?commands:undefined;
+    }
+}
+
+function validClipOwner(actant,clip,source){return actant.active&&source.enabled&&actant.getComponent('audioSource')===source&&source.clip===clip;}
+
 // Web Audio exposes PCM as 32-bit floats, one array per channel.
 function pcmBytes(buffer) {
     const {length, numberOfChannels} = buffer ?? {};
@@ -16,9 +66,84 @@ export class AudioSystem {
         this.world = world;
         this.resourcePolicy = resourcePolicy;
         this.context = null;
+        this.unlocked = false;
+        this.remoteMatrices = null;
         this.active = new Map();
         this.buses = new Map();
         this.disposed = false;
+        this.clipCommands = new AudioClipCommands(world);
+        this.pendingClips = new Map();
+        this.pendingBusVolumes = new Map();
+        this.clipLoad = null;
+        this.clipLoader = null;
+        this.clipFailure = null;
+    }
+    // A package supplies its existing GUID-based asset loader. These synchronous
+    // requests never return native AudioBufferSourceNodes to gameplay scripts.
+    playClip(actant) { if(!this.clipLoader||this.disposed)throw Error('Authored audio clip loader unavailable');this.clipCommands.playClip(actant); }
+    stopClip(actant) { if(this.disposed)throw Error('Audio system disposed');this.clipCommands.stopClip(actant); }
+    setClipBusVolume(bus, volume) { if(this.disposed)throw Error('Audio system disposed');this.clipCommands.setClipBusVolume(bus,volume); }
+    get needsUpdate() {return !!(this.context||this.clipCommands.hasPending||this.pendingClips.size||this.pendingBusVolumes.size||this.clipLoad||this.clipFailure);}
+    cancelPendingClip(actant) {
+        this.pendingClips.delete(actant);
+        if(this.clipLoad?.actant===actant) this.clipLoad.abort.abort();
+    }
+    cancelClipCommands() {
+        this.clipCommands.drain();
+        this.pendingClips.clear();this.pendingBusVolumes.clear();
+        this.clipLoad?.abort.abort();
+    }
+    acceptClipCommands(batch, remote = false) {
+        if(batch===undefined)return;
+        if(this.disposed||!Array.isArray(batch)||batch.length>MAX_AUDIO_COMMANDS)throw Error('Invalid audio command batch');
+        // Validate identities and the resulting queue budget before effects.
+        const next=new Set(this.pendingClips.keys());
+        const commands=batch.map(c=>{
+            if(!c||typeof c!=='object')throw Error('Invalid audio command');
+            if(c.type==='bus'&&Object.keys(c).length===3&&audioBuses.includes(c.bus)&&Number.isFinite(c.volume)&&c.volume>=0&&c.volume<=1)return [c,null,null];
+            if(!((c.type==='stop'&&Object.keys(c).length===2)||(c.type==='play'&&Object.keys(c).length===3&&typeof c.clip==='string'&&c.clip)))throw Error('Invalid audio command');
+            const a=this.world.guids.get(c.guid),source=a?.getComponent('audioSource');
+            if(!source||a.destroyed)throw Error('Invalid audio command target');
+            if(remote&&!this.remoteMatrices?.has(a))throw Error('Invalid audio command target');
+            next.delete(a);
+            if(c.type==='stop'||!a.active||!source.enabled||source.clip!==c.clip)return [c,a,null];
+            if(!this.clipLoader)throw Error('Authored audio clip loader unavailable');
+            next.add(a);
+            if(next.size>this.voiceLimit)throw Error('Audio pending voice budget exceeded');
+            return [c,a,source];
+        });
+        for(const [c,a,source] of commands){
+            if(c.type==='bus'){this.pendingBusVolumes.set(c.bus,c.volume);continue;}
+            if(!a)continue;
+            this.cancelPendingClip(a);
+            if(c.type==='stop')this.stop(a);
+            else if(source)this.pendingClips.set(a,{clip:c.clip,source});
+        }
+    }
+    // Apply commands and invalidate old voice/clip owners even if several fixed
+    // steps occur before the next presentation. No native decode in this phase.
+    fixedStep() {
+        if(this.disposed)return;
+        if(this.clipCommands.hasPending)this.acceptClipCommands(this.clipCommands.drain());
+        for(const [a,{clip,source}] of this.pendingClips)if(!validClipOwner(a,clip,source))this.cancelPendingClip(a);
+        if(this.clipLoad){const {actant,clip,source,abort}=this.clipLoad;if(!validClipOwner(actant,clip,source))abort.abort();}
+        for(const [a,v] of this.active)if(!validClipOwner(a,v.clip,v.component))this.stop(a);
+    }
+    updateClips(allowPlayback) {
+        // Retain bounded intent until an explicit gesture unlocks the context.
+        // Manual stepping or a paused game never starts audible playback.
+        if(!allowPlayback||this.context?.state!=='running')return;
+        for(const [bus,volume] of this.pendingBusVolumes)this.setBusVolume(bus,volume);
+        this.pendingBusVolumes.clear();
+        if(this.clipLoad||!this.pendingClips.size)return;
+        const [actant,request]=this.pendingClips.entries().next().value;
+        this.pendingClips.delete(actant);
+        const abort=new AbortController(),load={actant,...request,abort};this.clipLoad=load;
+        // At most one native decode from scripted intent is in flight, even if
+        // stop/replacement cancels a decode which cannot be interrupted natively.
+        void Promise.resolve().then(()=>{abort.signal.throwIfAborted();return this.clipLoader(actant,{signal:abort.signal});}).catch(error=>{
+            if(!abort.signal.aborted)this.clipFailure=error;
+        }).finally(()=>{if(this.clipLoad===load)this.clipLoad=null;});
     }
     get voiceLimit() {
         return this.resourcePolicy?.audioVoiceBudget() ?? 32;
@@ -59,6 +184,7 @@ export class AudioSystem {
         const ctx = this.context;
         await ctx.resume();
         if (this.disposed) throw Error('Audio system disposed');
+        this.unlocked=true;
         return ctx;
     }
     async decode(arrayBuffer) {
@@ -97,7 +223,7 @@ export class AudioSystem {
             throw Error('Audio aggregate decoded budget exceeded');
         const output = this.bus(options.bus ?? c.bus ?? 'master');
         const ctx = this.context;
-        const voice = { source: null, gain: null, panner: null, clip:c.clip };
+        const voice = { source: null, gain: null, panner: null, clip:c.clip, component:c };
         try {
             voice.source = ctx.createBufferSource();
             voice.gain = ctx.createGain();
@@ -148,16 +274,27 @@ export class AudioSystem {
         const volume = c?.volume ?? 1;
         if (voice.gain.gain.value !== volume) voice.gain.gain.value = volume;
         if (voice.panner) {
-            const m = actant.transform.update();
+            const m = this.remoteMatrices?.get(actant) ?? actant.transform.updateSimulation();
             voice.panner.positionX.value = m[12];
             voice.panner.positionY.value = m[13];
             voice.panner.positionZ.value = -m[14];
         }
     }
-    update() {
-        if (!this.context || this.disposed) return;
-        for (const c of this.world.query('audioListener')) {
-            const m = c.actant.transform.update(), l = this.context.listener;
+    update({allowPlayback=true}={}) {
+        if(this.disposed)return;
+        if(this.clipFailure){const error=this.clipFailure;this.clipFailure=null;throw error;}
+        this.fixedStep();
+        if(this.pendingClips.size||this.pendingBusVolumes.size)this.updateClips(allowPlayback);
+        if (!this.context) return;
+        let listener;
+        if(this.remoteMatrices){
+            for(const a of this.remoteMatrices.keys()){
+                const c=a.getComponent('audioListener');
+                if(a.active&&c?.enabled){listener=c;break;}
+            }
+        }else listener=this.world.query('audioListener').next().value;
+        if(listener){
+            const c=listener,m=this.remoteMatrices?.get(c.actant)??c.actant.transform.updateSimulation(),l=this.context.listener;
             const x = c.target ? c.target[0] - m[12] : m[8];
             const y = c.target ? c.target[1] - m[13] : m[9];
             const z = c.target ? c.target[2] - m[14] : m[10];
@@ -171,17 +308,14 @@ export class AudioSystem {
             l.upX.value = 0;
             l.upY.value = 1;
             l.upZ.value = 0;
-            break;
         }
-        for (const [e, v] of this.active) {
-            const c=e.getComponent('audioSource');
-            if (!e.active || !c?.enabled || c.clip!==v.clip) this.stop(e);
-            else this.updateVoice(e, v);
-        }
+        for (const [e, v] of this.active) this.updateVoice(e,v);
     }
     dispose() {
         if (this.disposed) return this.disposal;
         this.disposed = true;
+        this.cancelClipCommands();this.unlocked=false;
+        this.remoteMatrices = null;
         for (const e of this.active.keys()) this.stop(e);
         for (const bus of this.buses.values()) bus.disconnect();
         this.buses.clear();

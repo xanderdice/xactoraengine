@@ -1,3 +1,4 @@
+import {prepareReferenceLoop,startReferenceLoop} from './reference-loop.js';
 import {getGLBSimulationDefinition} from '../../src/assets/glb-instances.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../src/assets/glb-identity.js';
 import {xactoraengine, Script, boxGeometry, createWorkerScenePresentation} from '../../src/engine.js';
@@ -5,8 +6,8 @@ import {addRobot,robotWalk,robotIdle} from './animation-rig.js';
 import {auditUnifiedUpdate} from './unified-update-audit.js';
 import {compareGpuQueue} from './frame-queue-audit.js';
 import {auditWorkerStress} from './worker-stress-audit.js';
-import {makeWorkerVisualScene,makeWorkerAuthoredGLBScene,makeWorkerInputScene,makeWorkerMorphScene,makeWorkerSessionScene,makeWorkerAnimatedSessionScene} from './worker-scene-fixture.js';
-import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerCombinedMotion} from './worker-scene-audit.js';
+import {makeWorkerVisualScene,makeWorkerAuthoredGLBScene,makeWorkerInputScene,makeWorkerMorphScene,makeWorkerSessionScene,makeWorkerAnimatedSessionScene,makeWorkerAudioScene,makeWorkerAudioCommandScene,makeWorkerDynamicAudioScene,makeWorkerDynamicViewScene,makeWorkerReparentScene,makeWorkerTopologyScene,makeWorkerVisualTopologyScene,makeWorkerPrefabScene,makeWorkerMixedPrefabScene,makeWorkerNativeRetirementScene,makeWorkerNativeSpawnScene,makeWorkerNativePrefabCatalog,makeWorkerComparisonScene,makeWorkerStreamingScene} from './worker-scene-fixture.js';
+import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerInspection,auditWorkerCombinedMotion,auditWorkerAudioCommands,auditWorkerDynamicAudio,auditWorkerDynamicView,auditWorkerTopology,auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn,auditRuntimeComparison,auditWorkerStreaming} from './worker-scene-audit.js';
 import {loadGLBAnimationClips} from '../../src/assets/glb-data.js';
 import {getAnimationRigDefinition} from '../../src/animation/pose.js';
 import {expectedRobot,maxVertexError} from './animated-glb-audit.js';
@@ -41,11 +42,11 @@ async function runAll(){
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','fps','scriptHz','pause','step','audit','camera'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.132',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.148',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
     try{
         progress('1/4 · Scripts, animaciones, cámaras y estrés temporal…');await paint();
         try{r.cpu=auditUnifiedUpdate();}catch(error){r.cpu={passed:false,error:String(error.message??error)};}
-        engine.setFPS(60);if(!engine.running)engine.start();
+        engine.setFPS(60);if(!engine.running)startReferenceLoop.call(engine);
         try{r.gpu=await compareGpuQueue(engine,{captureIntervals:true,onProgress:(limit,index)=>progress(`2/4 · Comparación GPU ${index}/4 (cola ${limit})…`)});}catch(error){r.gpu={status:'error',reason:String(error.message??error),results:[]};}
         if(r.gpu.status==='cancelled'||document.hidden){r.worker={passed:false,error:'Prueba interrumpida; mantené la pestaña visible y repetí.'};return;}
         progress('3/4 · Preparando Worker; esta pestaña se congelará 10 segundos…');await paint();
@@ -73,7 +74,7 @@ async function runAll(){
             for(const [a] of originals)a.setEnabled(false);
             projection=createWorkerScenePresentation(renderer,makeWorkerVisualScene(),{assets});
             const scene=projection.simulationDocument;
-            worker=await SimulationWorker.openScene(scene,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true});
+            worker=await SimulationWorker.openScene(scene,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true,simulation:projection.simulationOptions});
             r.workerScene=await auditWorkerScene(worker,scene,{presentation:projection,renderer,assets});
             const state=await worker.snapshot(),camera=projection.apply(state);
             await worker.close();worker=null;
@@ -89,7 +90,21 @@ async function runAll(){
             r.workerScene.presentation.render={passed:true,registeredInstances:registered,drawCalls:renderer.stats.drawCalls,sharedAssets:true,validationError:null};
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
             progress('4/4 · Paridad de esqueleto GLB, animación y collider…');await paint();
-            projection.dispose();projection=null;
+            await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
+            progress('4/4 · Reparentado authored, audio y continuidad de matrices…');await paint();
+            projection=createWorkerScenePresentation(renderer,makeWorkerReparentScene(),{assets,interpolatePhysics:true,remoteAudio:true});
+            worker=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true,simulation:projection.simulationOptions});
+            r.workerScene.reparent=await auditWorkerScene(worker,projection.simulationDocument,{presentation:projection,renderer,assets,reparent:true});
+            const reparentState=await worker.snapshot(),reparentCamera=projection.apply(reparentState);
+            await worker.close();worker=null;
+            const reparentSerial=renderer.renderSerial;
+            renderer.device.pushErrorScope('validation');let reparentValidation;
+            try{renderer.render(reparentCamera);await renderer.device.queue.onSubmittedWorkDone();}
+            finally{reparentValidation=await renderer.device.popErrorScope();}
+            const reparentRegistered=[...renderer.batches.values()].reduce((n,b)=>n+b.items.length,0);
+            if(reparentValidation||renderer.renderSerial!==reparentSerial+1||reparentRegistered!==4||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Worker reparent render or ownership mismatch: '+(reparentValidation?.message??reparentRegistered));
+            r.workerScene.reparent.presentation.render={passed:true,registeredInstances:reparentRegistered,drawCalls:renderer.stats.drawCalls,sharedAssets:true,validationError:null};
+            await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             progress('4/4 · Input remoto e interpolación visual rígida…');await paint();
             const inputScene=makeWorkerInputScene();
             worker=await SimulationWorker.openScene(inputScene,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true,simulation:{remoteInput:true,interpolatePhysics:true}});
@@ -102,6 +117,45 @@ async function runAll(){
             finally{runtimeValidation=await renderer.device.popErrorScope();}
             if(runtimeValidation)throw Error(runtimeValidation.message);
             r.workerScene.runtime.validationError=null;
+            progress('4/4 · Edición autoritativa de Actantes en pausa…');await paint();
+            const inspectionScene=makeWorkerSessionScene();inspectionScene.entities['worker-marker'].components.render={enabled:true,mesh:'box',material:'mat'};
+            r.workerScene.inspectorEdit=await auditWorkerInspection(engine,inspectionScene,assets);
+            progress('4/4 · Audio Worker sin admisión gráfica…');await paint();
+            r.workerScene.audioRuntime=await auditWorkerSession(engine,makeWorkerAudioScene(),assets,null,{interpolatePhysics:true,remoteAudio:true});
+            progress('4/4 · Órdenes authored de audio, pausa e invalidación…');await paint();
+            r.workerScene.audioCommands=await auditWorkerAudioCommands(engine,makeWorkerAudioCommandScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));
+            progress('4/4 · Altas, reemplazos y bajas de audio dinámico…');await paint();
+            r.workerScene.dynamicAudio=await auditWorkerDynamicAudio(engine,makeWorkerDynamicAudioScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));
+            progress('4/4 · Altas y bajas de luces y cámaras…');await paint();
+            renderer.device.pushErrorScope('validation');let dynamicViewValidation;
+            try{r.workerScene.dynamicView=await auditWorkerDynamicView(engine,makeWorkerDynamicViewScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
+            finally{dynamicViewValidation=await renderer.device.popErrorScope();}
+            if(dynamicViewValidation)throw Error(dynamicViewValidation.message);
+            r.workerScene.dynamicView.validationError=null;
+            progress('4/4 · Identidades dinámicas y retirada GPU segura…');await paint();
+            renderer.device.pushErrorScope('validation');let topologyValidation;
+            try{r.workerScene.topology=await auditWorkerTopology(engine,makeWorkerTopologyScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
+            finally{topologyValidation=await renderer.device.popErrorScope();}
+            if(topologyValidation)throw Error(topologyValidation.message);
+            r.workerScene.topology.validationError=null;
+            progress('4/4 · Altas visuales residentes y crecimiento seguro de lotes…');await paint();
+            renderer.device.pushErrorScope('validation');let visualTopologyValidation;
+            try{r.workerScene.visualTopology=await auditWorkerVisualTopology(engine,makeWorkerVisualTopologyScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
+            finally{visualTopologyValidation=await renderer.device.popErrorScope();}
+            if(visualTopologyValidation)throw Error(visualTopologyValidation.message);
+            r.workerScene.visualTopology.validationError=null;
+            progress('4/4 · Prefabs rígidos residentes e identidades nuevas…');await paint();
+            renderer.device.pushErrorScope('validation');let prefabValidation;
+            try{r.workerScene.prefabTopology=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
+            finally{prefabValidation=await renderer.device.popErrorScope();}
+            if(prefabValidation)throw Error(prefabValidation.message);
+            r.workerScene.prefabTopology.validationError=null;
+            progress('4/4 · Catálogo de prefabs por GUID y recursos exclusivos…');await paint();
+            renderer.device.pushErrorScope('validation');let catalogValidation;
+            try{r.workerScene.prefabCatalog=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(true),assets,new URL('./worker-scene-fixture.js',import.meta.url),{catalog:true});await renderer.device.queue.onSubmittedWorkDone();}
+            finally{catalogValidation=await renderer.device.popErrorScope();}
+            if(catalogValidation||renderer.materials.size!==materialCount)throw Error(catalogValidation?.message??'Prefab catalog material leak');
+            r.workerScene.prefabCatalog.validationError=null;
             const url=new URL('./assets/animated-robot.glb',import.meta.url);
             const rig=await loadGLBAnimationClips(url,{strict:true});
             const skin=renderer.skinning,assetCount=skin.assets.size,skinCount=skin.meshes.size;
@@ -166,7 +220,7 @@ async function runAll(){
             }finally{authoredValidation=await renderer.device.popErrorScope();}
             if(authoredValidation||authoredVertexError>1e-5||authoredSamples!==10)throw Error('Authored remote GLB deformation: '+(authoredValidation?.message??authoredVertexError));
             r.workerScene.animationAssets.authored.presentation.render={passed:true,samples:authoredSamples,maxVertexError:authoredVertexError,validationError:null};
-            await worker.close();worker=null;projection.dispose();projection=null;
+            await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             animatedModel.destroy();animatedModel=null;
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
             progress('4/4 · Morph Targets authored y deformación remota…');await paint();
@@ -194,7 +248,7 @@ async function runAll(){
             }finally{morphValidation=await renderer.device.popErrorScope();}
             if(morphValidation||morphVertexError>1e-5||morphSamples!==10)throw Error('Authored remote morph deformation: '+(morphValidation?.message??morphVertexError));
             r.workerScene.morph.presentation.render={passed:true,samples:morphSamples,maxVertexError:morphVertexError,validationError:null};
-            await worker.close();worker=null;projection.dispose();projection=null;
+            await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             progress('4/4 · Interpolación de poses y morph en consumidor…');await paint();
             projection=createWorkerScenePresentation(renderer,morphScene,{assets:new Map([['robot',animatedModel]]),morph:true,interpolatePoses:true});
             worker=await SimulationWorker.openScene(projection.simulationDocument,{startPaused:true,simulation:projection.simulationOptions});
@@ -213,7 +267,7 @@ async function runAll(){
             }finally{interpolatedValidation=await renderer.device.popErrorScope();}
             if(interpolatedValidation||interpolatedVertexError>1e-5||interpolatedSamples!==10)throw Error('Interpolated remote GLB deformation: '+(interpolatedValidation?.message??interpolatedVertexError));
             r.workerScene.poseInterpolation.render={passed:true,samples:interpolatedSamples,maxVertexError:interpolatedVertexError,validationError:null};
-            await worker.close();worker=null;projection.dispose();projection=null;
+            await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             skinCamera.destroy();skinCamera=null;
             progress('4/4 · Personajes en movimiento, interpolación conjunta y sesión autónoma…');await paint();
             const animatedScene=makeWorkerAnimatedSessionScene(),animatedAssets=new Map([...assets,['robot',animatedModel]]);
@@ -235,29 +289,83 @@ async function runAll(){
             if(combinedValidation||combinedVertexError>1e-5||combinedSamples!==8)throw Error('Combined moving GLB deformation: '+(combinedValidation?.message??combinedVertexError));
             r.workerScene.combinedMotion.render={passed:true,samples:combinedSamples,maxVertexError:combinedVertexError,validationError:null};
             r.workerScene.animatedRuntime.validationError=null;
+            progress('4/4 · Prefabs y personajes GLB en la misma sesión…');await paint();
+            let mixedValidation,mixedVertexError=0,mixedVertexSamples=0;
+            renderer.device.pushErrorScope('validation');
+            try{
+                r.workerScene.mixedTopology=await auditWorkerPrefabTopology(engine,makeWorkerMixedPrefabScene(),animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),{catalog:true,nativeFrames:morphFrames,onNativeSample:async(camera,i)=>{
+                    if(i%2===0)return;
+                    renderer.render(camera);
+                    for(const {mesh} of renderer.world.query('render')){
+                        const source=getGLBSourceIdentity(mesh.skinActor);
+                        if(!source||!morphScene.entities[source.rootGuid])continue;
+                        const clip=morphScene.entities[source.rootGuid].model.clip;
+                        mixedVertexError=Math.max(mixedVertexError,maxVertexError(await skin.readMesh(mesh),expectedMorphRobot(i/60,mesh.morphState.output,clip===1)));
+                        mixedVertexSamples++;
+                    }
+                }});
+                await renderer.device.queue.onSubmittedWorkDone();
+            }finally{mixedValidation=await renderer.device.popErrorScope();}
+            if(mixedValidation||mixedVertexError>1e-5||mixedVertexSamples!==6)throw Error('Mixed topology deformation: '+(mixedValidation?.message??mixedVertexError));
+            r.workerScene.mixedTopology.render={passed:true,samples:mixedVertexSamples,maxVertexError:mixedVertexError,validationError:null};
+            r.workerScene.mixedTopology.validationError=null;
+            progress('Retirada de modelos GLB completos…');await paint();
+            renderer.device.pushErrorScope('validation');
+            let retirementValidation;
+            try{
+                r.workerScene.nativeRetirement=await auditWorkerNativeRetirement(engine,makeWorkerNativeRetirementScene(),animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),morphFrames);
+                await renderer.device.queue.onSubmittedWorkDone();
+            }finally{retirementValidation=await renderer.device.popErrorScope();}
+            if(retirementValidation)throw Error('Native retirement validation: '+retirementValidation.message);
+            r.workerScene.nativeRetirement.validationError=null;
+            progress('Instanciación y retirada de prefabs GLB residentes…');await paint();
+            renderer.device.pushErrorScope('validation');
+            let nativeSpawnValidation;
+            try{
+                r.workerScene.nativeSpawn=await auditWorkerNativeSpawn(engine,makeWorkerNativeSpawnScene(),animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),makeWorkerNativePrefabCatalog());
+                r.workerScene.deferredPrefabs=await auditWorkerNativeSpawn(engine,makeWorkerNativeSpawnScene(),animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),makeWorkerNativePrefabCatalog(),{deferred:true});
+                await renderer.device.queue.onSubmittedWorkDone();
+            }finally{nativeSpawnValidation=await renderer.device.popErrorScope();}
+            if(nativeSpawnValidation)throw Error('Native spawn validation: '+nativeSpawnValidation.message);
+            r.workerScene.nativeSpawn.validationError=null;r.workerScene.deferredPrefabs.validationError=null;
+            // The same mixed workload runs consecutively on the production loops.
+            const comparison=makeWorkerComparisonScene();
+            renderer.device.pushErrorScope('validation');let comparisonValidation;
+            try{r.workerScene.runtimeComparison=await auditRuntimeComparison(engine,comparison,animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),{interpolatePoses:true,onProgress:(mode,i)=>progress(`Referencia CPU de laboratorio / Worker ${i}/4 · ${mode}…`)});await renderer.device.queue.onSubmittedWorkDone();}
+            finally{comparisonValidation=await renderer.device.popErrorScope();}
+            if(comparisonValidation)throw Error('Runtime comparison validation: '+comparisonValidation.message);
+            r.workerScene.runtimeComparison.validationError=null;
+
             animatedModel.destroy();animatedModel=null;
             if(skin.assets.size!==assetCount||skin.meshes.size!==skinCount)throw Error('Remote skin resources not released');
             r.workerScene.animationAssets.skinning={passed:true,samples:skinSamples,maxError:maxSkinError,unchangedDispatches,localAnimator:false,released:true,validationError:null};
+            progress('Streaming espacial GLB · descarga, cancelación y retirada GPU…');await paint();
+            renderer.device.pushErrorScope('validation');let streamingValidation;
+            try{r.workerScene.spatialStreaming=await auditWorkerStreaming(engine,makeWorkerStreamingScene(),new URL('./worker-scene-fixture.js',import.meta.url),new URL('./assets/static-world.glb',import.meta.url));}
+            finally{streamingValidation=await renderer.device.popErrorScope();}
+            if(streamingValidation)throw Error('Spatial streaming validation: '+streamingValidation.message);
+            r.workerScene.spatialStreaming.validationError=null;
             if(document.hidden){r.workerScene.passed=false;r.workerScene.error='Pestaña oculta durante la prueba';}
         }catch(error){r.workerScene={...r.workerScene,passed:false,error:String(error.message??error)};}
-        finally{identityClone?.destroy();animatedModel?.destroy();skinCamera?.destroy();projection?.dispose();for(const [a,enabled] of originals??[])if(!a.destroyed)a.setEnabled(enabled);if(originals&&!engine.disposed&&!engine.deviceLoss)renderer.rebuild();}
+        finally{if(!engine.deviceLoss&&!engine.disposed)await renderer.device.queue.onSubmittedWorkDone();projection?.dispose({gpuIdle:true,terminal:!!(engine.deviceLoss||engine.disposed)});identityClone?.destroy();animatedModel?.destroy();skinCamera?.destroy();for(const [a,enabled] of originals??[])if(!a.destroyed)a.setEnabled(enabled);if(originals&&!engine.disposed&&!engine.deviceLoss)renderer.rebuild();}
         r.passed=!!(r.cpu?.passed&&r.gpu?.status==='completed'&&r.worker?.passed&&r.workerScene?.passed);
     }catch(error){r.error=String(error.message??error);}
     finally{
         worker?.dispose();worker=null;
-        try{if(!engine.disposed){engine.setFPS(initialFPS);if(!wasRunning)engine.stop();else if(!engine.running)engine.start();}}finally{
+        try{if(!engine.disposed){engine.setFPS(initialFPS);if(!wasRunning)engine.stop();else if(!engine.running)startReferenceLoop.call(engine);}}finally{
             controls.forEach((id,i)=>$(id).disabled=previous[i]);runningAudit=false;showReport(r);
         }
     }
 }
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.132',mode:'cpu-only',passed:false};
+    const r={version:'0.9.148',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };
 try{
     engine=await xactoraengine.create($('view'),{fps:60,fixedHz:60,interpolatePhysics:true,bakingLights:'off'});
+    prepareReferenceLoop(engine,{interpolatePhysics:true});
     engine.onError=fail;
     const r=engine.renderer,mesh=r.createMesh(boxGeometry()),material=r.createMaterial({roughness:.65}),blade=r.createMaterial({color:[.85,.9,1,1],metallic:.7,roughness:.3});
     function box(name,position,scale,color,parent,mat=material){const a=engine.createActant(name);if(parent)parent.addChild(a);a.transform.setPosition(...position).setScale(...scale);a.addComponent('render',{mesh,material:mat,color});return a;}
@@ -308,9 +416,9 @@ try{
     $('fps').onchange=()=>{engine.setFPS(Number($('fps').value));sample=null;};
     $('scriptHz').onchange=()=>{setScriptHz(Number($('scriptHz').value));sample=null;};
     $('scriptHz').disabled=false;
-    $('pause').onclick=()=>{if(engine.running){engine.stop();$('pause').textContent='Continuar';}else{engine.start();$('pause').textContent='Pausa';}};
-    $('step').onclick=()=>{engine.stop();engine.start({singleFrame:true});$('pause').textContent='Continuar';};
+    $('pause').onclick=()=>{if(engine.running){engine.stop();$('pause').textContent='Continuar';}else{startReferenceLoop.call(engine);$('pause').textContent='Pausa';}};
+    $('step').onclick=()=>{engine.stop();startReferenceLoop.call(engine,{singleFrame:true});$('pause').textContent='Continuar';};
     $('camera').onclick=()=>{const mode=camera.getComponent('cameraController').mode;camera.updateComponent('cameraController',{mode:mode==='thirdPerson'?'lookAt':'thirdPerson',target:mode==='thirdPerson'?hand.guid:player.guid});};
     for(const id of ['pause','step','camera'])$(id).disabled=false;
-    window.addEventListener('pagehide',()=>{worker?.dispose();void engine.dispose();},{once:true});engine.start();$('runAllAudits').disabled=false;status.textContent='WebGPU · física 60 Hz · midiendo cadencias…';
+    window.addEventListener('pagehide',()=>{worker?.dispose();void engine.dispose();},{once:true});startReferenceLoop.call(engine);$('runAllAudits').disabled=false;status.textContent='WebGPU · física 60 Hz · midiendo cadencias…';
 }catch(e){if(engine)await engine.dispose();fail(e);}

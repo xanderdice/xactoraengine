@@ -185,3 +185,18 @@ test('TRS setters retain float rounding, cached version and precise position aft
     w.rebaseOrigin(64,0);t.setPosition(1e9+.125,2,3);assert.equal(t.position[0],1e9+.125);
     const m=t.update().slice();t.setLocalMatrix(m);t.setPosition(1,2,3);assert.equal(t.matrixOverride,null);assert.equal(t.update()[12],1);
 });
+
+test('GPU retirement groups releases behind a fence, retains accounting, and destroys only once',async()=>{
+    let resolve,fences=0,destroys=0;const errors=[];
+    const r=new Resources({queue:{onSubmittedWorkDone(){fences++;return new Promise(done=>resolve=done);}}});
+    const a=r.track({destroy(){destroys++;}},64,'instance'),b=r.track({destroy(){destroys++;}},32,'LOD');r.markOptionalLOD(b);
+    r.deferReleases(()=>{r.release(a);r.release(b);r.release(a);},e=>errors.push(e));
+    assert.equal(fences,1);assert.equal(destroys,0);assert.equal(r.bytes,96);assert.equal(r.retiringBytes,96);assert.equal(r.optionalLODBytes,32);
+    r.release(a);assert.equal(destroys,0);resolve();await r.waitForRetirements();assert.equal(destroys,2);assert.equal(r.retiringBytes,0);assert.equal(r.optionalLODBytes,0);assert.equal(r.bytes,0);assert.equal(r.peak,96);assert.deepEqual(errors,[]);r.dispose();assert.equal(destroys,2);
+});
+test('failed GPU retirement reports the error and retains resources until terminal disposal',async()=>{
+    let reject,destroys=0;const errors=[],r=new Resources({queue:{onSubmittedWorkDone(){return new Promise((_,fail)=>reject=fail);}}});
+    const a=r.track({destroy(){destroys++;}},16,'instance');r.deferReleases(()=>r.release(a),e=>errors.push(e));
+    const failure=Error('device lost');const waiting=assert.rejects(r.waitForRetirements(),/device lost/);reject(failure);await waiting;
+    assert.deepEqual(errors,[failure]);assert.equal(r.bytes,16);assert.equal(r.retiringBytes,16);assert.equal(destroys,0);r.dispose();assert.equal(destroys,1);assert.equal(r.bytes,0);assert.equal(r.retiringBytes,0);
+});

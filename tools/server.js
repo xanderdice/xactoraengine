@@ -37,6 +37,14 @@ const server = createServer(async (req, res) => {
         const canonical=await realpath(file);
         if(!canonical.startsWith(canonicalRoot+sep))throw Error('Forbidden');
         const body = await readFile(canonical);
+        // The Unified Update audit cancels an actual in-flight GLB response.
+        // Only this bundled fixture supports controlled delivery; no arbitrary paths or delays.
+        if(pathname==='/editor/audits/assets/static-world.glb'&&url.searchParams.get('auditSlow')==='1'){
+            res.writeHead(200,{'Content-Type':'model/gltf-binary','Content-Length':body.byteLength,'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});
+            res.write(body.subarray(0,4096));
+            const timer=setTimeout(()=>res.end(body.subarray(4096)),1500);
+            res.once('close',()=>clearTimeout(timer));return;
+        }
         res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
         res.end(body);
     }

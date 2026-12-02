@@ -12,8 +12,8 @@ export function getGLBSimulationDefinition(model,options){
     return describe(options);
 }
 
-// The same node blueprint instantiates conventional and headless models.
-// GPU resources are attached afterwards by the conventional importer only.
+// The same node blueprint instantiates presentation and headless models.
+// GPU resources are attached afterwards by the GPU-side importer only.
 export function instantiateGLBNodes(engine,nodes,{name,identity=null,needed=null}={}){
     const entities=[];
     try{
@@ -41,6 +41,12 @@ export function getHeadlessGLBMorphs(root){return headlessMorphs.get(root)??null
 export function headlessGLBExtent(template,world){
     const info=templates.get(template);
     return info?.world===world?info.extent:null;
+}
+// Validate new model members against the registered immutable recipe; the
+// generated hierarchy is indivisible even before its first publication.
+export function headlessGLBMembers(template,world){
+    const info=templates.get(template);
+    return info?.world===world?info.members:null;
 }
 export function createHeadlessGLBTemplate(engine,definition){
     const {nodes,rigs,animations,morphs=[]}=definition??{};
@@ -96,6 +102,6 @@ export function createHeadlessGLBTemplate(engine,definition){
             }};
         }catch(error){root.destroy();throw error;}
     }};
-    templates.set(template,{world:engine.world,extent:{count:nodes.length,depth}});
+    templates.set(template,{world:engine.world,extent:{count:nodes.length,depth},members:new Map(blueprint.map(d=>[d.sourceKey,Object.freeze({parent:d.parent===-1?null:blueprint[d.parent].sourceKey,skeleton:d.animator?.skeleton})]))});
     return template;
 }

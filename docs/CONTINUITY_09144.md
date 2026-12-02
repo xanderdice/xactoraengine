@@ -1,0 +1,3 @@
+# Continuidad 0.9.144
+
+Candidata .144 sobre .143 aprobada físicamente. Leer AGENTS.md íntegro antes de editar, conservar byte por byte SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`; CODING_RULES, COORDINATES, EDITOR_09144, CONTINUITY_09143, ROADMAP_1_0, README, CHANGELOG y PROJECT_DECISIONS_HISTORY. Carga diferida opcional por catálogo y edición remota segura de hojas rígidas en pausa; 998 Node, 299 sintaxis, Chromium simulado PASS. Informe único para aceptación física, sin repetir .143. Mantener único Clock, GUID no reutilizados por sesión, retiro GPU tras fence, ruta main explícita. Pendientes y límites en EDITOR_09144; no anunciar cierre total. Sin dependencias nuevas ni carpeta validation/.

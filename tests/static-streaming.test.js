@@ -50,3 +50,12 @@ test('repeated disjoint GLB traversal preserves residency budgets and releases e
         console.log('Static GLB traversal JSON '+JSON.stringify({roundTrips:24,ticks:48*600,triangles:18432,sourceBytes:initial.sourceBytes,peakGeometryBytes,loadedPages:end.loadedPages,unloadedPages:end.unloadedPages,regions:checkpoints.map(({pages,...state})=>({...state,pages:pages.size})),afterReleaseBytes:r.resources.bytes,afterReleaseSourceBytes:manager.sourceBytes}));
     }finally{model?.destroy();manager.close();}
 });
+
+test('aborting an in-flight transferable partition does not decode a fallback or leak source bytes',async()=>{
+ const {r,engine,manager}=fixture(),old=globalThis.Worker,controller=new AbortController();let detached=0;
+ globalThis.Worker=class extends BrowserWorkerAdapter{postMessage(message,transfer=[]){super.postMessage(message,transfer);for(const buffer of transfer){assert.equal(buffer.byteLength,0);detached++;}if(transfer.length)controller.abort();}};
+ try{
+  await assert.rejects(loadGLB(engine,input,{autoLOD:false,autoImpostor:false,signal:controller.signal}),{name:'AbortError'});
+  assert.equal(detached,2);assert.equal(manager.jobs.report().cancelled,1);assert.equal(manager.jobs.report().active,0);assert.equal(manager.sourceBytes,0);assert.equal(manager.assets.size,0);assert.equal(manager.sources.size,0);assert.equal(manager.partitionFallbacks,0);assert.equal(r.resourcePolicy.pendingImportBytes,0);assert.equal(r.resourcePolicy.pendingDecodedBytes,0);assert.equal(r.resources.bytes,0);assert.equal(engine.world.actants.size,2);
+ }finally{manager.close();if(old===undefined)delete globalThis.Worker;else globalThis.Worker=old;}
+});

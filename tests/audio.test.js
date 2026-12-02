@@ -140,3 +140,30 @@ test('PCM budget follows existing profiles and rejects invalid buffers or oversi
     assert.equal(new AudioSystem(audio.world).pcmBudget,128*1024*1024);
     assert.equal(ctx.state,'running');
 });
+
+test('authored audio commands wait for gesture, honor ordered stop, pending budgets and manual steps',async t=>{
+    const {audio,actant}=fixture(t),a=actant({clip:'asset-one',loop:true}),b=actant({clip:'asset-one'});let loads=0;
+    audio.clipLoader=async(actor,{signal})=>{signal.throwIfAborted();loads++;return audio.play(actor,buffer());};
+    audio.playClip(a);audio.setClipBusVolume('sfx',.35);audio.update();assert.equal(audio.context,null);assert.equal(loads,0);assert.equal(audio.pendingClips.size,1);
+    await audio.unlock();audio.update({allowPlayback:false});assert.equal(loads,0);assert.equal(audio.active.size,0);
+    audio.update();await new Promise(setImmediate);assert.equal(loads,1);assert.equal(audio.active.size,1);assert.equal(audio.buses.get('sfx').gain.value,.35);
+    audio.playClip(a);audio.stopClip(a);audio.update();await new Promise(setImmediate);assert.equal(loads,1);assert.equal(audio.active.size,0);
+    audio.playClip(b);audio.fixedStep();b.setEnabled(false);audio.fixedStep();b.setEnabled(true);audio.update();assert.equal(audio.pendingClips.size,0);assert.equal(loads,1);
+    audio.playClip(a);a.removeComponent('audioSource');a.addComponent('audioSource',{clip:'asset-one'});audio.update();assert.equal(audio.pendingClips.size,0);
+    const tooMany=Array.from({length:audio.voiceLimit+1},()=>actant({clip:'asset-one'}));
+    for(const actor of tooMany)audio.playClip(actor);
+    assert.throws(()=>audio.fixedStep(),/pending voice budget/);assert.equal(audio.pendingClips.size,0);
+    const command={type:'bus',bus:'sfx',volume:.2};assert.throws(()=>audio.acceptClipCommands([command,{type:'bad'}]),/Invalid audio command/);assert.equal(audio.pendingBusVolumes.size,0);
+    for(let i=0;i<256;i++)audio.setClipBusVolume('sfx',.5);
+    assert.throws(()=>audio.setClipBusVolume('sfx',.5),/command budget/);audio.cancelClipCommands();assert.equal(audio.clipCommands.hasPending,false);
+});
+
+test('authored audio stop and pause cancel stale decode and serialize subsequent native loads',async t=>{
+    const {audio,actant}=fixture(t),a=actant({clip:'asset-one'}),b=actant({clip:'asset-two'});await audio.unlock();
+    const pending=[];audio.clipLoader=(actor,{signal})=>new Promise((resolve,reject)=>pending.push({actor,signal,finish:()=>{try{signal.throwIfAborted();resolve(audio.play(actor,buffer()));}catch(error){reject(error);}}}));
+    audio.playClip(a);audio.update();await Promise.resolve();assert.equal(pending.length,1);
+    audio.stopClip(a);audio.playClip(b);audio.update();assert.equal(pending[0].signal.aborted,true);assert.equal(pending.length,1);
+    pending[0].finish();await new Promise(setImmediate);audio.update();await Promise.resolve();assert.equal(pending.length,2);assert.equal(pending[1].actor,b);assert.equal(audio.active.size,0);
+    audio.cancelClipCommands();assert.equal(pending[1].signal.aborted,true);pending[1].finish();await new Promise(setImmediate);audio.update();assert.equal(audio.active.size,0);assert.equal(audio.clipLoad,null);assert.equal(audio.clipFailure,null);
+    audio.clipLoader=async()=>{throw Error('decode failure');};audio.playClip(b);audio.update();await new Promise(setImmediate);assert.throws(()=>audio.update(),/decode failure/);
+});

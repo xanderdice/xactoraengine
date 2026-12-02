@@ -354,7 +354,7 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
         try{if(scriptAsset!==null){try{engine.scripts.clear();}finally{engine.scripts.unregister(scriptAsset);}}}
         finally{r.profiler.interval=profileInterval;temp.root.destroy();engine.physics.releaseDestroyed();session.root.setEnabled(original.sceneEnabled);viewCamera.transform.setPosition(...original.position).setRotation(...original.rotation);
         gizmos.root=original.root;gizmos.cursor=original.cursor;gizmos.setMode(original.mode);gizmos.setSpace(original.space);gizmos.setSelection(original.selection,original.selectionGroup);gizmos.grid=original.grid;gizmos.icons=original.icons;gizmos.enabled=original.enabled;engine.camera=original.camera;
-        if(wasRunning&&!engine.disposed&&!engine.deviceLoss)engine.start();}
+        if(wasRunning&&!engine.disposed&&!engine.deviceLoss)engine.startPreview();}
     }
     result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.actants.size;
     result.released=engine.world.actants.size===before;

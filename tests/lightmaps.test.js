@@ -729,3 +729,149 @@ test('render-only filtering rebuilds batches and shadow revision without mutatin
  assert.deepEqual([...r.batches.values()][0].items.map(c=>c.actant),[a]);assert.ok(r.casterRevision>casters);assert.equal(r.world.revision,revision);assert.equal(b.active,true);
  r.setRenderFilter(null);r.rebuild();assert.equal([...r.batches.values()][0].items.length,2);assert.equal(r.world.revision,revision);
 });
+
+test('renderer retires a removed instance batch after queue completion without releasing shared assets',async()=>{
+ const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial();r.stats={};
+ const add=castShadows=>{const a=r.world.createActant();a.addComponent('render',{mesh,material,castShadows,lod:false});return a;};
+ const survivor=add(true),removed=add(false);r.rebuild();r.updateInstances();
+ const batchFor=a=>[...r.batches.values()].find(b=>b.items.some(c=>c.actant===a)),old=batchFor(removed),keep=batchFor(survivor),buffers=[old.instances,old.visible,old.args],shared=[mesh.vertex,mesh.index,material.buffer,keep.instances];
+ let finish;const errors=[];r.device.queue.onSubmittedWorkDone=()=>new Promise(resolve=>finish=resolve);
+ const baseline=r.resources.bytes;removed.destroy();r.resources.deferReleases(()=>r.rebuild(),e=>errors.push(e));
+ assert.equal(batchFor(removed),undefined);assert.equal(batchFor(survivor),keep);assert.ok(buffers.every(b=>r.resources.live.get(b)?.retiring&&!b.destroyed));assert.ok(shared.every(b=>r.resources.live.has(b)&&!b.destroyed));
+ assert.equal(r.resources.bytes,baseline);const retired=r.resources.retiringBytes;assert.ok(retired>0);
+ finish();await r.resources.waitForRetirements();assert.ok(buffers.every(b=>b.destroyed&&!r.resources.live.has(b)));assert.equal(r.resources.bytes,baseline-retired);assert.equal(r.resources.retiringBytes,0);assert.ok(shared.every(b=>r.resources.live.has(b)&&!b.destroyed));assert.deepEqual(errors,[]);
+});
+
+test('actual Worker and renderer grow and retire resident rigid batches with the same authored script as main',async()=>{
+ const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+ const {WorkerSceneSession}=await import('../src/core/worker-scene-session.js');
+ const {Clock}=await import('../src/core/clock.js');
+ const {AudioSystem}=await import('../src/audio/audio.js');
+ const {auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn}=await import('../editor/audits/worker-scene-audit.js');
+ const {makeWorkerVisualTopologyScene,makeWorkerPrefabScene}=await import('../editor/audits/worker-scene-fixture.js');
+ const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial(),assets=new Map([['box',mesh],['mat',material]]);
+ r.stats={};r.renderSerial=0;
+ r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(!b.destroyed&&o+n*unit<=b.size);};
+ const oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[],errors=[];
+ Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://lab.invalid/')});
+ globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL){assert.equal(message.moduleURL,'https://lab.invalid/worker-scene-fixture.js');message={...message,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href};}post(message,transfer);};return proxy;}};
+ let heldBuffers=0;
+ r.device.queue.onSubmittedWorkDone=()=>{
+  const pending=[...r.resources.live].filter(([,info])=>info.retiring).map(([resource])=>resource);
+  // Each fence sees resources still alive, even after the caller's work returns.
+  return new Promise(resolve=>setTimeout(resolve,5)).then(()=>{for(const b of pending)if(r.resources.live.has(b)){assert.ok(!b.destroyed);heldBuffers++;}});
+ };
+ const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e)};
+ engine.openWorkerScene=(document,options)=>WorkerSceneSession.open(engine,document,options);
+ try{
+  const result=await auditWorkerVisualTopology(engine,makeWorkerVisualTopologyScene(),assets,new URL('https://lab.invalid/worker-scene-fixture.js'));
+  assert.equal(result.passed,true);assert.equal(result.baseCapacity,4);assert.equal(result.grownCapacity,8);assert.equal(result.retainedUntilFence,true);assert.equal(result.maxError,0);assert.ok(heldBuffers>=3);assert.equal(r.batches.size,0);assert.deepEqual(errors,[]);
+  console.log('Worker visual topology (actual renderer, simulated GPU)',JSON.stringify({...result,heldBuffers}));
+  const prefab=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(),assets,new URL('https://lab.invalid/worker-scene-fixture.js'));
+  assert.equal(prefab.passed,true);assert.equal(prefab.issuedGuids,6);assert.equal(prefab.retiredMirrors,6);assert.equal(prefab.maxError,0);assert.equal(prefab.retainedUntilFence,true);assert.equal(r.batches.size,0);assert.deepEqual(errors,[]);
+  console.log('Worker prefab topology (actual renderer, simulated GPU)',JSON.stringify(prefab));
+  const catalog=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(true),assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{catalog:true});
+  assert.equal(catalog.passed,true);assert.equal(catalog.catalogPrefabs,2);assert.equal(catalog.issuedGuids,6);assert.equal(catalog.retiredMirrors,6);assert.equal(catalog.maxError,0);assert.equal(catalog.retainedUntilFence,true);assert.equal(r.batches.size,0);assert.equal(r.materials.size,1);assert.deepEqual(errors,[]);
+  console.log('Worker prefab catalog (actual renderer, simulated GPU)',JSON.stringify(catalog));
+  // Same production renderer, now with three resident native instances in
+  // addition to the catalog workload. The reference uses the native codec.
+  const {readFile}=await import('node:fs/promises'),{SkinningManager}=await import('../src/renderer/skinning.js'),{AnimationSystem}=await import('../src/animation/animator.js');
+  const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js'),{auditWorkerAuthoredGLB}=await import('../editor/audits/worker-scene-audit.js');
+  const {makeWorkerMorphScene,makeWorkerMixedPrefabScene,makeWorkerNativeRetirementScene,makeWorkerNativeSpawnScene,makeWorkerNativePrefabCatalog}=await import('../editor/audits/worker-scene-fixture.js');
+  r.device.createComputePipelineAsync=async()=>({getBindGroupLayout:()=>({})});
+  r.animation=new AnimationSystem(r.world);r.skinning=new SkinningManager(r);await r.skinning.init(async()=>({}));
+  engine.createActant=name=>r.world.createActant(name);
+  const model=await loadGLB(engine,await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url)),{autoLOD:false,autoImpostor:false,streaming:false});
+  model.root.setEnabled(false);
+  const nativeFrames=[],bridge=openTestWorker();threads.push(bridge.worker);
+  try{
+   const doc=makeWorkerMorphScene(),ready=await bridge.client.request('init',{scene:doc,startPaused:true,options:{models:[['robot',getGLBSimulationDefinition(model,{morph:true})]]}});
+   bridge.client.fixedHz=ready.fixedHz;
+   await auditWorkerAuthoredGLB(bridge.client,r,model,doc,nativeFrames);await bridge.client.close();
+   engine.quality.render=()=>{const regroup=r.skinning.resolveShared();if(regroup||r.revision!==r.world.revision)r.rebuild();r.skinning.prepare();r.updateInstances();r.renderSerial++;};
+   const mixed=await auditWorkerPrefabTopology(engine,makeWorkerMixedPrefabScene(),new Map([...assets,['robot',model]]),new URL('https://lab.invalid/worker-scene-fixture.js'),{catalog:true,nativeFrames});
+   assert.equal(mixed.passed,true);assert.equal(mixed.nativeCompared,12);assert.equal(mixed.maxNativeMatrixError,0);assert.equal(mixed.maxNativePoseError,0);assert.equal(mixed.maxNativeMorphError,0);assert.ok(mixed.cutSnaps>=3);assert.equal(mixed.rejectedNativeLayouts,3);assert.equal(mixed.issuedGuids,6);assert.equal(mixed.retainedUntilFence,true);assert.equal(r.batches.size,0);assert.deepEqual(errors,[]);
+   console.log('Worker mixed topology (actual renderer, simulated GPU)',JSON.stringify(mixed));
+   const retirement=await auditWorkerNativeRetirement(engine,makeWorkerNativeRetirementScene(),new Map([...assets,['robot',model]]),new URL('https://lab.invalid/worker-scene-fixture.js'),nativeFrames);
+   assert.equal(retirement.passed,true);assert.equal(retirement.retiredRoots,3);assert.deepEqual(retirement.roster,[2,2,1,1,0,0]);assert.equal(retirement.maxError,0);assert.ok(retirement.retiredBuffers>0);assert.deepEqual(errors,[]);
+   console.log('Worker native retirement (actual renderer, simulated GPU)',JSON.stringify(retirement));
+   const spawned=await auditWorkerNativeSpawn(engine,makeWorkerNativeSpawnScene(),new Map([...assets,['robot',model]]),new URL('https://lab.invalid/worker-scene-fixture.js'),makeWorkerNativePrefabCatalog());
+   assert.equal(spawned.passed,true);assert.equal(spawned.issuedGuids,36);assert.equal(spawned.maxError,0);assert.deepEqual(errors,[]);
+   console.log('Worker native spawn (actual renderer, simulated GPU)',JSON.stringify(spawned));
+   const deferred=await auditWorkerNativeSpawn(engine,makeWorkerNativeSpawnScene(),new Map([...assets,['robot',model]]),new URL('https://lab.invalid/worker-scene-fixture.js'),makeWorkerNativePrefabCatalog(),{deferred:true});
+   assert.equal(deferred.passed,true);assert.equal(deferred.waitingSteps,3);assert.equal(deferred.requests,2);assert.equal(deferred.cancellations,1);assert.equal(deferred.maxError,0);assert.deepEqual(errors,[]);
+   console.log('Worker deferred native spawn',JSON.stringify(deferred));
+   // Exercise the exact browser comparison document in both production codecs
+   // and the production renderer, with GPU calls simulated by this fixture.
+   const {makeWorkerComparisonScene,registerSimulationScripts}=await import('../editor/audits/worker-scene-fixture.js');
+   const {SceneManager}=await import('../src/core/scene-manager.js'),{Physics}=await import('../src/physics/physics.js'),{ScriptSystem}=await import('../src/core/scripts.js'),{stepSimulation}=await import('../src/core/simulation-step.js');
+   const comparisonDoc=makeWorkerComparisonScene(),comparisonAssets=new Map([...assets,['robot',model]]),clock=new Clock(),ref={world:r.world,root:r.world.root,renderer:r,clock,physics:new Physics(r.world),animation:r.animation,camera:null,fixedSystems:new Set(),get time(){return clock.current;}};
+   ref.scripts=new ScriptSystem(ref);ref.scenes=new SceneManager(ref);registerSimulationScripts(ref.scripts);
+   const baselineOwners=r.world.actants.size;
+   try{
+    ref.scenes.load(comparisonDoc,{assets:comparisonAssets,prepareScripts:true,validateGameplay:true,requireCamera:true});
+    clock.tick(performance.now(),(dt,t)=>stepSimulation(ref,dt,t),()=>{},{manualFrame:true});engine.quality.render(ref.camera);await r.device.queue.onSubmittedWorkDone();
+    assert.ok(r.batches.size>0);assert.ok(r.world.guids.has('comparison-box-127'));
+   }finally{ref.scenes.dispose();ref.scripts.dispose();r.rebuild();}
+   assert.equal(r.world.actants.size,baselineOwners);
+   const comparison=await engine.openWorkerScene(comparisonDoc,{assets:comparisonAssets,moduleURL:new URL('https://lab.invalid/worker-scene-fixture.js'),interpolatePhysics:true,morph:true,interpolatePoses:true,remoteAudio:true});
+   try{
+    await comparison.step();assert.equal(comparison.client.poses.length,3);assert.ok(comparison.client.targets.length>128);
+    const inspected=await comparison.inspectActant('comparison-box-127');assert.equal(inspected.actant.components.find(c=>c.type==='render').data.mesh,'box');
+   }finally{await comparison.close();}
+   assert.equal(r.world.actants.size,baselineOwners);assert.deepEqual(errors,[]);
+   const bad=openTestWorker();threads.push(bad.worker);
+   try{
+    const invalid=makeWorkerNativeRetirementScene(true);delete invalid.entities[invalid.root].components.light;
+    await bad.client.request('init',{scene:invalid,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href,startPaused:true,options:{models:[['robot',getGLBSimulationDefinition(model,{morph:true})]],renderAssets:[['box','mesh'],['mat','material']]}});
+    await assert.rejects(bad.client.step(),/partial native model removed|native models/);
+   }finally{bad.client.dispose();}
+
+  }finally{bridge.client.dispose();model.destroy();assert.equal(r.skinning.meshes.size,0);assert.equal(r.skinning.assets.size,0);}
+
+ }finally{await engine.audio.dispose();r.resources.dispose();await Promise.all(threads.map(worker=>worker.terminate()));globalThis.Worker=oldWorker;if(oldLocation)Object.defineProperty(globalThis,'location',oldLocation);else delete globalThis.location;}
+});
+
+test('simulation Worker streams actual HTTP GLB and procedural cells with shared GPU retirement',async()=>{
+ const {openTestWorker}=await import('./fixtures/simulation-worker-node.js'),{BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
+ const {WorkerSceneSession}=await import('../src/core/worker-scene-session.js'),{Clock}=await import('../src/core/clock.js'),{AudioSystem}=await import('../src/audio/audio.js');
+ const {xactoraengine}=await import('../src/engine.js'),{StaticAssetStreaming}=await import('../src/streaming/static-assets.js'),{VisualStreaming}=await import('../src/streaming/visual.js');
+ const {auditWorkerStreaming}=await import('../editor/audits/worker-scene-audit.js'),{makeWorkerStreamingScene}=await import('../editor/audits/worker-scene-fixture.js');
+ const {readFile}=await import('node:fs/promises'),{createServer}=await import('node:http');
+ const bytes=await readFile(new URL('../editor/audits/assets/static-world.glb',import.meta.url));let cancelled=0,completed=0,detached=0;
+ const server=createServer((req,res)=>{res.writeHead(200,{'Content-Type':'model/gltf-binary','Content-Length':bytes.length,'Cache-Control':'no-store'});if(req.url.includes('auditSlow=1')){res.write(bytes.subarray(0,4096));const timer=setTimeout(()=>res.end(bytes.subarray(4096)),1500);res.once('close',()=>{clearTimeout(timer);if(!res.writableFinished)cancelled++;});}else{res.end(bytes);completed++;}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[],errors=[];
+ Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://lab.invalid/')});
+ globalThis.Worker=class{constructor(url){if(url.pathname.endsWith('/chunk-worker.js')){const worker=new BrowserWorkerAdapter(url),post=worker.postMessage.bind(worker);worker.postMessage=(message,transfer=[])=>{post(message,transfer);for(const b of transfer){assert.equal(b.byteLength,0);detached++;}};return worker;}const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL)message={...message,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href};post(message,transfer);};return proxy;}};
+ const {r}=renderer();r.stats={};r.width=640;r.renderSerial=0;r.resourcePolicy=new ResourcePolicy(r.resources,4);
+ r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(!b.destroyed&&o+n*unit<=b.size);};
+ let heldBuffers=0;r.device.queue.onSubmittedWorkDone=()=>{const pending=[...r.resources.live].filter(([,info])=>info.retiring).map(([b])=>b);return new Promise(resolve=>setTimeout(resolve,3)).then(()=>{for(const b of pending)if(r.resources.live.has(b)){assert.ok(!b.destroyed);heldBuffers++;}});};
+ const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e),createActant:name=>r.world.createActant(name),loadGLB(input,options){return loadGLB(this,input,options);},updateStreaming:xactoraengine.prototype.updateStreaming};
+ engine.visualStreaming=new VisualStreaming(r,r.world);engine.staticStreaming=new StaticAssetStreaming(r,r.world,engine.visualStreaming);engine.visualStreaming.staticAssets=engine.staticStreaming;
+ engine.openWorkerScene=(doc,o)=>WorkerSceneSession.open(engine,doc,o);
+ const url=new URL(`http://127.0.0.1:${server.address().port}/static-world.glb`),baseline=r.resources.bytes;
+ try{
+  const result=await auditWorkerStreaming(engine,makeWorkerStreamingScene(),new URL('https://lab.invalid/worker-scene-fixture.js'),url);
+  assert.equal(result.passed,true);assert.equal(result.fileBytes,bytes.length);assert.equal(cancelled,1);assert.equal(completed,1);assert.ok(detached>=2);assert.ok(heldBuffers>=2);assert.equal(result.far.cellGPUBytes,0);assert.equal(r.batches.size,0);assert.equal(r.resources.bytes,baseline);assert.deepEqual(errors,[]);
+  console.log('Worker HTTP GLB streaming (actual workers, simulated GPU)',JSON.stringify({...result,cancelledHTTP:cancelled,completedHTTP:completed,detachedInputs:detached,heldBuffers}));
+  // The same real file also goes through the immutable package resource codec,
+  // including a linked authored material (no flattened mesh alias is allocated).
+  const {ProjectResources}=await import('../src/assets/project-resources.js'),{readAssetBytes}=await import('../src/assets/asset-input.js');
+  const fixture=makeWorkerStreamingScene(),id='asset-00000000-0000-0000-0000-000000000118',mat='asset-00000000-0000-0000-0000-000000000119';fixture.document.nodes[0].model.asset=id;
+  const materialBytes=new TextEncoder().encode(JSON.stringify({version:1,baseColor:[.7,.7,.7,1],roughness:.65,metallic:0}));
+  const project=new ProjectResources(engine,new Map(),async key=>key===id?{path:'static-world.glb',bytes:await readAssetBytes(url,{maxBytes:1048576,label:'fixture GLB'})}:{path:'linked.mat',bytes:materialBytes},async()=>[{index:0,primitives:[{material:mat}]}],{streamNativeModels:true});
+  let packagedSession;
+  try{
+   await project.prepare(fixture.document);const template=project.assets.get(id);assert.equal(template.streaming.primitives,1);assert.equal(template.materials[0],project.assets.get(mat));assert.equal(r.meshes.size,0);assert.equal(project.assets.has(id+':mesh:0'),false);
+   packagedSession=await engine.openWorkerScene(fixture.scene,{assets:project.assets,moduleURL:new URL('https://lab.invalid/worker-scene-fixture.js'),prefabs:[[fixture.id,fixture.document]]});
+   for(let i=0;i<4;i++)await packagedSession.step();assert.ok(engine.staticStreaming.resident.size>0);assert.ok([...engine.staticStreaming.resident.keys()].every(p=>[...p.users.keys()].every(owner=>owner.config.material===project.assets.get(mat))));
+   await packagedSession.close();packagedSession=null;
+   assert.equal(engine.staticStreaming.bytes,0);assert.equal(engine.staticStreaming.sources.size,1);
+   const flat={version:1,nodes:[{components:[{type:'render',data:{mesh:id+':mesh:0',material:mat}}]}]};
+   await assert.rejects(project.prepare(flat),/Streamed GLB cannot also resolve flattened/);assert.equal(project.assets.get(id),template);
+  }finally{await packagedSession?.close();project.dispose();}
+  assert.equal(completed,2);assert.equal(engine.staticStreaming.sourceBytes,0);assert.equal(r.resources.bytes,baseline);assert.deepEqual(errors,[]);
+
+ }finally{engine.visualStreaming.disable();engine.staticStreaming.close();await Promise.all(threads.map(w=>w.terminate()));server.closeAllConnections();await new Promise(resolve=>server.close(resolve));if(oldWorker===undefined)delete globalThis.Worker;else globalThis.Worker=oldWorker;if(oldLocation)Object.defineProperty(globalThis,'location',oldLocation);else delete globalThis.location;}
+});

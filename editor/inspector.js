@@ -170,7 +170,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         if(type==='character'){const note=document.createElement('p');note.textContent=translate('Control del jugador: WASD/flechas, Espacio para saltar, stick izquierdo y botón principal del gamepad; gestos táctiles en Play. Movimiento relativo a cámara opcional.');body.append(note);}
         if(type==='rigidbody'||type==='character'){const note=document.createElement('p');note.textContent=translate('Simulación en Play. Los actantes móviles requieren padres con transformación identidad; el controlador usa una cápsula propia.');body.append(note);}
         const update=(key,value,axis=null)=>{if(type==='camera'||type==='cameraController')onCameraChange();if(multi)patchCommonComponent(entities,type,key,value,{assets,renderer},axis);else componentPatch(e,type,key,value,{assets,renderer});};
-        if(type==='script'){const note=document.createElement('p');note.textContent=translate('Play en viewport o nueva pestaña ejecuta los scripts del proyecto en un contexto aislado. La depuración local sólo admite clases registradas.');body.append(note);}
+        if(type==='script'){const note=document.createElement('p');note.textContent=translate('Play ejecuta los scripts del proyecto en un Worker de simulación aislado del editor.');body.append(note);}
         for(const p of describeComponent(type,c)){
             if(type==='script'&&(p.key==='scripts'||p.key==='bindings'||p.key==='asset'&&c.bindings!==undefined))continue;
             if(type==='camera'&&['followPlayer','followOffset'].includes(p.key)&&!p.present)continue;

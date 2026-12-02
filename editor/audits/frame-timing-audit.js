@@ -1,3 +1,4 @@
+import {startReferenceLoop,prepareReferenceLoop} from './reference-loop.js';
 import {Script,boxGeometry} from '../../src/engine.js';
 import {Clock} from '../../src/core/clock.js';
 import {World} from '../../src/core/world.js';
@@ -39,6 +40,7 @@ export async function auditRuntimeSmoke(engine){
     const check=(ok,label)=>{if(!ok)throw Error('Runtime smoke: '+label);};
     const {renderer:r,physics,clock}=engine,doc=globalThis.document;
     check(!doc?.hidden,'tab hidden before start');
+    if(!engine.fixedSystems)prepareReferenceLoop(engine);
     const mesh=r.createMesh(boxGeometry()),material=r.createMaterial({unlit:true});
     const floor=engine.createActant('Floor');floor.transform.setPosition(0,-.5,0).setScale(12,1,12);floor.addComponent('collider',{type:'box'});floor.addComponent('render',{mesh,material});
     const wall=engine.createActant('Wall');wall.transform.setPosition(3,1,0).setScale(.4,2,4);wall.addComponent('collider',{type:'box'});wall.addComponent('render',{mesh,material});
@@ -69,7 +71,7 @@ export async function auditRuntimeSmoke(engine){
                 doc?.addEventListener('visibilitychange',visibility);
                 if(doc?.hidden){visibility();return;}
                 engine.frameSystems.add(listener);
-                timer=setTimeout(()=>reject(Error('Runtime smoke timed out; '+details())),8000);engine.start();
+                timer=setTimeout(()=>reject(Error('Runtime smoke timed out; '+details())),8000);startReferenceLoop.call(engine);
             });
             check(engine.frameCount>frames,'rendered frames');
         }finally{clearTimeout(timer);doc?.removeEventListener('visibilitychange',visibility);engine.frameSystems.delete(listener);engine.stop();engine.onError=previousError;}

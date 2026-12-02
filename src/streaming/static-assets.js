@@ -12,16 +12,17 @@ export class StaticAssetStreaming{
  constructor(renderer,world,procedural){this.r=renderer;this.world=world;this.procedural=procedural;this.visibility=procedural?.visibility??new StreamingVisibility(renderer,world);this.assets=new Set();this.sources=new Set();this.resident=new Map();this.bytes=0;this.sourceBytes=0;this.loaded=0;this.unloaded=0;this.failures=0;this.lastError=null;this.jobs=null;this.closed=false;this.preparing=false;this.dirty=true;this.candidates=[];this.plans=[];this.plansByPage=new Map();this.hlodEnabled=true;this.simplifiedEnabled=true;this.lastMs=0;this.uploadedBytes=0;this.partitionWorkers=0;this.partitionFallbacks=0;this.transitionBlocked=0;this.transitions=0;}
  cpuBudget(){return this.r.resourcePolicy.streamingSourceBudget(this.procedural?.sourceBytes??0);}
  budget(){return this.r.resourcePolicy.streamingBudget(this.bytes,this.procedural?.bytes??0);}
- async prepare(geometry,options={}){
+ async prepare(geometry,options={},signal){
+  signal?.throwIfAborted();
   if(this.closed)throw Error('Static asset streaming closed');if(this.preparing||geometry.uv2)return {geometry};const limit=this.cpuBudget()-this.sourceBytes;
   if(staticLODBytes(geometry)>limit||geometry.indices.length/3<(options.minTriangles??8192))return {geometry};
   this.preparing=true;try{let result;
    if(typeof Worker==='function'){
     if(!this.jobs)this.jobs=new VisualChunkJobs({module:new URL('./static-partition.js',import.meta.url),exportName:'prepareStaticPartition',resolve:x=>x,workers:1,maxBytes:Math.max(1,this.cpuBudget())});
-    if(!this.jobs.unavailable){const input={geometry,options};const transfer=[...new Set([geometry.vertices.buffer,geometry.indices.buffer])];result=(await this.jobs.submit(0,0,{chunkSize:1,input,transfer,maxBytes:limit})).payload;this.partitionWorkers++;}
+    if(!this.jobs.unavailable){const input={geometry,options};const transfer=[...new Set([geometry.vertices.buffer,geometry.indices.buffer])];result=(await this.jobs.submit(0,0,{chunkSize:1,input,transfer,maxBytes:limit,signal})).payload;this.partitionWorkers++;}
    }
    if(!result){if(staticLODBytes(geometry)>MiB)return {geometry};this.partitionFallbacks++;let partition=partitionStaticGeometry(geometry,{...options,maxBytes:limit});if(partition&&options.hlod!==false)partition=prepareExactHLOD(partition,limit);result={partition,geometry};}
-   if(this.closed)throw Error('Static asset streaming closed');if(!result.partition)return {geometry:result.geometry};const p=result.partition;
+   signal?.throwIfAborted();if(this.closed)throw Error('Static asset streaming closed');if(!result.partition)return {geometry:result.geometry};const p=result.partition;
    const asset={...p,detailBytes:p.bytes,bytes:p.sourceBytes??p.bytes,tree:p.tree??pageTree(p.pages),refs:0,proxies:[]};
    for(const page of asset.pages){page.asset=asset;page.bytes=staticLODBytes(page.geometry);page.users=new Map();page.mesh=null;}
    for(const descriptor of p.groups??[]){const children=descriptor.ids.map(id=>asset.pages[id]),proxy={...descriptor,asset,users:new Map(),mesh:null,proxy:true};const group={children,proxy};proxy.group=group;delete proxy.simplified;for(const page of children)page.group=group;asset.proxies.push(proxy);if(descriptor.simplified){const simplified={...descriptor.simplified,asset,users:new Map(),mesh:null,proxy:true,group};group.simplified=simplified;asset.proxies.push(simplified);}}

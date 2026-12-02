@@ -1,0 +1,20 @@
+# 0.9.134 — Authored Audio Commands
+
+Base: 0.9.133, SHA-256 a31f7f7baef459f4b9f7180d01bb7d22d9c0ca31b8796c0f518ac239f2da22bc. Operador confirmó PASS en navegador físico: 599/600 pasos durante bloqueo de 10 s y 600 totales, cero descartes, 59,926–59,994 envíos/s, audioRuntime 23 muestras, 11450 B equivalentes JSON, 0,735 ms de aplicación y desplazamiento 0,5 m sin render. No acredita reproducción audible. Autorizó ampliación de contrato y consolidación posterior.
+
+## Contrato y arquitectura
+
+- `this.engine.audio.playClip(actant)` usa AudioSource activo y su GUID de clip. `stopClip(actant)` cancela intención y voz; `setClipBusVolume('sfx',0.35)` solicita ajuste de bus. Sin promesa de ejecución instantánea, retorno de AudioBuffer/voz o autoplay. El paquete instala loader GUID existente; integración directa necesita configurarlo. No sustituye API nativa `play(actant,buffer)` ni API explícita `game.playAudio(actant)` del consumidor.
+- AudioClipCommands compartido por main y Worker. Lote ordenado máximo 256 órdenes, secuencia monotónica de lotes remotos y validación de identidad/clip/presupuesto antes de efectos. Estado de audio y órdenes llegan en poll sin captura gráfica. Una intención pendiente por Actante, acotada por presupuesto de voces, una decodificación scripted en vuelo. No transfiere PCM. Si falla una carga no cancelada, error observable en update.
+- Reconciliación en fase fija y antes de salida; invalidación de voces y órdenes si desactivación, cambio de clip o pérdida de identidad. Pausa/cierre cancelan pendientes; paso manual no inicia reproducción. Desbloqueo explícito por gesto en paquete; el único AudioContext del propietario permanece responsable del mixer y límites. Reutilización de buffer activo de mismo clip empaquetado, no caché PCM persistente. Se consolida suspensión/reanudación en runtime, retirando llamadas duplicadas de game.js. Clock y guard estructural intactos. Sin dependencias.
+- Alcance: audio authored con componentes existentes; no API nativa AudioBuffer en Worker ni control remoto general de nodos. No prometer buses en escena sin componentes de audio, loader authored en depuración local sin paquete, ni paridad de todas las rutas explícitas asíncronas. No topología dinámica ni streaming Worker, Inspector remoto, imports generales, selección adaptativa o certificación móvil. No eliminar main porque todavía aporta compatibilidad. No retirar guard hasta reconciliación estructural segura.
+
+## Validación
+
+Nueva prueba centralizada `workerScene.audioCommands`: cinco pasos authored, secuencias 1,2,3,3,4; play, stop, play, desactivar, reactivar/play. Cuatro lotes, cuatro polls sin render, cero envíos durante rechazo, no replay al repetir poll, bus 0,35, liberación PASS. Worker Node real con propietario Web Audio bloqueado; no decodificación ni sonido audible en esta auditoría. Tests de integración de paquete Worker con WAV y Web Audio/GPU simulados prueban gesto, playback, reutilización, cancelación y cambio de escena; tests main prueban límites y lifecycle de la misma API. No se midió rendimiento comparativo de juego real ni latencia audible.
+
+AGENTS.md SHA-256 3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e, Clock SHA-256 476d8d32dcdc2b33af13d8c3b933a42fd5b0ef4fa60b0a21a984d18b582862c3.
+
+Regresión final: `npm test` 984/984 (18,807 s), `npm run check` 299/299. Ocho fallos iniciales detectaron incompatibilidades con integraciones de prueba sin audio completo; corregidos manteniendo las aserciones originales. `python tests/runtime-entry.py` código 0: entradas de navegador, touch, controles/cancelación e informe descargable de Unified Update (GPU simulada). No ejecutadas aquí las suites DOM/layout completas ni pruebas físicas/móviles.
+
+Microbenchmark Node Worker real pausado con estado audio, mediana de P50 de cuatro ventanas de 300 intercambios por modalidad; base .133 frente a .134: poll 0,067987→0,045001 ms (-33,81%); combined 0,071781→0,049315 ms (-31,30%); separate 0,094545→0,094640 ms (+0,10%). Una ejecución por versión, dispersión del entorno, no prueba de mejora causal ni coste de órdenes activas; no extrapolar a FPS/energía/móvil.

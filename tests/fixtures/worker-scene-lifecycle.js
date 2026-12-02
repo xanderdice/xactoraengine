@@ -12,6 +12,8 @@ export function registerSimulationScripts(scripts){
             else if(this.attributes.change==='destroy')world.guids.get('worker-marker').destroy();
             else if(this.attributes.change==='component')this.actant.addComponent('audioSource');
             else if(this.attributes.change==='origin')world.rebaseOrigin(100,0);
+            else if(this.attributes.change==='nativeReparent')this.actant.addChild(resolveGLBSourceActant(world,{rootGuid:'worker-glb-a',key:'skin:0'}));
+            else if(this.attributes.change==='nativeRootReparent')world.guids.get('worker-glb-b').addChild(world.guids.get('worker-glb-a'));
             else if(this.attributes.change==='pose'){
                 const frame=this.engine.clock.fixedFrame;
                 if(frame!==2&&frame!==4)return;
