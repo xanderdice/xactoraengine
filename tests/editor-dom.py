@@ -133,36 +133,275 @@ with tempfile.TemporaryDirectory() as tmp:
                 print('Project dialog: relative path rejected, collision offers explicit open, existing project reopened',flush=True)
                 browser.close();raise SystemExit(0)
 
+            if os.environ.get('XE_SCRIPT_EDITOR_ONLY')=='1':
+                import hashlib
+                def menu_click(index,selector):
+                    menu=page.locator('#menubar details').nth(index)
+                    menu.locator('summary').click()
+                    menu.locator(selector).click()
+                def menu_scope(active):
+                    assert page.evaluate('''active=>[...document.querySelectorAll('#menubar [data-workspace],#helpDialog [data-workspace]')].every(e=>e.hidden!==e.dataset.workspace.split(' ').includes(active))''',active)
+                menu_scope('viewport')
+                # about:blank is not a secure context in this bridge. Test the
+                # same digest with the host only if Web Crypto is unavailable.
+                if not page.evaluate('!!crypto.subtle'):
+                    page.expose_function('__scriptDigest',lambda values:list(hashlib.sha256(bytes(values)).digest()))
+                    page.evaluate("Object.defineProperty(crypto,'subtle',{value:{digest:async(name,bytes)=>Uint8Array.from(await __scriptDigest(Array.from(bytes))).buffer}})")
+                folder=project/'assets'/'Scripts';folder.mkdir();file=folder/'Logic.js';file.write_text('import { Script } from "xactora";\nexport default class Logic extends Script {\n    onUpdate() {}\n}\n')
+                (project/'assets'/'Notes.txt').write_text('plain text');scene=(project/'scenes/Main.json').read_bytes()
+                page.locator('.workspaces [data-layer=scripteditor]').click();editor=page.locator('#scripteditor');editor.wait_for(state='visible')
+                page.locator('[data-script-path="assets/Scripts"]').click();page.locator('[data-script-path="assets/Scripts/Logic.js"]').click()
+                code=page.locator('#scriptText');page.wait_for_function("document.querySelector('#scriptName').value==='assets/Scripts/Logic.js'")
+                assert not page.evaluate('__testEngine.running') and page.locator('#viewport').evaluate('el=>el.hidden&&el.inert') and page.locator('#settings').evaluate('el=>el.hidden&&el.inert')
+                assert 'extends Script' in code.input_value();assert page.locator('.script-token-keyword').count()>0
+                menu_scope('scripteditor')
+                assert editor.locator('button[data-script-command],#scriptSave,#scriptCheck,.script-toolbar').count()==0
+                assert page.locator('[data-script-path="assets/Scripts"] .script-icon-folder').count()==1
+                assert page.locator('[data-script-path="assets/Scripts/Logic.js"] .script-icon-js').count()==1
+                assert page.locator('[data-script-path="assets/Notes.txt"] .script-icon-file').count()==1
+                # Readability in all themes: no inherited text shadow even in code, tree or suggestions.
+                for theme in ['ice','matrix','graphite']:
+                    page.evaluate("theme=>document.documentElement.dataset.theme=theme",theme)
+                    assert editor.evaluate("el=>[el,...el.querySelectorAll('*')].every(node=>getComputedStyle(node).textShadow==='none')")
+                page.evaluate("document.documentElement.dataset.theme='ice'")
+                assert page.locator('.script-token-type').count()>0 and page.locator('.script-token-method').count()>0 and page.locator('.script-token-control').count()>0
+                assert page.locator('.script-highlight').inner_text().rstrip('\n')==code.input_value().rstrip('\n')
+
+                code.fill('this.actant.transform.');code.press('End');page.locator('#scriptCompletions').wait_for(state='visible')
+                assert page.locator('#scriptCompletions .script-icon-property').count()>0 and page.locator('#scriptCompletions .script-icon-method').count()>0
+                assert page.locator('#scriptCompletions').evaluate("el=>[el,...el.querySelectorAll('*')].every(node=>getComputedStyle(node).textShadow==='none')")
+                code.press('Escape');menu_click(1,'[data-script-command=complete]');page.locator('#scriptCompletions').wait_for(state='visible')
+                completion=page.locator('#scriptCompletions button').filter(has_text='setPosition(x, y, z)');completion.click();assert code.input_value()=='this.actant.transform.setPosition()'
+                page.locator('.script-signature').wait_for(state='visible');assert 'setPosition(x, y, z)' in page.locator('.script-signature').inner_text()
+                code.press('1');code.press(',');code.press('Space');page.wait_for_function("document.querySelector('.script-signature').textContent.includes('Parámetro 2')")
+                code.fill('this.actant.transform.setPostion');code.press('End');page.locator('#scriptCompletions button').filter(has_text='Corregir').click();assert code.input_value()=='this.actant.transform.setPosition()'
+                code.fill('');code.press('{');assert code.input_value()=='{}';code.press('Enter');assert code.input_value()=='{\n    \n}'
+                invalid='export default class Logic {\n    onUpdate() { const = 1; }\n}';code.fill(invalid);menu_click(1,'#scriptCheck');page.locator('.script-footer .error').wait_for(state='visible');assert 'Unexpected' in page.locator('.script-footer .error').inner_text()
+                valid='import { Script } from "xactora";\nexport default class Logic extends Script { onUpdate() { this.actant.transform.setPosition(1, 2, 3); } }\n';code.fill(valid);menu_click(1,'#scriptCheck');page.wait_for_function("document.querySelector('.script-footer').textContent.includes('Sintaxis correcta')")
+                code.press('Control+s');page.wait_for_function("document.querySelector('#status').textContent.includes('Script guardado')");assert file.read_text()==valid
+                unsaved=valid+'// unsaved\n';code.fill(unsaved);page.locator('.workspaces [data-layer=settings]').click();assert page.locator('#scriptText').count()==0 and not page.evaluate('__testEngine.running');menu_scope('settings')
+                page.locator('.workspaces [data-layer=scripteditor]').click();code.wait_for();assert code.input_value()==unsaved
+                page.locator('.workspaces [data-layer=viewport]').click();assert page.locator('#scriptText').count()==0 and page.evaluate('__testEngine.running');menu_scope('viewport')
+                assert (project/'scenes/Main.json').read_bytes()==scene
+                page.locator('.workspaces [data-layer=scripteditor]').click();assert code.input_value()==unsaved
+                # Optimistic lock: an external change must never be overwritten.
+                file.write_text('// external\n');menu_click(0,'#scriptSave');page.wait_for_function("document.querySelector('#status').textContent.includes('changed on disk')");assert file.read_text()=='// external\n'
+                for i in range(4):
+                    page.locator('.workspaces [data-layer=settings]').click();assert editor.locator('*').count()==0
+                    page.locator('.workspaces [data-layer=scripteditor]').click();assert code.input_value()==unsaved
+                page.once('dialog',lambda dialog:dialog.accept());page.locator('[data-script-path="assets/Scripts/Logic.js"]').click();page.wait_for_function("document.querySelector('#scriptText').value==='// external\\n'")
+                # Preserve the file's BOM and CRLF convention across an edit.
+                file.write_bytes(b'\xef\xbb\xbf// windows\r\n');page.locator('[data-script-path="assets/Scripts/Logic.js"]').click();page.wait_for_function("document.querySelector('#scriptText').value==='// windows\\n'")
+                code.fill('// windows\n// edit\n');menu_click(0,'#scriptSave');page.wait_for_function("document.querySelector('#status').textContent.includes('Script guardado')");assert file.read_bytes()==b'\xef\xbb\xbf// windows\r\n// edit\r\n'
+                many=project/'assets'/'Many';many.mkdir()
+                for i in range(1000):(many/f'{i:04d}.txt').touch()
+                menu_click(2,'[data-script-command=refresh]');page.locator('[data-script-path="assets/Many"]').click();page.wait_for_function("document.querySelector('[data-script-path=\"assets/Many\"]').getAttribute('aria-expanded')==='true'")
+                assert page.locator('.script-tree [role=treeitem]').count()<120
+                page.locator('[data-script-path="assets/Many"]').click();assert page.locator('.script-tree [data-script-path^="assets/Many/"]').count()==0
+                # Menu undo/redo operates on the native code history, not the scene history.
+                code.fill('// abc');code.press('End');code.press('x');assert code.input_value()=='// abcx'
+                menu_click(1,'[data-script-command=undo]');assert code.input_value()=='// abc'
+                menu_click(1,'[data-script-command=redo]');assert code.input_value()=='// abcx'
+                # Open a loose JS through Archivo, without a second toolbar.
+                loose=Path(tmp)/'Loose.js';loose.write_text('// loose\n')
+                page.once('dialog',lambda dialog:dialog.accept())
+                with page.expect_file_chooser() as chooser:
+                    menu_click(0,'[data-script-command=open]')
+                chooser.value.set_files(str(loose));page.wait_for_function("document.querySelector('#scriptText').value==='// loose\\n'")
+                assert page.locator('#scriptName').input_value()=='Loose.js'
+                # Real project text files, live diagnostics and guarded saves.
+                for relative,initial in [('assets/config.json','{"nested": [1,2]}'),('index.html','<section><b>text</b></section>'),('assets/style.css','.a { color: red; }')]:
+                    (project/relative).write_text(initial)
+                menu_click(2,'[data-script-command=refresh]')
+                for relative,language,bad,good,error_line in [
+                    ('assets/config.json','JSON','{\n "x": [1,2],\n}','{\n "x": [1,2]\n}',3),
+                    ('index.html','HTML','<div>\n<span>\n</div>','<div><span title="a>b">hello</span><script>throw Error("must not execute");</script></div>',3),
+                    ('assets/style.css','CSS','.a {\n color red;\n}','.a { color: blue; }',2)
+                ]:
+                    page.locator(f'[data-script-path="{relative}"]').click()
+                    page.wait_for_function('path=>document.querySelector("#scriptName").value===path',arg=relative)
+                    assert language in page.locator('.script-footer').inner_text()
+                    assert page.locator('[data-script-command=complete]').is_disabled()
+                    code.fill(bad);page.locator('.script-footer .error').wait_for(state='visible')
+                    assert page.locator('.script-error-line').inner_text()==str(error_line)
+                    assert page.locator('.script-error-marker').is_visible()
+                    code.fill(good);page.wait_for_function("!document.querySelector('.script-footer .error') && /Sintaxis correcta|Sin problemas detectados/.test(document.querySelector('.script-footer').textContent)")
+                    assert not page.locator('.script-error-marker').is_visible()
+                    assert page.locator('.script-highlight').inner_text().rstrip('\n')==good
+                    code.evaluate('(el)=>{el.focus();el.setSelectionRange(0,0);el.dispatchEvent(new Event("select"));}')
+                    if language in ['JSON','HTML']:assert page.locator('.script-bracket-match').count()==2
+                    if language=='JSON':assert page.locator('.script-bracket-1').count()>=2
+                    if language=='CSS':
+                        code.fill('.a { color: not-a-color; }');page.locator('.script-footer .error').wait_for(state='visible');assert 'Valor no admitido' in page.locator('.script-footer .error').inner_text();code.fill(good)
+                    assert page.locator('.script-breadcrumb.dirty').count()==1
+                    code.press('Control+s');page.wait_for_function("!document.querySelector('.script-breadcrumb.dirty') && document.querySelector('#status').textContent.includes('Script guardado')")
+                    assert (project/relative).read_text()==good
+                page.locator('[data-script-path="assets/Scripts"]').click()
+                page.locator('[data-script-path="assets/Scripts/Logic.js"]').click()
+                page.wait_for_function("document.querySelector('#scriptName').value==='assets/Scripts/Logic.js'")
+                code.fill('const x = { a: [fn(1)] };');page.wait_for_function("document.querySelector('.script-bracket-2')")
+                code.evaluate('(el)=>{el.focus();const p=el.value.indexOf("{");el.setSelectionRange(p,p);el.dispatchEvent(new Event("select"));}')
+                assert page.locator('.script-bracket-match').count()==2
+                code.fill('const valid = 1;\nconst = 2;');page.locator('.script-footer .error').wait_for(state='visible');assert page.locator('.script-error-line').inner_text()=='2'
+                code.fill('const valid = 1;\nconst fixed = 2;');page.wait_for_function("document.querySelector('.script-footer').textContent.includes('Sintaxis correcta')")
+                assert page.locator('.script-error-line').count()==0
+                assert (project/'scenes/Main.json').read_bytes()==scene
+                assert not errors,errors
+                # All admitted file extensions open as editable documents.
+                (project/'README.md').write_text('# Project\n')
+                menu_click(2,'[data-script-command=refresh]')
+                for relative,good in [('assets/Notes.txt','plain { text [\n'),('README.md','# Notes\n- item [\n')]:
+                    page.once('dialog',lambda dialog:dialog.accept()) if page.locator('.script-breadcrumb.dirty').count() else None
+                    page.locator(f'[data-script-path="{relative}"]').click();page.wait_for_function('p=>document.querySelector("#scriptName").value===p',arg=relative)
+                    assert not code.evaluate('el=>el.readOnly');assert page.locator('[data-script-command=check]').is_disabled()
+                    code.fill(good);code.press('Control+s');page.wait_for_function("!document.querySelector('.script-breadcrumb.dirty') && document.querySelector('#status').textContent.includes('Script guardado')")
+                    assert (project/relative).read_text()==good
+                page.locator('[data-script-path="scenes"]').click();page.locator('[data-script-path="scenes/Main.json"]').click()
+                page.wait_for_function("document.querySelector('#scriptName').value==='scenes/Main.json'")
+                assert not code.evaluate('el=>el.readOnly')
+                draft=json.loads(code.input_value());draft['entities'][draft['root']]['name']='Edited from Scripts'
+                code.fill(json.dumps(draft));code.press('Control+s');page.wait_for_function("!document.querySelector('.script-breadcrumb.dirty') && document.querySelector('#status').textContent.includes('Script guardado')")
+                assert json.loads((project/'scenes/Main.json').read_text())['entities'][draft['root']]['name']=='Edited from Scripts'
+                page.locator('.workspaces [data-layer=viewport]').click();assert page.evaluate('__testEngine.running');assert 'Edited from Scripts' in page.locator('#tree').inner_text()
+                assert not errors,errors
+                # Dependency marker reacts to assignment and Undo/Redo, without
+                # navigating away from the current asset folder or refreshing it.
+                page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('script');page.locator('#assetForm [name=name]').fill('Badge');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
+                badge_asset=page.locator('#assets [data-asset-path="Badge.js"]');badge_asset.wait_for();badge_id=badge_asset.get_attribute('data-asset-id')
+                assert badge_asset.locator('.asset-linked').count()==0
+                page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
+                section=page.locator('#inspector details[data-section="Añadir componente"]')
+                if not section.evaluate('el=>el.open'):section.locator('summary').click()
+                section.locator('select').select_option('script');section.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                page.locator('#inspector [data-script-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{badge_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
+                badge_asset.locator('.asset-linked').wait_for();assert 'Script asignado' in badge_asset.get_attribute('title')
+                menu_click(1,'#undo');badge_asset.locator('.asset-linked').wait_for(state='detached')
+                menu_click(1,'#redo');badge_asset.locator('.asset-linked').wait_for();assert not errors,errors
+                print('Script editor DOM: contextual menus, no text glow, icons, native undo/redo, loose JS, multi-language disk editing, live diagnostics, matched delimiters, tree, real disk including scene reload and Markdown/TXT, live script dependency badge, contextual completions, parameters, typo, indentation, parser, hash conflict, mutually exclusive workspaces, repeated unmount and draft preservation PASS',flush=True)
+                browser.close();raise SystemExit(0)
+            if os.environ.get('XE_VIEWPORT_UI_ONLY')=='1':
+                page.locator('#savingIndicator').wait_for(state='hidden')
+                authored=(project/'scenes/Main.json').read_bytes()
+                page.locator('#tree .tree-label').filter(has_text='Cursor').click()
+                cursor=page.locator('#inspector label').filter(has_text='Mostrar cursor en viewport').locator('input')
+                assert cursor.is_checked() and cursor.is_enabled()
+                page.locator('#icons').click();assert cursor.is_checked() and cursor.is_disabled()
+                page.wait_for_function("!__testEngine.renderer.gizmos.handles.length&&!__testEngine.renderer.gizmos.targets.some(t=>t.actant===__testEngine.renderer.gizmos.cursor)")
+                assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).cursorVisible===true")
+                page.locator('.workspaces [data-layer=settings]').click()
+                page.locator('#settingsGroups button').filter(has_text='Gizmos').click()
+                assert page.locator('[name=cursorVisible]').is_disabled() and page.locator('[name=cursorVisible]').is_checked()
+                page.locator('.workspaces [data-layer=viewport]').click();page.locator('#icons').click()
+                assert cursor.is_enabled() and cursor.is_checked()
+                page.wait_for_function("__testEngine.renderer.gizmos.targets.some(t=>t.actant===__testEngine.renderer.gizmos.cursor)")
+                cursor.uncheck();page.locator('#icons').click();assert cursor.is_disabled() and not cursor.is_checked()
+                page.locator('#icons').click();assert cursor.is_enabled() and not cursor.is_checked();cursor.check()
+                print('Cursor master gate PASS',flush=True)
+                page.evaluate("()=>{Object.defineProperty(performance,'memory',{configurable:true,value:{usedJSHeapSize:123*1048576}});__testEngine.frameTimeMs=20;}")
+                page.wait_for_function("document.querySelector('#statVRAM').textContent!=='—'&&document.querySelector('#statHeap').textContent==='123.00 MiB'&&document.querySelector('#statFPS').textContent==='50'")
+                assert page.locator('#statVRAM').inner_text()==page.evaluate("()=>{const n=__testEngine.renderer.resources.bytes;return n>=1048576?(n/1048576).toFixed(2)+' MiB':n>=1024?(n/1024).toFixed(1)+' KiB':n+' B'}")
+                page.evaluate("Object.defineProperty(performance,'memory',{configurable:true,value:undefined})");page.wait_for_function("document.querySelector('#statHeap').textContent==='—'")
+                stats=page.locator('#viewStats');old=stats.bounding_box()
+                def drag(el,dx,dy):
+                    r=el.bounding_box();x=r['x']+10;y=r['y']+10;page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+dx,y+dy,steps=8);page.mouse.up()
+                drag(stats,-100,30);moved=stats.bounding_box();assert moved['x']<old['x']-80 and moved['y']>old['y']+20,(old,moved)
+                stats.dblclick(position={'x':10,'y':10});assert stats.get_attribute('data-compact') is not None
+                assert stats.locator('dt:visible').count()==1 and stats.locator('dd:visible').count()==1 and stats.bounding_box()['height']<moved['height']
+                stats.dblclick(position={'x':10,'y':10});assert stats.locator('dt:visible').count()==7
+                drag(stats,2000,2000)
+                def stats_inside():
+                    b=page.locator('.canvas-container').bounding_box();r=stats.bounding_box();return r['x']>=b['x']-1 and r['y']>=b['y']-1 and r['x']+r['width']<=b['x']+b['width']+1 and r['y']+r['height']<=b['y']+b['height']+1
+                assert stats_inside();page.set_viewport_size({'width':1280,'height':720});page.wait_for_timeout(200);assert stats_inside()
+                page.locator('#expandView').click();page.wait_for_timeout(100);assert stats_inside();page.locator('#expandView').click()
+                page.locator('#closeStats').click();stats.wait_for(state='hidden');page.locator('#toggleStats').evaluate('el=>el.click()');stats.wait_for(state='visible');assert stats_inside()
+                print('Viewport memory, drag, clamp, collapse PASS',flush=True)
+                assert page.locator('#gamePlay').evaluate("el=>el.nextElementSibling.id==='gameDestination'&&!!el.closest('#toolbarEdit')")
+                assert page.locator('#gameProfiler, #gameAspect').count()==0 and not page.locator('#toolbargame').is_visible()
+                menu=page.locator('#gameDestinationMenu');page.locator('#gameDestination').click();menu.wait_for()
+                assert menu.locator('input:checked').input_value()=='viewport' and menu.locator('.destination-check:visible').count()==1
+                menu.locator('label').filter(has_text='Play en nueva pestaña').click();menu.wait_for(state='hidden')
+                assert menu.locator('input:checked').input_value()=='tab' and page.locator('#gamePreviewFrame').count()==0
+                page.locator('#gameDestination').click();menu.wait_for();assert menu.locator('.destination-check:visible').count()==1
+                menu.locator('label').filter(has_text='Play en viewport').click();assert menu.locator('input:checked').input_value()=='viewport'
+                print('Destination menu PASS',flush=True)
+                page.evaluate("()=>{window.__profileReads=0;__testEngine.renderer.measureGeometry=async()=>{__profileReads++;return {registeredInstances:17,visibleInstances:12,submittedTriangles:1234};};}")
+                page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog=page.locator('#profilerDialog');dialog.wait_for()
+                assert not dialog.evaluate("el=>el.matches(':modal')") and '1234' in dialog.inner_text()
+                assert dialog.locator('#compareFrameQueue, #frameQueueLimit').count()==0 and 'Envíos pendientes' in dialog.inner_text()
+                old=dialog.bounding_box();drag(page.locator('#profilerHeader'),-70,40);new=dialog.bounding_box();assert new['x']<old['x']-50 and abs(new['y']-min(old['y']+40,page.viewport_size['height']-new['height']))<2,(old,new)
+                page.locator('#tree .tree-label').filter(has_text='Floor').click();assert dialog.is_visible()
+                dialog.locator('#refreshProfiler').click();page.wait_for_function('__profileReads===2')
+                dialog.get_by_role('button',name='Cerrar').click();dialog.wait_for(state='hidden')
+                assert (project/'scenes/Main.json').read_bytes()==authored
+                assert not errors,errors
+                print('Nonmodal profiler, refresh, drag, no scene write PASS',flush=True)
+                browser.close();raise SystemExit(0)
+
             if os.environ.get('XE_PACKAGED_PLAY_ONLY')=='1':
                 # Browser network navigation is blocked by the harness; test the
                 # real editor DOM and real project HTTP service, not the child load.
                 page.locator('#savingIndicator').wait_for(state='hidden')
                 authored=(project/'scenes/Main.json').read_bytes()
-                assert page.locator('#gameDestination').input_value()=='viewport'
-                assert page.locator('#gameExecution, #gameDestination option[value=registered], #gameExportForm [name=execution]').count()==0
+                assert page.locator('#gameDestinationMenu input:checked').input_value()=='viewport'
+                assert page.locator('#gameExecution, #gameDestinationMenu input[value=registered], #gameExportForm [name=execution]').count()==0
+                assert page.locator('#gameProfiler, #gameAspect').count()==0 and not page.locator('#toolbargame').is_visible()
+                page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click()
+                page.locator('[name=gameResolution]').select_option('360x640')
+                assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).gameResolution==='360x640'")
+                page.locator('.workspaces [data-layer=viewport]').click()
                 page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
                 url=frame.get_attribute('src');assert url.startswith('http://127.0.0.1:') and url.endswith('?preview=1&embedded=1')
                 assert frame.get_attribute('sandbox')=='allow-scripts allow-same-origin allow-pointer-lock'
                 from urllib.parse import urljoin
                 with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response: manifest=json.load(response)
-                assert manifest['version']==2 and 'execution' not in manifest['settings']
+                assert manifest['version']==2 and 'execution' not in manifest['settings'] and manifest['settings']['resolution']==[360,640]
                 assert not page.evaluate('__testEngine.running');assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled()
                 assert page.locator('#sceneCanvas').evaluate("el=>getComputedStyle(el).visibility")=='hidden'
+                assert page.locator('#toolbargame').is_visible() and not page.locator('#toolbarEdit').is_visible()
+                assert page.locator('#viewport').get_attribute('data-game')=='loading'
+                assert page.locator('#gameResume').is_disabled() and page.locator('#gameStep').is_disabled() and page.locator('#gameInspect').is_disabled()
+                page.locator('#profiler').evaluate('el=>el.click()');assert not page.locator('#profilerDialog').is_visible()
+                assert page.evaluate("()=>['header','#panelactant','#panelatributes','#assetPanel','#toolbarEdit'].every(s=>document.querySelector(s).inert)")
+                assert page.evaluate("()=>['#splitLeft','#splitRight','#splitAssets'].every(s=>!document.querySelector(s).inert)")
+                # Resize the isolated iframe without activating authored controls.
+                before=frame.bounding_box()
+                for selector,dx,dy in [('#splitLeft',-60,0),('#splitRight',60,0),('#splitAssets',0,60)]:
+                    box=page.locator(selector).bounding_box();x=box['x']+box['width']/2;y=box['y']+box['height']/2
+                    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+dx,y+dy,steps=5);page.mouse.up()
+                after=frame.bounding_box();assert after['width']>before['width'] and after['height']>before['height'],(before,after)
+                assert frame.get_attribute('src')==url and not page.evaluate('__testEngine.running')
+                assert page.locator('header').evaluate("el=>getComputedStyle(el).filter==='grayscale(1)'&&Number(getComputedStyle(el).opacity)<1")
+                assert page.locator('#panelvieport').evaluate("el=>parseFloat(getComputedStyle(el).borderTopWidth)===3")
+                before=frame.bounding_box();page.locator('#expandGameView').click();assert page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
+                assert frame.bounding_box()['width']>before['width'] and page.locator('#gameStop').is_visible() and page.locator('#expandGameView').get_attribute('aria-pressed')=='true'
+                page.locator('#expandGameView').click();assert not page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
+                assert frame.get_attribute('src')==url and not page.evaluate('__testEngine.running')
                 # Synthetic messages exercise the allowlist only; they do not
                 # certify cross-origin browser transport or WebGPU.
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:'https://wrong.invalid',source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
                 assert page.locator('#gamePause').is_disabled()
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
                 assert not page.locator('#gamePause').is_disabled()
-                page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert (project/'scenes/Main.json').read_bytes()==authored
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'paused'}}))}")
+                assert page.locator('#gameResume').is_enabled() and page.locator('#gameStep').is_enabled() and page.locator('#gameInspect').is_enabled() and page.locator('#gamePause').is_disabled()
+                assert page.locator('#viewport').get_attribute('data-game')=='paused'
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'invalid'}}))}")
+                assert page.locator('#viewport').get_attribute('data-game')=='paused'
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'error'}}))}")
+                assert page.locator('#viewport').get_attribute('data-game')=='error'
+                assert page.locator('#gameResume').is_disabled() and page.locator('#gamePause').is_disabled() and page.locator('#gameStep').is_disabled() and page.locator('#gameInspect').is_disabled() and page.locator('#gameStop').is_enabled()
+                page.locator('#expandGameView').click();page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert (project/'scenes/Main.json').read_bytes()==authored
+                assert not page.locator('#toolbargame').is_visible() and page.locator('#toolbarEdit').is_visible() and page.locator('#expandView').get_attribute('aria-pressed')=='true'
+                assert page.evaluate("()=>['header','#panelactant','#panelatributes','#assetPanel','#splitLeft','#splitRight','#splitAssets','#toolbarEdit'].every(s=>!document.querySelector(s).inert)")
+                page.locator('#expandView').click();assert not page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
                 page.evaluate("()=>{window.open=()=>({closed:false,opener:{},location:{replace:url=>window.__previewTabURL=url},close(){}})}")
-                page.locator('#gameDestination').select_option('tab');page.locator('#gamePlay').click();page.wait_for_function('!!window.__previewTabURL')
+                page.locator('#gameDestination').click();page.locator('#gameDestinationMenu label').filter(has_text='Play en nueva pestaña').click();assert page.locator('#gameDestinationMenu input:checked').input_value()=='tab';page.locator('#gamePlay').click();page.wait_for_function('!!window.__previewTabURL')
                 tab_url=page.evaluate('__previewTabURL');assert tab_url.endswith('?preview=1') and page.evaluate('__testEngine.running')
                 from urllib.parse import urlsplit
                 parts=urlsplit(tab_url);origin=f'{parts.scheme}://{parts.netloc}'
                 with urllib.request.urlopen(urllib.request.Request(origin+'/__preview/close',data=b'',headers={'Origin':origin}),timeout=10) as response:assert response.status==204
                 assert (project/'scenes/Main.json').read_bytes()==authored;assert not errors,errors
-                print('Packaged Play DOM: real package RPC, iframe sandbox attributes, message allowlist, Stop, restored editor, tab destination and unchanged authored file passed; navigation simulated',flush=True)
+                print('Packaged Play DOM: real package RPC, settings resolution, toolbar swap, inert panels, game border, three panel splitters, maximize/restore, message allowlist, Stop, restored editor, tab destination and unchanged authored file passed; navigation simulated',flush=True)
                 browser.close();raise SystemExit(0)
             if os.environ.get('XE_COMPONENT_CLIPBOARD_ONLY')=='1':
                 page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Clipboard');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
@@ -544,15 +783,14 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog=page.locator('#profilerDialog');dialog.wait_for()
             assert page.evaluate('__profileReads')==1 and '1234' in dialog.inner_text() and '9 / 3 / 0 / 0' in dialog.inner_text() and 'GPU contabilizada' in dialog.inner_text()
             assert dialog.locator('dt').filter(has_text='Oclusión rechazados').evaluate("el=>el.nextElementSibling.textContent")=='—'
-            assert dialog.locator('#frameQueueLimit').input_value()=='4'
-            dialog.locator('#frameQueueLimit').select_option('2');assert page.evaluate('__testEngine.framePipelineReport().limit')==2
-            dialog.locator('#frameQueueLimit').select_option('4');assert page.evaluate('__testEngine.framePipelineReport().limit')==4
+            assert dialog.locator('#frameQueueLimit, #compareFrameQueue').count()==0
+            assert not dialog.evaluate("el=>el.matches(':modal')") and page.evaluate('__testEngine.framePipelineReport().limit')==4
             dialog.get_by_role('button',name='Cerrar').click();page.wait_for_timeout(50);assert page.evaluate('__profileReads')==1
             # Reuse the real bounded recorder, injecting deterministic stage timings in the test-only mock.
-            page.locator('#gameProfiler').click();dialog.wait_for();dialog.locator('#cpuProfileCapture').click();dialog.wait_for(state='hidden')
+            page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog.wait_for();dialog.locator('#cpuProfileCapture').click();dialog.wait_for(state='hidden')
             assert page.evaluate('()=>__testEngine.renderer.cpuProfiler.enabled')
             page.evaluate("""()=>{const p=__testEngine.renderer.cpuProfiler;p.gameMark("physics",0,1.25);p.gameMark("animation",0,.75);p.begin(1,0);for(let i=1;i<=9;i++)p.mark(i);p.record(1,16,2,{cpuSubmitMs:9},1,{},60);}""")
-            page.locator('#gameProfiler').click();dialog.wait_for();assert '9.000 / 9.000 / 9.000 / 9.000' in dialog.inner_text()
+            page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog.wait_for();assert '9.000 / 9.000 / 9.000 / 9.000' in dialog.inner_text()
             dialog.locator('#cpuProfileCapture').click();assert page.evaluate('()=>!__testEngine.renderer.cpuProfiler.enabled&&__testEngine.renderer.cpuProfiler.rows===null')
             assert '9.000 / 9.000 / 9.000 / 9.000' in dialog.inner_text();assert '1.250 / 1.250 / 1.250 / 1.250' in dialog.inner_text();dialog.get_by_role('button',name='Cerrar').click()
             page.evaluate('()=>{delete __testEngine.renderer.measureGeometry;}');assert (project/'scenes/Main.json').read_bytes()==initial
@@ -586,7 +824,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 check_prefab_update();browser.close();raise SystemExit(0)
             assert page.locator('.viewport-hint').count()==0 and page.locator('[name=hints]').count()==0
             assert page.locator('#projectLabel').evaluate("el=>el.previousElementSibling.id==='menubar'")
-            assert page.locator('#viewStats dt').count()==5 and page.locator('#viewStats dd').count()==5
+            assert page.locator('#viewStats dt').count()==7 and page.locator('#viewStats dd').count()==7
             font_sizes=[]
             for width,height in [(1280,720),(1920,1080),(3840,2160)]:
                 page.set_viewport_size({'width':width,'height':height})
@@ -676,7 +914,7 @@ with tempfile.TemporaryDirectory() as tmp:
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
             assert page.locator('#gameStep').is_disabled()
-            page.locator('#gameAspect').select_option('360x640')
+            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click();page.locator('[name=gameResolution]').select_option('360x640');page.locator('.workspaces [data-layer=viewport]').click()
             def preview_state(state):
                 page.evaluate("state=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state}}));}",state)
             page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
@@ -685,12 +923,12 @@ with tempfile.TemporaryDirectory() as tmp:
             assert manifest['settings']['resolution']==[360,640] and manifest['version']==2 and 'execution' not in manifest['settings']
             assert not page.evaluate('__testEngine.running');assert page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
             preview_state('playing');assert not page.locator('#gamePause').is_disabled();page.locator('#gamePause').click();preview_state('paused');assert not page.locator('#gameStep').is_disabled()
-            page.locator('#gameStep').click();preview_state('paused');page.locator('#gamePlay').click();preview_state('playing')
+            page.locator('#gameStep').click();preview_state('paused');page.locator('#gameResume').click();preview_state('playing')
             page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running')
             assert scene_path.read_bytes()==authored;assert not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
             assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled();assert page.locator('#gameStep').is_disabled()
             assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2",guid)
-            page.locator('#gameAspect').select_option('auto')
+            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click();page.locator('[name=gameResolution]').select_option('auto');page.locator('.workspaces [data-layer=viewport]').click()
             print('Packaged Play: portrait manifest, simulated child state, authoring locked, Stop byte-identical',flush=True)
             if os.environ.get('XE_PLAY_STRESS')=='1':
                 before=scene_path.read_bytes();start=__import__('time').monotonic()

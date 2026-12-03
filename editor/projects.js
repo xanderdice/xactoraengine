@@ -19,7 +19,7 @@ export async function projectRequest(op,data={},signal,sceneJSON){
     const {file,...metadata}=data;
     const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
     if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));
-    if(op==='assetRead'||op==='previewRead')headers.Accept='application/octet-stream';
+    if(op==='assetRead'||op==='scriptRead'||op==='previewRead')headers.Accept='application/octet-stream';
     let body;
     if(sceneJSON!==undefined){
         if(op!=='sceneSave'||typeof sceneJSON!=='string'||'document' in data)throw Error('Invalid serialized scene request');
@@ -28,7 +28,7 @@ export async function projectRequest(op,data={},signal,sceneJSON){
         body=JSON.stringify({op,data}).slice(0,-2)+',"document":'+sceneJSON+'}}';
     }else body=binary?file:JSON.stringify({op,data});
     const response=await fetch('/__editor/project',{method:'POST',headers,signal,body});
-    if(response.ok&&op==='assetRead'&&response.headers.get('content-type')==='application/octet-stream'){
+    if(response.ok&&['assetRead','scriptRead'].includes(op)&&response.headers.get('content-type')==='application/octet-stream'){
         return {id:data.id,path:decodeURIComponent(response.headers.get('x-webgpu-asset-path')),bytes:new Uint8Array(await response.arrayBuffer())};
     }
     if(response.ok&&op==='previewRead'&&response.headers.get('content-type')==='application/octet-stream'){

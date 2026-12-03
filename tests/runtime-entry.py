@@ -171,4 +171,26 @@ with sync_playwright() as p:
     page.click('#runtimeClose');assert not page.locator('#runtimeInspector').is_visible()
     assert not errors,errors
     print('Preview runtime inspector: pause guard, selection, edited TRS and read-only state passed (session double).')
+    # Embedded Play uses only the host toolbar. Exercise its origin/source
+    # guard with the real child module and an isolated test frame.
+    page.set_content('<iframe id="embedded"></iframe>')
+    child=page.frame_locator('#embedded')
+    frame=page.frames[-1]
+    embedded_html=html.replace('<link rel="stylesheet" href="game.css">','<style>'+(root/'tools/game-export/game.css').read_text()+'</style>').replace('<script type="module" src="game.js"></script>','')
+    frame.set_content(embedded_html)
+    frame.evaluate("Object.defineProperty(document,'referrer',{value:'https://editor.invalid/'})")
+    frame.add_script_tag(content=code.replace("'?preview=1'","'?preview=1&embedded=1'"),type='module')
+    frame.wait_for_function("!document.querySelector('#pause').disabled")
+    assert not child.locator('nav').is_visible() and not child.locator('#status').is_visible()
+    assert frame.evaluate("document.body.hasAttribute('data-embedded')")
+    def command(origin,cmd):
+        frame.evaluate("([origin,command])=>dispatchEvent(new MessageEvent('message',{origin,source:parent,data:{type:'xe-preview-command',command}}))",[origin,cmd])
+    command('https://wrong.invalid','pause');assert child.locator('#inspect').is_disabled()
+    command('https://editor.invalid','pause');frame.wait_for_function("!document.querySelector('#inspect').disabled")
+    command('https://wrong.invalid','inspect');assert not child.locator('#runtimeInspector').is_visible()
+    command('https://editor.invalid','inspect');child.locator('#runtimeInspector').wait_for();frame.wait_for_function("!document.querySelector('#runtimeApply').disabled")
+    child.locator('#runtimeClose').click();command('https://editor.invalid','play');frame.wait_for_function("!document.querySelector('#pause').disabled")
+    assert not child.locator('nav').is_visible() and not child.locator('#runtimeInspector').is_visible()
+    assert not errors,errors
+    print('Embedded Play: child controls hidden, host pause/resume/inspector commands and origin guard passed (session double).')
     browser.close()

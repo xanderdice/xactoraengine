@@ -47,6 +47,15 @@ export class AssetBrowser {
     }
     refresh(){return this.navigate(this.folder);}
     async refreshSelection(){if(!this.disk)return;const folder=this.folder,generation=++this.generation,items=await this.disk(folder);if(generation!==this.generation)return;this.invalidatePreviews();this.items=items;const valid=new Set(items.filter(a=>!a.folder).map(a=>a.id));for(const id of this.selectedIds)if(!valid.has(id))this.selectedIds.delete(id);if(!valid.has(this.anchor))this.anchor=null;this.render();}
+    async refreshScriptLinks(load){
+        const items=this.items,serial=(this.scriptLinkSerial??0)+1;this.scriptLinkSerial=serial;
+        const scripts=items.filter(item=>!item.folder&&/\.js$/i.test(item.id));if(!scripts.length)return;
+        const linked=new Set(await load(scripts.map(item=>item.assetId)));
+        if(this.items!==items||this.scriptLinkSerial!==serial)return;
+        let changed=false;
+        for(const item of scripts){const value=linked.has(item.assetId);if(!!item.linked!==value){item.linked=value;changed=true;}}
+        if(changed)this.render();
+    }
     get selected(){return this.selectedIds.values().next().value??null;}
     get selectedEntries(){return this.items.filter(a=>!a.folder&&this.selectedIds.has(a.id));}
     get selection(){if(this.selectedIds.size>1)return {disk:true,multiple:true};if(this.disk){const entry=this.items.find(a=>!a.folder&&a.id===this.selected);return entry?{...entry,disk:true}:null;}const asset=this.assets.get(this.selected);return asset?describeAsset(this.selected,asset,this.renderer):null;}
@@ -144,7 +153,7 @@ export class AssetBrowser {
                 ev.dataTransfer.effectAllowed='copy';
             };}
             row.title=item.id+' · '+kind.textContent+' · '+size.textContent;
-            if(item.linked){const badge=document.createElement('span');badge.className='asset-linked';badge.dataset.icon='linked';thumb.append(badge);row.title+=' · '+t('Vinculado a un modelo');row.setAttribute('aria-label',row.title);}
+            if(item.linked){const badge=document.createElement('span');badge.className='asset-linked';badge.dataset.icon='linked';thumb.append(badge);row.title+=' · '+t(/\.js$/i.test(item.id)?'Script asignado a escena o prefab':'Vinculado a un modelo');row.setAttribute('aria-label',row.title);}
             if(item.folder){
                 const open=()=>this.navigate(item.parent?this.folder.split('/').slice(0,-1).join('/'):this.folder?this.folder+'/'+item.id:item.id);
                 row.ondblclick=open;row.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();open();}};

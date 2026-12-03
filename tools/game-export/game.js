@@ -4,9 +4,11 @@ const $=id=>document.getElementById(id),canvas=$('game'),status=$('status'),scen
 let game,hud,busy=false,activeScene,failed=false;
 const params=new URLSearchParams(location.search),preview=params.get('preview')==='1',embedded=preview&&params.get('embedded')==='1'&&parent!==window;
 $('stop').hidden=!preview||embedded;
+document.querySelector('nav').hidden=embedded;
+if(embedded){document.body.dataset.embedded='';status.hidden=true;}
 const parentOrigin=embedded&&document.referrer?new URL(document.referrer).origin:null;
 function notify(state){if(parentOrigin)parent.postMessage({type:'xe-preview-state',state},parentOrigin);}
-function report(error){status.textContent=error.message??String(error);console.error(error);}
+function report(error){status.hidden=false;status.textContent=error.message??String(error);console.error(error);}
 function refresh(){
     const disabled=busy||failed||!game||!!game.engine.deviceLoss;
     $('play').disabled=disabled||game.running;$('pause').disabled=disabled||!game.running;
@@ -18,7 +20,7 @@ function refresh(){
     notify(failed?'error':game?.running?'playing':'paused');
 }
 function fail(error){failed=true;report(error);refresh();}
-async function action(fn){if(busy||failed||!game||inspectorBusy)return;inspector.close();busy=true;refresh();try{await fn();}catch(error){report(error);}finally{busy=false;refresh();}}
+async function action(fn){if(busy||failed||!game||inspectorBusy)return;inspector.close();busy=true;if(embedded)status.hidden=true;refresh();try{await fn();}catch(error){report(error);}finally{busy=false;refresh();}}
 async function pause(){await game.pause();status.textContent='Pausa';}
 async function load(name){await pause();await game.load(name);activeScene=name;scene.value=name;status.textContent='Escena lista';}
 async function play(){if(navigator.userActivation?.isActive){canvas.focus({preventScroll:true});void unlockGameAudio().catch(report);}await game.play();status.textContent='En juego';}
@@ -95,6 +97,6 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&game)refr
 window.addEventListener('message',event=>{
     if(!embedded||event.source!==parent||event.origin!==parentOrigin||event.data?.type!=='xe-preview-command')return;
     const command=event.data.command;
-    if(command==='play')void action(play);else if(command==='pause')void action(pause);else if(command==='step')void action(()=>game.step());
+    if(['play','pause','step','inspect'].includes(command))$(command).click();
 });
 window.addEventListener('pagehide',event=>{if(!event.persisted){hud?.dispose();game?.dispose().catch(console.error);if(preview)fetch('/__preview/close',{method:'POST',keepalive:true}).catch(()=>{});}});

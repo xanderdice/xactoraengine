@@ -1,0 +1,3 @@
+# Continuidad 0.9.153
+
+Leer AGENTS.md (solo lectura), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP, [EDITOR_09153](EDITOR_09153.md), [EDITOR_09152](EDITOR_09152.md) y contratos anteriores. Se refina Scripts sin cambiar el núcleo ni el análisis de tipos. Mantener comandos específicos en script-editor.js, CSS/i18n y menú principal compartidos; no recuperar toolbar redundante ni gameplay local. Preservar exclusión de espacios, borradores, protección por hash y límites de análisis. Última validación física del runtime .146; pendiente interacción en hardware del operador, residencia CPU/expulsión de assets, componentes complejos, audio audible, sesiones prolongadas y móviles.

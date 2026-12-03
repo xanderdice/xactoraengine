@@ -44,14 +44,14 @@ function auditManagedScenes(engine,temp,actant){
 }
 async function auditOverlay(renderer,gizmos,selection,cursor){
     const d=renderer.device,res=renderer.resources,size=256,row=size*4,owned=[];
-    const oldDepth=renderer.depthView,oldGrid=gizmos.grid,oldIcons=gizmos.icons,oldSelection=gizmos.selected,oldGroup=gizmos.selectionGroup,oldCursor=gizmos.cursor,oldCursorVisible=gizmos.cursorVisible;
+    const oldDepth=renderer.depthView,oldGrid=gizmos.grid,oldIcons=gizmos.icons,oldSelection=gizmos.selected,oldGroup=gizmos.selectionGroup,oldCursor=gizmos.cursor,oldRoot=gizmos.root,oldCursorVisible=gizmos.cursorVisible;
     try{
         const output=res.texture('Gizmo audit output',{size:[size,size],format:renderer.format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC},size*size*4);owned.push(output);
         const depth=res.texture('Gizmo audit depth',{size:[size,size],format:'depth32float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING},size*size*4);owned.push(depth);
         const staging=res.buffer('Gizmo audit readback',row*size,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);owned.push(staging);
         const outputView=output.createView(),depthView=depth.createView();renderer.depthView=depthView;
-        async function sample(clearDepth,grid,selected){
-            gizmos.grid=grid;gizmos.icons=false;gizmos.setSelection(selected);
+        async function sample(clearDepth,grid,selected,icons=false){
+            gizmos.grid=grid;gizmos.icons=icons;gizmos.setSelection(selected);
             const encoder=d.createCommandEncoder();const clear=encoder.beginRenderPass({colorAttachments:[{view:outputView,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}],depthStencilAttachment:{view:depthView,depthClearValue:clearDepth,depthLoadOp:'clear',depthStoreOp:'store'}});clear.end();
             gizmos.encode(encoder,outputView);encoder.copyTextureToBuffer({texture:output},{buffer:staging,bytesPerRow:row,rowsPerImage:size},[size,size]);d.queue.submit([encoder.finish()]);
             await staging.mapAsync(GPUMapMode.READ);let changed=0;
@@ -64,10 +64,11 @@ async function auditOverlay(renderer,gizmos,selection,cursor){
         const transform=selection.transform;transform.update();transform.setLocalMatrix(transform.local);
         try{result.selectionVisiblePixels=await sample(0,false,selection);}finally{transform.clearLocalMatrix();}
         result.handlesVisibleThroughDepth=await sample(0,false,selection)-result.selectionVisiblePixels;
-        gizmos.cursor=cursor;gizmos.cursorVisible=true;result.cursorVisiblePixels=await sample(0,false,null);
-        gizmos.cursorVisible=false;result.cursorHiddenPixels=await sample(0,false,cursor);return result;
+        gizmos.root=null;gizmos.cursor=cursor;gizmos.cursorVisible=true;result.cursorVisiblePixels=await sample(0,false,null,true);
+        result.cursorIconsOffPixels=await sample(0,false,cursor);
+        gizmos.cursorVisible=false;result.cursorHiddenPixels=await sample(0,false,cursor,true);return result;
     }finally{
-        renderer.depthView=oldDepth;gizmos.cursor=oldCursor;gizmos.cursorVisible=oldCursorVisible;gizmos.grid=oldGrid;gizmos.icons=oldIcons;gizmos.setSelection(oldSelection,oldGroup);
+        renderer.depthView=oldDepth;gizmos.cursor=oldCursor;gizmos.root=oldRoot;gizmos.cursorVisible=oldCursorVisible;gizmos.grid=oldGrid;gizmos.icons=oldIcons;gizmos.setSelection(oldSelection,oldGroup);
         // Drop stale bind group before releasing its test depth texture.
         gizmos.group=null;gizmos.depthView=null;for(const asset of owned)res.release(asset);
     }
@@ -358,6 +359,6 @@ export async function runEditorAudit(engine,session,gizmos,viewCamera){
     }
     result.guidReleased=engine.world.guids.size===guidCount&&engine.world.guids.size===engine.world.actants.size;
     result.released=engine.world.actants.size===before;
-    result.passed=['sceneManager','npcTags','pointerLockInput','touchControls','cameraCollision','cameraControllers','cameraFollow','cameraRelativeControls','playerControls','prefabTemplates','scriptBindings','gameplayComponents','gameCheckpoint','guidIdentity','guidReleased','roundtrip','shared','independent','rejected','replaced','noAssetCopies','gizmoPass','gizmoOff','released'].every(k=>result[k]===true)&&result.scenePerformance.validationError===null&&result.validationError===null&&result.hdrChangedChannels===0&&result.gridVisiblePixels>0&&result.gridOccludedPixels===0&&result.selectionVisiblePixels>0&&result.handlesVisibleThroughDepth>0&&result.cursorVisiblePixels>0&&result.cursorHiddenPixels===0&&result.textureVisual.passed&&result.preview3D.passed;
+    result.passed=['sceneManager','npcTags','pointerLockInput','touchControls','cameraCollision','cameraControllers','cameraFollow','cameraRelativeControls','playerControls','prefabTemplates','scriptBindings','gameplayComponents','gameCheckpoint','guidIdentity','guidReleased','roundtrip','shared','independent','rejected','replaced','noAssetCopies','gizmoPass','gizmoOff','released'].every(k=>result[k]===true)&&result.scenePerformance.validationError===null&&result.validationError===null&&result.hdrChangedChannels===0&&result.gridVisiblePixels>0&&result.gridOccludedPixels===0&&result.selectionVisiblePixels>0&&result.handlesVisibleThroughDepth>0&&result.cursorVisiblePixels>0&&result.cursorHiddenPixels===0&&result.cursorIconsOffPixels===0&&result.textureVisual.passed&&result.preview3D.passed;
     return result;
 }

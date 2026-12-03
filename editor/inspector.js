@@ -98,7 +98,7 @@ export function componentDefaults(type,assets,renderer){
 export const componentLabel=type=>type==='npc'?'NPC':type==='character'?'Character Controller':type==='cameraController'?'Camera Controller':type[0].toUpperCase()+type.slice(1);
 export const availableComponents=(e,entities=[e])=>Object.keys(sceneComponentSchemas).filter(type=>entities.every(node=>!node.components.has(type)&&(type!=='cameraController'||node.components.has('camera'))));
 const labelFor=key=>key==='playerInput'?translate('Control del jugador'):key==='cameraRelative'?translate('Movimiento relativo a cámara'):key==='followPlayer'?translate('Seguir al jugador'):key==='followOffset'?translate('Desplazamiento de seguimiento · m'):key.replace(/([a-z])([A-Z])/g,'$1 $2');
-export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change,clipboard=null,copyComponent=null,pasteComponent=null,resetProperty=null}){
+export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,cursorVisibilityEnabled=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change,clipboard=null,copyComponent=null,pasteComponent=null,resetProperty=null}){
     const openStates=new Map([...form.querySelectorAll('details[data-section]')].map(el=>[el.dataset.section,el.open]));
     form.replaceChildren();transformInputs.length=0;
     const labelled=(parent,label,control)=>labelControl(parent,translate(label),control);
@@ -121,7 +121,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
     }else{
         const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';name.disabled=e===cursor;
     }
-    if(e===cursor){if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());}
+    if(e===cursor){if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn()).disabled=!cursorVisibilityEnabled;}
     else{
         const enabled=entities.every(node=>node.enabled),active=field(info,'Activa',enabled,'boolean',v=>{onCameraChange();for(const node of entities)node.setEnabled(v);});active.indeterminate=!enabled&&entities.some(node=>node.enabled);
         if(!multi){const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'Tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}

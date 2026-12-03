@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, r
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
 import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
 import { sceneLimits, validateEditorViewport, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget } from '../src/core/scene.js';
@@ -21,7 +22,7 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
 
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
-const importable=/\.(glb|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt)$/i;
+const importable=/\.(glb|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
     const registry=new Map(),paths=new Map();
@@ -88,7 +89,39 @@ function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coor
 const assetTypes={folder:'',json:'.json',material:'.mat',script:'.js',shader:'.wgsl',text:'.txt'};
 const subassetKinds={prefab:'Prefab',material:'Material',mesh:'Malla',animation:'Animación',skeleton:'Esqueleto',morph:'Morph targets'};
 function subassetType(name){if(isPrefabAsset(name))return 'prefab';if(isMaterialAsset(name))return 'material';return /\.(material|mesh|animation|skeleton|morph)\.json$/i.exec(name)?.[1].toLowerCase();}
+// All supported text can be opened. Managed metadata and backups are editable
+// copies only; authored scenes and prefabs use their existing validation.
+function projectTextMode(p,path){
+    if(typeof path!=='string'||path.length>2048||!path.split('/').every(part=>nameValid(part)&&!part.startsWith('.'))||!/\.(js|json|html?|css|md|txt)$/i.test(path))return null;
+    if(path.toLowerCase()===p.manifestFile.toLowerCase()||/^backups(?:\/|$)/i.test(path))return 'copy';
+    if(/^scenes\/[^/]+\.json$/i.test(path))return 'scene';
+    if(path.startsWith('assets/')&&isPrefabAsset(path))return 'prefab';
+    if(subassetType(path))return 'copy';
+    return 'text';
+}
 function assetIcon(name){return (isPrefabAsset(name)?'group':subassetType(name))??(/\.(glb|gltf)$/i.test(name)?'mesh':/\.(js|wgsl)$/i.test(name)?'code':/\.(png|jpe?g|webp|gif|ktx2)$/i.test(name)?'image':'file');}
+
+// Syntax only: use the same Node parser as npm run check, without importing
+// the submitted module. Source is stdin, never a shell argument or a file path.
+function checkScript(source){
+    if(typeof source!=='string'||Buffer.byteLength(source)>JSON_LIMIT)throw Error('Script exceeds 2 MiB or invalid source');
+    return new Promise((resolve,reject)=>{
+        const child=spawn(process.execPath,['--check','--input-type=module'],{stdio:['pipe','ignore','pipe'],windowsHide:true,env:{...process.env,NODE_OPTIONS:''}});
+        let stderr='',tail='',failed=false;
+        const fail=error=>{if(!failed){failed=true;child.kill();reject(error);}};
+        const timer=setTimeout(()=>fail(Error('Script syntax check timed out')),5000);
+        child.stderr.setEncoding('utf8');child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(0,256);tail=(tail+chunk).slice(-8192);});
+        child.on('error',fail);child.stdin.on('error',error=>{if(error.code!=='EPIPE')fail(error);});
+        child.on('close',(code,signal)=>{
+            clearTimeout(timer);if(failed)return;
+            if(code===0){resolve({ok:true});return;}
+            const message=/^SyntaxError: (.+)$/m.exec(tail)?.[1],line=Number(/^\[stdin\]:(\d+)/m.exec(stderr)?.[1]);
+            if(signal||!message){reject(Error('Script syntax check failed'));return;}
+            resolve({ok:false,message,line:Number.isInteger(line)?line:null});
+        });
+        child.stdin.end(source,'utf8');
+    });
+}
 
 export class EditorProjects {
     constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
@@ -200,6 +233,24 @@ export class EditorProjects {
         return hash.digest('hex');
     }
     // Read-only snapshot of declared references, not a proof of runtime reachability.
+    async scriptLinks(p,registry,ids){
+        if(!Array.isArray(ids)||ids.length>10000||!ids.every(id=>assetIdValid(id)&&/\.js$/i.test(registeredPath(registry,id))))throw Error('Invalid script link selection');
+        const pending=new Set(ids),linked=[];
+        const collect=document=>{for(const script of scriptDocuments(document))for(const {asset} of scriptBindings(script))if(pending.delete(asset))linked.push(asset);};
+        if(!pending.size)return linked;
+        let count=0;
+        for(const entry of await readdir(p.scenes,{withFileTypes:true})){
+            if(!entry.isFile()||!nameValid(entry.name)||!/\.json$/i.test(entry.name))continue;
+            if(++count>10000)throw Error('Scene catalogue exceeds 10000 entries');
+            collect(checkScene(await readJSON(await inside(p.scenes,entry.name,false),SCENE_LIMIT)));
+            if(!pending.size)return linked;
+        }
+        for(const path of registry.values())if(isPrefabAsset(path)){
+            collect(prefabDocument(await readJSON(await inside(p.assets,path,false))));
+            if(!pending.size)break;
+        }
+        return linked;
+    }
     async assetReferences(p,registry,ids){
         if(!Array.isArray(ids)||!ids.length||ids.length>10000||registry.size>10000||!ids.every(assetIdValid))throw Error('Invalid reference selection or catalogue limit');
         const selected=new Set(ids),used=new Set(),references=[],unreferenced=[];
@@ -371,6 +422,7 @@ export class EditorProjects {
         const p=await this.project(data.project);
         if(p.root!==data.project)throw Error('Project path changed; reopen it');
         if(op==='projectInfo')return this.projectInfo(p);
+        if(op==='scriptCheck')return checkScript(data.source);
         if(op==='gameExport')return this.exportGame(p,data);
         if(op==='gamePreviewClose'){
             if(this.preview?.id===data.id){await this.preview.close();this.preview=null;}
@@ -466,8 +518,29 @@ export class EditorProjects {
         if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,p.registry,data.document));await writeFile(join(p.scenes,name),content,{flag:'wx'});return this.activate(p,name);}
         const {registry,paths}=p;
         const register=(path,sourceGuid)=>{let id=paths.get(path);if(!id){const candidate=typeof sourceGuid==='string'?'asset-'+sourceGuid.replace(/^asset-/i,'').toLowerCase():null;id=candidate&&/^asset-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(candidate)&&!registry.has(candidate)?candidate:'asset-'+randomUUID();registry.set(id,path);paths.set(path,id);}return id;};
+        if(op==='projectFiles'){
+            const folder=data.folder??'';
+            if(typeof folder!=='string'||folder.split('/').some(part=>part.startsWith('.')))throw Error('Invalid project folder');
+            const dir=await inside(p.root,folder),entries=await readdir(dir,{withFileTypes:true});
+            if(entries.length>10000)throw Error('Project folder exceeds 10000 entries');
+            const before=registry.size,items=[];
+            for(const entry of entries){
+                if(!nameValid(entry.name)||entry.name.startsWith('.')||!entry.isDirectory()&&!entry.isFile())continue;
+                const path=assetPath(folder,entry.name),isFolder=entry.isDirectory();
+                // Preserve the persistent script identity used by the Inspector.
+                let id=null;
+                if(!isFolder&&path.startsWith('assets/')&&/\.js$/i.test(path)){
+                    const relative=path.slice(7);await inside(p.assets,relative,false);id=register(relative);
+                }
+                const mode=isFolder?null:projectTextMode(p,path);
+                items.push({name:entry.name,path,folder:isFolder,id,editable:!!mode,...(mode==='copy'?{copyOnly:true}:{})});
+            }
+            if(registry.size!==before)await this.saveRegistry(p,registry);
+            return items.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.name.localeCompare(b.name));
+        }
         if(op==='previewRead'||op==='previewWrite')return this.previewCache(p,registry,op,data,upload);
         if(op==='assetReferences')return this.assetReferences(p,registry,data.ids);
+        if(op==='scriptLinks')return this.scriptLinks(p,registry,data.ids);
         if(op==='materialPreviewDependents')return this.materialPreviewDependents(p,registry,data.id,data.candidates);
         if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'){
             const matches=op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
@@ -532,19 +605,36 @@ export class EditorProjects {
             if(failures.length)throw Error(`Asset registry moved; original file cleanup failed: ${failures.join('; ')}`);
             return multiple?result:result[0];
         }
-        if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'||op==='scriptSave'){
+        if(op==='scriptRead'||op==='scriptSave'){
+            const registered=data.id!==undefined;
+            if(registered&&data.path!==undefined)throw Error('Specify one file identity');
+            const relative=registered?registeredPath(registry,data.id):data.path;
+            const path=registered?'assets/'+relative:relative;
+            const mode=projectTextMode(p,path);
+            if(!mode||op==='scriptSave'&&mode==='copy')throw Error('Invalid script save or read: protected or unsupported file');
+            const file=await inside(p.root,path,false),before=await readBinaryAsset(file,JSON_LIMIT);
+            if(op==='scriptRead'){if(!data.binary)throw Error('Expected binary text read');return {path,bytes:before};}
+            if(typeof data.expectedHash!=='string'||! /^[a-f0-9]{64}$/.test(data.expectedHash))throw Error('Invalid script save');
+            if(createHash('sha256').update(before).digest('hex')!==data.expectedHash)throw Error('Script changed on disk; reopen before saving');
+            let bytes=upload?await uploadedBytes(upload,JSON_LIMIT):Buffer.from(typeof data.source==='string'?data.source:'','utf8');
+            if(!upload&&typeof data.source!=='string'||bytes.length>JSON_LIMIT)throw Error('Script exceeds 2 MiB or invalid source');
+            const source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+            let normalized;
+            if(mode==='scene'||mode==='prefab'){
+                const document=JSON.parse(source);
+                const checked=await this.sceneDocument(p,registry,mode==='prefab'?prefabDocument(document):document);
+                if(mode==='scene'&&JSON.stringify(document.assets)!==JSON.stringify(checked.assets)){
+                    const content=sceneJSON(checked);
+                    normalized=(bytes[0]===0xef&&bytes[1]===0xbb&&bytes[2]===0xbf?'\uFEFF':'')+(source.includes('\r\n')?content.replace(/\n/g,'\r\n'):content);bytes=Buffer.from(normalized);
+                    if(bytes.length>JSON_LIMIT)throw Error('Scene exceeds text editor budget');
+                }
+            }
+            const changed=!before.equals(bytes);if(changed)await atomicFile(file,bytes);
+            return {id:data.id,path:relative,changed,hash:createHash('sha256').update(bytes).digest('hex'),...(normalized===undefined?{}:{source:normalized})};
+        }
+        if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
             if(op==='assetRead'){if(data.binary)return {id:data.id,path,bytes:await readBinaryAsset(file,data.maxBytes)};const stat=await lstat(file);if(stat.size>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return {id:data.id,path,base64:(await readFile(file)).toString('base64')};}
-            if(op==='scriptSave'){
-                if(!/\.js$/i.test(path)||typeof data.expectedHash!=='string'||! /^[a-f0-9]{64}$/.test(data.expectedHash))throw Error('Invalid script save');
-                const before=await readBinaryAsset(file,JSON_LIMIT);
-                if(createHash('sha256').update(before).digest('hex')!==data.expectedHash)throw Error('Script changed on disk; reopen before saving');
-                const bytes=upload?await uploadedBytes(upload,JSON_LIMIT):Buffer.from(typeof data.source==='string'?data.source:'','utf8');
-                if(!upload&&typeof data.source!=='string'||bytes.length>JSON_LIMIT)throw Error('Script exceeds 2 MiB or invalid source');
-                new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-                const changed=!before.equals(bytes);if(changed)await atomicFile(file,bytes);
-                return {id:data.id,path,changed,hash:createHash('sha256').update(bytes).digest('hex')};
-            }
             if(op==='prefabSave'){
                 if(!isPrefabAsset(path))throw Error('Expected prefab asset');
                 const document=prefabDocument(data.document),content=Buffer.from(JSON.stringify(document));
@@ -613,6 +703,7 @@ export class EditorProjects {
             if(registry.size!==before)await this.saveRegistry(p,registry);
             const linked=new Set();for(const mesh of await this.modelLinks(p,registry))for(const primitive of mesh.primitives)if(primitive.material)linked.add(primitive.material);
             for(const id of [...linked]){const doc=materialSnapshot(await readJSON(await inside(p.assets,registeredPath(registry,id),false)));for(const texture of Object.values(doc.maps??{}))linked.add(texture);}
+            for(const id of await this.scriptLinks(p,registry,items.filter(item=>!item.folder&&/\.js$/i.test(item.id)).map(item=>item.assetId)))linked.add(id);
             for(const item of items)if(linked.has(item.assetId))item.linked=true;
             return items.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.id.localeCompare(b.id));
         }
@@ -670,10 +761,10 @@ export async function editorRequest(req,res,projects){
         }
         if(sceneWrite&&(upload||!sceneWriteOperation(op)))throw Error('Invalid scene write request');
         if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&op==='previewWrite'))throw Error('Invalid upload request');
-        const read=(op==='assetRead'||op==='previewRead')&&req.headers.accept==='application/octet-stream';
-        if(op==='assetRead'||op==='previewRead')data={...data,binary:read};
+        const read=(op==='assetRead'||op==='scriptRead'||op==='previewRead')&&req.headers.accept==='application/octet-stream';
+        if(op==='assetRead'||op==='scriptRead'||op==='previewRead')data={...data,binary:read};
         const result=await projects.run(op,data,binary?req:null);
-        if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='assetRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
+        if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
         else send(200,result);
     }catch(error){if(!res.destroyed&&!res.headersSent){const exists=error.code==='PROJECT_EXISTS';send(exists?409:400,{error:error.message,...(exists?{code:error.code,projectPath:error.projectPath}:{})});}}
     finally{if(binary&&!req.complete&&!req.destroyed)req.resume();}

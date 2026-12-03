@@ -207,7 +207,8 @@ export class Gizmos {
         const r=this.renderer;this.w=r.canvas.clientWidth;this.h=r.canvas.clientHeight;this.vp=r.vp;
         if(!this.enabled||!this.w||!this.h)return;
         if(this.grid)this.drawGrid(r.cameraF.subarray(16,19));
-        if(this.cursorVisible&&this.cursor?.active&&!this.cursor.destroyed){
+        const cursorVisible=this.icons&&this.cursorVisible;
+        if(cursorVisible&&this.cursor?.active&&!this.cursor.destroyed){
             const p=projectPoint(this.vp,origin(this.cursor.transform.update()),this.w,this.h);
             if(p){const q=(x,y)=>[p[0]+x,p[1]+y,p[2]],color=[1,.35,.18,1];this.screenCircle(p,10,color,2,24);this.line(q(-15,0),q(15,0),[1,1,1,1],1.5);this.line(q(0,-15),q(0,15),[1,1,1,1],1.5);this.targets.push({actant:this.cursor,p,radius:15});}
         }
@@ -215,10 +216,10 @@ export class Gizmos {
             if(this.count+2400>=MAX_VERTICES)break;
             const m=e.transform.update(),p=projectPoint(this.vp,origin(m),this.w,this.h);if(p&&this.drawIcon(e,p))this.targets.push({actant:e,p,radius:15});
         }
-        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||this.cursorVisible)){const bounds=this.selectionGroup?this.selectionBounds(this.selectionGroup):null;this.drawSelection(this.selected,bounds);this.drawHandles(this.selected,bounds);}
+        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||cursorVisible)){const bounds=this.selectionGroup?this.selectionBounds(this.selectionGroup):null;this.drawSelection(this.selected,bounds);this.drawHandles(this.selected,bounds);}
     }
     hit(x,y){
-        if(!this.enabled)return null;let best=null,distance=8;
+        if(!this.enabled||this.selected===this.cursor&&(!this.icons||!this.cursorVisible))return null;let best=null,distance=8;
         for(const h of this.handles){
             if(h.points){if(insidePolygon(x,y,h.points)&&distance>2){best=h;distance=2;}continue;}
             const d=closest(x,y,h.a,h.b);if(d<distance){distance=d;best=h;}
@@ -226,7 +227,7 @@ export class Gizmos {
     }
     pick(x,y){
         if(!this.enabled||!this.vp||!this.w||!this.h)return null;
-        let best=null,depth=Infinity;for(const t of this.targets)if((!this.pickFilter||this.pickFilter(t.actant))&&(!this.renderer.renderFilter||this.renderer.renderFilter(t.actant))&&Math.hypot(x-t.p[0],y-t.p[1])<=t.radius&&t.p[2]<depth){best=t.actant;depth=t.p[2];}
+        let best=null,depth=Infinity;if(this.icons)for(const t of this.targets)if((t.actant!==this.cursor||this.cursorVisible)&&(!this.pickFilter||this.pickFilter(t.actant))&&(!this.renderer.renderFilter||this.renderer.renderFilter(t.actant))&&Math.hypot(x-t.p[0],y-t.p[1])<=t.radius&&t.p[2]<depth){best=t.actant;depth=t.p[2];}
         // Deliberate overlay icon priority; mesh selection uses local shape bounds.
         if(best)return best;
         const r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);let nearest=Infinity;

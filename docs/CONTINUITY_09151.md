@@ -1,0 +1,3 @@
+# Continuidad 0.9.151
+
+Leer AGENTS.md (sólo lectura), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP y [EDITOR_09151](EDITOR_09151.md). Contratos de interfaz [EDITOR_09150](EDITOR_09150.md) y [EDITOR_09149](EDITOR_09149.md); Worker único según [EDITOR_09148](EDITOR_09148.md). .151 es limpieza localizada, no una arquitectura nueva. Último informe físico aprobado .146; validar Play y viewport y laboratorio Unified Update en el hardware del operador. Pendientes generales sin cambio: residencia CPU, componentes complejos, sonido audible, uso prolongado y móviles. No recuperar modo convencional, ni eliminar capacidades activas por simple conteo textual.

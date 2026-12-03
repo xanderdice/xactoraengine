@@ -1,0 +1,5 @@
+# Continuidad 0.9.149
+
+Leer AGENTS.md (sólo lectura), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP, [EDITOR_09149](EDITOR_09149.md) y [EDITOR_09148](EDITOR_09148.md). El runtime Worker sigue siendo el único estándar para juegos; el main de autoría y propiedad WebGPU no es un modo alternativo. No recuperar rutas convencionales, fallback local ni selección adaptativa entre runtimes.
+
+Base física .146 aprobada. .149 contiene .147/.148 y ocho mejoras de interfaz. Validación física pendiente: ejecutar Ayuda > Laboratorio Unified Update > Ejecutar todas las pruebas > descargar JSON, comprobar Play y los nuevos controles de viewport en el entorno del operador. Las mediciones de memoria del HUD son contabilización GPU y heap JS informado por navegador, no memoria física completa. La prueba de GPU y las métricas de cola se mantienen; sólo se eliminan controles manuales del diagnóstico del editor. Pendientes generales: capacidades complejas de Worker, memoria CPU y residencia general, sonido audible, estabilidad sostenida y móviles reales. No incorporar técnicas no solicitadas.

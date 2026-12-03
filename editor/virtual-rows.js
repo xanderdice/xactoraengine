@@ -5,10 +5,15 @@ export class VirtualRows {
         this.panel=panel;this.body=document.createElement('div');this.body.className='virtual-body';
         this.window=document.createElement('div');this.window.className='virtual-window';this.body.append(this.window);
         this.frame=0;this.key='';
-        panel.addEventListener('scroll',()=>this.schedule(),{passive:true});
+        this.onScroll=()=>this.schedule();panel.addEventListener('scroll',this.onScroll,{passive:true});
         this.observer=new ResizeObserver(()=>this.schedule());this.observer.observe(panel);
         // A font preference may change row heights without changing panel width.
         this.observer.observe(document.documentElement);
+    }
+    dispose(){
+        this.panel.removeEventListener('scroll',this.onScroll);this.observer.disconnect();
+        if(this.frame)cancelAnimationFrame(this.frame);
+        this.frame=0;this.options=this.items=null;this.body.remove();
     }
     schedule(){if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.update();});}
     set(items,{rowRem,cellRem=0,gap=0,header=null,render,resetRows=null,reveal=-1}){

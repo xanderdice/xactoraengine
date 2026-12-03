@@ -64,9 +64,9 @@ test('optional GPU overlay uses one tracked vertex buffer, one pass, no work whe
     }finally{if(prior===undefined)delete globalThis.GPUBufferUsage;else globalThis.GPUBufferUsage=prior;}
 });
 
-test('cursor overlay is optional, pickable and reuses translation handles even when scene icons are off',()=>{
+test('cursor overlay is pickable and reuses translation handles when scene icons are on',()=>{
     const {g,root}=fixture();g.grid=false;g.icons=false;g.setSelection(null);g.build();assert.equal(g.count,0);
-    const cursor=root.world.createActant('Cursor');root.addChild(cursor);cursor.transform.setPosition(0,1,5);g.cursor=cursor;g.build();assert.equal(g.count,156);const p=g.targets.find(t=>t.actant===cursor).p;assert.equal(g.pick(p[0],p[1]),cursor);
+    const cursor=root.world.createActant('Cursor');root.addChild(cursor);cursor.transform.setPosition(0,1,5);g.cursor=cursor;g.icons=true;g.build();assert.equal(g.count,156);const p=g.targets.find(t=>t.actant===cursor).p;assert.equal(g.pick(p[0],p[1]),cursor);
     g.setSelection(cursor);g.build();const handle=g.handles.find(h=>h.axisIndex===0);const [x,y]=midpoint(handle);assert.ok(g.begin(x,y));assert.ok(g.move(x+handle.dx*.5,y+handle.dy*.5));assert.ok(cursor.transform.position[0]>.1);g.end();g.cursor=null;g.setSelection(null);g.build();assert.equal(g.count,0);
 });
 
@@ -94,9 +94,12 @@ test('selection uses twelve world AABB edges for rotated meshes, groups and non-
     g.setSelection(light);g.count=0;assert.equal(g.drawIcon(light,[100,100,.5]),true);assert.equal(g.count,0);
 });
 test('hidden cursor removes icon, picking and selected handles without moving the cursor',()=>{
-    const {g,root}=fixture();g.grid=false;g.icons=false;const cursor=root.world.createActant('Cursor');root.addChild(cursor);cursor.transform.setPosition(2,1,5);g.cursor=cursor;g.setSelection(cursor);g.build();assert.ok(g.count>0&&g.handles.length>0);
+    const {g,root}=fixture();g.grid=false;g.icons=true;const cursor=root.world.createActant('Cursor');root.addChild(cursor);cursor.transform.setPosition(2,1,5);g.cursor=cursor;g.setSelection(cursor);g.build();assert.ok(g.count>0&&g.handles.length>0);
     g.cursorVisible=false;g.build();assert.equal(g.count,0);assert.equal(g.targets.length,0);assert.equal(g.handles.length,0);assert.deepEqual(Array.from(cursor.transform.position),[2,1,5]);
     g.cursorVisible=true;g.build();assert.ok(g.targets.some(t=>t.actant===cursor));assert.ok(g.handles.length>0);
+    const target=g.targets.find(t=>t.actant===cursor);g.icons=false;assert.notEqual(g.pick(...target.p),cursor);assert.equal(g.hit(...target.p),null);g.build();assert.equal(g.count,0);assert.equal(g.targets.length,0);assert.equal(g.handles.length,0);assert.equal(g.cursorVisible,true);
+    g.icons=true;g.build();assert.ok(g.targets.some(t=>t.actant===cursor));assert.ok(g.handles.length>0);
+    g.cursorVisible=false;g.icons=false;g.build();g.icons=true;g.build();assert.equal(g.count,0);assert.equal(g.handles.length,0);
 });
 test('multi-selection reuses world bounds and exposes shared handles',()=>{
     const {g,root,actant}=fixture();g.grid=false;g.icons=false;

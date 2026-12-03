@@ -2,6 +2,18 @@
 
 Contenido específico trasladado de AGENTS.md por decisión del operador. Las entradas describen contratos de sus respectivas versiones; cuando haya diferencias, prevalece la decisión vigente del operador y la documentación técnica más reciente. Las reglas universales y de autorización permanecen en AGENTS.md.
 
+## 0.9.155 — Archivos editables y separadores en Play
+
+- El operador solicita edición al seleccionar cualquier formato admitido, MD/TXT, insignia de dependencia para scripts asignados y separadores utilizables durante el juego. Ver EDITOR_09155.md para las protecciones de documentos administrados y validación de autoría.
+
+## 0.9.151 — Limpieza sin pérdida de funcionalidades
+
+- Operador solicita eliminar redundancias y restos obsoletos conservando capacidades. Consolidar estado de Play y comandos; limpiar CSS/i18n probado, sin reescritura ni eliminación de API. Ver EDITOR_09151.md.
+
+## 0.9.150 — Toolbar exclusiva para Play embebido
+
+- Operador solicita retirar el acceso redundante al diagnóstico y selector de resolución de la toolbar, mover resolución a configuración, sustituir la toolbar de autoría por `toolbargame` durante Play, distinguir el viewport por borde y bloquear/atenuar menús y paneles, mantener Stop y maximización. Diagnóstico sigue en Ver; la resolución es preferencia local y default de exportación. En Play embebido se oculta la barra autónoma del iframe; Inspector remoto en pausa se conserva por el canal existente con guard de origen. No modifica gameplay ni datos authored. Ver EDITOR_09150.md.
+
 ## 0.9.146 — Integración autorizada de recursos y simulación
 
 - Operador autoriza integración bajo un único planificador, propiedad WebGPU exclusiva main, retirada por fence y transferibles zero-copy cuando se intercambian buffers; auditoría con descarga real `.glb`, cancelación en vuelo y memoria GPU al descargar celdas. Reutilizar turno `Engine.updateStreaming(camera)`, sin geometría en simulación ni duplicar planificador. Se mantiene distinción entre streaming espacial GPU, fuente CPU y descarga de archivo monolítico. Ver EDITOR_09146.md.
@@ -234,3 +246,21 @@ Operador aprobó continuar desde .146, pidió destacar multihilo en README y eli
 ## 0.9.148 — Único runtime de juego
 
 El operador autoriza expresamente erradicar el modo convencional en motor, editor y exportación: multihilo es el nuevo estándar, no una opción. No mantener fallback local ni selección adaptativa Main/Worker. Preservar autoría, recursos GPU exclusivos de main y pruebas diferenciales aisladas; no confundirlas con gameplay. Paquetes anteriores requieren reexportación. Ver EDITOR_09148.md.
+
+
+## 0.9.149 — mejoras de viewport
+
+El operador solicita que iconos gobiernen cursor, que estadísticas incluyan memoria GPU/heap, se puedan mover y reducir con doble clic, que Play agrupe sus controles y selector de destino con tilde y que el diagnóstico sea flotante no modal. Se eliminan los controles manuales de cola del diagnóstico, no sus métricas ni las pruebas centralizadas. Ver EDITOR_09149.md.
+
+
+## 0.9.152 — Espacio Scripts
+
+El operador pide un IDE similar a VS Code, árbol del proyecto, asistencia inteligente sobre funciones/propiedades/parámetros del motor, autocorrección y concentración de la implementación específica en un único archivo dentro de editor. Escena, Scripts y Configuración deben desactivarse mutuamente. Se implementa asistencia léxica nativa y comprobación sintáctica Node, sin dependencia ni ejecución de código para analizarlo. Se conserva el estado authored del proyecto al suspenderlo; no constituye paridad con un servidor de lenguaje completo. Ver EDITOR_09152.md.
+
+## 0.9.153 — Legibilidad y menú por espacio
+
+El operador solicita código con colores de sintaxis, sin glow ni bloom en texto del editor de scripts y explorador, iconos de archivo y autocompletado, y menú principal adaptado al espacio activo. Retirar toolbar duplicada de Scripts, conservar acciones desde el menú y atajos. Los estilos globales de Escena se preservan. Ver EDITOR_09153.md.
+
+## 0.9.154 — Editor multilenguaje y delimitadores
+
+El operador solicita resaltar llaves como VS Code y permitir edición de JSON, HTML y CSS con errores señalados en el código. Se amplía el mismo editor y servicio de archivos; análisis automático acotado sin ejecutar contenido. Los manifiestos y documentos managed siguen protegidos. Ver EDITOR_09154.md.

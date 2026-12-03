@@ -60,7 +60,7 @@ import { textureFormat } from '../../src/gpu/textures.js';
 import { decodeHDR,half,proceduralSky } from '../../src/renderer/environment.js';
 import { xactoraengine, Script, boxGeometry, sphereGeometry, createAnimationGraph, AnimationController } from '../../src/engine.js';
 const delta=(a,b)=>{let n=0;for(let i=0;i<a.length;i++)n+=Number(a[i]!==b[i]);return n;};
-window.demoVersion='0.9.148';
+window.demoVersion='0.9.155';
 const $ = id => document.getElementById(id);
 $('auditVersion').textContent=window.demoVersion;
 const canvas = $('view');

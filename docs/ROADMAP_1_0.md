@@ -1,3 +1,31 @@
+# Xactora Engine 0.9.155 — Candidata Editable Project Text & Game Splitters
+
+- [Checkpoint](EDITOR_09155.md): edición segura de escenas JSON y prefabs, soporte MD/TXT, marca de dependencias JS y ajuste de viewport durante Play. Continuar estabilización y validación física.
+
+# Xactora Engine 0.9.154 — Candidata Multi-language Code Workspace
+
+- [Checkpoint](EDITOR_09154.md): resaltado de parejas y diagnóstico automático, edición de JS/JSON/HTML/CSS; preservar codecs de autoría y límite de análisis. Continuar estabilización y validación física del editor.
+
+# Xactora Engine 0.9.153 — Candidata Contextual Script UI
+
+- [Checkpoint](EDITOR_09153.md): refinamiento visual del editor de scripts y menú adaptado al espacio de trabajo activo. Conservar editor único, UI excluyente y runtime Worker; continuar estabilización general.
+
+# Xactora Engine 0.9.152 — Candidata Script Workspace
+
+- [Checkpoint](EDITOR_09152.md): editor de scripts contextual y espacios excluyentes, sin modificar el runtime Worker único. Validar interacción real, revisar límites de asistencia léxica antes de ampliar a análisis semántico; continuar estabilización general.
+
+# Xactora Engine 0.9.151 — Candidata Editor Consolidation
+
+- [Checkpoint](EDITOR_09151.md): limpieza demostrada de redundancias sin eliminar capacidades. Continuar ajustes del editor y estabilización del Worker único; verificar físicamente Play y Unified Update.
+
+# Xactora Engine 0.9.150 — Candidata Dedicated Game Toolbar
+
+- [Checkpoint](EDITOR_09150.md): toolbar exclusiva de Play embebido, bloqueo visual/funcional de autoría, maximización compartida y resolución en preferencias. Validar en GPU física y seguir ajustes del editor sin cambiar la arquitectura multihilo vigente.
+
+# Xactora Engine 0.9.149 — Candidata Viewport & Floating Diagnostics
+
+- [Checkpoint](EDITOR_09149.md): ocho mejoras de interfaz del operador, sin cambios de arquitectura de ejecución. Validar HUD, cursor, Play y diagnóstico, además del laboratorio Unified Update físico. Continuar estabilización del runtime único Worker.
+
 # Xactora Engine 0.9.148 — Candidata Worker-only Gameplay
 
 - [Checkpoint](EDITOR_09148.md): por decisión expresa del operador se elimina ejecución convencional de juego y selección adaptativa Main/Worker. Único runtime Worker, main propietario de recursos y autoría. Estabilizar Play/export y capacidades complejas dentro del Worker, residencia CPU y expulsión general, sonido audible, sesiones largas y móvil. .146 último checkpoint físico; aceptar .148 con informe único. Los apartados anteriores son historial, no requisitos vigentes.

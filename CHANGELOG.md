@@ -1,3 +1,31 @@
+# Xactora Engine 0.9.155 — Editable Project Text & Game Splitters (candidata)
+
+- Edición de JSON de escenas y prefabs con validación y recarga de autoría activa; Markdown/TXT, archivos de proyecto por ruta o GUID, copias editables de JSON protegidos. Marca de dependencia de scripts asignados en escenas y prefabs, incluidos deshabilitados, actualizada tras cambios de referencias. Separadores de paneles activos durante Play sin reactivar autoría. Núcleo intacto, sin dependencias. [Detalle](docs/EDITOR_09155.md).
+
+# Xactora Engine 0.9.154 — Multi-language Code Workspace (candidata)
+
+- Resaltado de parejas de llaves, paréntesis, corchetes y etiquetas explícitas, colores por profundidad, diagnósticos de línea automáticos y manuales. Edición de JS, JSON, HTML y CSS desde el árbol o archivo suelto; el guardado protegido conserva el registro de scripts y los codecs de escenas y subassets. Node para sintaxis JS, JSON.parse para JSON, análisis estructural HTML/CSS y valores CSS conocidos; sin ejecutar contenido ni dependencias. [Detalle](docs/EDITOR_09154.md).
+
+# Xactora Engine 0.9.153 — Contextual Script UI (candidata)
+
+- Scripts con paleta de sintaxis multicolor sin sombra de texto en los tres temas, iconos por clase de archivo y sugerencia, menú principal contextual para Escena/Scripts/Configuración y eliminación de la toolbar redundante de scripts. Guardar, abrir, verificar sintaxis, autocompletar, deshacer/rehacer nativos y refrescar reutilizan el espacio activo. Núcleo intacto, sin dependencias. [Detalle](docs/EDITOR_09153.md).
+
+# Xactora Engine 0.9.152 — Script Workspace (candidata)
+
+- Espacio Scripts con árbol del proyecto, virtualización, resaltado, asistencia contextual API Worker, firmas y parámetro activo, correcciones sugeridas, pares e indentación, validación sintáctica Node sin ejecución y guardado protegido por hash. Implementación específica en un archivo de editor; sin dependencias. Espacios de trabajo excluyentes, pausa del render de autoría, desmontaje de Scripts con borrador conservado. Sin cambios en `src/`, Clock ni AGENTS. [Detalle y límites](docs/EDITOR_09152.md).
+
+# Xactora Engine 0.9.151 — Editor Consolidation (candidata)
+
+- Estado único de Play, comandos de iframe reutilizados, guards de autoría y limpieza de CSS/i18n. −1146 B de código fuente, núcleo intacto, 1002 Node/300 JS y Chromium focalizado PASS; no nueva validación física. [Detalle y límites](docs/EDITOR_09151.md).
+
+# Xactora Engine 0.9.150 — Dedicated Game Toolbar (candidata)
+
+- Toolbar de autoría sin diagnóstico redundante ni selector de resolución. Diagnóstico desde Ver; resolución de Play en Configuración → Juego con persistencia local. `toolbargame` reemplaza la toolbar de autoría durante Play embebido, con iconos de reanudar/pausa/paso/Inspector en pausa/Stop/maximizar, borde de 3 px y menú/paneles/splitters inertes y atenuados. El iframe oculta su nav y estado normal; mantiene errores visibles. Stop restaura autoría y foco; maximización comparte estado. Los paquetes autónomos mantienen controles. Sin cambios en `src/`, Clock, AGENTS ni protocolo Worker. Validación Node 1002/1002, 300 JS, Chromium focalizado PASS con dobles; pendiente WebGPU física. [Checkpoint](docs/EDITOR_09150.md).
+
+# Xactora Engine 0.9.149 — Viewport & Floating Diagnostics (candidata)
+
+- Ocho mejoras de editor: iconos gobiernan cursor conservando preferencia; HUD VRAM contabilizada y heap JS, arrastrable y compacto con doble clic; controles Play agrupados con destino seleccionado por tilde; diagnóstico no modal arrastrable con cierre y actualización, sin controles manuales de comparación de colas (prueba y métricas conservadas). Worker único, Clock y AGENTS intactos. 1002/1002 Node, 300 JS, Chromium focalizado PASS simulado; validación física pendiente. [Checkpoint](docs/EDITOR_09149.md).
+
 # Xactora Engine 0.9.148 — Worker-only Gameplay (candidata)
 
 - Por autorización explícita del operador, Worker es el único runtime de juego. Eliminados selector, Play de clases locales registradas, rama local de paquetes y loop fijo productivo de main. `startPreview()` sólo autoría; `start()` requiere Worker. Manifest v2, reexportar paquetes anteriores. Crystal Run migrado a script remoto. Referencia CPU aislada exclusivamente en auditorías. 1002 Node, 300 JS, Chromium focalizado PASS simulado. Núcleo -7017 B; AGENTS y Clock intactos. Pendiente física. [Checkpoint](docs/EDITOR_09148.md).

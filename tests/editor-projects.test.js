@@ -740,5 +740,80 @@ test('script save is atomic, GUID-scoped and refuses stale external changes',asy
     assert.equal(saved.hash,hash(source));assert.equal(await readFile(file,'utf8'),source);assert.equal(saved.id,script.id);
     await assert.rejects(call('scriptSave',{id:script.id,expectedHash,source:'stale'}),/changed on disk/);assert.equal(await readFile(file,'utf8'),source);
     await writeFile(file,'// external edit');await assert.rejects(call('scriptSave',{id:script.id,expectedHash:saved.hash,source}),/changed on disk/);
-    const text=await call('assetCreate',{kind:'text',name:'Notes'});await assert.rejects(call('scriptSave',{id:text.id,expectedHash:hash(''),source}),/Invalid script save/);
+    const text=await call('assetCreate',{kind:'text',name:'Notes'});assert.equal((await call('scriptSave',{id:text.id,expectedHash:hash(''),source})).hash,hash(source));assert.equal(await readFile(join(p.path,'assets/Notes.txt'),'utf8'),source);
+});
+
+test('script explorer lists project folders lazily and checks module syntax without executing code',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Workbench',document}),call=(op,data={})=>service.run(op,{project:p.path,...data});
+    await mkdir(join(p.path,'assets','nested'));
+    await writeFile(join(p.path,'assets','nested','Logic.js'),'throw new Error("never executed"); export default class Logic {}');
+    await writeFile(join(p.path,'assets','Notes.txt'),'hello');await writeFile(join(p.path,'Outside.js'),'export default 1');
+    await mkdir(join(p.path,'.private'));await writeFile(join(p.path,'.private','hidden.js'),'secret');
+    const root=await call('projectFiles');assert.ok(root.some(x=>x.path==='assets'&&x.folder));assert.ok(root.some(x=>x.name==='Workbench.xac'&&x.id===null));assert.ok(root.some(x=>x.path==='Outside.js'&&x.id===null));assert.ok(!root.some(x=>x.name==='.private'));
+    const assets=await call('projectFiles',{folder:'assets'});assert.ok(assets.some(x=>x.path==='assets/nested'&&x.folder));assert.ok(assets.some(x=>x.name==='Notes.txt'&&x.id===null));assert.ok(!assets.some(x=>x.name==='Logic.js'));
+    const [script]=await call('projectFiles',{folder:'assets/nested'});assert.ok(script.id);assert.equal((await call('scriptAssets')).find(x=>x.path==='nested/Logic.js').id,script.id);
+    assert.equal((await call('assetRead',{id:script.id,binary:true,maxBytes:1024})).path,'nested/Logic.js');
+    await assert.rejects(call('projectFiles',{folder:'../'}));await assert.rejects(call('projectFiles',{folder:'.private'}));
+    if(process.platform!=='win32'){await symlink(base,join(p.path,'assets','outside'));assert.ok(!(await call('projectFiles',{folder:'assets'})).some(x=>x.name==='outside'));await assert.rejects(call('projectFiles',{folder:'assets/outside'}));}
+    assert.deepEqual(await call('scriptCheck',{source:'throw new Error("never executed"); export default class Logic {}'}),{ok:true});
+    const bad=await call('scriptCheck',{source:'export default class Logic {\n    onUpdate() { const = 1; }\n}'});assert.equal(bad.ok,false);assert.equal(bad.line,2);assert.match(bad.message,/Unexpected/);
+    await assert.rejects(call('scriptCheck',{source:'x'.repeat(2*1024*1024+1)}),/exceeds/);
+});
+
+
+test('text workspace edits JS/JSON/HTML/CSS with bounded binary reads, protected project data and optimistic saves',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'TextWorkspace',document}),call=(op,data={})=>service.run(op,{project:p.path,...data});
+    const {createHash}=await import('node:crypto'),hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+    for(const path of ['assets/config.json','index.html','assets/style.css','Outside.js','README.md','assets/Notes.txt']){
+        const file=join(p.path,path);await writeFile(file,'before');
+        const result=await call('scriptRead',{path,binary:true});assert.equal(result.path,path);assert.equal(result.bytes.toString(),'before');
+        const saved=await call('scriptSave',{path,expectedHash:hash(result.bytes),source:'after'});assert.equal(saved.hash,hash('after'));assert.equal(await readFile(file,'utf8'),'after');
+        await assert.rejects(call('scriptSave',{path,expectedHash:hash('before'),source:'stale'}),/changed on disk/);
+        assert.equal(await readFile(file,'utf8'),'after');
+    }
+    assert.ok((await call('projectFiles')).some(x=>x.path==='index.html'&&x.editable));
+    assert.ok((await call('projectFiles',{folder:'assets'})).some(x=>x.path==='assets/config.json'&&x.editable));
+    for(const path of ['TextWorkspace.xac','../outside.json','.private/secret.json','assets/image.png']){
+        await assert.rejects(call('scriptRead',{path,binary:true}),/protected|unsupported/);
+        await assert.rejects(call('scriptSave',{path,expectedHash:hash(''),source:'overwrite'}),/protected|unsupported/);
+    }
+    for(const path of ['assets/model.mesh.json','backups/scene.json']){
+        await mkdir(join(p.path,path.split('/')[0]),{recursive:true});await writeFile(join(p.path,path),'{}');
+        assert.equal((await call('scriptRead',{path,binary:true})).bytes.toString(),'{}');
+        await assert.rejects(call('scriptSave',{path,expectedHash:hash('{}'),source:'overwrite'}),/protected|unsupported/);
+        assert.ok((await call('projectFiles',{folder:path.split('/')[0]})).some(x=>x.path===path&&x.editable&&x.copyOnly));
+    }
+    assert.ok((await call('projectFiles',{folder:'scenes'}))[0].editable);
+    const path='scenes/Main.json',original=await call('scriptRead',{path,binary:true}),next=JSON.parse(original.bytes);
+    next.entities[next.root].name='Edited scene';delete next.assets;
+    const saved=await call('scriptSave',{path,expectedHash:hash(original.bytes),source:JSON.stringify(next)});
+    assert.equal(saved.hash,hash(saved.source));assert.equal((await call('sceneOpen',{name:'Main.json'})).document.entities[next.root].name,'Edited scene');
+    await assert.rejects(call('scriptSave',{path,expectedHash:saved.hash,source:'{'}),SyntaxError);
+    await assert.rejects(call('scriptSave',{path,expectedHash:saved.hash,source:'{}'}),/Invalid scene/);
+    const prefab=serializeScene(new World().createActant('Template')),imported=await call('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(prefab)).toString('base64')});
+    const pref=await call('scriptRead',{id:imported.id,binary:true});assert.equal(pref.path,'assets/Template.prefab.json');prefab.nodes[0].name='Edited template';
+    await call('scriptSave',{path:pref.path,expectedHash:hash(pref.bytes),source:JSON.stringify(prefab)});assert.deepEqual(JSON.parse(await readFile(join(p.path,pref.path))),prefab);
+    assert.ok((await call('projectFiles',{folder:'assets'})).some(x=>x.path===pref.path&&x.editable&&!x.copyOnly));
+    if(process.platform!=='win32'){
+        await symlink(join(p.path,'scenes/Main.json'),join(p.path,'alias.json'));
+        await assert.rejects(call('scriptRead',{path:'alias.json',binary:true}),/Links/);
+        await assert.rejects(call('scriptSave',{path:'alias.json',expectedHash:hash(''),source:'overwrite'}),/Links/);
+    }
+    await writeFile(join(p.path,'assets','large.json'),'x'.repeat(2*1024*1024+1));await assert.rejects(call('scriptRead',{path:'assets/large.json',binary:true}),/read budget/);
+});
+
+
+test('script dependency badges include inactive bindings, other scenes and prefabs and clear when references are removed',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'ScriptLinks',document}),call=(op,data={})=>service.run(op,{project:p.path,...data});
+    const {id:a}=await call('assetCreate',{kind:'script',name:'A'}),{id:b}=await call('assetCreate',{kind:'script',name:'B'}),{id:c}=await call('assetCreate',{kind:'script',name:'C'}),{id:d}=await call('assetCreate',{kind:'script',name:'Unused'});
+    const bind=(doc,id)=>{doc.entities[doc.root].components.script={enabled:false,bindings:[{asset:id,enabled:false,attributes:{}}]};};
+    const main=structuredClone(document);bind(main,a);await call('sceneSave',{name:'Main.json',document:main});
+    const other=structuredClone(document);bind(other,b);await call('sceneCreate',{name:'Second.json',document:other});
+    const prefab=serializeScene(new World().createActant('Template'));prefab.nodes[0].components.push({type:'script',data:{asset:c}});
+    const imported=await call('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(prefab)).toString('base64')});
+    assert.deepEqual(new Set(await call('scriptLinks',{ids:[a,b,c,d]})),new Set([a,b,c]));
+    assert.deepEqual(new Set((await call('assets')).filter(x=>x.linked).map(x=>x.assetId)),new Set([a,b,c]));
+    await call('sceneSave',{name:'Main.json',document});await call('sceneSave',{name:'Second.json',document});
+    prefab.nodes[0].components=[];await call('prefabSave',{id:imported.id,document:prefab});
+    assert.deepEqual(await call('scriptLinks',{ids:[a,b,c,d]}),[]);assert.equal((await call('assets')).filter(x=>x.linked).length,0);
 });
