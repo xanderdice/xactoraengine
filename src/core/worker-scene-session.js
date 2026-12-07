@@ -25,7 +25,8 @@ export class WorkerSceneSession {
     constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
         this.engine=engine;this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
         this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
-        this.timing=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;
+        this.timing=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
+        this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
             const pause=()=>{if(globalThis.document?.hidden&&this.running&&!this.closed&&!this.closing)return this.pause();};
@@ -73,17 +74,25 @@ export class WorkerSceneSession {
         job.controller.abort();await job.promise;
         if(this.prefabLoad===job){this.prefabLoad=null;await job.prepared?.rollback?.();}
     }
-    async capture(live,force=false){
+    async capture(live,force=false,opportunity=performance.now()){
         if(this.prefabLoad?.done)await this.flushPrefabLoad();
-        const engine=this.engine,requestedAt=performance.now(),fps=engine.clock.fps,interval=fps?1000/fps:0;
+        const engine=this.engine,fps=engine.clock.fps,interval=fps?1000/fps:0;
         const input=live&&this.client.remoteInput?engine.input:null;
         // Admission precedes packing. A skipped image needs only an input/timing
         // exchange; leave the reusable transfer buffer on this side.
-        const pacing=!force&&this.lastSubmit!==null&&interval&&requestedAt-this.lastSubmit<interval-Math.min(2,interval*.15);
+        // Presentation phase is anchored to the rAF opportunity, not to the
+        // completion of transport or encoding. Keep early-refresh credit as
+        // Clock does, but never advance the authoritative simulation here.
+        if(this.pacingFPS!==fps||this.nextCaptureAt===null||force){this.pacingFPS=fps;this.nextCaptureAt=opportunity;}
+        const tolerance=Math.min(2,interval*.15);
+        const pacing=!force&&interval>0&&opportunity+tolerance<this.nextCaptureAt;
+        if(!pacing&&interval>0)this.nextCaptureAt+=(Math.floor((opportunity+tolerance-this.nextCaptureAt)/interval)+1)*interval;
         const admit=!globalThis.document?.hidden&&!pacing&&engine.canSubmitFrame();
         if(!force&&pacing)this.pacingSkips++;else if(!force&&!admit)this.presentationSkips++;
         const capture=force||admit;
+        const requestedAt=performance.now();
         const state=await this.client.exchange(this.buffer,{input,capture,visual:capture&&live&&this.client.interpolatePhysics});
+        const receivedAt=performance.now();
         if(this.closed||this.closing)return;
         this.timing=state.timing;if(input)this.inputSamples++;
         if(state.prefabRequest!==undefined)this.beginPrefabLoad(state.prefabRequest);
@@ -98,7 +107,10 @@ export class WorkerSceneSession {
             }
             engine.audio.update({allowPlayback:live&&this.running});
         }
-        if(!capture){this.polls++;return;}
+        if(!capture){this.polls++;this.pollRoundTripTotalMs+=receivedAt-requestedAt;return;}
+        this.snapshotRoundTripTotalMs+=receivedAt-requestedAt;
+        this.snapshotPackTotalMs+=state.packMs;
+        this.snapshotReceiveAgeTotalMs+=Math.max(0,performance.timeOrigin+receivedAt-state.capturedAt);
         this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;
         if(!force&&(!this.running||globalThis.document?.hidden))return;
         this.camera=this.projection.apply(state);this.published++;
@@ -107,8 +119,9 @@ export class WorkerSceneSession {
             const sample=this.projection.sample(alpha);this.camera=sample.camera;
             if(sample.interpolatedRigs){this.interpolatedRigs+=sample.interpolatedRigs;this.interpolatedSamples++;}
         }
+        const now=performance.now();this.snapshotApplyTotalMs+=now-receivedAt;
         if(!this.camera||!admit||globalThis.document?.hidden)return;
-        const now=performance.now(),serial=engine.renderer.renderSerial;
+        const serial=engine.renderer.renderSerial;
         engine.frameTimeMs=this.lastSubmit===null?null:now-this.lastSubmit;
         // Main-thread cost only, excluding the async transport wait and worker CPU.
         engine.cpuGameMs=null;
@@ -123,18 +136,22 @@ export class WorkerSceneSession {
         // replaced buffers alive through the submitted work, just as for removals.
         if(streaming||(this.renderedTopologyRevision!==this.topologyRevisions||(engine.renderer.batches?.size||engine.renderer.shadows?.texture)&&engine.renderer.revision!==engine.world.revision))engine.renderer.resources.deferReleases(render,error=>this.fault(error));
         else render();
-        if(engine.renderer.renderSerial!==serial){this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;engine.trackFrameSubmission();engine.frameCount++;this.submitted++;}
+        if(engine.renderer.renderSerial!==serial){this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;this.snapshotSubmitAgeTotalMs+=Math.max(0,performance.timeOrigin+performance.now()-state.capturedAt);engine.trackFrameSubmission();engine.frameCount++;this.submitted++;}
     }
     schedule(){
         if(!this.running||this.closed||this.closing)return;
-        const handle=requestAnimationFrame(()=>{
+        const handle=requestAnimationFrame(timestamp=>{
             if(this.raf!==handle)return;
             this.raf=null;
             if(!this.running||this.closed||this.closing)return;
             this.rafCallbacks++;
             if(globalThis.document?.hidden){this.visibility();return;}
-            const work=this.inspection?this.capture(true).then(()=>this.flushInspection()):this.capture(true);this.inFlight=work;
-            work.then(()=>{if(this.inFlight===work)this.inFlight=null;this.schedule();},error=>{if(this.inFlight===work)this.inFlight=null;this.fault(error);});
+            // Keep observing refresh opportunities even while transport is busy.
+            // No new exchange, input consumption or queued snapshot until it settles.
+            this.schedule();
+            if(this.inFlight){this.busyCallbacks++;return;}
+            const work=this.inspection?this.capture(true,false,timestamp).then(()=>this.flushInspection()):this.capture(true,false,timestamp);this.inFlight=work;
+            work.then(()=>{if(this.inFlight===work)this.inFlight=null;},error=>{if(this.inFlight===work)this.inFlight=null;this.fault(error);});
         });
         this.raf=handle;
     }
@@ -175,7 +192,7 @@ export class WorkerSceneSession {
         if(this.closed||this.closing)return;
         if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
         if(this.projection.applyAudio)this.audioAbort=new AbortController();
-        this.lastSubmit=null;this.engine.quality.resetSampling();this.running=true;this.schedule();
+        this.lastSubmit=null;this.nextCaptureAt=null;this.engine.quality.resetSampling();this.running=true;this.schedule();
     });}
     async suspendAudio(){
         if(this.projection.applyAudio&&this.engine.audio.context?.state==='running')await this.engine.audio.context.suspend();
@@ -247,5 +264,5 @@ export class WorkerSceneSession {
         }
     }
     fault(error){if(this.closed||this.closing)return;try{this.abort();}finally{this.engine.onError(error);}}
-    report(){return {running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,submitted:this.submitted,timing:this.timing};}
+    report(){return {running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,busyCallbacks:this.busyCallbacks,snapshotRoundTripTotalMs:this.snapshotRoundTripTotalMs,pollRoundTripTotalMs:this.pollRoundTripTotalMs,snapshotPackTotalMs:this.snapshotPackTotalMs,snapshotReceiveAgeTotalMs:this.snapshotReceiveAgeTotalMs,snapshotApplyTotalMs:this.snapshotApplyTotalMs,snapshotSubmitAgeTotalMs:this.snapshotSubmitAgeTotalMs,submitted:this.submitted,timing:this.timing};}
 }

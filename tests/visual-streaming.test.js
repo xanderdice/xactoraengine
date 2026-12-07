@@ -56,3 +56,19 @@ test('visual streaming audit repeats disjoint regions, checks every retired gene
  const report=await auditVisualStreaming({renderer:r,world,physics:{streaming:{report:()=>({})}}},cam,material);
  assert.equal(report.roundTrips,8);assert.equal(report.checkpoints.length,16);assert.equal(report.requests,425);assert.equal(report.checkedMeshes,425);assert.equal(report.peakResidentChunks,25);assert.equal(report.peakGeometryBytes,21000);assert.equal(report.afterReleaseBytes,0);assert.equal(r.resources.bytes,0);assert.equal(r.resources.live.size,0);assert.equal(r.meshes.size,0);assert.equal(world.actants.size,before);assert.equal(report.returnedVisible,report.firstVisible);
 });
+
+test('procedural TTL preserves the old hysteresis ring, bounds the extra ring and invalidates on reconfigure',()=>{
+ const {r,cam,stream,source,world}=fixture();let requests=0,now=1;const actor=world.createActant('logical collider');actor.addComponent('collider',{type:'box'});
+ const update=()=>{for(let i=0;i<30;i++)stream.update(cam,{now});};
+ stream.configure({contains:(x,z)=>x===10&&z===10,source:(...a)=>{requests++;return source(...a);}});
+ try{
+  update();const tile=stream.tiles.get('10,10'),original=tile.entities[0],radius=stream.center.radius,ttl=r.resourcePolicy.streamingCacheTTL();
+  cam.transform.setPosition((10+radius+1)*64,0,640);now+=ttl*2;update();assert.equal(stream.tiles.get('10,10'),tile);assert.equal(stream.report().cache.chunks,0);
+  cam.transform.setPosition((10+radius+2)*64,0,640);now++;update();assert.equal(stream.report().cache.bytes,tile.bytes);assert.ok(tile.cacheUntil>now);
+  // Repeated updates must not renew the deadline; reentry before expiry is a hit.
+  const deadline=tile.cacheUntil;now+=ttl/2;update();assert.equal(tile.cacheUntil,deadline);cam.transform.setPosition(640,0,640);update();assert.equal(requests,1);assert.equal(stream.report().cache.hits,1);assert.equal(stream.tiles.get('10,10').entities[0],original);
+  cam.transform.setPosition((10+radius+2)*64,0,640);now++;update();assert.ok(tile.cacheUntil>now);stream.update(null,{now:tile.cacheUntil});assert.ok(original.destroyed);assert.equal(stream.report().cache.expired,1);assert.equal(r.resources.bytes,0);
+  cam.transform.setPosition(640,0,640);now+=ttl;update();assert.equal(requests,2);assert.notEqual(stream.tiles.get('10,10').entities[0].guid,original.guid);
+  cam.transform.setPosition((10+radius+2)*64,0,640);now++;update();assert.ok(stream.report().cache.bytes);stream.configure({source,contains:()=>false});assert.equal(r.resources.bytes,0);assert.equal(stream.tiles.size,0);assert.equal(stream.report().cache.chunks,0);assert.ok(actor.getComponent('collider'));
+ }finally{stream.disable();}assert.equal(r.resources.bytes,0);
+});

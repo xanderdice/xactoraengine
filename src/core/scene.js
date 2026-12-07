@@ -803,7 +803,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
             const bound=bindDeformations(layout,lookup,rigs,weights,work);boundPoses=bound.poses;boundMorphs=bound.morphs;
             if(state.buffer!==undefined){
                 const values=new Float32Array(state.buffer);
-                for(let o=0;o<targets.length*17;o+=17)if((values[o]!==0&&values[o]!==1)||(interpolatePoses||values[o]===1)&&values.subarray(o+1,o+17).some(v=>!Number.isFinite(v)))fail('invalid worker topology matrix');
+                for(let o=0;o<targets.length*17;o+=17)if((values[o]!==0&&values[o]!==1)||(interpolatePoses||values[o]===1)&&!finiteRange(values,o+1,o+17))fail('invalid worker topology matrix');
                 if(interpolatePoses&&(state.visual&&!combinedInterpolation||!Number.isSafeInteger(state.poseEpoch)||state.poseEpoch<0||current&&state.poseEpoch<current.poseEpoch))fail('invalid or stale pose epoch');
                 const existingIndices=targets.flatMap((t,i)=>{const a=mirrorFor(t);return a?[[a,i*17,a.parent]]:[];});
                 validateMatrices(state,values,existingIndices,plannedCameras);
@@ -819,7 +819,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
                     const sampled=values.subarray(nextVisualOffset);
                     if(state.visualCamera!==undefined){
                         if(!state.visual||!Number.isFinite(state.alpha)||state.alpha<0||state.alpha>1)fail('invalid combined interpolation sample');
-                        for(let o=0;o<targets.length*17;o+=17)if(sampled[o]!==values[o]||!sampled.subarray(o+1,o+17).every(Number.isFinite))fail('invalid combined interpolation matrix');
+                        for(let o=0;o<targets.length*17;o+=17)if(sampled[o]!==values[o]||!finiteRange(sampled,o+1,o+17))fail('invalid combined interpolation matrix');
                         if(state.visualCamera?.guid!==state.camera?.guid||state.visualCamera&&['near','far','fov'].some(k=>state.visualCamera.projection?.[k]!==state.camera?.projection?.[k]))fail('invalid combined interpolation camera');
                         validateMatrices({camera:state.visualCamera},sampled,existingIndices,plannedCameras);
                     }else if(sampled.some(v=>v!==0))fail('unexpected combined interpolation matrices');
@@ -922,12 +922,14 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         }
         return stopped;
     }
+    function finiteRange(values,start,end){for(let i=start;i<end;i++)if(!Number.isFinite(values[i]))return false;return true;}
+    function equalRange(a,start,b,other,count){for(let i=0;i<count;i++)if(a[start+i]!==b[other+i])return false;return true;}
     function validateMatrices(snapshot,values,matrixIndices=indices,plannedCameras=null){
         if(closed||!indices||renderer.disposed||!validRoot())fail('presentation unavailable');
         // Validate the complete relevant state before publishing any visual changes.
         for(const [a,o,parent] of matrixIndices){
             const active=values[o],render=a.getComponent('render');
-            if(a.destroyed||a.parent!==parent||(active!==0&&active!==1)||active===1&&values.subarray(o+1,o+17).some(v=>!Number.isFinite(v)))fail('invalid presentation matrix or owner');
+            if(a.destroyed||a.parent!==parent||(active!==0&&active!==1)||active===1&&!finiteRange(values,o+1,o+17))fail('invalid presentation matrix or owner');
             if(render&&(!renderer.meshes.has(render.mesh)||!renderer.materials.has(render.material)))fail('presentation render resource released');
         }
         const view=snapshot.camera,camera=view===null?null:mirrors.get(view?.guid);
@@ -947,7 +949,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         for(const [a,o] of indices){
             const active=values[o]===1;
             if(a.enabled!==active)a.setEnabled(active);
-            if(active){const m=values.subarray(o+1,o+17);if(!a.transform.matrixOverride||m.some((v,j)=>v!==a.transform.matrixOverride[j]))a.transform.setLocalMatrix(m);}
+            if(active&&(!a.transform.matrixOverride||!equalRange(values,o+1,a.transform.matrixOverride,0,16)))a.transform.setLocalMatrix(values.subarray(o+1,o+17));
         }
         if(camera){const c=camera.getComponent('camera');Object.assign(c,projection,{target:view.target.slice()});}
         lastFrame=frame;return camera;
@@ -965,7 +967,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         if(!interpolatePoses)return publish(snapshot,values);
         const epoch=snapshot.poseEpoch;
         if(snapshot.visual&&!combinedInterpolation||!Number.isSafeInteger(epoch)||epoch<0||current&&epoch<current.poseEpoch)fail('invalid or stale pose epoch');
-        for(let o=0;o<matrixFloats;o+=17)if((values[o]!==0&&values[o]!==1)||!values.subarray(o+1,o+17).every(Number.isFinite))fail('invalid interpolation matrix');
+        for(let o=0;o<matrixFloats;o+=17)if((values[o]!==0&&values[o]!==1)||!finiteRange(values,o+1,o+17))fail('invalid interpolation matrix');
         for(const [,o,,,skeleton,local,flag] of poseIndices){
             if(values[flag]!==0&&values[flag]!==1||values[o]===1&&!validLocalPose(skeleton,values.subarray(local,flag))||values[o]===0&&values.subarray(local,flag+1).some(v=>v!==0))fail('invalid interpolation pose');
         }
@@ -973,7 +975,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         if(visual){
             if(!combinedInterpolation||!snapshot.visual||!Number.isFinite(snapshot.alpha)||snapshot.alpha<0||snapshot.alpha>1)fail('invalid combined interpolation sample');
             const sampled=values.subarray(visualMatrixOffset);
-            for(let o=0;o<matrixFloats;o+=17)if(sampled[o]!==values[o]||!sampled.subarray(o+1,o+17).every(Number.isFinite))fail('invalid combined interpolation matrix');
+            for(let o=0;o<matrixFloats;o+=17)if(sampled[o]!==values[o]||!finiteRange(sampled,o+1,o+17))fail('invalid combined interpolation matrix');
             if(snapshot.visualCamera?.guid!==snapshot.camera?.guid||snapshot.visualCamera&&['near','far','fov'].some(k=>snapshot.visualCamera.projection?.[k]!==snapshot.camera?.projection?.[k]))fail('invalid combined interpolation camera');
             validateMatrices({camera:snapshot.visualCamera},sampled);
         }else if(combinedInterpolation&&values.subarray(visualMatrixOffset).some(v=>v!==0))fail('unexpected combined interpolation matrices');
@@ -1003,15 +1005,14 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         // sampled with the existing motion/teleport safeguards, not matrix lerp.
         const motion=combinedInterpolation&&current.visual&&alpha===current.alpha;
         const consecutive=alpha<1&&previous&&current.timing.fixedFrame===previous.timing.fixedFrame+1&&current.poseEpoch===previous.poseEpoch;
-        let compatible=consecutive&&sameView(current.camera,previous.camera)&&current.values.subarray(0,matrixFloats).every((v,i)=>v===previous.values[i]);
+        let compatible=consecutive&&!motion&&sameView(current.camera,previous.camera)&&equalRange(current.values,0,previous.values,0,matrixFloats);
         if(motion&&consecutive){
             compatible=true;
             for(let o=0;o<matrixFloats;o+=17){
                 if(current.values[o]!==previous.values[o]){compatible=false;break;}
-                const now=current.values.subarray(o+1,o+17),before=previous.values.subarray(o+1,o+17),sampled=current.values.subarray(visualMatrixOffset+o+1,visualMatrixOffset+o+17);
                 // Changed exact matrix without a producer visual correction:
                 // conservatively snap (absolute setters, cuts, unknown motion).
-                if(now.some((v,i)=>v!==before[i])&&now.every((v,i)=>v===sampled[i])){compatible=false;break;}
+                if(!equalRange(current.values,o+1,previous.values,o+1,16)&&equalRange(current.values,o+1,current.values,visualMatrixOffset+o+1,16)){compatible=false;break;}
             }
         }
         const pair=consecutive&&compatible&&(!combinedInterpolation||motion);

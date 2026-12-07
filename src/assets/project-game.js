@@ -1,3 +1,4 @@
+import {readTextureBytes} from './texture-transfer.js';
 import { xactoraengine } from '../engine.js';
 import { ProjectResources, createBuiltinAssets, hudImage } from './project-resources.js';
 import { readAssetBytes } from './asset-input.js';
@@ -116,7 +117,23 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         resources=new ProjectResources(engine,createBuiltinAssets(engine.renderer),readAsset,async(id,signal)=>{
             const links=Object.hasOwn(manifest.modelLinks,id)?manifest.modelLinks[id]:[];
             const result=[];for(const key of links)result.push(decode((await readAsset(key,2*1024*1024,signal)).bytes));return result;
-        },{streamNativeModels:true});
+        },{streamNativeModels:true,textureCache:(id,slot)=>{
+            const derivative=key=>'assets/.xactora-textures/'+id+'/'+slot+'-'+key+'.ktx2';
+            const available=path=>manifest.textureDerivatives?.includes(path);
+            return {read:async(key,signal,maxBytes)=>{const path=derivative(key);return available(path)?read(path,maxBytes,signal):null;},
+                readRange:async(key,signal,{offset,length,maxBytes,version,scratch})=>{
+                    const path=derivative(key);if(!available(path))return null;
+                    const response=await fetch(new URL(safePath(path),base),{signal,headers:{Range:`bytes=${offset}-${offset+length-1}`,...(version?{'If-Range':version}:{})}});
+                    const etag=response.headers.get('etag');
+                    // A static host need not support range requests or strong ETags.
+                    // Do not buffer the unexpected full response before the legacy fallback.
+                    if(!version&&(response.status===200||response.status===206&&(!etag||!/^"[^"\r\n]+"$/.test(etag)))){await response.body?.cancel();return undefined;}
+                    const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range')??''),totalBytes=Number(match?.[3]);
+                    if(response.status!==206||!etag||version&&version!==etag||!match||Number(match[1])!==offset||Number(match[2])!==offset+length-1||!Number.isSafeInteger(totalBytes)||totalBytes>maxBytes||offset+length>totalBytes||Number(response.headers.get('content-length'))!==length){await response.body?.cancel();throw Error('Packaged BC7 range changed or invalid');}
+                    const bytes=scratch?await readTextureBytes(response.body,scratch,length):new Uint8Array(await response.arrayBuffer());
+                    return {bytes,totalBytes,version:etag,...(scratch?{scratchReused:true}:{})};
+                }};
+        }});
         if(engine.audio)engine.audio.clipLoader=(actant,options)=>resources.playAudio(actant,{...options,reuseActive:true});
         let prefabBytes=0,prefabNodes=0;
         const registeredScripts=new Set(scripts);

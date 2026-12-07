@@ -1,9 +1,12 @@
+import {RGBA_BAND_BYTES} from './texture-transfer.js';
+import {packVertices} from '../gpu/vertex-layout.js';
 import {registerGLBSourceActant} from './glb-identity.js';
 import {parseGLB,viewBytes,accessor,mirrorTrackX,nodeMatrix,prepareGLBSkins} from './glb-data.js';
 export {parseGLB,viewBytes,accessor,nodeMatrix,prepareGLBSkins,loadGLBAnimationClips} from './glb-data.js';
 import {readAssetBytes} from './asset-input.js';
 import {readGLBLightmapPackage} from './glb-lightmap-package.js';
 import {validateGLBLightmaps,applyGLBLightmaps,installGLBLightmapLayouts,prepareRegionalGLBLightmaps,matchesGLBLightmapPlacement} from './glb-lightmaps.js';
+import {VisualChunkJobs} from '../streaming/chunk-jobs.js';
 import {CooperativeWork} from '../core/cooperative-work.js';
 import {skinLODBytes} from './skin-lod.js';
 import {createGLBInstances,releaseGLBResources} from './glb-instances.js';
@@ -40,32 +43,206 @@ export function glbMaterialRecipe(asset,index,{metadataOnly=false}={}){
     }
     return {properties,maps};
 }
+// Read dimensions without allocating decoded pixels. PNG/JPEG/WebP are the supported raster sources.
+export function rasterDimensions(bytes,mime){
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),n=bytes.length;
+    let width=0,height=0;
+    if(mime==='image/png'&&n>=24&&v.getUint32(0)===0x89504e47&&v.getUint32(4)===0x0d0a1a0a&&v.getUint32(12)===0x49484452){width=v.getUint32(16);height=v.getUint32(20);}
+    else if(mime==='image/jpeg'&&n>=4&&v.getUint16(0)===0xffd8){
+        for(let i=2;i+3<n;){if(bytes[i++]!==255)break;while(i<n&&bytes[i]===255)i++;const marker=bytes[i++];if(marker===0xda||marker===0xd9||i+2>n)break;const len=v.getUint16(i);if(len<2||i+len>n)break;if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)&&len>=8){height=v.getUint16(i+3);width=v.getUint16(i+5);break;}i+=len;}
+    }else if(mime==='image/webp'&&n>=25&&v.getUint32(0)===0x52494646&&v.getUint32(8)===0x57454250){
+        for(let i=12;i+8<=n;){const type=v.getUint32(i),len=v.getUint32(i+4,true),p=i+8;if(len>n-p)break;
+            if(type===0x56503858&&len>=10){width=1+bytes[p+4]+bytes[p+5]*256+bytes[p+6]*65536;height=1+bytes[p+7]+bytes[p+8]*256+bytes[p+9]*65536;break;}
+            if(type===0x5650384c&&len>=5&&bytes[p]===47){const b=v.getUint32(p+1,true);width=(b&16383)+1;height=((b>>>14)&16383)+1;break;}
+            if(type===0x56503820&&len>=10&&bytes[p+3]===157&&bytes[p+4]===1&&bytes[p+5]===42){width=v.getUint16(p+6,true)&16383;height=v.getUint16(p+8,true)&16383;break;}i=p+len+(len%2);
+        }
+    }
+    if(!width||!height||!Number.isSafeInteger(width*height*4))throw Error('Unsupported or invalid raster dimensions');
+    return {width,height};
+}
+// Same native pipeline for embedded and extracted project raster assets.
+export async function loadRasterTexture(renderer,bytes,mime,options,work){
+    const manager=renderer.textureManager;
+    if(manager?.supportsNativeMips?.()){
+        const {width,height}=rasterDimensions(bytes,mime);
+        const decode=(input,type,settings)=>decodeRasterInWorker(renderer,input,type,settings);
+        decode.regions=(input,type,settings,consume)=>decodeRasterRegions(renderer,input,type,settings,consume);
+        try{
+            if(options.compression!==false&&manager.supportsBC7?.(width,height))return await manager.compressedRasterAsync(width,height,bytes,mime,decode,options,work);
+            return await manager.encodedAsync(width,height,bytes,mime,decode,options,work);
+        }catch(error){
+            if(mime==='image/png'&&!options.forceCompression&&options.cache?.preparePages&&['TEXTURE_PAGED_SOURCE_REQUIRED','TEXTURE_BUDGET'].includes(error.code)){
+                work.check();const pages=await options.cache.preparePages(renderer.resourcePolicy.decodedImportBudget(),work.signal);work.check();
+                throw Object.assign(Error(`Texture ${width}x${height} preserved in ${pages.columns}x${pages.rows} pages; virtual GPU residency not implemented`),{code:'TEXTURE_VIRTUAL_RESIDENCY_REQUIRED',pages});
+            }
+            throw error;
+        }
+    }
+    // CPU-only/test renderers retain their existing canonical RGBA path.
+    const {width,height,data}=await decodeGLBImage(bytes,mime,{work,direct:true});await work.checkpoint();
+    return manager?.rgbaAsync?manager.rgbaAsync(width,height,data,options,work):work.run('textureUpload',()=>renderer.createTexture(width,height,data,options));
+}
 // Preserve PNG source channels for both linear and sRGB maps; sampling performs sRGB conversion.
 // Keep the Canvas fallback on browsers without native RGB frame access.
-export async function decodeGLBImage(bytes,mimeType,{maxBytes=Infinity,work,direct=false}={}){
+// Retain native decoder backing only while a single image is being consumed.
+// The same pixel path serves full-image callers and the BC7 regional reader.
+async function openRaster(bytes,mimeType,{maxBytes=Infinity,direct=false}={}){
     if(direct&&mimeType==='image/png'&&typeof ImageDecoder!=='undefined'&&await ImageDecoder.isTypeSupported(mimeType)){
-        const decoder=new ImageDecoder({data:bytes,type:mimeType,colorSpaceConversion:'none'});let frame;
+        const decoder=new ImageDecoder({data:bytes,type:mimeType,colorSpaceConversion:'none'});let frame,keep=false;
         try{
             frame=(await decoder.decode({frameIndex:0})).image;
-            const {width,height}=frame.visibleRect;
+            const {width,height,x=0,y=0}=frame.visibleRect;
             if(width*height*4>maxBytes)throw Error('GLB decoded image budget exceeded');
             if(['RGBA','RGBX','BGRA','BGRX'].includes(frame.format)){
-                work?.reserveDecoded(width*height*4);
-                const data=new Uint8Array(width*height*4);
-                await frame.copyTo(data,{layout:[{offset:0,stride:width*4}]});
-                if(frame.format.startsWith('BG'))for(let i=0;i<data.length;i+=4){const r=data[i];data[i]=data[i+2];data[i+2]=r;}
-                if(frame.format.endsWith('X'))for(let i=3;i<data.length;i+=4)data[i]=255;
-                return {width,height,data,decoder:'image-decoder'};
+                keep=true;return {width,height,decoder:'image-decoder',async read(row,rows,scratch){
+                    const data=scratch?scratch.subarray(0,width*rows*4):new Uint8Array(width*rows*4),layout=[{offset:0,stride:width*4}];
+                    await frame.copyTo(data,{layout,...(row===0&&rows===height?{}:{rect:{x,y:y+row,width,height:rows}})});
+                    if(frame.format.startsWith('BG'))for(let i=0;i<data.length;i+=4){const r=data[i];data[i]=data[i+2];data[i+2]=r;}
+                    if(frame.format.endsWith('X'))for(let i=3;i<data.length;i+=4)data[i]=255;
+                    return data;
+                },close(){frame.close();decoder.close();}};
             }
-        }finally{frame?.close();decoder.close();}
+        }finally{if(!keep){frame?.close();decoder.close();}}
     }
     const bitmap=await createImageBitmap(new Blob([bytes],{type:mimeType}),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
-    try{const {width,height}=bitmap;if(width*height*4>maxBytes)throw Error('GLB decoded image budget exceeded');
-        work?.reserveDecoded(width*height*4);
-        const canvas=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(width,height):Object.assign(document.createElement('canvas'),{width,height}),ctx=canvas.getContext('2d',{willReadFrequently:true});
-        const read=()=>{ctx.drawImage(bitmap,0,0);return ctx.getImageData(0,0,width,height).data;},data=work?work.run('textureReadPixels',read):read();
-        return {width,height,data:new Uint8Array(data.buffer,data.byteOffset,data.byteLength),decoder:'canvas'};
-    }finally{bitmap.close();}
+    const {width,height}=bitmap;if(width*height*4>maxBytes){bitmap.close();throw Error('GLB decoded image budget exceeded');}
+    let canvas,ctx;
+    return {width,height,decoder:'canvas',read(row,rows,scratch){
+        if(!canvas){canvas=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(width,rows):Object.assign(document.createElement('canvas'),{width,height:rows});ctx=canvas.getContext('2d',{willReadFrequently:true});}
+        else if(canvas.height!==rows)canvas.height=rows;
+        ctx.globalCompositeOperation='copy';ctx.drawImage(bitmap,0,row,width,rows,0,0,width,rows);
+        const data=ctx.getImageData(0,0,width,rows).data;if(scratch){const out=scratch.subarray(0,data.byteLength);out.set(data);return out;}return new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
+    },close(){if(canvas){canvas.width=0;canvas.height=0;}bitmap.close();}};
+}
+export async function decodeGLBImage(bytes,mimeType,{maxBytes=Infinity,work,direct=false}={}){
+    const raster=await openRaster(bytes,mimeType,{maxBytes,direct});
+    try{
+        const {width,height,decoder}=raster;work?.reserveDecoded(width*height*4);
+        const data=await (work?work.run('textureReadPixels',()=>raster.read(0,height)):raster.read(0,height));return {width,height,data,decoder};
+    }finally{raster.close();}
+}
+// Worker-local decoder session, owned by the serialized resource job lease.
+let rasterSession=null;
+// CPU-only asset preparation using the existing bounded resource-worker transport.
+// No GPU objects cross threads. A browser does not fall back to blocking decode.
+export async function prepareAssetTask(_x,_z,{input,maxBytes}){
+    if(input.kind==='raster')return decodeGLBImage(input.bytes,input.mime,{direct:true,maxBytes});
+    if(input.kind==='rasterOpen'){
+        if(rasterSession)throw Error('Raster session already open');
+        rasterSession=await openRaster(input.bytes,input.mime,{direct:true,maxBytes:input.maxBytes});
+        return {width:rasterSession.width,height:rasterSession.height};
+    }
+    if(input.kind==='rasterRead'){
+        const {y,rows,scratch}=input,r=rasterSession;
+        if(!r||!Number.isInteger(y)||!Number.isInteger(rows)||y<0||rows<1||y+rows>r.height||r.width*rows*4>maxBytes)throw Error('Invalid raster region');
+        if(scratch!==undefined&&(!(scratch instanceof Uint8Array)||scratch.byteOffset!==0||scratch.byteLength!==scratch.buffer.byteLength||scratch.byteLength>maxBytes||scratch.byteLength<r.width*rows*4))throw Error('Invalid raster scratch');
+        return r.read(y,rows,scratch);
+    }
+    if(input.kind==='rasterClose'){rasterSession?.close();rasterSession=null;return null;}
+    if(input.kind==='packVertices'){const scratch=input.scratch;packVertices(new Float32Array(scratch.buffer),input.stride,scratch,input.count);return scratch;}
+    if(input.kind==='geometry'){
+        let reserved=0;
+        const asset={json:input.json,bin:input.bin,work:{reserveDecoded(n){reserved+=n;if(reserved>input.decodedLimit)throw Error('GLB aggregate decoded budget exceeded');}}};
+        const geometry=primitiveGeometry(asset,input.primitive,input.options);
+        return {geometry,reserved};
+    }
+    throw Error('Unknown asset preparation task');
+}
+async function withAssetWorker(renderer,work,operation,retain=false){
+    if(renderer.disposed)throw Error('Asset preparation disposed');
+    while(renderer.assetTask){try{await renderer.assetTask;}catch{}work.check();}
+    renderer.assetJobs??=new VisualChunkJobs({module:import.meta.url,exportName:'prepareAssetTask',resolve:()=>null,workers:1,maxBytes:renderer.resourcePolicy?.decodedImportBudget()??128*1048576,timeoutMs:120000});
+    const jobs=renderer.assetJobs;
+    const submit=async(input,transfer,maxBytes)=>{
+        work.check();const begin=performance.now();
+        try{const result=await jobs.submit(0,0,{chunkSize:1,input,transfer,maxBytes,signal:work.signal});work.check();work.texturePreparation.workerJobs++;work.texturePreparation.workerMs+=result.workerMs;work.texturePreparation.transferredBytes+=result.bytes;return result.payload;}
+        catch(error){work.texturePreparation.workerFailures++;throw error;}
+        finally{work.texturePreparation.waitMs+=performance.now()-begin;}
+    };
+    const task=Promise.resolve().then(()=>operation(submit));renderer.assetTask=task;
+    try{return await task;}
+    finally{if(renderer.assetTask===task){renderer.assetTask=null;if(!retain){jobs.close();renderer.assetJobs=null;}}}
+}
+function assetTask(renderer,work,input,transfer,maxBytes,retain=false){return withAssetWorker(renderer,work,submit=>submit(input,transfer,maxBytes),retain);}
+// No full RGBA TypedArray crosses into Main. Native decoder backing is charged
+// conservatively; one bounded pixel band is owned until its GPU upload fence.
+async function decodeRasterRegions(renderer,bytes,mime,{work,maxBytes=Infinity},consume){
+    const {width,height}=rasterDimensions(bytes,mime),size=width*height*4,row=width*4,step=Math.max(1,Math.floor(RGBA_BAND_BYTES/row)),capacity=Math.min(height,step)*row;
+    if(size>maxBytes)throw Error('GLB decoded image budget exceeded');
+    work.reserveDecoded(size);let inputReserved=false,scratchReserved=false;
+    const regions=async(info,read)=>{
+        if(info.width!==width||info.height!==height)throw Error('Decoded texture dimensions differ from source');
+        // Canvas getImageData cannot accept caller memory. Account for its one
+        // temporary band in addition to the reusable transferable scratch.
+        work.reserveDecoded(capacity*2);scratchReserved=true;
+        let scratch=new Uint8Array(capacity);
+        work.textureTransfers.rasterScratchBytes=Math.max(work.textureTransfers.rasterScratchBytes,capacity);
+        for(let y=0;y<height;y+=step){
+            const rows=Math.min(step,height-y),n=rows*row;
+            const data=await work.wait('textureRasterBandRead',()=>read(y,rows,scratch));work.check();
+            if(!(data instanceof Uint8Array)||data.byteLength!==n||data.byteOffset!==0||data.buffer.byteLength!==capacity)throw Error('Invalid raster worker band');
+            scratch=new Uint8Array(data.buffer);work.textureTransfers.rasterScratchReads++;
+            await consume(data,y,rows);
+            await work.checkpoint(true);
+        }
+    };
+    try{
+        if(typeof Worker!=='function'){
+            const raster=await work.wait('textureRasterDecode',()=>openRaster(bytes,mime,{direct:true,maxBytes}));
+            try{await regions(raster,(y,rows,scratch)=>raster.read(y,rows,scratch));}finally{raster.close();}return;
+        }
+        work.adjustInputBytes(bytes.byteLength);inputReserved=true;
+        const copy=bytes.slice();
+        await withAssetWorker(renderer,work,async submit=>{
+            const info=await work.wait('textureRasterDecode',()=>submit({kind:'rasterOpen',bytes:copy,mime,maxBytes},[copy.buffer],1));
+            await regions(info,(y,rows,scratch)=>submit({kind:'rasterRead',y,rows,scratch},[scratch.buffer],capacity));
+            await submit({kind:'rasterClose'},[],1);
+        });
+    }finally{if(inputReserved)work.adjustInputBytes(-bytes.byteLength);if(scratchReserved)work.releaseDecoded(capacity*2);work.releaseDecoded(size);}
+}
+async function decodeRasterInWorker(renderer,bytes,mime,{work,maxBytes=Infinity,direct=true}){
+    if(typeof Worker!=='function')return decodeGLBImage(bytes,mime,{work,maxBytes,direct});
+    const {width,height}=rasterDimensions(bytes,mime),size=width*height*4;
+    if(size>maxBytes)throw Error('GLB decoded image budget exceeded');
+    work.reserveDecoded(size);let inputReserved=false;
+    try{
+        work.adjustInputBytes(bytes.byteLength);inputReserved=true;
+        const copy=bytes.slice(),result=await assetTask(renderer,work,{kind:'raster',bytes:copy,mime},[copy.buffer],size);
+        if(result.width!==width||result.height!==height||result.data?.byteLength!==size)throw Error('Invalid raster worker result');
+        return result;
+    }catch(error){work.releaseDecoded(size);throw error;}
+    finally{if(inputReserved)work.adjustInputBytes(-bytes.byteLength);}
+}
+// Transfer only the buffer views needed by this primitive. The original GLB
+// stays with its caller and the worker runs the canonical geometry algorithm.
+async function geometryInWorker(renderer,asset,p,options,work){
+    if(typeof Worker!=='function')return work.run('geometry',()=>primitiveGeometry(asset,p,options));
+    const indices=[p.attributes?.POSITION,p.attributes?.NORMAL,p.attributes?.TEXCOORD_0,p.indices];
+    if(options.lightmapUV2&&!options.skinned&&!p.targets?.length)indices.push(p.attributes?.TEXCOORD_1);
+    const accessors={},views={},selected=new Map();let sourceBytes=0,decoded=0;
+    const sizes={SCALAR:1,VEC2:2,VEC3:3,VEC4:4,MAT4:16};
+    for(const index of indices){
+        if(index===undefined)continue;
+        const a=asset.json.accessors?.[index],n=sizes[a?.type];
+        if(!a||!n||!Number.isSafeInteger(a.count)||a.count<1||a.count*n>16777216)throw Error('GLB accessor no soportado');
+        decoded+=a.count*n*4;accessors[index]=a;
+        for(const v of [a.bufferView,a.sparse?.indices?.bufferView,a.sparse?.values?.bufferView])if(v!==undefined&&!selected.has(v)){
+            const data=viewBytes(asset,v);views[v]={...asset.json.bufferViews[v],byteOffset:sourceBytes};selected.set(v,data);sourceBytes+=data.byteLength;
+        }
+    }
+    const n=asset.json.accessors?.[p.attributes?.POSITION]?.count;if(!n)throw Error('GLB POSITION inválido');
+    const ix=p.indices===undefined?n:asset.json.accessors[p.indices].count;
+    decoded+=n*32+(p.indices===undefined?n*4:0)+(n<=65536?ix*2:0);
+    work.reserveDecoded(decoded);let inputReserved=false;
+    try{
+        work.adjustInputBytes(sourceBytes);inputReserved=true;
+        const bin=new Uint8Array(sourceBytes);for(const [v,data] of selected)for(let offset=0;offset<data.byteLength;offset+=262144){work.run('geometrySourceCopy',()=>bin.set(data.subarray(offset,offset+262144),views[v].byteOffset+offset));const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;}
+        const result=await assetTask(renderer,work,{kind:'geometry',json:{accessors,bufferViews:views,buffers:[{byteLength:sourceBytes}]},bin,primitive:p,options,decodedLimit:decoded},[bin.buffer],decoded);
+        if(result.reserved!==decoded||!(result.geometry.vertices instanceof Float32Array)||!(result.geometry.indices instanceof Uint16Array||result.geometry.indices instanceof Uint32Array))throw Error('Invalid geometry worker result');
+        const g=result.geometry,retained=g.vertices.byteLength+g.indices.byteLength+(g.uv2?.byteLength??0);
+        work.releaseDecoded(decoded-retained);return g;
+    }catch(error){work.releaseDecoded(decoded);throw error;}
+    finally{if(inputReserved)work.adjustInputBytes(-sourceBytes);}
 }
 export function primitiveGeometry(asset,p,{skinned=false,allowMorphFallback=false,lightmapUV2=false}={}){
     if((p.mode??4)!==4||(!allowMorphFallback&&p.targets?.length)||(!skinned&&(p.attributes?.JOINTS_0!==undefined||p.attributes?.WEIGHTS_0!==undefined)))throw Error('GLB: triángulos sin morph targets; skin requiere nodo con skin');
@@ -102,9 +279,9 @@ export async function loadGLB(engine,input,options={}){
     const work=new CooperativeWork(engine);let model,success=false;const signal=options.signal,abort=()=>work.abort(signal.reason);
     if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});engine._activeGLBImports?.add(work);
     try{model=await importGLB(engine,input,options,work);success=true;return model;}
-    finally{work.releaseInput();work.releaseDecoded();signal?.removeEventListener('abort',abort);engine._activeGLBImports?.delete(work);const report={...work.report(),success};engine.lastGLBImport=report;if(model)model.importPerformance=report;}
+    finally{const r=engine.renderer;if(r&&!r.assetTask){r.assetJobs?.close();r.assetJobs=null;}work.releaseInput();work.releaseDecoded();signal?.removeEventListener('abort',abort);engine._activeGLBImports?.delete(work);const report={...work.report(),success};engine.lastGLBImport=report;if(model)model.importPerformance=report;}
 }
-async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions={},name='GLB model',strict=false,sharePose=true,animatedLOD,skinLODOptions={},streaming='auto',streamingOptions={},lightmapUV2=false,bakedLightmaps=null,specularAA=undefined,weatherExposure=0,materialOverrides=null,prepareImport=null,maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576}={},work){
+async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions={},name='GLB model',strict=false,sharePose=true,animatedLOD,skinLODOptions={},streaming='auto',streamingOptions={},lightmapUV2=false,bakedLightmaps=null,specularAA=undefined,weatherExposure=0,materialOverrides=null,prepareImport=null,textureCache=null,forceCompression=false,maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576}={},work){
     const inputBytes=await readAssetBytes(input,{maxBytes:maxInputBytes,label:'GLB',signal:work.signal,work});work.input={bytes:inputBytes.byteLength,limit:maxInputBytes};
     const asset=work.run('parseGLB',()=>parseGLB(inputBytes)),j=asset.json,r=engine.renderer,meshCache=new Map(),materials=new Map(),images=new Map(),textureOwner={},bakeOwner=bakedLightmaps?{}:null,warnings=[],impostorActants=[],streamed=new Map();
     // Trusted authoring callers resolve borrowed materials from the admitted JSON.
@@ -127,7 +304,7 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
     let bake=null,regional=null;const regionalRequested=streaming!==false&&streamingOptions.lightmaps===true&&!!engine.staticStreaming?.procedural;const bakeActants=bakedLightmaps?new Map():null;
     if(bakedLightmaps)try{bake=await validateGLBLightmaps(inputBytes,asset,order,await readGLBLightmapPackage(bakedLightmaps,work),r,regionalRequested);work.check();}catch(error){work.check();warnings.push('GLB lightmap fallback: '+error.message);}
     // Validate every used primitive before allocating GPU resources.
-    for(const i of order){const node=j.nodes[i];if(node.mesh===undefined)continue;const primitives=j.meshes?.[node.mesh]?.primitives;if(!primitives)throw Error('GLB mesh inválida');for(let k=0;k<primitives.length;k++){const p=primitives[k],key=`${node.mesh}:${k}`,skinned=node.skin!==undefined;if(!geometries.has(key)){if(p.attributes.TANGENT!==undefined)compatibility.authoredTangentPrimitives++;if(p.targets?.length){compatibility.morphPrimitives++;compatibility.morphTargets+=p.targets.length;compatibility.morphTangentTargets+=p.targets.filter(t=>t.TANGENT!==undefined).length;}geometries.set(key,work.run('geometry',()=>primitiveGeometry(asset,p,{skinned,allowMorphFallback:true,lightmapUV2:lightmapUV2||bake?.meshKeys.has(key)})));}if(p.targets?.length&&!morphData.has(key))morphData.set(key,await morphPrimitiveAsync(asset,p,geometries.get(key),{maxBytes:Math.min(r.device?.limits.maxStorageBufferBindingSize??134217728,r.device?.limits.maxBufferSize??134217728)},work));if(skinned){const sk=`${node.skin}:${key}`;if(!skinData.has(sk))skinData.set(sk,work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin))));}else if(p.attributes.JOINTS_0!==undefined||p.attributes.WEIGHTS_0!==undefined)throw Error('GLB skin attributes sin skin');await work.checkpoint();}}
+    for(const i of order){const node=j.nodes[i];if(node.mesh===undefined)continue;const primitives=j.meshes?.[node.mesh]?.primitives;if(!primitives)throw Error('GLB mesh inválida');for(let k=0;k<primitives.length;k++){const p=primitives[k],key=`${node.mesh}:${k}`,skinned=node.skin!==undefined;if(!geometries.has(key)){if(p.attributes.TANGENT!==undefined)compatibility.authoredTangentPrimitives++;if(p.targets?.length){compatibility.morphPrimitives++;compatibility.morphTargets+=p.targets.length;compatibility.morphTangentTargets+=p.targets.filter(t=>t.TANGENT!==undefined).length;}geometries.set(key,await geometryInWorker(r,asset,p,{skinned,allowMorphFallback:true,lightmapUV2:lightmapUV2||bake?.meshKeys.has(key)},work));}if(p.targets?.length&&!morphData.has(key))morphData.set(key,await morphPrimitiveAsync(asset,p,geometries.get(key),{maxBytes:Math.min(r.device?.limits.maxStorageBufferBindingSize??134217728,r.device?.limits.maxBufferSize??134217728)},work));if(skinned){const sk=`${node.skin}:${key}`;if(!skinData.has(sk))skinData.set(sk,work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin))));}else if(p.attributes.JOINTS_0!==undefined||p.attributes.WEIGHTS_0!==undefined)throw Error('GLB skin attributes sin skin');await work.checkpoint();}}
     if(bake?.layouts.size)try{work.run('lightmapLayouts',()=>installGLBLightmapLayouts(bake,geometries,r));}catch(error){work.check();bake=null;warnings.push('GLB lightmap fallback: '+error.message);}
     if(compatibility.authoredTangentPrimitives)warnings.push(`Tangentes GLB explícitas omitidas: ${compatibility.authoredTangentPrimitives}; el motor deriva tangentes de posición/UV`);
     if(compatibility.morphTangentTargets)warnings.push(`Morph tangents omitidos: ${compatibility.morphTangentTargets}; el motor deriva tangentes de posición/UV`);
@@ -137,7 +314,7 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
     if(compatibility.omittedClips)warnings.push(`Clips sin canales esqueléticos compatibles omitidos: ${compatibility.omittedClips}`);
     if(rigs.size&&!r.skinning)throw Error('GLB skin requiere GPU Skinning');
     async function texture(info,colorSpace,normal=false){if(!info)return undefined;const {texture:t,index,image:im,bytes}=glbTextureSource(asset,info),key=`${index}:${colorSpace}:${normal}`;if(images.has(key))return images.get(key);let handle;
-        if(im.mimeType==='image/ktx2'){await work.checkpoint();handle=await r.loadKTX2(bytes,{colorSpace,owner:textureOwner});work.check();}else{const {width,height,data:rgba}=await decodeGLBImage(bytes,im.mimeType,{work,direct:true});await work.checkpoint();handle=r.textureManager?.rgbaAsync?await r.textureManager.rgbaAsync(width,height,rgba,{colorSpace,normal,owner:textureOwner},work):work.run('textureUpload',()=>r.createTexture(width,height,rgba,{colorSpace,normal,owner:textureOwner}));}
+        if(im.mimeType==='image/ktx2'){await work.checkpoint();handle=await r.loadKTX2(bytes,{colorSpace,owner:textureOwner});work.check();}else handle=await loadRasterTexture(r,bytes,im.mimeType,{colorSpace,normal,owner:textureOwner,cache:textureCache?.(index),forceCompression},work);
         if(t.sampler!==undefined)warnings.push('Sampler GLB usa filtrado y wrap global del motor');images.set(key,handle);return handle;}
     async function material(index){if(materials.has(index))return materials.get(index);if(materialOverrides?.has(index)){const mat=materialOverrides.get(index);if(!r.materials.has(mat))throw Error('Invalid borrowed GLB material');materials.set(index,mat);return mat;}const {properties,maps}=glbMaterialRecipe(asset,index);
         const config={textureStreaming:true,specularAA,weatherExposure,...properties};
@@ -162,6 +339,14 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
             for(const l of levels){if(r.disposed){diagnostic.reason='disposed';break;}const bytes=skinLODBytes(l)+(4-l.geometry.indices.byteLength%4)%4;if(bytes>explicitRemaining||reservation&&!reservation.canFit(bytes)){diagnostic.reason='budget';break;}await work.checkpoint();const child=work.run('skinLODUpload',()=>r.skinning.createAsset(l.geometry,l.joints,l.weights,a.skeleton,l.morph));child.lodErrorRatio=l.geometry.lodErrorRatio;try{reservation?.commit([child.vertex,child.index,child.influence,child.morphBuffer]);r.skinning.addLOD(a,child);}catch(error){r.skinning.releaseAsset(child);throw error;}explicitRemaining-=bytes;diagnostic.generatedTriangles.push(child.indexCount/3);diagnostic.residentBytes+=child.vertex.size+child.index.size+child.influence.size+(child.morphBuffer?.size??0);}}
         catch(error){diagnostic.reason='error';warnings.push(`Skin LOD conserva niveles válidos: ${error.message}`);}finally{reservation?.close();}}
 
+    async function createRigidMesh(geometry,consumeGeometry=false){
+        const options={autoLOD,lodOptions,consumeGeometry};
+        if(typeof Worker==='function')options.packChunk=async(scratch,stride,count)=>{
+            const size=scratch.byteLength,result=await assetTask(r,work,{kind:'packVertices',scratch,stride,count},[scratch.buffer],size,true);
+            if(!(result instanceof Uint8Array)||result.byteLength!==size)throw Error('Invalid packed vertex worker result');return result;
+        };
+        await work.checkpoint();return r.createMeshAsync?await r.createMeshAsync(geometry,options,work):work.run('meshUpload',()=>r.createMesh(geometry,options));
+    }
     async function visit(index,parent){await work.checkpoint();if(visited.has(index)||!j.nodes?.[index])throw Error('GLB nodo inválido/cíclico');visited.add(index);const node=j.nodes[index],e=work.run('actant',()=>{const e=engine.createActant(node.name??`Node ${index}`);parent.addChild(e);registerGLBSourceActant(root,e,`node:${index}`);e.transform.setLocalMatrix(nodeMatrix(node));return e;});if(node.mesh!==undefined){const primitives=j.meshes[node.mesh].primitives;let owner=e;const morphInfo=morphNodes.get(index),rigKey=node.skin??morphInfo?.key;let morphState=null;if(rigKey!==undefined){let actor=actors.get(rigKey);if(!actor){const rig=rigs.get(rigKey);actor=engine.createActant(`Skin ${rigKey}`);(node.skin!==undefined?root:e).addChild(actor);registerGLBSourceActant(root,actor,typeof rigKey==='number'?`skin:${rigKey}`:rigKey);actor.addComponent('animator',{skeleton:rig.skeleton,clip:rig.clips[0]??null,loop:true,_renderOnly:true});actors.set(rigKey,actor);}owner=actor;if(morphInfo){morphState=new MorphState(morphInfo.defaults,morphInfo.names,morphInfo.tracks);morphStates.set(index,morphState);}}
         for(let i=0;i<primitives.length;i++){const key=`${node.mesh}:${i}`,geometry=geometries.get(key),mat=await material(primitives[i].material);let mesh;
         if(regional?.assets.has(key)){
@@ -176,11 +361,21 @@ async function importGLB(engine,input,{autoLOD=true,autoImpostor=true,lodOptions
             }
             const pageAsset=streamed.get(key);if(pageAsset){const child=engine.createActant(`Primitive ${i}`);owner.addChild(child);registerGLBSourceActant(root,child,`primitive:${index}:${i}`);child._streamAsset={asset:pageAsset,config:{material:mat}};continue;}
         }
-        const residentGeometry=geometries.get(key);if(rigKey!==undefined){const sk=`${node.skin??'morph'}:${key}`;let a=skinAssets.get(sk);if(!a){let d=skinData.get(sk);if(!d){const n=geometry.vertices.length/8;d={joints:new Uint8Array(n*4),weights:new Float32Array(n*4)};for(let k=0;k<n;k++)d.weights[k*4]=1;}await work.checkpoint();a=work.run('skinUpload',()=>r.skinning.createAsset(geometry,d.joints,d.weights,rigs.get(rigKey).skeleton,morphData.get(key)));skinAssets.set(sk,a);await buildSkinLOD(a,geometry,d,morphData.get(key));}mesh=r.skinning.createMesh(a,owner,morphState,{sharePose});skinMeshes.add(mesh);}else{mesh=meshCache.get(key);if(!mesh){await work.checkpoint();mesh=work.run('meshUpload',()=>r.createMesh(residentGeometry,{autoLOD,lodOptions}));meshCache.set(key,mesh);}}work.run('actant',()=>{const child=engine.createActant(`Primitive ${i}`);owner.addChild(child);registerGLBSourceActant(root,child,`primitive:${index}:${i}`);child.addComponent('render',{mesh,material:mat,impostor:rigKey===undefined&&autoImpostor});if(autoImpostor&&rigKey===undefined)impostorActants.push(child);if(bake?.keys.has(index+':'+i))bakeActants.set(index+':'+i,child);});await work.checkpoint();}}
+        const residentGeometry=geometries.get(key);if(rigKey!==undefined){const sk=`${node.skin??'morph'}:${key}`;let a=skinAssets.get(sk);if(!a){let d=skinData.get(sk);if(!d){const n=geometry.vertices.length/8;d={joints:new Uint8Array(n*4),weights:new Float32Array(n*4)};for(let k=0;k<n;k++)d.weights[k*4]=1;}await work.checkpoint();a=work.run('skinUpload',()=>r.skinning.createAsset(geometry,d.joints,d.weights,rigs.get(rigKey).skeleton,morphData.get(key)));skinAssets.set(sk,a);await buildSkinLOD(a,geometry,d,morphData.get(key));}mesh=r.skinning.createMesh(a,owner,morphState,{sharePose});skinMeshes.add(mesh);}else{mesh=meshCache.get(key);if(!mesh){await work.checkpoint();mesh=await createRigidMesh(residentGeometry);meshCache.set(key,mesh);}}work.run('actant',()=>{const child=engine.createActant(`Primitive ${i}`);owner.addChild(child);registerGLBSourceActant(root,child,`primitive:${index}:${i}`);child.addComponent('render',{mesh,material:mat,impostor:rigKey===undefined&&autoImpostor});if(autoImpostor&&rigKey===undefined)impostorActants.push(child);if(bake?.keys.has(index+':'+i))bakeActants.set(index+':'+i,child);});await work.checkpoint();}}
         for(const c of node.children??[])await visit(c,e);}
     let destroyed=false;function destroy(){if(destroyed)return;destroyed=true;root.destroy();for(const a of streamed.values())manager?.discard(a);for(const m of skinMeshes)r.skinning.releaseMesh(m);releaseGLBResources(r,skinAssets.values(),ownedMaterials(),meshCache.values(),textureOwner,bakeOwner);}
     try{
         if(bake&&regionalRequested)try{regional=await prepareRegionalGLBLightmaps(manager,bake,geometries,j,work);for(const [key,a] of regional.assets)streamed.set(key,a);}catch(error){work.check();warnings.push('GLB lightmap regional fallback: '+error.message);}
+        // For exclusively rigid non-streamed imports, publish resident buffers
+        // before texture decode; no raw geometry needs to coexist with raster staging.
+        if(!eligible&&!bake&&!rigs.size&&r.createMeshAsync){
+            for(const [key,geometry] of geometries){
+                const retained=geometry.vertices.byteLength+geometry.indices.byteLength+(geometry.uv2?.byteLength??0);
+                meshCache.set(key,await createRigidMesh(geometry,true));geometries.delete(key);
+                if(!autoLOD)work.releaseDecoded(retained);
+            }
+            await work.checkpoint(true);
+        }
         for(const i of scene.nodes??[])await visit(i,root);await work.checkpoint();
         if(regional&&[...regional.claims].some(([key,c])=>!matchesGLBLightmapPlacement(bakeActants.get(key),c.matrix))){for(const e of bakeActants.values())delete e._streamAsset.config.lightmap;warnings.push('GLB lightmap fallback: receiver placement mismatch');}
         if(bake&&!regional)try{

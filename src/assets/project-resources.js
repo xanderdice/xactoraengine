@@ -1,5 +1,5 @@
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
-import { decodeGLBImage, materialMapColorSpace } from './glb.js';
+import { loadRasterTexture, materialMapColorSpace } from './glb.js';
 import { releaseGLBResources } from './glb-instances.js';
 import { materialSnapshot, createAuthoredMaterial, textureMime, isMaterialAsset, sameMaterialMaps } from './material-document.js';
 import { CooperativeWork } from '../core/cooperative-work.js';
@@ -23,7 +23,7 @@ export async function hudImage(read,id,signal){
 // Keep the actual importer ownership alive, without rendering its template root.
 // All authored instances reference the same engine-owned meshes and materials.
 export class ProjectResources {
-    constructor(engine,builtins,read,modelLinks=async()=>[],{streamNativeModels=false}={}){this.streamNativeModels=streamNativeModels;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
+    constructor(engine,builtins,read,modelLinks=async()=>[],{streamNativeModels=false,textureCache=null}={}){this.streamNativeModels=streamNativeModels;this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
     async prepare(document,session=null,signal){
         const retained=new Set(this.loaded.keys()),staged=[];
         try{
@@ -85,12 +85,9 @@ export class ProjectResources {
                     const bytes=assetBytes(file);work.adjustInputBytes(bytes.byteLength);
                     let handle;
                     try{
-                        const options={owner,colorSpace,normal};
+                        const options={owner,colorSpace,normal,cache:this.textureCache?.(id,'image'),forceCompression:file.reimport===true};
                         if(mime==='image/ktx2')handle=await r.loadKTX2(bytes,options);
-                        else{
-                            const {width,height,data}=await decodeGLBImage(bytes,mime,{work,direct:true,maxBytes:r.resourcePolicy.decodedImportBudget()});
-                            handle=await r.textureManager.rgbaAsync(width,height,data,options,work);
-                        }
+                        else handle=await loadRasterTexture(r,bytes,mime,options,work);
                         work.check();recipes.set(key,handle);
                     }finally{work.releaseInput();}
                 }
@@ -116,7 +113,7 @@ export class ProjectResources {
         if(!/\.glb$/i.test(file.path))throw Error('Expected GLB or material asset');
         let animated;
         const canonical=new Map();
-        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,
+        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,textureCache:index=>this.textureCache?.(id,'image'+index),forceCompression:file.reimport===true,
             prepareImport:async(json,signal)=>{
                 animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
                 if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');

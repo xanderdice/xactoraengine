@@ -1,7 +1,7 @@
 import {registerGLBSourceActant} from '../../src/assets/glb-identity.js';
 import {createAnimationRig} from '../../src/animation/pose.js';
 import {World} from '../../src/core/world.js';
-import {serializeScene} from '../../src/core/scene.js';
+import {serializeScene,sceneLimits} from '../../src/core/scene.js';
 import {Script} from '../../src/core/scripts.js';
 
 const patrol='asset-00000000-0000-0000-0000-000000000101';
@@ -431,4 +431,36 @@ export function makeWorkerComparisonScene(){
         comparison.entities[guid]={resource_id:guid,name:'Comparison box',enabled:true,parent:comparison.root,children:[],position:[(i%16-8)*.6,.25,Math.floor(i/16)*.6+3],rotation:[0,0,0],scale:[.3,.5,.3],components:{render:{...comparison.entities['worker-floor'].components.render,castShadows:false}}};
     }
     return comparison;
+}
+
+// Count the authoritative Worker roster, including generated GLB nodes and
+// the three support Actants. Fill the remainder with rigid boxes, not fake rigs.
+export function makeWorkerScalabilityScene(count,variant,{modelNodes=0,joints=0,morphWeights=0,clips=0}={}){
+    if(!Number.isInteger(count)||count<3||count>sceneLimits.maxActants||!['static','physics','animated'].includes(variant))throw Error('Invalid scalability workload');
+    const root='scale-root',camera='scale-camera',floor='scale-floor';
+    const entities={},children=[camera,floor];
+    const node=(id,parent,position,scale,components)=>({resource_id:id,name:id,enabled:true,parent,children:[],position,rotation:[0,0,0],scale,components});
+    const render={enabled:true,mesh:'box',material:'mat',color:[.7,.8,.9,1],castShadows:false};
+    entities[root]={...node(root,null,[0,0,0],[1,1,1],{light:{enabled:true,type:'directional',direction:[-.4,-.9,-.2],intensity:3,castShadows:false}}),children};
+    entities[camera]=node(camera,root,[0,100,-100],[1,1,1],{camera:{enabled:true,target:[0,0,0],near:.1,far:300,fov:60}});
+    entities[floor]=node(floor,root,[0,-.25,0],[100,.5,100],{render,...(variant==='physics'?{collider:{enabled:true,type:'box',halfExtents:[.5,.5,.5]}}:{})});
+    let animated=0;
+    if(variant==='animated'){
+        if(![modelNodes,joints,morphWeights,clips].every(Number.isInteger)||modelNodes<1||joints<1||morphWeights<0||clips<2)throw Error('Invalid scalability GLB layout');
+        animated=Math.floor((count-3)/modelNodes);
+        // These limits are enforced by the existing Worker deformation layout.
+        // Do not reduce the requested count or silently replace an over-budget rig.
+        if(animated*joints>10000||animated*morphWeights>10000)return {status:'budget-limited',reason:'Worker deformation layout limit',count,variant,animated,joints:animated*joints,morphWeights:animated*morphWeights};
+    }
+    const rigid=count-3-animated*modelNodes,actors=animated+rigid,side=Math.ceil(Math.sqrt(actors));
+    for(let i=0;i<actors;i++){
+        const id='scale-'+i,position=[(i%side-(side-1)/2)*1.2,.6, (Math.floor(i/side)-(side-1)/2)*1.2];
+        const native=i<animated;
+        const components=native?{}:{render,...(variant==='physics'?{collider:{enabled:true,type:'box',halfExtents:[.5,.5,.5]},rigidbody:{enabled:true,type:'dynamic',mass:1,allowSleep:false}}:{})};
+        entities[id]=node(id,root,position,native?[1,1,1]:[.45,.45,.45],components);
+        if(native)entities[id].model={asset:'robot',clip:1+i%(clips-1)};
+        children.push(id);
+    }
+    return {status:'ready',count,variant,animated,rigid,dynamicBodies:variant==='physics'?rigid:0,modelNodes:variant==='animated'?modelNodes:0,joints:animated*joints,morphWeights:animated*morphWeights,
+        document:{version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root,entities}};
 }

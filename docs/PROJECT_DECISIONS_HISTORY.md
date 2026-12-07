@@ -2,6 +2,26 @@
 
 Contenido específico trasladado de AGENTS.md por decisión del operador. Las entradas describen contratos de sus respectivas versiones; cuando haya diferencias, prevalece la decisión vigente del operador y la documentación técnica más reciente. Las reglas universales y de autorización permanecen en AGENTS.md.
 
+## 0.9.161 — Estabilización
+
+- Operador confirma visualmente Krampus BC7 4K y autoriza corregir EEXIST, persistencia KTX2, subida incremental, inventario y anomalía de muestreo. No ampliar arquitectura virtual aún. Ver CONTINUITY_09161.md.
+
+## 0.9.160 — Resolución nativa y compresión GPU
+
+- El operador exige mip 0 completo por defecto; no bajar dimensiones por presión de memoria. Autoriza compresor de bloques WGSL, derivados persistentes junto al original, recodificación al reimportar, preparación paginada y CPU de importación en Worker. La nueva decisión reemplaza la admisión adaptativa .159 y la restricción previa de compresión únicamente al exportar. Ver TEXTURES_09160.md.
+
+## 0.9.158 — Inventario GPU y medición de escalabilidad
+
+- El operador autoriza exclusivamente diagnóstico de diferencia GPU en streaming y benchmark 1.000/2.500/5.000 Actantes, variantes estática, física y animada. Reutilizar Unified Update y runtime Worker; conservar recursos y calidad productivos. Presupuestos centrales, estados medidos/omitidos/interrumpidos explícitos. No atribuir sin datos ni modificar producción sin causa. Ver EDITOR_09158.md.
+
+## 0.9.157 — Optimización quirúrgica de física e instancias
+
+- El operador autoriza sólo reutilización de almacenamiento temporal en el solver/pipeline físico y seguimiento de instancias modificadas. Preservar orden y precisión matemática, API, visibilidad, jerarquía, interpolación, ownership, Clock y fences. Mantener el laboratorio único; no introducir SAB, VAT, SoA global ni nuevas dependencias. Ver EDITOR_09157.md.
+
+## 0.9.156 — Pacing de presentación Worker
+
+- Por continuidad del operador, corregir pérdida de cadencia sin tocar Clock, cambiar calidad ni reintroducir gameplay main. El diagnóstico físico .155 y la prueba virtual justifican separar fase rAF del instante de envío. Mantener un solo intercambio, observar y descartar callbacks ocupados sin encolar capturas. Telemetría en el laboratorio único; no declarar recuperación física hasta recibir .156 de Lenovo. Ver EDITOR_09156.md.
+
 ## 0.9.155 — Archivos editables y separadores en Play
 
 - El operador solicita edición al seleccionar cualquier formato admitido, MD/TXT, insignia de dependencia para scripts asignados y separadores utilizables durante el juego. Ver EDITOR_09155.md para las protecciones de documentos administrados y validación de autoría.
@@ -264,3 +284,8 @@ El operador solicita código con colores de sintaxis, sin glow ni bloom en texto
 ## 0.9.154 — Editor multilenguaje y delimitadores
 
 El operador solicita resaltar llaves como VS Code y permitir edición de JSON, HTML y CSS con errores señalados en el código. Se amplía el mismo editor y servicio de archivos; análisis automático acotado sin ejecutar contenido. Los manifiestos y documentos managed siguen protegidos. Ver EDITOR_09154.md.
+
+
+## 0.9.159 — Native Texture Pipeline
+
+Operador autoriza fase 1: fuentes nativas intactas; residencia limitada por hardware y restaurable, generación GPU, miniaturas directas, límite efectivo WebGPU. Prohíbe codificación Basis CPU/WASM en importación en vivo. Evaluación BC1/BC4/BC7 nativa sólo como diseño, sin codec ni dependencia nueva. Fase paginada/virtual posterior. Ver TEXTURES_09159.md.

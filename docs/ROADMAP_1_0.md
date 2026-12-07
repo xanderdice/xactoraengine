@@ -1,3 +1,44 @@
+# Xactora Engine 0.9.166 — Candidata de consolidación
+
+- [Continuidad .166](CONTINUITY_09166.md): streaming por visibilidad/TTL sobre el planificador compartido, caché acotada, presión y retiro GPU; regresiones locales aprobadas. .165 PASS funcional físico, con objetivo rAF frío 133,37 ms fuera de rango; conservar pipeline de importación. .166 no se certifica físicamente hasta recibir el único JSON Unified Update con Krampus y verificar visualmente la escena. No confundir throughput de envíos, heap muestreado o inventario propio con FPS/RAM/VRAM físicos.
+- Prioridad tras aprobación: checkpoint funcional, no ampliar alcance de forma automática. Orden propuesto y sujeto a autorización de arquitectura: .167 LOD/sombras (conservar calidad); .168 snapshots incrementales; .169 física/animación masiva; .170 auditoría integral. Permanecen diferidos VT real, formatos adicionales, backing persistente por página, IK/root motion, GI avanzada y certificación móvil. No se inicia aquí ninguna de esas fases.
+
+# Xactora Engine 0.9.165 — Candidata de cierre de importación
+
+- [Continuidad .165](CONTINUITY_09165.md): verificar físicamente bandas adaptativas, scratch de raster y recarga KTX2, <32 ms por segmento, BC7 bit-exact y 25 subsecciones Worker. La .164 pasó funcionalmente y redujo rAF máximo a 99,99 ms, pero maxSliceMs fue 68,395. Streaming por visibilidad/TTL pospuesto a .166 después de esta validación. No prometer límite absoluto de driver/GC.
+
+# Xactora Engine 0.9.163 — Candidata de geometría compacta
+
+- [Continuidad .163](CONTINUITY_09163.md): repetir auditoría UHD 605 y prueba visual; validar layout 20/24 B, picos heap/importación fría, cache KTX2 y 25 subsecciones Worker. No certificar tiempo máximo de GPU ni heap físico con pruebas simuladas. Mantener originales y resolución nativa. LOD/sombras, snapshots, física y VT pendientes.
+
+# Xactora Engine 0.9.162 — Candidata de memoria persistente
+
+- [Continuidad .162](CONTINUITY_09162.md): validar carga fría y recarga BC7 nativa en UHD 605, reserva explícita por rangos, memoria CPU recuperable y timeline; conservar la política de resolución. LOD/sombras, snapshots incrementales, física, codecs adicionales y residencia virtual siguen pendientes.
+
+# Xactora Engine 0.9.161 — Candidata de estabilización
+
+- [Continuidad .161](CONTINUITY_09161.md): completar auditoría física de caché, reimportación, geometría, inventario y escalabilidad antes de ampliar virtual texturing.
+
+# Xactora Engine 0.9.160 — Candidata experimental Native BC7 & Paged Sources
+
+- [Contrato](TEXTURES_09160.md): el operador reemplaza la política de reducción automática de mips y autoriza compresión GPU durante preparación. Validar BC7 real, calidad, tiempo, caché y Krampus bajo 96 MiB; completar formatos móviles, paginación de otros formatos y residencia virtual antes de declarar soporte universal. No alterar presupuestos ni Clock.
+
+# Xactora Engine 0.9.159 — Candidata Native Texture Pipeline
+
+- [Contrato](TEXTURES_09159.md): validar .159 físicamente con Unified Update y Krampus original; mantener fuentes intactas, budgets y runtime Worker. Fase siguiente: fuentes persistentes paginadas y residencia virtual 16K/32K, con autorización específica de los cambios de muestreo cuando corresponda. Evaluar compresión GPU sólo como preparación opcional de exportación, no codificar en carga en vivo. Continúan pendientes snapshots incrementales, culling de poses y escalabilidad física según .158. No certificar 1.0.
+
+# Xactora Engine 0.9.158 — Candidata GPU Inventory & Worker Scalability
+
+- [Checkpoint](EDITOR_09158.md): .157 validada físicamente (59,21 envíos/s); registrar inventario y resolución de streaming; medir nueve escenarios Worker con budgets existentes, sin cambiar producción ni hacer nuevas optimizaciones. Analizar JSON físico y localizar cuello de botella antes de elegir cambios. La causa histórica exacta de +3.201.036 B no está certificada. No afirmar escalabilidad física sin resultados.
+
+# Xactora Engine 0.9.157 — Candidata Physics Hot Path & Dirty Instances
+
+- [Checkpoint](EDITOR_09157.md): .156 física aprobada, déficit de pacing reducido a −1,21%. Implementadas exclusivamente las prioridades 1 (scratch físico) y 2 (dirty tracking de instancias). Comparar nuevo JSON Unified Update con .156 en Lenovo, observar P95/P99, pasos descartados, costes de física y contadores de instancias. Medir GC y cargas representativas antes de más cambios. No introducir SAB, VAT, SoA general, nuevas políticas de calidad ni fallback main.
+
+# Xactora Engine 0.9.156 — Candidata Worker Presentation Pacing
+
+- [Checkpoint](EDITOR_09156.md): .155 física Lenovo aprobada funcionalmente pero déficit gráfico Worker −41,80%. Defecto de pacing reproducido y corregido en pruebas virtuales, conservando arquitectura única; nuevas métricas en el mismo Unified Update. Prioridad: repetir informe físico ABBA en Lenovo, comparar contra .155 y medir callbacks ocupados, intercambio y aplicación. No declarar recuperación física, 1.0 ni certificar móvil. Mantener tareas de estabilización; no activar selector o fallback main. HDR opaque, memoria y demás pendientes sólo después de evaluar el pacing.
+
 # Xactora Engine 0.9.155 — Candidata Editable Project Text & Game Splitters
 
 - [Checkpoint](EDITOR_09155.md): edición segura de escenas JSON y prefabs, soporte MD/TXT, marca de dependencias JS y ajuste de viewport durante Play. Continuar estabilización y validación física.

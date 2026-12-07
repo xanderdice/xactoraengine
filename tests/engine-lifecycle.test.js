@@ -249,8 +249,28 @@ test('opt-in Engine worker scene automatically pumps controls, independent of GP
   const comparison=await auditRuntimeComparison(e,comparisonScene,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{windowMs:180,warmupMs:80});
   assert.equal(comparison.passed,true);assert.deepEqual(comparison.results.map(r=>r.mode),['main','worker','worker','main']);
   assert.ok(comparison.results.every(r=>r.frames>1&&r.fixedSteps>0&&r.droppedSimulationTime===0&&r.frameIntervalsMs.samples===r.frames-1));
-  assert.ok(comparison.results.filter(r=>r.mode==='worker').every(r=>r.snapshotBytes>0));assert.equal(e.world.actants.size,1);assert.equal(e.scripts.types.size,0);assert.deepEqual(errors,[]);
+  assert.ok(comparison.results.filter(r=>r.mode==='worker').every(r=>{
+   const p=r.workerPipeline;
+   return r.snapshotBytes>0&&r.rafCallbacks>0&&r.pacingSkips>=0&&r.presentationSkips>=0&&p.busyCallbacks>=0&&p.snapshots>0&&p.polls>=0&&
+    ['snapshotRoundTripMeanMs','snapshotPackMeanMs','snapshotReceiveAgeMeanMs','snapshotReconcileApplyMeanMs','snapshotSubmitAgeMeanMs'].every(k=>Number.isFinite(p[k])&&p[k]>=0)&&
+    (p.polls===0?p.pollRoundTripMeanMs===null:Number.isFinite(p.pollRoundTripMeanMs)&&p.pollRoundTripMeanMs>=0);
+  }));assert.equal(e.world.actants.size,1);assert.equal(e.scripts.types.size,0);assert.deepEqual(errors,[]);
   console.log('Runtime comparison (Node simulated GPU)',JSON.stringify(comparison));
+  const {makeWorkerScalabilityScene}=await import('../editor/audits/worker-scene-fixture.js');
+  const {auditGPUInventory,auditBudget}=await import('../editor/audits/worker-scene-audit.js');
+  const renderer=e.renderer,resources=renderer.resources;
+  Object.assign(renderer.canvas,{width:320,height:240,clientWidth:320,clientHeight:240});
+  const marker=resources.track({format:'rgba16float',width:320,height:240,depthOrArrayLayers:1,mipLevelCount:1,sampleCount:1,destroy(){}},614400,'audit HDR fixture');
+  const inventory=auditGPUInventory(renderer);assert.equal(inventory.trackedBytes,resources.bytes);assert.equal(inventory.byResource.find(x=>x.label==='audit HDR fixture').bytes,614400);
+  assert.equal(auditBudget(renderer).withinBudget,true);
+  resources.release(marker);
+  const workload=makeWorkerScalabilityScene(1000,'static');
+  const measured=await auditRuntimeComparison(e,workload.document,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{scalability:true,windowMs:180,warmupMs:80});
+  assert.equal(measured.status,'measured');assert.equal(measured.workerTargets,1000);assert.equal(measured.snapshotPayloadMeanKiB,68000/1024);assert.ok(measured.cpuSubmitMs.samples>0);assert.equal(measured.budget.withinBudget,true);assert.equal(e.world.actants.size,1);
+  const over=resources.track({destroy(){}},renderer.resourcePolicy.plan.trackedTarget+4,'audit budget fixture');
+  const limited=await auditRuntimeComparison(e,workload.document,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{scalability:true,windowMs:180,warmupMs:80});
+  assert.equal(limited.status,'budget-exceeded');assert.equal(limited.budget.withinBudget,false);resources.release(over);assert.equal(e.world.actants.size,1);assert.deepEqual(errors,[]);
+
   const active=e.createActant('Local active');await assert.rejects(e.openWorkerScene(makeWorkerSessionScene(),{assets}),/no active local actants/);active.destroy();
   const unsupported=makeWorkerSessionScene();unsupported.entities['worker-npc'].components.audioSource={enabled:false};
   await assert.rejects(e.openWorkerScene(unsupported,{assets,remoteInput:true}),/unsupported headless component/);assert.equal(e.world.actants.size,1);assert.equal(e._workerSceneOpening,null);
@@ -394,4 +414,10 @@ test('CPU reference streamed scene retires script-released GPU allocations throu
   startReferenceLoop.call(e,{singleFrame:true});assert.equal(errors.length,0);assert.equal(resources.live.get(buffer)?.retiring,true);assert.equal(resources.retiringBytes,128);assert.equal(destructions,0);assert.equal(typeof finish,'function');
   finish();await resources.waitForRetirements();assert.equal(destructions,1);assert.equal(resources.live.has(buffer),false);assert.equal(resources.retiringBytes,0);
  }finally{finish?.();await e.dispose();}
+});
+
+test('audit uses matched authoritative simulation boundaries rather than a main wall window',async()=>{
+ const {auditSimulationWindow}=await import('../editor/audits/worker-scene-audit.js');const before={unscaledTime:5,fixedFrame:300,physicsDebt:0,droppedSimulationTime:0},after={unscaledTime:5+146/60,fixedFrame:446,physicsDebt:0,droppedSimulationTime:0};
+ const report=auditSimulationWindow(before,after,2);assert.equal(report.fixedSteps,146);assert.ok(Math.abs(report.fixedStepsPerSecond-60)<1e-9);assert.ok(Math.abs(report.simulationWindowSkewMs-433.3333333333)<1e-6);assert.equal(report.droppedSimulationTime,0);assert.equal(report.physicsDebtStartSeconds,0);assert.equal(report.physicsDebtEndSeconds,0);
+ const debt=auditSimulationWindow({...before,physicsDebt:1},{...after,physicsDebt:.5},2);assert.equal(debt.physicsDebtStartSeconds,1);assert.equal(debt.physicsDebtEndSeconds,.5);assert.equal(auditSimulationWindow(before,before,2).fixedStepsPerSecond,null);
 });

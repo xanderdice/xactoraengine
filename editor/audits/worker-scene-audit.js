@@ -3,14 +3,15 @@ import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../src/assets/glb-
 import {samplePose} from '../../src/animation/pose.js';
 import {World} from '../../src/core/world.js';
 import {Clock} from '../../src/core/clock.js';
+import {cameraReach,worldBounds} from '../../src/streaming/visibility-priority.js';
 import {ScriptSystem} from '../../src/core/scripts.js';
 import {Physics} from '../../src/physics/physics.js';
 import {AnimationSystem} from '../../src/animation/animator.js';
 import {SceneManager} from '../../src/core/scene-manager.js';
 import {cameraViewTarget,updateCameraController} from '../../src/core/camera.js';
 import {stepSimulation} from '../../src/core/simulation-step.js';
-import {registerSimulationScripts,makeRuntimePrefabCatalog} from './worker-scene-fixture.js';
-import {releaseGLBResources} from '../../src/assets/glb-instances.js';
+import {registerSimulationScripts,makeRuntimePrefabCatalog,makeWorkerScalabilityScene} from './worker-scene-fixture.js';
+import {releaseGLBResources,getGLBSimulationDefinition} from '../../src/assets/glb-instances.js';
 
 // Compare the real thread with the conventional codec/scene manager and fixed
 // phase, using a non-rendering test reference with shared asset identities.
@@ -972,17 +973,39 @@ export async function auditWorkerNativeSpawn(engine,document,assets,moduleURL,pr
 // Compare the production loops, not manual step round trips. Every window
 // starts from the same authored document and uses the same renderer and cap.
 // This is an audit, not a policy for automatically selecting execution.
-export async function auditRuntimeComparison(engine,document,assets,moduleURL,{interpolatePoses=false,windowMs=2000,warmupMs=500,onProgress=()=>{}}={}){
+// Inventory only at audit boundaries, not in the production hot path.
+export function auditGPUInventory(renderer){
+    const {resources:r,canvas}=renderer;
+    return {...r.inventory(),viewport:{cssWidth:canvas.clientWidth,cssHeight:canvas.clientHeight,canvasWidth:canvas.width,canvasHeight:canvas.height,dpr:globalThis.devicePixelRatio??1,pixelRatio:renderer.pixelRatio,resolutionScale:renderer.resolutionScale,renderWidth:renderer.width,renderHeight:renderer.height,effectiveRenderScale:canvas.width?renderer.width/canvas.width:null}};
+}
+
+// The ResourcePolicy targets are advisory estimates, not physical VRAM caps.
+// Check existing policy, including pending reservations, without summing overlapping categories.
+export function auditBudget(renderer){
+    const policy=renderer.resourcePolicy.report(),textures=renderer.textureManager,textureBytes=textures.bytes;
+    return {profile:policy.profile,tier:policy.tier,memoryHint:policy.memoryHint,trackedBytes:policy.trackedBytes,trackedTarget:policy.trackedTarget,textureBytes,textureBudget:Math.min(textures.budgetBytes,policy.textureBudget),lodBytes:policy.lodResidentBytes,lodPendingBytes:policy.lodPendingBytes,lodBudget:policy.lodBudget,
+        importSourcePendingBytes:policy.importSourcePendingBytes,importSourceBudget:policy.importSourceBudget,importDecodedPendingBytes:policy.importDecodedPendingBytes,importDecodedBudget:policy.importDecodedBudget,
+        withinBudget:policy.trackedBytes+policy.lodPendingBytes<=policy.trackedTarget&&textureBytes<=Math.min(textures.budgetBytes,policy.textureBudget)&&policy.lodResidentBytes+policy.lodPendingBytes<=policy.lodBudget&&policy.importSourcePendingBytes<=policy.importSourceBudget&&policy.importDecodedPendingBytes<=policy.importDecodedBudget};
+}
+
+export function auditSimulationWindow(before,after,wallSeconds){
+    const seconds=after.unscaledTime-before.unscaledTime,steps=after.fixedFrame-before.fixedFrame;
+    if(!Number.isFinite(seconds)||seconds<0||!Number.isSafeInteger(steps)||steps<0)throw Error('Invalid simulation sample window');
+    return {simulationSeconds:seconds,simulationWindowSkewMs:(seconds-wallSeconds)*1000,fixedSteps:steps,fixedStepsPerSecond:seconds>0?steps/seconds:null,physicsDebtStartSeconds:before.physicsDebt,physicsDebtEndSeconds:after.physicsDebt,droppedSimulationTime:after.droppedSimulationTime-before.droppedSimulationTime};
+}
+export async function auditRuntimeComparison(engine,document,assets,moduleURL,{interpolatePoses=false,windowMs=2000,warmupMs=500,onProgress=()=>{},scalability=false}={}){
     const {renderer,world}=engine,visibility=globalThis.document,originalCamera=engine.camera,originalFPS=engine.clock.fps;
     if(engine.running||engine._workerScene||engine.scenes.current||[...world.actants.values()].some(a=>a!==world.root&&a.active))throw Error('Runtime comparison requires an isolated stopped viewport');
     const owners=world.actants.size,meshCount=renderer.meshes.size,materialCount=renderer.materials.size;
     const hadReference=Object.hasOwn(engine,'fixedSystems');if(!hadReference)prepareReferenceLoop(engine,{interpolatePhysics:true});
     const oldTypes=new Set(engine.scripts.types.keys()),oldFrames=[...engine.frameSystems],track=engine.trackFrameSubmission,oldError=engine.onError;
-    const releaseQuality=engine.quality.suspend(),results=[];
+    const releaseQuality=engine.quality.suspend(),results=[],originalAdmission=engine.canSubmitFrame;
+    let budgetFailure=null,observedPeak=0;const budgetError=Error('Scalability resource policy exceeded');
+    const checkBudget=()=>{if(!scalability)return;const budget=auditBudget(renderer);observedPeak=Math.max(observedPeak,budget.trackedBytes);if(!budget.withinBudget){budgetFailure=budget;throw budgetError;}};
     let session,root,error=null,hidden=!!visibility?.hidden,samples=null,startup=null;
     const onVisibility=()=>{if(visibility.hidden)hidden=true;};
     const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-    const check=()=>{if(hidden||visibility?.hidden)throw Error('Runtime comparison interrupted: hidden tab');if(error)throw error;if(engine.disposed||engine.deviceLoss)throw Error('Runtime comparison interrupted: device unavailable');};
+    const check=()=>{if(hidden||visibility?.hidden)throw Error('Runtime comparison interrupted: hidden tab');if(error)throw error;if(engine.disposed||engine.deviceLoss)throw Error('Runtime comparison interrupted: device unavailable');checkBudget();};
     const stats=values=>{if(!values.length)return null;values.sort((a,b)=>a-b);const q=p=>values[Math.min(values.length-1,Math.ceil(values.length*p)-1)];return {samples:values.length,p50:q(.5),p95:q(.95),p99:q(.99),max:values.at(-1)};};
     async function cleanup(){
         samples=null;startup=null;
@@ -996,53 +1019,144 @@ export async function auditRuntimeComparison(engine,document,assets,moduleURL,{i
     engine.onError=e=>{error=e;};
     engine.frameSystems.clear();
     engine.trackFrameSubmission=function(){
+        if(scalability)observedPeak=Math.max(observedPeak,renderer.resources.bytes);
         if(startup&&startup.first===null)startup.first=performance.now();
         if(samples){const now=performance.now();if(samples.last!==null)samples.intervals.push(now-samples.last);samples.last=now;
             const ms=renderer.stats.cpuSubmitMs;if(Number.isFinite(ms))samples.submit.push(ms);
+            const {instances,instanceChecks,instanceUpdates,instanceUploadBytes}=renderer.stats;
+            if([instances,instanceChecks,instanceUpdates,instanceUploadBytes].every(Number.isFinite)){
+                if(instanceChecks>instances||instanceUpdates>instanceChecks||instanceUploadBytes!==instanceUpdates*renderer.instanceStride)throw Error('Instance processing counters inconsistent');
+                const work=samples.instances;work.samples++;work.registered+=instances;work.checked+=instanceChecks;work.updated+=instanceUpdates;work.uploadBytes+=instanceUploadBytes;work.maxChecked=Math.max(work.maxChecked,instanceChecks);
+            }
         }
-        return track.call(this);
+        const result=track.call(this);checkBudget();return result;
     };
     try{
         registerSimulationScripts(engine.scripts);engine.setFPS(60);
-        for(const mode of ['main','worker','worker','main']){
+        if(scalability)engine.canSubmitFrame=function(){checkBudget();return originalAdmission.call(this);};
+        for(const mode of scalability?['worker']:['main','worker','worker','main']){
             check();onProgress(mode,results.length+1);
             const localBefore=engine.clock.fixedFrame,openStart=performance.now();startup={first:null};
             if(mode==='worker'){
                 session=await engine.openWorkerScene(document,{assets,moduleURL,interpolatePhysics:true,morph:true,interpolatePoses,remoteAudio:true});
+                if(scalability){startup.workerTargets=session.client.targets.length;startup.poseTargets=session.client.poses?.length??0;checkBudget();}
                 await session.resume();
             }else{
                 root=engine.scenes.load(document,{assets,prepareScripts:true,validateGameplay:true,requireCamera:true});startReferenceLoop.call(engine);
             }
             const startReturnMs=performance.now()-openStart;
             await delay(warmupMs);check();
-            const before=engine.framePipelineReport(),remoteBefore=session?.report(),start=performance.now();
-            samples={last:null,intervals:[],submit:[]};
+            const before=engine.framePipelineReport(),remoteBefore=session?.report(),clockBefore=remoteBefore?.timing??engine.clock.report(),start=performance.now();
+            samples={last:null,intervals:[],submit:[],instances:{samples:0,registered:0,checked:0,updated:0,uploadBytes:0,maxChecked:0}};
             await delay(windowMs);check();
             const seconds=(performance.now()-start)/1000,after=engine.framePipelineReport(),remoteAfter=session?.report(),measured=samples;samples=null;
             if(mode==='worker'&&(!session.running||engine.clock.fixedFrame!==localBefore)||mode==='main'&&!engine.running)throw Error('Runtime comparison simulation ownership');
-            const frames=after.submitted-before.submitted,fixedSteps=after.fixedSteps-before.fixedSteps,dropped=after.droppedSimulationTime-before.droppedSimulationTime;
-            if(frames<2||fixedSteps<1||dropped<0)throw Error('Runtime comparison did not advance');
-            results.push({mode,seconds,startReturnMs,firstSubmissionMs:startup.first===null?null:startup.first-openStart,frames,submissionsPerSecond:frames/seconds,fixedSteps,fixedStepsPerSecond:fixedSteps/seconds,droppedSimulationTime:dropped,
+            const frames=after.submitted-before.submitted,simulation=auditSimulationWindow(clockBefore,remoteAfter?.timing??engine.clock.report(),seconds),{fixedSteps,droppedSimulationTime:dropped}=simulation;
+            if((!scalability&&(frames<2||fixedSteps<1))||dropped<0||frames<0||fixedSteps<0)throw Error('Runtime comparison did not advance');
+            const delta=key=>remoteAfter[key]-remoteBefore[key];
+            const average=(total,count)=>delta(count)>0?delta(total)/delta(count):null;
+            const workerPipeline=remoteAfter?{
+                busyCallbacks:delta('busyCallbacks'),snapshots:delta('samples'),polls:delta('polls'),
+                snapshotRoundTripMeanMs:average('snapshotRoundTripTotalMs','samples'),pollRoundTripMeanMs:average('pollRoundTripTotalMs','polls'),
+                snapshotPackMeanMs:average('snapshotPackTotalMs','samples'),snapshotReceiveAgeMeanMs:average('snapshotReceiveAgeTotalMs','samples'),
+                snapshotReconcileApplyMeanMs:average('snapshotApplyTotalMs','published'),snapshotSubmitAgeMeanMs:average('snapshotSubmitAgeTotalMs','submitted')
+            }:null;
+            results.push({mode,seconds,startReturnMs,firstSubmissionMs:startup.first===null?null:startup.first-openStart,frames,submissionsPerSecond:frames/seconds,...simulation,
+                rafCallbacks:after.rafCallbacks-before.rafCallbacks,pacingSkips:after.pacingSkips-before.pacingSkips,presentationSkips:after.presentationSkips-before.presentationSkips,
                 queueSkips:after.skipped-before.skipped,cpuRecoverySkips:after.cpuRecoverySkips-before.cpuRecoverySkips,
                 frameIntervalsMs:stats(measured.intervals),cpuSubmitMs:stats(measured.submit),gpuTrackedBytes:renderer.resources.bytes,
-                snapshotBytes:remoteAfter?remoteAfter.snapshotBytes-remoteBefore.snapshotBytes:0});
+                snapshotBytes:remoteAfter?delta('snapshotBytes'):0,...(scalability?{workerTargets:startup.workerTargets,poseTargets:startup.poseTargets,snapshotPayloadMeanKiB:delta('samples')>0?delta('snapshotBytes')/delta('samples')/1024:null,physicsDebtSeconds:after.physicsDebt,gpuTrackedObservedPeakBytes:observedPeak,budget:auditBudget(renderer),viewport:auditGPUInventory(renderer).viewport}:{}),instanceProcessing:{...measured.instances,meanChecked:measured.instances.samples?measured.instances.checked/measured.instances.samples:null,avoidedChecksPercent:measured.instances.registered?100*(1-measured.instances.checked/measured.instances.registered):null},...(workerPipeline?{workerPipeline}:{})});
             await cleanup();check();
             if(world.actants.size!==owners||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Runtime comparison resource leak');
         }
+        if(scalability)return {status:results[0].frames&&results[0].fixedSteps?'measured':'no-progress',...results[0]};
         const mean=(mode,read)=>{const values=results.filter(r=>r.mode===mode).map(read);return values.every(Number.isFinite)?values.reduce((a,b)=>a+b,0)/values.length:null;};
         const comparisons={};
         for(const [key,read] of Object.entries({submissionsPerSecond:r=>r.submissionsPerSecond,fixedStepsPerSecond:r=>r.fixedStepsPerSecond,frameP95Ms:r=>r.frameIntervalsMs?.p95,cpuSubmitP50Ms:r=>r.cpuSubmitMs?.p50,firstSubmissionMs:r=>r.firstSubmissionMs,gpuTrackedBytes:r=>r.gpuTrackedBytes})){
             const main=mean('main',read),worker=mean('worker',read);comparisons[key]={main,worker,workerChangePercent:main>0&&worker!==null?(worker/main-1)*100:null};
         }
         return {passed:true,scope:'same authored scene and viewport, fixed quality, capped 60 submissions/s; test-only main-thread CPU reference vs autonomous Worker; no alternative production runtime; not display FPS or physical memory',authoredActants:Object.keys(document.entities).length,results,comparisons};
+    }catch(e){
+        if(!scalability||e!==budgetError||!budgetFailure)throw e;
+        return {status:'budget-exceeded',reason:String(e.message??e),budget:budgetFailure,gpuTrackedObservedPeakBytes:observedPeak};
     }finally{
-        try{await cleanup();}finally{
-            engine.trackFrameSubmission=track;engine.onError=oldError;engine.camera=originalCamera;engine.setFPS(originalFPS);releaseQuality();
+        try{await cleanup();if(scalability){await renderer.resources.waitForRetirements();if(world.actants.size!==owners||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Scalability resource leak');}}finally{
+            if(scalability)engine.canSubmitFrame=originalAdmission;engine.trackFrameSubmission=track;engine.onError=oldError;engine.camera=originalCamera;engine.setFPS(originalFPS);releaseQuality();
             for(const id of engine.scripts.types.keys())if(!oldTypes.has(id))engine.scripts.unregister(id);
             for(const callback of oldFrames)engine.frameSystems.add(callback);
             if(!hadReference)for(const key of ['simulationEnabled','physicsPresentation','_readPlayerInput','_cameraRelativeMove','fixedSystems'])delete engine[key];
             visibility?.removeEventListener('visibilitychange',onVisibility);
         }
+    }
+}
+
+// Same HTTP-imported model, after the authoritative session is closed. The
+// injected monotonic timestamps make the TTL boundary deterministic; the GPU
+// allocation and queue fence remain native in the browser, mocked in Node.
+async function auditStreamingCache(engine,model,boxGeometry){
+    const {renderer:r,world,staticStreaming:s,visualStreaming:v}=engine,res=r.resources,policy=r.resourcePolicy;
+    const ttl=policy.streamingCacheTTL(),cam=world.createActant('TTL audit camera'),oldHLOD=s.hlodEnabled,oldCulling=r.culling;
+    const source=[...s.sources][0],page=source?.asset.pages[0];let clone,now=performance.now(),error=null,maxCommits=0,peakCacheBytes=0;
+    const tick=async(manager,time=now)=>{
+        const loaded=manager.loaded;
+        res.deferReleases(()=>manager.update(cam,{now:time}),e=>{error=e;});
+        maxCommits=Math.max(maxCommits,manager.loaded-loaded);
+        await res.waitForRetirements();if(error)throw error;
+        peakCacheBytes=Math.max(peakCacheBytes,s.report().cache.bytes+v.report().cache.bytes);
+    };
+    const settle=async(manager)=>{for(let i=0;i<256;i++){await tick(manager);if(manager===s?!s.dirty&&s.cursor>=s.candidates.length:v.settled)return;}throw Error('TTL audit did not settle');};
+    const require=(ok,message)=>{if(!ok)throw Error('Streaming TTL: '+message);};
+    try{
+        require(page&&source&&!source.actant.active,'missing disabled HTTP template');
+        cam.addComponent('camera',{far:40,fov:60});s.hlodEnabled=false;model.root.setEnabled(true);
+        const reach=cameraReach(cam.getComponent('camera'),r),b=worldBounds(page,source.actant.transform.update()),y=(b.low[1]+b.high[1])*.5,z=(b.low[2]+b.high[2])*.5;
+        const move=factor=>cam.transform.setPosition(b.low[0]-reach*factor,y,z);
+        const rootGuid=model.root.guid,sourceBytes=s.sourceBytes;
+        move(.95);await settle(s);const mesh=page.mesh,original=page.users.get(source),startLoads=s.loaded,startUnloads=s.unloaded,startUploaded=s.uploadedBytes,startHits=s.cacheHits,startExpired=s.cacheExpired;
+        require(mesh&&original,'initial page not resident');
+        const originalGuid=original.guid;
+        // Pure turns and culling changes must not remove requested shadow coverage.
+        cam.updateComponent('camera',{target:[b.low[0]+reach,y,z]});await settle(s);
+        cam.updateComponent('camera',{target:[b.low[0]-reach*3,y,z]});await settle(s);
+        r.culling=false;await settle(s);r.culling=oldCulling;
+        require(page.mesh===mesh&&page.users.get(source)===original&&s.loaded===startLoads,'turn changed requested residency');
+        move(1.18);now+=10;await settle(s);const cold=s.report().cache;
+        require(page.mesh===mesh&&!page.users.size&&original.destroyed&&s.resident.get(page)>now,'spatial exit not cached');
+        move(.95);now+=Math.min(100,ttl/2);await settle(s);const fast=s.report(),reattached=page.users.get(source);
+        require(page.mesh===mesh&&reattached&&reattached.guid!==originalGuid&&model.root.guid===rootGuid&&s.sourceBytes===sourceBytes,'cache hit changed identity or backing');
+        const warm={loads:s.loaded-startLoads,unloads:s.unloaded-startUnloads,uploadedBytes:s.uploadedBytes-startUploaded,hits:fast.cache.hits-startHits,cachedPageBytes:page.bytes};
+        // Multiple instances use the same page; disabling one cannot evict another.
+        clone=model.instantiate({compact:true});await settle(s);require(page.users.size>=2&&page.mesh===mesh,'shared page duplicated');
+        clone.root.setEnabled(false);await settle(s);require(page.users.size===1&&page.mesh===mesh,'shared visible page lost');
+        clone.destroy();clone=null;await settle(s);
+        move(1.18);now+=10;await settle(s);const deadline=s.resident.get(page),buffers=[mesh.vertex,mesh.index];
+        require(deadline>now,'second exit not cached');
+        now=deadline;res.deferReleases(()=>s.update(cam,{now}),e=>{error=e;});
+        const retainedUntilFence=buffers.every(b=>res.live.get(b)?.retiring),retiringBytes=res.retiringBytes;
+        require(retainedUntilFence&&!page.mesh,'expiry did not retire through the queue');
+        await res.waitForRetirements();require(!error&&buffers.every(b=>!res.live.has(b)),'expired buffers not destroyed after fence');
+        const expired=s.report().cache.expired-startExpired,oldLoads=s.loaded;
+        move(.95);now+=1;await settle(s);require(page.mesh&&page.mesh!==mesh&&s.loaded>oldLoads&&page.users.get(source).guid!==reattached.guid,'expired page did not reload');
+        const reloadsAfterExpiry=s.loaded-oldLoads;
+        move(1.18);now+=10;await settle(s);require(s.resident.get(page)>now,'pressure fixture not cached');
+        res.deferReleases(()=>s.evictCached(),e=>{error=e;});await res.waitForRetirements();require(!error&&!page.mesh&&!s.report().cache.pages,'cold pressure eviction failed');
+        model.root.setEnabled(false);await settle(s);require(!s.bytes,'disabled template retained geometry');
+        // Procedural ring reuses the same visual Actant; no new source request.
+        cam.transform.setPosition(0,0,0);cam.updateComponent('camera',{far:30,target:[0,0,1]});
+        let requests=0;const geometry=boxGeometry(),material=model.materials[0];
+        v.configure({contains:(x,z)=>x===0&&z===0,source:()=>{requests++;return [{geometry,material,position:[0,0,0]}];}});
+        await settle(v);const tile=v.tiles.get('0,0'),actor=tile.entities[0],tileBytes=tile.bytes,exit=(v.center.radius+2)*v.chunkSize;
+        cam.transform.setPosition(exit,0,0);now+=10;await settle(v);require(tile.cacheUntil>now,'procedural ring not cached');
+        cam.transform.setPosition(0,0,0);now+=Math.min(100,ttl/2);await settle(v);require(v.tiles.get('0,0')===tile&&requests===1&&!actor.destroyed,'procedural reentry reloaded');
+        cam.transform.setPosition(exit,0,0);now+=10;await settle(v);now=tile.cacheUntil;await settle(v);require(actor.destroyed&&!v.tiles.size,'procedural TTL did not expire');
+        cam.transform.setPosition(0,0,0);now++;await settle(v);require(requests===2&&v.tiles.get('0,0').entities[0].guid!==actor.guid,'procedural reload reused identity');
+        const procedural={requests,cache:v.report().cache,tileBytes};
+        res.deferReleases(()=>v.disable(),e=>{error=e;});await res.waitForRetirements();require(!error&&!v.bytes&&maxCommits<=1,'cleanup or commit limit failed');
+        return {passed:true,scope:'HTTP-imported geometry; synthetic TTL timestamps; actual queue writes/fence in browser, simulated GPU in Node; no pixel comparison',ttlMs:ttl,warm,expired,reloadsAfterExpiry,retainedUntilFence,retiringBytes,peakCacheBytes,maxCommitsPerTick:maxCommits,procedural,sharedPageRetained:true,turnPreservedCoverage:true,sourceBytesUnchanged:true,rootGuidUnchanged:true,released:true};
+    }finally{
+        r.culling=oldCulling;s.hlodEnabled=oldHLOD;
+        res.deferReleases(()=>{v.disable();clone?.destroy();model.root.setEnabled(false);cam.destroy();},e=>{error=e;});await res.waitForRetirements();
+        if(error)throw error;
     }
 }
 
@@ -1053,6 +1167,8 @@ export async function auditWorkerStreaming(engine,{scene,id,document},moduleURL,
     if(s.sources.size||v.enabled)throw Error('Streaming audit requires an isolated viewport');
     await res.waitForRetirements();await r.device.queue.onSubmittedWorkDone();
     const baseline={actants:engine.world.actants.size,meshes:r.meshes.size,materials:r.materials.size,clock:engine.clock.fixedFrame,source:s.sourceBytes,input:policy.pendingImportBytes,decoded:policy.pendingDecodedBytes};
+    const memorySample=()=>({...auditGPUInventory(r),quality:engine.quality.report()});
+    const memoryBefore=memorySample();
     const assets=new Map(),admission=engine.canSubmitFrame,partitionWorkers=s.partitionWorkers,transferred=s.jobs?.report().transferredBytes??0;
     let session,model,requests=0,cancellations=0,maxCommits=0,near,far,returned,oldBuffers=[],retiringBytes=0,retainedUntilFence=false,stepsDuringDownload=0;
     const preparePrefab=async(_,signal)=>{
@@ -1063,7 +1179,7 @@ export async function auditWorkerStreaming(engine,{scene,id,document},moduleURL,
         return {document,rollback:()=>{assets.delete('stream-world');model.destroy();model=null;}};
     };
     const cellBuffers=()=>[...new Set([...s.resident.keys()].map(p=>p.mesh).concat([...v.tiles.values()].flatMap(t=>t.meshes)).flatMap(m=>[m.vertex,m.index,m.uv2]).filter(Boolean))];
-    const sample=()=>({residentPages:s.resident.size,proceduralChunks:v.tiles.size,geometryBytes:s.bytes+v.bytes,cellGPUBytes:cellBuffers().reduce((n,b)=>n+(res.live.get(b)?.bytes??0),0),trackedGPUBytes:res.bytes});
+    const sample=()=>({residentPages:s.resident.size,proceduralChunks:v.tiles.size,geometryBytes:s.bytes+v.bytes,cellGPUBytes:cellBuffers().reduce((n,b)=>n+(res.live.get(b)?.bytes??0),0),trackedGPUBytes:res.bytes,gpuMemory:memorySample()});
     const pollStep=async()=>{await session.client.step();await session.capture(false);};
     const fence=async()=>{await res.waitForRetirements();await r.device.queue.onSubmittedWorkDone();};
     try{
@@ -1102,8 +1218,46 @@ export async function auditWorkerStreaming(engine,{scene,id,document},moduleURL,
         if(s.resident.size||s.failures||v.errors.size||maxCommits!==1||session.submitted-submittedBefore!==34||session.timing.fixedFrame-frameBefore!==34||session.timing.droppedSimulationTime!==0||engine.clock.fixedFrame!==baseline.clock)throw Error('Streaming session invariant failed');
         const partitionTransferredBytes=s.jobs.report().transferredBytes-transferred,sourceBytes=s.sourceBytes,loadedPages=s.loaded,unloadedPages=s.unloaded;
         if(partitionTransferredBytes<=0)throw Error('Missing transferable partition output');
-        await session.close();session=null;model.destroy();model=null;assets.clear();await fence();
+        await session.close();session=null;const cache=await auditStreamingCache(engine,model,boxGeometry);model.destroy();model=null;assets.clear();await fence();
         if(s.sources.size||s.assets.size||s.bytes||s.sourceBytes!==baseline.source||v.enabled||v.bytes||res.retiringBytes||engine.world.actants.size!==baseline.actants||r.meshes.size!==baseline.meshes||r.materials.size!==baseline.materials)throw Error('Streaming session resources not released');
-        return {passed:true,scope:'real HTTP GLB cancellation and retry, simulation Worker and existing resource Workers, shared main-owned spatial planner; tracked GPU buffer bytes, not physical VRAM',fileBytes:reservedBytes,requests,cancellations,stepsDuringDownload,partitionWorkers:1,partitionTransferredBytes,proceduralTransferredBytes:proceduralTransferred,sourceBytes,totalPages:initial.totalPages,near,far,returned,maxCommitsPerTick:maxCommits,retainedUntilFence,retiringBytes,loadedPages,unloadedPages,localClockUnchanged:true,visualCellsExcludedFromSimulation:true,steps:34,submissions:34,droppedSimulationTime:0,released:true};
+        return {passed:true,scope:'real HTTP GLB cancellation and retry, simulation Worker and existing resource Workers, shared main-owned spatial planner; tracked GPU buffer bytes, not physical VRAM',fileBytes:reservedBytes,requests,cancellations,stepsDuringDownload,partitionWorkers:1,partitionTransferredBytes,proceduralTransferredBytes:proceduralTransferred,sourceBytes,totalPages:initial.totalPages,near,far,returned,cache,memoryBefore,memoryAfter:memorySample(),maxCommitsPerTick:maxCommits,retainedUntilFence,retiringBytes,loadedPages,unloadedPages,localClockUnchanged:true,visualCellsExcludedFromSimulation:true,steps:34,submissions:34,droppedSimulationTime:0,released:true};
     }finally{engine.canSubmitFrame=admission;await session?.close();model?.destroy();assets.clear();if(v.enabled)v.disable();await fence();}
+}
+
+// One sequential suite on the existing Worker runtime, fixed viewport/quality.
+// No throughput gate at 60 Hz: an overloaded scene is a measurement, not a PASS claim.
+export async function auditWorkerScalability(engine,assets,moduleURL,{onProgress=()=>{}}={}){
+    const r=engine.renderer,template=assets.get('robot'),definition=getGLBSimulationDefinition(template,{morph:true});
+    const layout={modelNodes:definition.nodes.length,joints:template.animators.reduce((n,a)=>n+a.getComponent('animator').skeleton.jointCount,0),morphWeights:(definition.morphs??[]).reduce((n,m)=>n+m.defaults.length,0),clips:definition.animations.length};
+    const previousResolution=r.canvasResolution,viewport=auditGPUInventory(r).viewport,results=[];
+    const counts=[1000,2500,5000],variants=['static','physics','animated'],stopped=new Set();
+    const previousScale=r.resolutionScale,releaseQuality=engine.quality.suspend();
+    try{
+        r.setCanvasResolution(viewport.canvasWidth,viewport.canvasHeight);
+        for(const count of counts)for(const variant of variants){
+            if(globalThis.document?.hidden||engine.deviceLoss||engine.disposed)throw Error('Scalability interrupted');
+            onProgress(variant,count,results.length+1);
+            const {document,...workload}=makeWorkerScalabilityScene(count,variant,layout);
+            if(stopped.has(variant)){results.push({...workload,status:'skipped',reason:'Lower scale reached a resource limit or stopped advancing'});continue;}
+            if(!document){results.push(workload);stopped.add(variant);continue;}
+            // Conservative buffer allowance for this fixture (unshadowed rigid
+            // batches, native skin outputs, no generated LOD). The actual
+            // central policy is also checked at each admission and after warm-up.
+            const stride=r.instanceStride,skinBytes=template.meshes.reduce((n,m)=>{const a=m.skinAsset;return n+(a?a.vertexCount*32+a.skeleton.jointCount*64+(a.morph?.targetCount??0)*4:0);},0);
+            const estimatedAdditionalBytes=2*(workload.rigid+workload.animated*template.meshes.length+1)*(stride+4+24)+workload.animated*skinBytes;
+            const budget=auditBudget(r);
+            if(!budget.withinBudget||budget.trackedBytes+estimatedAdditionalBytes>budget.trackedTarget){results.push({...workload,status:'budget-limited',reason:'Scalability preflight tracked GPU target',estimatedAdditionalBytes,budget});stopped.add(variant);continue;}
+            const result=await auditRuntimeComparison(engine,document,assets,moduleURL,{scalability:true,interpolatePoses:variant==='animated',windowMs:2000,warmupMs:500});
+            if(result.status==='measured'&&result.workerTargets!==count)throw Error('Scalability authoritative roster mismatch: '+JSON.stringify({count,actual:result.workerTargets,variant}));
+            if(result.status==='measured'&&result.instanceProcessing.samples!==result.frames)throw Error('Scalability instance counters incomplete');
+            if(result.status==='measured'&&result.budget.withinBudget!==true)throw Error('Scalability budget not respected');
+            if(result.status==='no-progress')stopped.add(variant);
+            if(r.resolutionScale!==previousScale)throw Error('Scalability resolution scale changed');
+            results.push({...workload,...result,estimatedAdditionalBytes});
+            if(result.status==='budget-exceeded')throw Error('Observed scalability allocation exceeded resource policy');
+            if(result.frames&&(result.viewport.renderWidth!==Math.round(viewport.canvasWidth*previousScale)||result.viewport.renderHeight!==Math.round(viewport.canvasHeight*previousScale)))throw Error('Scalability render dimensions changed');
+        }
+        return {passed:true,scope:'sequential actual Worker; 60 Hz target; counts include support Actants and generated GLB nodes; fixed camera and output; shared low-poly fixture, not display FPS or physical VRAM',windowMs:2000,warmupMs:500,viewport,layout,quality:engine.quality.report(),fixedHz:1/engine.clock.step,queueLimit:engine.framePipelineReport().limit,results,measured:results.filter(r=>r.status==='measured').length,complete:results.every(r=>r.status==='measured')};
+    }catch(error){return {passed:false,error:String(error.message??error),viewport,layout,results};}
+    finally{r.setCanvasResolution(...(previousResolution??[null,null]));releaseQuality();}
 }

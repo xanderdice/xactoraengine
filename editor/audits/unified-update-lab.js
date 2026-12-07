@@ -1,3 +1,6 @@
+import {auditVertexPacking} from './vertex-packing-audit.js';
+import {memoryTrace} from '../memory-trace.js';
+import {auditNativeTextures,auditNativeTextureGLB} from './texture-audit.js';
 import {prepareReferenceLoop,startReferenceLoop} from './reference-loop.js';
 import {getGLBSimulationDefinition} from '../../src/assets/glb-instances.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../src/assets/glb-identity.js';
@@ -7,7 +10,7 @@ import {auditUnifiedUpdate} from './unified-update-audit.js';
 import {compareGpuQueue} from './frame-queue-audit.js';
 import {auditWorkerStress} from './worker-stress-audit.js';
 import {makeWorkerVisualScene,makeWorkerAuthoredGLBScene,makeWorkerInputScene,makeWorkerMorphScene,makeWorkerSessionScene,makeWorkerAnimatedSessionScene,makeWorkerAudioScene,makeWorkerAudioCommandScene,makeWorkerDynamicAudioScene,makeWorkerDynamicViewScene,makeWorkerReparentScene,makeWorkerTopologyScene,makeWorkerVisualTopologyScene,makeWorkerPrefabScene,makeWorkerMixedPrefabScene,makeWorkerNativeRetirementScene,makeWorkerNativeSpawnScene,makeWorkerNativePrefabCatalog,makeWorkerComparisonScene,makeWorkerStreamingScene} from './worker-scene-fixture.js';
-import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerInspection,auditWorkerCombinedMotion,auditWorkerAudioCommands,auditWorkerDynamicAudio,auditWorkerDynamicView,auditWorkerTopology,auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn,auditRuntimeComparison,auditWorkerStreaming} from './worker-scene-audit.js';
+import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerInspection,auditWorkerCombinedMotion,auditWorkerAudioCommands,auditWorkerDynamicAudio,auditWorkerDynamicView,auditWorkerTopology,auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn,auditRuntimeComparison,auditWorkerStreaming,auditWorkerScalability} from './worker-scene-audit.js';
 import {loadGLBAnimationClips} from '../../src/assets/glb-data.js';
 import {getAnimationRigDefinition} from '../../src/animation/pose.js';
 import {expectedRobot,maxVertexError} from './animated-glb-audit.js';
@@ -23,11 +26,15 @@ const paint=()=>new Promise(resolve=>{
     const frame=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
 });
 function summarize(r){
-    return {version:r.version,mode:r.mode,passed:r.passed,error:r.error,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null};
+    return {version:r.version,mode:r.mode,passed:r.passed,error:r.error,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null};
 }
 function showReport(r){
     report=r;$('result').textContent=JSON.stringify(r,null,2);$('downloadAuditReport').disabled=false;
     const rows=[['Scripts, físicas, animaciones y cámaras',r.cpu?.passed?`Aprobado · ${r.cpu.camera?.results.length??0} escenarios de cámara`:'No aprobado'],['Comparación GPU y tiempos de frame',r.gpu?.status==='completed'?'Medición completa':r.gpu?.reason??'No completada'],['Worker durante bloqueo de 10 s',r.worker?.passed?'Aprobado':r.worker?.error??'No aprobado'],['Worker con escena serializada y recursos gráficos',r.workerScene?.passed?`Aprobado · ${r.workerScene.comparedSnapshots} capturas`:r.workerScene?.error??'No aprobado']];
+    if(r.nativeVertexPacking)rows.push(['Vértices compactos',r.nativeVertexPacking.passed?'Aprobado':r.nativeVertexPacking.error??'No aprobado']);
+    if(r.nativeTextures)rows.push(['Texturas nativas WGSL',r.nativeTextures.passed?'Aprobado':r.nativeTextures.error??'No aprobado']);
+    if(r.localTextureGLB)rows.push(['GLB local',r.localTextureGLB.status==='not-selected'?'No seleccionado':r.localTextureGLB.passed?'Aprobado':r.localTextureGLB.error??'No aprobado']);
+    if(r.workerScene?.scalability){const s=r.workerScene.scalability;rows.push(['Escalabilidad Worker',`${s.measured??s.results.filter(x=>x.status==='measured').length}/9 medidos · ${s.passed?(s.complete?'Completa':'Limitada'):'Interrumpida'}`]);}
     $('auditSummary').replaceChildren(...(r.mode==='cpu-only'?rows.slice(0,1):rows).map(([name,value])=>{const p=document.createElement('p');p.textContent=`${name}: ${value}`;return p;}));
     progress(r.passed?'Pruebas completadas. Descargá el informe JSON.':'Pruebas no aprobadas o incompletas. Descargá el informe JSON.');
     console.info('Unified Update Report JSON',JSON.stringify(summarize(r)));
@@ -40,9 +47,9 @@ $('downloadAuditReport').onclick=()=>{
 async function runAll(){
     if(runningAudit||!engine||engine.disposed)return;
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
-    const controls=['runAllAudits','fps','scriptHz','pause','step','audit','camera'],previous=controls.map(id=>$(id).disabled);
+    const controls=['runAllAudits','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.155',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.166',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
     try{
         progress('1/4 · Scripts, animaciones, cámaras y estrés temporal…');await paint();
         try{r.cpu=auditUnifiedUpdate();}catch(error){r.cpu={passed:false,error:String(error.message??error)};}
@@ -334,21 +341,39 @@ async function runAll(){
             try{r.workerScene.runtimeComparison=await auditRuntimeComparison(engine,comparison,animatedAssets,new URL('./worker-scene-fixture.js',import.meta.url),{interpolatePoses:true,onProgress:(mode,i)=>progress(`Referencia CPU de laboratorio / Worker ${i}/4 · ${mode}…`)});await renderer.device.queue.onSubmittedWorkDone();}
             finally{comparisonValidation=await renderer.device.popErrorScope();}
             if(comparisonValidation)throw Error('Runtime comparison validation: '+comparisonValidation.message);
+            if(!r.workerScene.runtimeComparison.results.every(sample=>sample.instanceProcessing?.samples===sample.frames))throw Error('Runtime comparison instance counters incomplete');
             r.workerScene.runtimeComparison.validationError=null;
 
             animatedModel.destroy();animatedModel=null;
             if(skin.assets.size!==assetCount||skin.meshes.size!==skinCount)throw Error('Remote skin resources not released');
             r.workerScene.animationAssets.skinning={passed:true,samples:skinSamples,maxError:maxSkinError,unchangedDispatches,localAnimator:false,released:true,validationError:null};
-            progress('Streaming espacial GLB · descarga, cancelación y retirada GPU…');await paint();
+            progress('Streaming espacial GLB · cancelación, caché TTL y retirada GPU…');await paint();
             renderer.device.pushErrorScope('validation');let streamingValidation;
             try{r.workerScene.spatialStreaming=await auditWorkerStreaming(engine,makeWorkerStreamingScene(),new URL('./worker-scene-fixture.js',import.meta.url),new URL('./assets/static-world.glb',import.meta.url));}
             finally{streamingValidation=await renderer.device.popErrorScope();}
             if(streamingValidation)throw Error('Spatial streaming validation: '+streamingValidation.message);
             r.workerScene.spatialStreaming.validationError=null;
+            progress('Escalabilidad Worker · preparando fixture GLB…');await paint();
+            renderer.device.pushErrorScope('validation');let scaleValidation;const scaleTrace=memoryTrace(engine,'worker-scale');
+            try{animatedModel=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{autoLOD:false});animatedModel.root.setEnabled(false);
+                r.workerScene.scalability=await auditWorkerScalability(engine,new Map([...assets,['robot',animatedModel]]),new URL('./worker-scene-fixture.js',import.meta.url),{onProgress:(variant,count,i)=>{scaleTrace.mark(`${count}-${variant}`);progress(`Escalabilidad ${i}/9 · ${count} · ${variant}…`);}});await renderer.device.queue.onSubmittedWorkDone();}
+            finally{r.runtimeMemory=scaleTrace.finish();scaleValidation=await renderer.device.popErrorScope();}
+            if(scaleValidation)throw Error('Scalability validation: '+scaleValidation.message);
+            r.workerScene.scalability.validationError=null;
+            animatedModel.destroy();animatedModel=null;await renderer.resources.waitForRetirements();
+            if(skin.assets.size!==assetCount||skin.meshes.size!==skinCount)throw Error('Scalability skin resources not released');
+            if(!r.workerScene.scalability.passed)throw Error(r.workerScene.scalability.error);
             if(document.hidden){r.workerScene.passed=false;r.workerScene.error='Pestaña oculta durante la prueba';}
         }catch(error){r.workerScene={...r.workerScene,passed:false,error:String(error.message??error)};}
         finally{if(!engine.deviceLoss&&!engine.disposed)await renderer.device.queue.onSubmittedWorkDone();projection?.dispose({gpuIdle:true,terminal:!!(engine.deviceLoss||engine.disposed)});identityClone?.destroy();animatedModel?.destroy();skinCamera?.destroy();for(const [a,enabled] of originals??[])if(!a.destroyed)a.setEnabled(enabled);if(originals&&!engine.disposed&&!engine.deviceLoss)renderer.rebuild();}
-        r.passed=!!(r.cpu?.passed&&r.gpu?.status==='completed'&&r.worker?.passed&&r.workerScene?.passed);
+        if(r.workerScene?.passed&&!document.hidden){
+            progress('Texturas nativas · mipmaps WGSL y GLB local opcional…');await paint();
+            engine.stop();await renderer.device.queue.onSubmittedWorkDone();
+            try{r.nativeVertexPacking=await auditVertexPacking(engine);}catch(error){r.nativeVertexPacking={passed:false,error:String(error.message??error)};}
+            try{r.nativeTextures=await auditNativeTextures(engine);}catch(error){r.nativeTextures={passed:false,error:String(error.message??error)};}
+            try{r.localTextureGLB=await auditNativeTextureGLB(engine,$('nativeTextureGLB').files[0]);}catch(error){r.localTextureGLB={passed:false,status:'error',error:String(error.message??error)};}
+        }
+        r.passed=!!(r.cpu?.passed&&r.gpu?.status==='completed'&&r.worker?.passed&&r.workerScene?.passed&&r.nativeVertexPacking?.passed&&r.nativeTextures?.passed&&(r.localTextureGLB?.passed||r.localTextureGLB?.status==='not-selected'));
     }catch(error){r.error=String(error.message??error);}
     finally{
         worker?.dispose();worker=null;
@@ -359,7 +384,7 @@ async function runAll(){
 }
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.155',mode:'cpu-only',passed:false};
+    const r={version:'0.9.166',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };

@@ -1,3 +1,4 @@
+import {readTextureBytes} from '../src/assets/texture-transfer.js';
 export { assetIdValid, LEGACY_ASSET_LIMIT } from '../src/assets/asset-input.js';
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
@@ -15,11 +16,12 @@ export function absoluteProjectInput(path,base=''){
 
 // Local project service; the engine never performs disk I/O. Requests are explicit.
 export async function projectRequest(op,data={},signal,sceneJSON){
-    const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite')&&data.file instanceof Blob;
+    const {scratch,...requestData}=data;data=requestData;
+    const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite'||op==='textureCacheWrite')&&data.file instanceof Blob;
     const {file,...metadata}=data;
     const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
     if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));
-    if(op==='assetRead'||op==='scriptRead'||op==='previewRead')headers.Accept='application/octet-stream';
+    if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')headers.Accept='application/octet-stream';
     let body;
     if(sceneJSON!==undefined){
         if(op!=='sceneSave'||typeof sceneJSON!=='string'||'document' in data)throw Error('Invalid serialized scene request');
@@ -31,6 +33,11 @@ export async function projectRequest(op,data={},signal,sceneJSON){
     if(response.ok&&['assetRead','scriptRead'].includes(op)&&response.headers.get('content-type')==='application/octet-stream'){
         return {id:data.id,path:decodeURIComponent(response.headers.get('x-webgpu-asset-path')),bytes:new Uint8Array(await response.arrayBuffer())};
     }
+    if(response.ok&&(op==='textureCacheRead'||op==='texturePageRead')&&response.headers.get('content-type')==='application/octet-stream'){
+        if(data.range&&Number(response.headers.get('content-length'))!==data.range.length){await response.body?.cancel();throw Error('Invalid texture cache range response');}
+        const bytes=scratch&&data.range?await readTextureBytes(response.body,scratch,data.range.length):new Uint8Array(await response.arrayBuffer());
+        return {bytes,...(scratch&&data.range?{scratchReused:true}:{}),...(data.range?{version:response.headers.get('x-webgpu-texture-version'),totalBytes:Number(response.headers.get('x-webgpu-texture-bytes'))}:{})};
+    }
     if(response.ok&&op==='previewRead'&&response.headers.get('content-type')==='application/octet-stream'){
         const key=response.headers.get('x-webgpu-preview-key'),bytes=new Uint8Array(await response.arrayBuffer());
         if(!key||bytes.length!==PREVIEW_SIZE**2*4)throw Error('Invalid cached preview');
@@ -38,6 +45,21 @@ export async function projectRequest(op,data={},signal,sceneJSON){
     }
     if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Local editor server unavailable');
     const result=await response.json();if(!response.ok){const error=Error(result.error??'Project operation failed');if(result.code==='PROJECT_EXISTS'){error.code=result.code;error.projectPath=result.projectPath;}throw error;}return result;
+}
+// A single sequential KTX2 writer. OPFS keeps the payload off the JS heap;
+// close publishes atomically, abort discards the incomplete candidate.
+export async function openKTXWriter(handle,signal,size,publish,cleanup=async()=>{}){
+    signal.throwIfAborted();const writable=await handle.createWritable();let offset=0,closed=false;
+    return {
+        async write(bytes){signal.throwIfAborted();if(closed||!(bytes instanceof Uint8Array)||!bytes.byteLength||offset+bytes.byteLength>size)throw Error('Invalid KTX2 write');await writable.write(bytes);offset+=bytes.byteLength;},
+        async commit(){signal.throwIfAborted();if(closed||offset!==size)throw Error('Incomplete KTX2 write');await writable.close();closed=true;try{signal.throwIfAborted();return await publish(await handle.getFile());}finally{await cleanup();}},
+        async abort(){try{if(!closed){closed=true;await writable.abort();}}finally{await cleanup();}}
+    };
+}
+export async function openProjectKTXWriter(signal,size,publish){
+    const root=await navigator.storage.getDirectory(),name='xactora-bc7-'+crypto.randomUUID();
+    const dir=await root.getDirectoryHandle(name,{create:true}),cleanup=()=>root.removeEntry(name,{recursive:true}).catch(error=>{if(error.name!=='NotFoundError')throw error;});
+    try{return await openKTXWriter(await dir.getFileHandle('texture.ktx2',{create:true}),signal,size,publish,cleanup);}catch(error){await cleanup();throw error;}
 }
 export class ProjectSession {
     constructor(request=projectRequest,onSaving=()=>{}){this.request=request;this.current=null;this.onSaving=onSaving;this.writes=Promise.resolve();this.pendingWrites=0;this.unsaved=false;}

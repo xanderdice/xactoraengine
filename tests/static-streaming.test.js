@@ -10,7 +10,7 @@ test('generic GLB importer streams automatically before allocating geometry; tel
 test('small static and blended GLBs and explicit streaming=false preserve the old mesh path',async()=>{const {r,engine,manager}=fixture();for(const [bytes,options] of [[staticWorldGLB({segments:8}),{}],[staticWorldGLB({alphaMode:'BLEND'}),{}],[input,{streaming:false}]]){const m=await loadGLB(engine,bytes,{autoLOD:false,autoImpostor:false,...options});assert.equal(m.streaming.primitives,0);assert.equal(m.meshes.length,1);m.destroy();assert.equal(r.resources.bytes,0);}manager.close();});
 test('streamed geometry shares data across nodes and clones; transformed bounds and compact clones work',async()=>{const {r,engine,manager,cam}=fixture();const m=await loadGLB(engine,staticWorldGLB({twoNodes:true}),{autoLOD:false,autoImpostor:false});assert.equal(m.streaming.primitives,2);assert.equal(manager.assets.size,1);const initial=settle(manager,cam);assert.ok(initial.residentPages>0);const c=m.instantiate({compact:true,castShadows:false});c.root.transform.setPosition(5000,0,5000);assert.equal(c.streaming.primitives,2);settle(manager,cam);assert.equal(c.meshes.length,0);m.destroy();cam.transform.setPosition(5000,0,5000);const a=settle(manager,cam);assert.equal(a.assets,1);assert.equal(a.geometryBytes,initial.geometryBytes);assert.ok(c.meshes.length>0);for(const e of c.root.children)assert.ok(e);c.root.setEnabled(false);settle(manager,cam);assert.equal(manager.bytes,0);c.root.setEnabled(true);settle(manager,cam);assert.ok(manager.bytes>0);c.destroy();assert.equal(manager.sourceBytes,0);assert.equal(r.resources.bytes,0);manager.close();});
 test('global budget accounts for both procedural and imported pages, eviction and one upload per tick',async()=>{const {r,engine,manager,cam,proc}=fixture();const m=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});const a=[...manager.assets][0],max=Math.max(...a.pages.map(p=>p.bytes));r.resourcePolicy.plan.trackedTarget=max*16;proc.bytes=max;manager.update(cam,{allowUpload:false});assert.equal(manager.bytes,0);manager.update(cam);assert.ok(manager.resident.size<=1);settle(manager,cam);assert.ok(manager.bytes+proc.bytes<=r.resourcePolicy.plan.trackedTarget/8);r.resourcePolicy.plan.trackedTarget=max*8;settle(manager,cam);assert.equal(manager.bytes,0);m.destroy();assert.equal(a.pages.length,0);assert.equal(a.tree,null);manager.close();assert.equal(r.resources.bytes,0);});
-test('worker failure falls back to decoded original without detached buffers',async()=>{const {r,engine,manager}=fixture();const original=globalThis.Worker;globalThis.Worker=class{postMessage(){queueMicrotask(()=>this.onerror?.({message:'fixture crash'}));}terminate(){}};try{const m=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});assert.equal(m.streaming.primitives,0);assert.equal(m.meshes[0].indexCount/3,18432);assert.ok(m.warnings.some(w=>w.includes('fixture crash')));m.destroy();assert.equal(r.resources.bytes,0);}finally{manager.close();if(original===undefined)delete globalThis.Worker;else globalThis.Worker=original;}});
+test('worker failure falls back to decoded original without detached buffers',async()=>{const {r,engine,manager}=fixture();const original=globalThis.Worker;globalThis.Worker=class extends BrowserWorkerAdapter{postMessage(message,transfer=[]){if(message.exportName==='prepareAssetTask')super.postMessage(message,transfer);else queueMicrotask(()=>this.onerror?.({message:'fixture crash'}));}};try{const m=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});assert.equal(m.streaming.primitives,0);assert.equal(m.meshes[0].indexCount/3,18432);assert.ok(m.warnings.some(w=>w.includes('fixture crash')));m.destroy();assert.equal(r.resources.bytes,0);}finally{manager.close();if(original===undefined)delete globalThis.Worker;else globalThis.Worker=original;}});
 test('streamed pages use tight GPU culling centers without changing geometry coordinates',async()=>{const {r,engine,manager,cam}=fixture();const m=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});settle(manager,cam);const page=[...manager.resident.keys()][0],c=[...page.users.values()][0].getComponent('render'),mesh=page.mesh;assert.ok(mesh.boundsRadius<mesh.radius);const t=c.actant.transform;t.setPosition(20,10,30);t.setScale(2,3,4);const b={items:[c],mesh,castShadows:false,versions:new Int32Array([-1]),data:new Float32Array(28),instances:{}};r.batches=new Map([[1,b]]);r.device=r.resources.device;r.stats={};Renderer.prototype.updateInstances.call(r);for(let i=0;i<3;i++)assert.ok(Math.abs(b.data[20+i]-([20,10,30][i]+[2,3,4][i]*mesh.boundsCenter[i]))<.0001);assert.ok(b.data[23]>=mesh.boundsRadius*4-.001);m.destroy();manager.close();});
 
  test('procedural and static streaming share one visibility snapshot from construction',()=>{const {proc,manager}=fixture();assert.equal(proc.visibility,manager.visibility);manager.close();});
@@ -53,9 +53,43 @@ test('repeated disjoint GLB traversal preserves residency budgets and releases e
 
 test('aborting an in-flight transferable partition does not decode a fallback or leak source bytes',async()=>{
  const {r,engine,manager}=fixture(),old=globalThis.Worker,controller=new AbortController();let detached=0;
- globalThis.Worker=class extends BrowserWorkerAdapter{postMessage(message,transfer=[]){super.postMessage(message,transfer);for(const buffer of transfer){assert.equal(buffer.byteLength,0);detached++;}if(transfer.length)controller.abort();}};
+ globalThis.Worker=class extends BrowserWorkerAdapter{postMessage(message,transfer=[]){super.postMessage(message,transfer);for(const buffer of transfer){assert.equal(buffer.byteLength,0);if(message.exportName!=='prepareAssetTask')detached++;}if(transfer.length&&message.exportName!=='prepareAssetTask')controller.abort();}};
  try{
   await assert.rejects(loadGLB(engine,input,{autoLOD:false,autoImpostor:false,signal:controller.signal}),{name:'AbortError'});
   assert.equal(detached,2);assert.equal(manager.jobs.report().cancelled,1);assert.equal(manager.jobs.report().active,0);assert.equal(manager.sourceBytes,0);assert.equal(manager.assets.size,0);assert.equal(manager.sources.size,0);assert.equal(manager.partitionFallbacks,0);assert.equal(r.resourcePolicy.pendingImportBytes,0);assert.equal(r.resourcePolicy.pendingDecodedBytes,0);assert.equal(r.resources.bytes,0);assert.equal(engine.world.actants.size,2);
  }finally{manager.close();if(old===undefined)delete globalThis.Worker;else globalThis.Worker=old;}
+});
+
+// Real partitioned GLB, controlled elapsed time and mock GPU buffers.
+test('TTL cache is bounded by policy, expires without a camera, and never owns an active shared page',async()=>{
+ const {r,engine,manager,cam}=fixture(),{cameraReach,worldBounds}=await import('../src/streaming/visibility-priority.js');
+ const model=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});let clone;
+ try{
+  manager.hlodEnabled=false;cam.updateComponent('camera',{far:40});const source=[...manager.sources][0],page=source.asset.pages[0],b=worldBounds(page,source.actant.transform.update()),reach=cameraReach(cam.getComponent('camera'),r),y=(b.low[1]+b.high[1])/2,z=(b.low[2]+b.high[2])/2;
+  let now=1;const move=f=>cam.transform.setPosition(b.low[0]-f*reach,y,z),step=()=>{for(let i=0;i<100;i++)manager.update(cam,{now});};
+  move(.95);step();const old=page.mesh,actor=page.users.get(source),sourceBytes=manager.sourceBytes;assert.ok(old&&actor);
+  clone=model.instantiate({compact:true});step();assert.equal(page.users.size,2);clone.root.setEnabled(false);step();assert.equal(page.users.size,1);assert.equal(page.mesh,old);
+  clone.destroy();clone=null;step();move(1.18);now+=10;step();assert.ok(manager.resident.get(page)>now);assert.equal(page.users.size,0);assert.equal(page.mesh,old);assert.equal(manager.sourceBytes,sourceBytes);
+  // Contract only the existing target; the cold allowance becomes smaller than one page.
+  const oldTarget=r.resourcePolicy.plan.trackedTarget;r.resourcePolicy.plan.trackedTarget=page.bytes*16;
+  manager.update(cam,{now});assert.equal(page.mesh,null);assert.equal(manager.report().cache.bytes,0);assert.ok(manager.report().cache.evicted>0);
+  r.resourcePolicy.plan.trackedTarget=oldTarget;move(.95);now+=10;step();assert.ok(page.mesh&&page.mesh!==old);assert.notEqual(page.users.get(source).guid,actor.guid);
+  move(1.18);now+=10;step();const deadline=manager.resident.get(page);assert.ok(deadline>now);manager.update(null,{now:deadline});assert.equal(page.mesh,null);assert.ok(manager.report().cache.expired>0);
+  move(.95);now=deadline+1;step();move(1.18);now+=10;step();assert.ok(manager.resident.get(page)>now);cam.transform.setPosition(9000,0,9000);now+=10;step();assert.equal(manager.report().cache.bytes,0);assert.equal(manager.bytes,0);
+ }finally{clone?.destroy();model.destroy();manager.close();}assert.equal(r.resources.bytes,0);assert.equal(manager.sourceBytes,0);
+});
+
+test('cache cannot displace requested procedural geometry under shared budget',async()=>{
+ const {r,engine,manager,cam,proc}=fixture(),{cameraReach,worldBounds}=await import('../src/streaming/visibility-priority.js');
+ const model=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});
+ try{
+  manager.hlodEnabled=false;cam.updateComponent('camera',{far:40});const source=[...manager.sources][0],page=source.asset.pages[0],b=worldBounds(page,source.actant.transform.update()),reach=cameraReach(cam.getComponent('camera'),r),y=(b.low[1]+b.high[1])/2,z=(b.low[2]+b.high[2])/2;
+  let now=1;const move=f=>cam.transform.setPosition(b.low[0]-f*reach,y,z),step=()=>{for(let i=0;i<100;i++)manager.update(cam,{now});};move(.95);step();move(1.18);now+=10;step();assert.ok(manager.resident.get(page)>now);
+  const cold=manager.bytes,material=source.config.material,geometry=boxGeometry(),bytes=geometry.vertices.byteLength+geometry.indices.byteLength;
+  // Leave enough room for one requested tile only, while the cold page is resident.
+  r.resourcePolicy.plan.trackedTarget=(cold+bytes-4)*8;
+  const x=Math.floor(cam.transform.position[0]/64),cz=Math.floor(cam.transform.position[2]/64);
+  proc.configure({contains:(tx,tz)=>tx===x&&tz===cz,source:()=>[{geometry,material,position:[x*64,0,cz*64]}]});
+  proc.update(cam,{now});assert.equal(proc.tiles.size,1);assert.equal(manager.report().cache.bytes,0);assert.ok(proc.bytes+manager.bytes<=r.resourcePolicy.plan.trackedTarget/8);assert.ok(manager.report().cache.evicted>0);
+ }finally{proc.disable();model.destroy();manager.close();}assert.equal(r.resources.bytes,0);
 });

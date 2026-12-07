@@ -1,3 +1,4 @@
+import {meshPipeline} from '../gpu/vertex-layout.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES } from './fog.js';
 import { INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
@@ -213,7 +214,7 @@ export class ShadowManager {
             if(batches.length){const c=encoder.beginComputePass({label:'Shadow frustum culling'});c.setPipeline(r.compute);for(const b of batches){c.setBindGroup(0,b.shadow.groups.get(v).compute);c.dispatchWorkgroups(Math.ceil(b.items.length/64));this.dispatches++;}c.end();}
             const pass=encoder.beginRenderPass({label:'Shadow depth',colorAttachments:[],depthStencilAttachment:{view:v.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});
             let pipeline=null;
-            for(const b of batches){const next=b.material.alphaMode==='mask'?r.maskedShadowPipeline:r.shadowPipeline;if(next!==pipeline){pass.setPipeline(next);pipeline=next;}if(b.material.alphaMode==='mask')pass.setBindGroup(1,b.material.shadowGroup);pass.setBindGroup(0,b.shadow.groups.get(v).depth);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexedIndirect(b.shadow.args,0);this.drawCalls++;}
+            for(const b of batches){const next=meshPipeline(r,b.material.alphaMode==='mask'?r.maskedShadowPipeline:r.shadowPipeline,b.mesh);if(next!==pipeline){pass.setPipeline(next);pipeline=next;}if(b.material.alphaMode==='mask')pass.setBindGroup(1,b.material.shadowGroup);pass.setBindGroup(0,b.shadow.groups.get(v).depth);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexedIndirect(b.shadow.args,0);this.drawCalls++;}
             pass.end();v.valid=true;
         }
     }

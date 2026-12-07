@@ -9,7 +9,7 @@ import {StreamingVisibility,worldBounds,boundsDistance2,classifyStreamingBounds,
 const MiB=1048576;
 function groupPages(pages){const groups=new Map();for(const p of pages){const key=p.group??p;let list=groups.get(key);if(!list)groups.set(key,list=[]);list.push(p);}return groups;}
 export class StaticAssetStreaming{
- constructor(renderer,world,procedural){this.r=renderer;this.world=world;this.procedural=procedural;this.visibility=procedural?.visibility??new StreamingVisibility(renderer,world);this.assets=new Set();this.sources=new Set();this.resident=new Map();this.bytes=0;this.sourceBytes=0;this.loaded=0;this.unloaded=0;this.failures=0;this.lastError=null;this.jobs=null;this.closed=false;this.preparing=false;this.dirty=true;this.candidates=[];this.plans=[];this.plansByPage=new Map();this.hlodEnabled=true;this.simplifiedEnabled=true;this.lastMs=0;this.uploadedBytes=0;this.partitionWorkers=0;this.partitionFallbacks=0;this.transitionBlocked=0;this.transitions=0;}
+ constructor(renderer,world,procedural){this.r=renderer;this.world=world;this.procedural=procedural;this.visibility=procedural?.visibility??new StreamingVisibility(renderer,world);this.assets=new Set();this.sources=new Set();this.resident=new Map();this.bytes=0;this.sourceBytes=0;this.loaded=0;this.unloaded=0;this.failures=0;this.lastError=null;this.jobs=null;this.closed=false;this.preparing=false;this.dirty=true;this.candidates=[];this.plans=[];this.plansByPage=new Map();this.hlodEnabled=true;this.simplifiedEnabled=true;this.lastMs=0;this.uploadedBytes=0;this.partitionWorkers=0;this.partitionFallbacks=0;this.transitionBlocked=0;this.transitions=0;this.cacheHits=0;this.cacheExpired=0;this.cacheEvicted=0;this.nextCacheExpiry=Infinity;}
  cpuBudget(){return this.r.resourcePolicy.streamingSourceBudget(this.procedural?.sourceBytes??0);}
  budget(){return this.r.resourcePolicy.streamingBudget(this.bytes,this.procedural?.bytes??0);}
  async prepare(geometry,options={},signal){
@@ -46,7 +46,11 @@ export class StaticAssetStreaming{
   if(group&&--group.refs===0){this.procedural.releaseLightmaps(group);page.lightmaps.delete(atlas);}
   if(!retain&&!page.users.size)this.release(page);}
  release(page){if(!page.mesh)return;for(const s of page.users.keys())this.detach(page,s,true);const mesh=page.mesh;releaseStaticMesh(this.r,mesh);this.bytes-=page.bytes;this.resident.delete(page);page.mesh=null;this.unloaded++;}
- unregister(s){if(!this.sources.delete(s))return;for(const page of s.activePages)this.detach(page,s);s.wanted.clear();s.leaves.clear();s.asset.refs--;this.discard(s.asset);this.dirty=true;this.plans=[];this.plansByPage.clear();if(!this.sources.size){this.candidates=[];this.accepted?.clear();this.cursor=0;}}
+ // Map values are deadlines for unreferenced GPU pages, zero for admitted pages.
+ // Never retain another representation of active coverage at its expense.
+ evictCached(required=Infinity){let freed=0;if(required<=0)return freed;for(const [page,until] of this.resident){if(!until)continue;this.release(page);this.cacheEvicted++;freed+=page.bytes;if(freed>=required)break;}if(freed)this.dirty=true;return freed;}
+ expireCache(now){if(now<this.nextCacheExpiry)return;this.nextCacheExpiry=Infinity;for(const [page,until] of this.resident){if(!until)continue;if(until<=now){this.release(page);this.cacheExpired++;this.dirty=true;}else this.nextCacheExpiry=Math.min(this.nextCacheExpiry,until);}}
+ unregister(s){if(!this.sources.delete(s))return;for(const [page,until] of this.resident)if(until&&page.asset===s.asset)this.release(page);for(const page of s.activePages)this.detach(page,s);s.wanted.clear();s.leaves.clear();s.asset.refs--;this.discard(s.asset);this.dirty=true;this.plans=[];this.plansByPage.clear();if(!this.sources.size){this.candidates=[];this.accepted?.clear();this.cursor=0;this.lastEye=null;}}
  attach(page,s){if(page.users.has(s)||!s.actant.active)return;const e=this.world.createActant(page.proxy?(page.geometricError>0?'HLOD simplified proxy':'HLOD exact proxy'):'Streamed geometry');let group,created=false;
   const {lightmap,...config}=s.config;
   try{
@@ -66,9 +70,12 @@ export class StaticAssetStreaming{
  }
  // Reserve both representations only during a transition; preserve old coverage
  // until every requested replacement is ready. If overlap does not fit, keep old.
- replan(cap){
+ replan(cap,eye,reach,now){
   this.dirty=false;this.lastBudget=cap;this.transitionBlocked=0;const tasks=[];const accepted=new Set(),entries=new Map();let bytes=0;
   for(const s of this.sources){const groups=groupPages(s.wanted.keys()),old=groupPages(s.activePages);for(const [key,target] of groups){const current=old.get(key)??[];tasks.push({s,target,current,d:Math.min(...target.map(p=>s.wanted.get(p).d)),transition:current.length>0&&(current.find(p=>p.proxy)!==target.find(p=>p.proxy))});}}
+  // Cached procedural tiles cannot displace requested imported coverage.
+  const demand=new Set();let requestedBytes=0;for(const task of tasks)for(const page of task.target)if(!demand.has(page)){demand.add(page);requestedBytes+=page.bytes;}
+  if(requestedBytes>cap){this.procedural?.evictCached(requestedBytes-cap);cap=this.budget();this.lastBudget=cap;}
   tasks.sort((a,b)=>a.d-b.d);this.plans=[];
   const fits=list=>bytes+[...new Set(list)].reduce((n,p)=>n+(accepted.has(p)?0:p.bytes),0)<=cap;
   const reserve=p=>{if(!accepted.has(p)){accepted.add(p);bytes+=p.bytes;}};
@@ -82,9 +89,22 @@ export class StaticAssetStreaming{
    this.plans.push({...task,target:allowed,transition:false});if(transition)this.transitionBlocked++;
   }
   for(const {plan,target} of deferred){if(fits(target)){for(const p of target)add(p,plan.s);plan.target=target;plan.fallback=false;}else this.transitionBlocked++;}
-  for(const page of this.resident.keys())if(!accepted.has(page))this.release(page);
   const retainBySource=new Map();for(const plan of this.plans){let keep=retainBySource.get(plan.s);if(!keep)retainBySource.set(plan.s,keep=new Set());for(const p of plan.target)keep.add(p);if(plan.transition||plan.fallback)for(const p of plan.current)keep.add(p);}
-  for(const s of this.sources)for(const p of s.activePages)if(!retainBySource.get(s)?.has(p))this.detach(p,s,true);
+  // Cache only spatial exits just beyond the existing 10% distance hysteresis.
+  // A pure frustum/occlusion hint is never a reason to detach a shadow caster.
+  const cacheable=new Set();
+  for(const s of this.sources)for(const p of s.activePages)if(!retainBySource.get(s)?.has(p)){
+   if(s.actant.active&&!s.wanted.has(p)&&!demand.has(p)&&!p.proxy){const d=boundsDistance2(worldBounds(p,s.actant.transform.update()),eye);if(d>reach*reach*1.21&&d<=reach*reach*1.5625)cacheable.add(p);}
+   this.detach(p,s,true);
+  }
+  let coldBytes=0;const ttl=this.r.resourcePolicy.streamingCacheTTL(),coldCap=Math.min(Math.max(0,cap-bytes),this.lastCacheBudget=this.r.resourcePolicy.streamingCacheBudget());
+  this.nextCacheExpiry=Infinity;
+  for(const [page,previous] of this.resident){
+   if(accepted.has(page)){if(previous){this.cacheHits++;this.resident.set(page,0);}continue;}
+   const until=previous||(cacheable.has(page)?now+ttl:0);
+   if(ttl>0&&until>now&&!page.users.size&&!demand.has(page)&&coldBytes+page.bytes<=coldCap){this.resident.set(page,until);coldBytes+=page.bytes;this.nextCacheExpiry=Math.min(this.nextCacheExpiry,until);}
+   else{if(previous)this.cacheEvicted++;this.release(page);}
+  }
   this.plansByPage.clear();for(const plan of this.plans)for(const page of plan.target){let list=this.plansByPage.get(page);if(!list)this.plansByPage.set(page,list=[]);list.push(plan);}
   this.accepted=accepted;this.candidates=[...entries.values()].sort((a,b)=>a.priority-b.priority||a.d-b.d);this.cursor=0;this.syncAttachments();
  }
@@ -93,19 +113,21 @@ export class StaticAssetStreaming{
   catch(error){for(const p of attached)this.detach(p,s,true);this.failures++;this.lastError=String(error.message??error);continue;}
   if(transition){for(const p of current)if(!target.includes(p))this.detach(p,s,true);plan.transition=false;plan.current=[];this.transitions++;this.dirty=true;}
  }}
- update(camera,{allowUpload=true}={}){if(this.closed||!this.sources.size)return false;const begin=performance.now();try{
-  for(const s of this.sources)if(s.actant.destroyed)this.unregister(s);
-  if(!this.sources.size)return false;const reach=cameraReach(camera?.getComponent('camera'),this.r);if(!camera?.active||!reach)return false;
+ update(camera,{allowUpload=true,now=performance.now()}={}){if(this.closed||!this.sources.size)return false;const begin=performance.now();try{
+  this.expireCache(now);
+  for(const s of this.sources){if(s.actant.destroyed)this.unregister(s);else if(!s.actant.active&&s.active)for(const [page,until] of this.resident)if(until&&page.asset===s.asset)this.release(page);}
+  if(!this.sources.size)return false;const reach=cameraReach(camera?.getComponent('camera'),this.r);if(!camera?.active||!reach){if(this.lastCacheBudget!==this.r.resourcePolicy.streamingCacheBudget()||this.bytes>this.budget())this.evictCached();return false;}
   const m=camera.transform.update(),eye=[m[12],m[13],m[14]];
+  if(this.lastEye&&Math.hypot(eye[0]-this.lastEye[0],eye[1]-this.lastEye[1],eye[2]-this.lastEye[2])>reach)this.evictCached();this.lastEye=eye;
   const snapshot=this.visibility.snapshot(camera),profile=this.r.lod?.adaptiveProfile??this.r.resourcePolicy.plan.lodProfile,signature=eye.join(',')+','+reach+','+(snapshot?.revision??0)+','+profile+','+this.hlodEnabled+','+this.simplifiedEnabled,changed=signature!==this.signature;this.signature=signature;
   for(const s of this.sources){const active=s.actant.active,transform=s.actant.transform.update(),version=s.actant.transform.version;if(!changed&&version===s.version&&active===s.active)continue;s.version=version;s.active=active;this.dirty=true;if(active)this.select(s,transform,eye,reach,snapshot,profile);else{s.wanted.clear();s.leaves.clear();}}
-  const cap=this.budget();if(this.dirty||cap!==this.lastBudget)this.replan(cap);
+  const cap=this.budget();if(this.dirty||cap!==this.lastBudget||this.lastCacheBudget!==this.r.resourcePolicy.streamingCacheBudget())this.replan(cap,eye,reach,now);
   if(!allowUpload)return false;while(this.cursor<this.candidates.length){const e=this.candidates[this.cursor++],page=e.page;if(page.mesh)continue;if(this.bytes+page.bytes>this.budget()){this.dirty=true;break;}
-   try{page.mesh=this.r.createMesh(page.geometry);page.mesh.boundsCenter=page.low.map((v,i)=>(v+page.high[i])*.5);page.mesh.boundsRadius=Math.hypot(...page.high.map((v,i)=>(v-page.low[i])*.5));this.resident.set(page,true);this.bytes+=page.bytes;this.loaded++;this.uploadedBytes+=page.bytes;this.syncAttachments(this.plansByPage.get(page)??[]);}catch(error){this.release(page);this.failures++;this.lastError=String(error.message??error);}return true;
+   try{page.mesh=this.r.createMesh(page.geometry);page.mesh.boundsCenter=page.low.map((v,i)=>(v+page.high[i])*.5);page.mesh.boundsRadius=Math.hypot(...page.high.map((v,i)=>(v-page.low[i])*.5));this.resident.set(page,0);this.bytes+=page.bytes;this.loaded++;this.uploadedBytes+=page.bytes;this.syncAttachments(this.plansByPage.get(page)??[]);}catch(error){this.release(page);this.failures++;this.lastError=String(error.message??error);}return true;
   }return false;
  }finally{this.lastMs=performance.now()-begin;}}
  retryFailed(){this.failures=0;this.lastError=null;this.dirty=true;}
  meshesFor(sources){return [...new Set(sources.flatMap(s=>[...s.activePages].map(p=>p.mesh)))];}
- report(){const pages=[...this.resident.keys()],proxies=pages.filter(p=>p.proxy),all=[...this.assets];const atlases=new Set();let fallbackReceivers=0;for(const p of pages){for(const group of p.lightmaps?.values()??[])for(const h of group.atlases.values())if(h)atlases.add(h);for(const [s,e] of p.users)if(s.config.lightmap&&!e.getComponent('render')?.material.lightmap)fallbackReceivers++;}return {lightmaps:{residentAtlases:atlases.size,residentBytes:[...atlases].reduce((n,h)=>n+h.bytes,0),fallbackReceivers},assets:this.assets.size,sources:this.sources.size,totalPages:all.reduce((n,a)=>n+a.pages.length,0),detailSourceBytes:all.reduce((n,a)=>n+a.detailBytes,0),sourceBytes:this.sourceBytes,sourceBudget:this.cpuBudget(),residentPages:this.resident.size,geometryBytes:this.bytes,geometryBudget:this.budget(),residentTriangles:pages.reduce((n,p)=>n+p.geometry.indices.length/3,0),desiredPages:this.accepted?.size??0,loadedPages:this.loaded,unloadedPages:this.unloaded,uploadedBytes:this.uploadedBytes,failures:this.failures,lastError:this.lastError,partitionWorkers:this.partitionWorkers,partitionFallbacks:this.partitionFallbacks,hlod:{simplifiedSourceBytes:all.reduce((n,a)=>n+(a.simplifiedSourceBytes??0),0),simplifiedProxies:all.reduce((n,a)=>n+a.proxies.filter(p=>p.geometricError>0).length,0),residentSimplifiedProxies:proxies.filter(p=>p.geometricError>0).length,activeSimplifiedInstances:proxies.filter(p=>p.geometricError>0).reduce((n,p)=>n+p.users.size,0),availableProxies:all.reduce((n,a)=>n+a.proxies.length,0),residentProxies:proxies.length,proxySourceBytes:all.reduce((n,a)=>n+(a.proxySourceBytes??0),0),transitions:this.transitions,transitionBlocked:this.transitionBlocked,activeProxyInstances:proxies.reduce((n,p)=>n+p.users.size,0),activeRenderPages:[...this.sources].reduce((n,s)=>n+s.activePages.size,0),activeTriangles:[...this.sources].reduce((n,s)=>n+[...s.activePages].reduce((q,p)=>q+p.geometry.indices.length/3,0),0)},priority:{outside:this.candidates.filter(e=>e.hint===1).length,occluded:this.candidates.filter(e=>e.hint===2).length,occluderScans:this.visibility.scanCount},updateMs:this.lastMs};}
+ report(){const pages=[...this.resident.keys()],proxies=pages.filter(p=>p.proxy),all=[...this.assets];const atlases=new Set();let fallbackReceivers=0,cachedPages=0,cachedBytes=0;for(const p of pages){if(this.resident.get(p)>0){cachedPages++;cachedBytes+=p.bytes;}for(const group of p.lightmaps?.values()??[])for(const h of group.atlases.values())if(h)atlases.add(h);for(const [s,e] of p.users)if(s.config.lightmap&&!e.getComponent('render')?.material.lightmap)fallbackReceivers++;}return {lightmaps:{residentAtlases:atlases.size,residentBytes:[...atlases].reduce((n,h)=>n+h.bytes,0),fallbackReceivers},assets:this.assets.size,sources:this.sources.size,totalPages:all.reduce((n,a)=>n+a.pages.length,0),detailSourceBytes:all.reduce((n,a)=>n+a.detailBytes,0),sourceBytes:this.sourceBytes,sourceBudget:this.cpuBudget(),residentPages:this.resident.size,cache:{pages:cachedPages,bytes:cachedBytes,budgetBytes:this.r.resourcePolicy.streamingCacheBudget(),hits:this.cacheHits,expired:this.cacheExpired,evicted:this.cacheEvicted,ttlMs:this.r.resourcePolicy.streamingCacheTTL()},geometryBytes:this.bytes,geometryBudget:this.budget(),residentTriangles:pages.reduce((n,p)=>n+p.geometry.indices.length/3,0),desiredPages:this.accepted?.size??0,loadedPages:this.loaded,unloadedPages:this.unloaded,uploadedBytes:this.uploadedBytes,failures:this.failures,lastError:this.lastError,partitionWorkers:this.partitionWorkers,partitionFallbacks:this.partitionFallbacks,hlod:{simplifiedSourceBytes:all.reduce((n,a)=>n+(a.simplifiedSourceBytes??0),0),simplifiedProxies:all.reduce((n,a)=>n+a.proxies.filter(p=>p.geometricError>0).length,0),residentSimplifiedProxies:proxies.filter(p=>p.geometricError>0).length,activeSimplifiedInstances:proxies.filter(p=>p.geometricError>0).reduce((n,p)=>n+p.users.size,0),availableProxies:all.reduce((n,a)=>n+a.proxies.length,0),residentProxies:proxies.length,proxySourceBytes:all.reduce((n,a)=>n+(a.proxySourceBytes??0),0),transitions:this.transitions,transitionBlocked:this.transitionBlocked,activeProxyInstances:proxies.reduce((n,p)=>n+p.users.size,0),activeRenderPages:[...this.sources].reduce((n,s)=>n+s.activePages.size,0),activeTriangles:[...this.sources].reduce((n,s)=>n+[...s.activePages].reduce((q,p)=>q+p.geometry.indices.length/3,0),0)},priority:{outside:this.candidates.filter(e=>e.hint===1).length,occluded:this.candidates.filter(e=>e.hint===2).length,occluderScans:this.visibility.scanCount},updateMs:this.lastMs};}
  close(){this.closed=true;this.jobs?.close();for(const s of [...this.sources])this.unregister(s);for(const a of [...this.assets])this.discard(a);this.candidates=[];this.plans=[];this.plansByPage.clear();this.accepted?.clear();}
 }

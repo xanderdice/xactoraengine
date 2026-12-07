@@ -1,0 +1,19 @@
+# Xactora Engine 0.9.163 — continuidad
+
+Base física .162: Intel UHD 605, 4 GB, Unified Update aprobado (25 subsecciones Worker), Krampus 3 BC7 4096², mip 0, 64 MiB GPU, 8 B de fuentes CPU de respaldo; heap editor 7,42 MiB, GPU contabilizada 102,32 MiB. Laboratorio: importación fría 15,44 s, heap muestreado 197,10 MiB, intervalo rAF máximo 1.433 ms, recarga 3,49 s. Los valores son mediciones separadas, no suma de memoria física.
+
+## Contrato
+
+Heap de paso: liberar binarios recuperables sin consumidores, conservar sólo datos imprescindibles de lógica/recursos activos, no forzar GC ni I/O por frame. Original GLB y texturas intactos; no downscale automático, sin dependencias, sin cambiar presupuestos ni Clock. AGENTS.md sólo lo modifica el operador.
+
+ABI de geometría CPU sigue siendo 8 floats. Rígida GLB densa (>=4096 vértices) puede residir en 24 B (posición float32x3, normal snorm8x4, UV float32x2) o 20 B (UV float16x2 exclusivamente exacta). Si normal no es finita o sale del rango, conservar 32 B. El vertex fetch nativo convierte formatos a float; tangentes se derivan como antes. No se cambia topología, índices, posiciones, UV2 ni material. Mallas pequeñas, skin, morph y páginas streaming conservan 32 B; LOD opcional de base compacta usa selección compacta compatible. Variantes de pipeline comparten layouts de bindings y shaders. No usar un pipeline de stride incorrecto.
+
+Scratch de 8192 vértices (256 KiB) via Worker de recursos reutilizado, transferencia de propiedad ida y vuelta, empaquetado in-place y escritura sólo de bytes válidos. La geometría base aún se decodifica en arrays completos transitorios; la ruta rígida no regional/no deformada libera geometría antes de raster cuando no tiene consumidores. Si LOD la requiere, se transfiere la fuente exclusiva sin clonar y la reserva de importación sigue siendo conservadora. LOD/streaming y skin aún tienen conjuntos de trabajo propios. No se promete paginación completa de geometría ni pico físico estrictamente limitado.
+
+La subida previa a BC7 usa franjas RGBA de hasta 1 MiB y fence cada 4 MiB; copia de lectura BC7 por franjas de 1 MiB. Persistencia Blob de partes acotadas evita la segunda concatenación KTX2 en heap (sigue existiendo almacenamiento Blob y mipmaps comprimidos transitorios; caché legacy sin writeBlob usa concatenación). Mip RGBA completo y buffers de compresión de mip siguen necesarios. No se cambia receta BC7 ni derivados .162. La causa de la pausa histórica no se puede atribuir con certeza a una operación; se eliminan escrituras/copia/serialización monolíticas identificadas y se instrumenta el máximo tramo síncrono y contexto rAF. La GPU/driver y GC pueden superar el tiempo de un tramo.
+
+## Verificación
+
+Krampus original: 530.808 vértices, 800.000 triángulos, UV/posición exactas, normal SNORM8 error angular máximo CPU 0,376°. Vértices 16.985.856 -> 12.739.392 B, índices 9.600.000 B, geometría 26.585.856 -> 22.339.392 B; ahorro 4.246.464 B (4,05 MiB). Ciclo de proyecto real en disco con GPU/decodificador simulados: 3 KTX2, recarga hit, reimportación, 64 MiB BC7, cero staging al finalizar, liberación exacta al baseline 8 B. Proyección mismo viewport anterior ~98,27 MiB, no medición física.
+
+Ejecutar Unified Update Lab completo con Krampus. Revisar nativeVertexPacking, localTextureGLB.geometryPacking, localTextureGLB.accountedBudget, memoryTimeline.phasePeaks, importPerformance.maxOperation, browserRaf.context, persistentReload.browserRaf y runtimeMemory. Reserva fuente <=64 MiB, decodificada <=128 MiB, GPU contabilizada <=256 MiB en perfil 4 GB; textura <=96 MiB sin reducir resolución. Son presupuestos de asignaciones explícitas, no límite de heap físico. Comparar picos y pausa fría vs .162 y comprobar visualmente las normales, texturas, sombras y LOD en editor. Los 25 casos Worker físicos se confirman con el nuevo JSON. No declarar resuelta la pausa ni validada la calidad de todos los mapas hasta esa prueba.

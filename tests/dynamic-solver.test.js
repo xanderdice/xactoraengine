@@ -15,3 +15,15 @@ test('friction reduces tangential relative velocity',()=>{const {p,body}=setup()
 test('sleeping body is woken by dynamic collision',()=>{const {p,body}=setup(),a=body([-.51,0,0],{velocity:[3,0,0]}),b=body([.51,0,0],{velocity:[0,0,0],allowSleep:true});b.rb.sleeping=true;b.rb.sleepPosition=[...b.e.transform.position];p.refreshIndex();p.lastStepIndexGeneration=p.indexGeneration;p.step(1/60);assert.equal(b.rb.sleeping,false);assert.ok(b.rb.velocity[0]>0);});
 import {auditDynamics} from '../editor/audits/dynamic-audit.js';
 test('dynamic audit exercises isolated stacks and sparse broadphase',()=>{const a=auditDynamics();assert.equal(a.stackBodies,24);assert.ok(a.maxHeightError<.08);assert.ok(a.maxCandidates<a.allPossiblePairs);assert.deepEqual(a.elastic,[-3,3]);});
+
+test('fixed-step scratch reuses body and contact records without retaining destroyed actants or mutating published results',()=>{
+    const {w,p,body}=setup(),a=body([0,0,0],{velocity:[1,0,.3]},{type:'sphere'}),b=body([.85,0,0],{velocity:[-1,0,-.3]});
+    const trigger=w.createActant();trigger.addComponent('collider',{trigger:true,halfExtents:[3,3,3]});
+    p.step(1/60);assert.equal(p.stats.dynamicPairs,1);
+    const entry=p.entryPool[0],pair=p.solver.pairs[0],oldEvents=p.triggerEvents,oldEvent=oldEvents[0],oldStats=p.stats;
+    assert.ok(oldEvent);a.e.transform.setPosition(0,0,0);b.e.transform.setPosition(.85,0,0);a.rb.velocity=[1,0,.3];b.rb.velocity=[-1,0,-.3];p.step(1/60);
+    assert.equal(p.entryPool[0],entry);assert.equal(p.solver.pairs[0],pair);assert.notEqual(p.stats,oldStats);assert.notEqual(p.triggerEvents,oldEvents);assert.equal(oldEvent.type,'enter');
+    assert.ok(p.entryPool.every(e=>e.c===null&&e.rb===null&&e.s===null));assert.ok(p.solver.pairs.every(e=>e.a===null&&e.b===null));
+    assert.equal(p.candidateScratch.size,0);assert.equal(p.solver.candidates.size,0);assert.ok(p.solver.grid.freeCells.every(c=>c.length===0));
+    a.e.destroy();b.e.destroy();trigger.destroy();p.releaseDestroyed();p.step(1/60);assert.equal(p.entryPool.length,0);assert.equal(p.solver.pairs.length,0);assert.equal(p.solver.grid.freeCells.length,0);
+});

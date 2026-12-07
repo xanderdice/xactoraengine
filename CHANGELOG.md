@@ -1,3 +1,60 @@
+# Xactora Engine 0.9.166 — Visibility streaming & TTL (candidata a checkpoint)
+
+- Reutilización acotada en `StaticAssetStreaming` y `VisualStreaming`: TTL 1 s, prioridad activa sobre caché, límites derivados de `ResourcePolicy`, un único turno de commit compartido. Visibilidad sigue siendo hint, no veto de cobertura; ninguna reducción de texturas, cambio de Clock, shader o gameplay.
+- Páginas de detalle GPU sin consumidores, reentrada con nueva proyección y raíz intacta, expiración/teletransporte/disable/reconfiguración, presión compartida y retiro mediante fences existentes. Procedural preserva histéresis anterior y añade una extensión fría elegible sin nuevas copias CPU.
+- Unified Update integra la prueba TTL en la subsección HTTP existente. 1.045/1.045 Node (sin original externo), 317 JS y runtime-entry Chromium con dobles. A/B local de cuatro reentradas: 4→0 recargas tanto GLB como procedural, fuentes CPU y pico del fixture GLB sin aumento. Retención breve adicional durante la salida; no es medición física.
+- Base .165 aprobada físicamente como funcional, no objetivo rAF frío (133,37 ms). .166 requiere la auditoría física y visual final con Krampus original; [continuidad, métricas y límites](docs/CONTINUITY_09166.md). AGENTS.md y Clock intactos; sin dependencias nuevas.
+
+# Xactora Engine 0.9.165 — Adaptive raster transfers & reusable KTX2 ranges (candidata)
+
+- Subida BC7 raster compartida: bandas RGBA de hasta 256 KiB, inicio 128 KiB, reducción/crecimiento por tiempo medido y fence con máximo 256 KiB pendiente. Cesión real si se alcanza el presupuesto cooperativo, incluso con el motor detenido en el laboratorio.
+- Scratch de raster reutilizado y transferido por propiedad entre Worker y Main; `VideoFrame.copyTo` escribe en él y Canvas requiere una banda temporal adicional contabilizada. Recarga KTX2 por streams BYOB o copia de chunks acotados a un scratch por textura, sin volver a materializar el rango completo; transporte de editor, paquete HTTP y OPFS. Sin alterar receta ni mips.
+- Métricas `textureTransfers`, verificación de scratch en recarga OPFS y objetivos explícitos de escritura/segmento <32 ms sin falsear los tiempos indivisibles. [Continuidad .165](docs/CONTINUITY_09165.md). Validación física pendiente; no se declara eliminado todo bloqueo del navegador.
+
+# Xactora Engine 0.9.164 — Regional BC7 & incremental KTX2 (candidata)
+
+- BC7 por bandas de bloques globales, dos buffers reutilizables de hasta 256 KiB y uniform de 16 B; pirámide WGSL original, fence por nivel y banda. Mismo formato, receta, resolución y datos originales.
+- Decodificación nativa regional: lease exclusivo del Worker existente, canvas acotado, máximo 1 MiB de píxeles transferidos por banda. El decodificador nativo puede alojar la imagen completa fuera del array JS; no es decodificación JPEG streaming real.
+- KTX2 incremental OPFS, publicación de File al endpoint existente y escritura/validación atómica del lado servidor sin concatenar el archivo completo. Comparación de bloques antes de sustituir fuentes vivas, conservación de versión de archivo idéntico. Compatibilidad de lectura .163.
+- Unified Update: prueba de igualdad byte a byte regional/full raster de todos los mips en sRGB/normal, esperas GPU, contexto rAF, Long Tasks si disponible, baselines de heap por fase y objetivos temporales separados del PASS funcional. No fuerza GC.
+- [Continuidad .164](docs/CONTINUITY_09164.md). Validación física pendiente; no se afirma eliminación de pausa ni reducción del pico real antes de recibir el informe del operador.
+
+# Xactora Engine 0.9.163 — Compact rigid vertices & bounded import (candidata)
+
+- ABI rígido compacto 20/24 B: posiciones float32, normales SNORM8, UV half sólo exacta; fallback de 32 B. Variantes de pipelines compartidas por PBR, sombras, oclusión, LOD e impostores. Skin/morph conservan ABI completo.
+- Scratch transferible de 256 KiB para empaquetado, reutiliza Worker de recursos; subida de geometría antes de decodificación raster cuando no hay consumidores adicionales. Transferencia exclusiva a LOD cuando procede.
+- Carga RGBA por franjas <=1 MiB, fence por ráfaga de 4 MiB; readback BC7 copiado por franjas, KTX2 en Blob multipartes sin segundo ArrayBuffer completo en caché de proyecto y OPFS.
+- Unified Update: readback físico de atributos compactos, inventario geométrico, picos por fase, memoria de escalabilidad, contexto del máximo intervalo rAF y operación síncrona máxima; presupuestos existentes sin cambios.
+- Krampus original: prueba numérica CPU y ciclo real en disco con GPU simulada; 530.808 vértices, ahorro exacto 4.246.464 B. Auditoría física .163 pendiente, no se garantiza eliminación de pausa ni pico heap físico. AGENTS.md y Clock intactos.
+
+# Xactora Engine 0.9.162 — Persistent BC7 backing (candidata)
+
+- Derivados BC7 KTX2 persistentes por rangos de hasta 1 MiB, publicación después de validar y transferir, liberación de respaldo CPU recuperable, restauración explícita, métricas separadas de disco y timeline de importación. Compatibilidad con paquetes HTTP que soporten rangos y ETag fuerte, incluida vista previa local. Sin cambios de resolución, presupuestos ni Clock. [Detalle](docs/CONTINUITY_09162.md).
+
+# Xactora Engine 0.9.161 — KTX2/BC7 Stabilization (candidata)
+
+- Reimportación compatible sin EEXIST ni GUID duplicados, regeneración explícita BC7 y prueba de persistencia KTX2 real en disco. Subida de geometría rígida GLB cooperativa, inventario GPU por categoría, control de staging, optimización local de matrices y ventana de medición alineada con Clock remoto. Validación física pendiente. [Detalle](docs/CONTINUITY_09161.md).
+
+# Xactora Engine 0.9.160 — Native BC7 & Paged Sources (candidata experimental)
+
+- Política de resolución nativa estricta, compresión WGSL BC7 modo 6 y derivados KTX2 persistentes, preparación raster/geometría base en Worker, páginas PNG acotadas. Validación física pendiente. [Detalle](docs/TEXTURES_09160.md).
+
+# Xactora Engine 0.9.159 — Native Texture Pipeline (candidata)
+
+- Admisión raster secuencial con fuente codificada recuperable, liberación parcial exacta de reservas CPU, generación WGSL de mips, residencia y restauración por presupuesto, límites efectivos y miniaturas desde Blob. KTX2 nativo conservado. Unified Update agrega readback WGSL y carga GLB local opcional bajo perfil 4 GB. 1.023/1.023 Node y 305 JS; Krampus original decodificado en Chromium con GPU simulada, validación GPU física pendiente. [Detalle](docs/TEXTURES_09159.md).
+
+# Xactora Engine 0.9.158 — GPU Inventory & Worker Scalability (candidata)
+
+- Sólo auditorías: inventario GPU por etiqueta, tipo, dimensiones y formato en streaming; escalabilidad Worker secuencial a 1.000/2.500/5.000 Actantes estáticos, físicos y animados, con resolución/calidad fija, métricas de pipeline y límites de ResourcePolicy. .157 física aprobada; diferencia histórica de 3.201.036 B fuera de las celdas, atribución exacta pendiente por falta de inventario y resolución históricos. Sin cambios en src/ ni AGENTS.md. [Detalle](docs/EDITOR_09158.md).
+
+# Xactora Engine 0.9.157 — Physics Hot Path & Dirty Instances (candidata)
+
+- Reutiliza scratch, cuerpos/contactos y celdas del solver y pipeline físico; mantiene orden y precisión de operaciones. Invalida instancias por cambios de transformaciones, jerarquía, interpolación y batches; conserva uploads parciales y recuperación completa cuando corresponde. Unified Update incorpora estrés físico y contadores de instancias ABBA. .156 física aprobada en Lenovo; .157 con 1.017/1.017 pruebas Node, 303 JS y paridad exacta A/B en los fixtures. Validación física pendiente. [Detalle y límites](docs/EDITOR_09157.md).
+
+# Xactora Engine 0.9.156 — Worker Presentation Pacing (candidata)
+
+- Corrige la admisión gráfica dependiente del instante de envío anterior: fase rAF estable con crédito temprano y sin catch-up. Observa callbacks ocupados sin generar solicitudes paralelas, conserva un buffer transferible y mantiene Clock, ownership y calidad. Telemetría acotada de intercambio, preparación, reconciliación/aplicación y edad de snapshot en ABBA del laboratorio existente. Pruebas virtuales antes/después y regresión con Worker Node real y GPU simulada. .155 física aprobada funcionalmente en UHD 605 con déficit de 41,80%; .156 física pendiente. [Detalle](docs/EDITOR_09156.md).
+
 # Xactora Engine 0.9.155 — Editable Project Text & Game Splitters (candidata)
 
 - Edición de JSON de escenas y prefabs con validación y recarga de autoría activa; Markdown/TXT, archivos de proyecto por ruta o GUID, copias editables de JSON protegidos. Marca de dependencia de scripts asignados en escenas y prefabs, incluidos deshabilitados, actualizada tras cambios de referencias. Separadores de paneles activos durante Play sin reactivar autoría. Núcleo intacto, sin dependencias. [Detalle](docs/EDITOR_09155.md).

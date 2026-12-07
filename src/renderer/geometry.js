@@ -1,8 +1,8 @@
 // Local AABB of the interleaved position/normal/UV geometry; computed at upload, not per frame.
-export function geometryBounds(geometry){
-    const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity],v=geometry.vertices;
-    for(let i=0;i<v.length;i+=8)for(let a=0;a<3;a++){low[a]=Math.min(low[a],v[i+a]);high[a]=Math.max(high[a],v[i+a]);}
-    return {low,high};
+export function geometryBounds(geometry,bounds={low:[Infinity,Infinity,Infinity],high:[-Infinity,-Infinity,-Infinity]},start=0,end=geometry.vertices.length){
+    const {low,high}=bounds,v=geometry.vertices;
+    for(let i=start;i<end;i+=8)for(let a=0;a<3;a++){low[a]=Math.min(low[a],v[i+a]);high[a]=Math.max(high[a],v[i+a]);}
+    return bounds;
 }
 const solidBoxes=new WeakSet();
 // Only the built-in, closed box primitive is eligible; verify its arrays at upload.

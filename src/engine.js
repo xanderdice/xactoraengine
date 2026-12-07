@@ -217,8 +217,9 @@ export class xactoraengine {
         const first=this._staticFirst?this.staticStreaming:this.visualStreaming;
         const second=this._staticFirst?this.visualStreaming:this.staticStreaming;
         this._staticFirst=!this._staticFirst;
-        const committed=first.update(camera);
-        second.update(camera,{allowUpload:!committed});
+        const now=performance.now();
+        const committed=first.update(camera,{now});
+        second.update(camera,{allowUpload:!committed,now});
     }
     // Gameplay has exactly one owner: the opened simulation Worker.
     start({singleFrame=false}={}){
@@ -331,7 +332,7 @@ export class xactoraengine {
     memoryReport() {
         const r=this.renderer,t=r.textureManager.report(),heap=globalThis.performance?.memory;
         return {heap:heap&&Number.isFinite(heap.usedJSHeapSize)?{usedBytes:heap.usedJSHeapSize,totalBytes:heap.totalJSHeapSize,limitBytes:heap.jsHeapSizeLimit}:null,
-            textureSourceBytes:t.sourceBytes,textureGPUBytes:t.residentBytes,compactTextureLevels:t.compactLevels,
+            textureSourceBytes:t.sourceBytes,textureDiskSourceBytes:t.diskSourceBytes,textureDiskSources:t.diskSources,textureDiskReadBytes:t.diskReadBytes,textureDiskReadCalls:t.diskReadCalls,textureDiskPendingBytes:t.diskPendingBytes,textureDiskPeakPendingBytes:t.diskPeakPendingBytes,textureGPUBytes:t.residentBytes,compactTextureLevels:t.compactLevels,
             staticGeometrySourceBytes:this.staticStreaming.sourceBytes,terrainSourceBytes:this.visualStreaming.sourceBytes,
             audioPCMBytes:this.audio.activePCMBytes,importSourcePendingBytes:r.resourcePolicy.pendingImportBytes,importDecodedPendingBytes:r.resourcePolicy.pendingDecodedBytes,
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak,gpuTrackedRetiringBytes:r.resources.retiringBytes??0};

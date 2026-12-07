@@ -88,7 +88,7 @@ export async function auditGLBCrowdTextures(engine,source,count,clip,returnCamer
     r.render(cam);await device.queue.onSubmittedWorkDone();
     const start=performance.now(),changed=r.updateTextureStreaming(now+=100);maxUpdateMs=Math.max(maxUpdateMs,performance.now()-start);
     if(tm.streamingError)throw Error(tm.streamingError);
-    if(!changed){if(tm.backingJob){const start=performance.now();await tm.backingJob;restoreWaitMs+=performance.now()-start;continue;}settled=!r.textureStreamingScan?.aborted;break;}changes++;
+    if(!changed){if(tm.backingJob||tm.encodedJob){const start=performance.now();await (tm.backingJob??tm.encodedJob);restoreWaitMs+=performance.now()-start;continue;}settled=!r.textureStreamingScan?.aborted;break;}changes++;
    }
    r.render(cam);await device.queue.onSubmittedWorkDone();
    return {distanceFactor:factor,...snapshot(),changes,settled,maxUpdateMs,restoreWaitMs,uploadedBytes:tm.uploadedBytes-uploaded,copiedBytes:tm.copiedBytes-copied,copySubmissions:tm.copySubmissions-submissions,scan:r.textureStreamingScan};
@@ -119,10 +119,10 @@ export async function auditGLBCrowdTextures(engine,source,count,clip,returnCamer
   }
   result={mode:'Frozen crowd, renderer demand, native GPU allocations; synthetic streaming ticks, no pixel or sustained timing benchmark',characters:count,before,near,far,returned,cpuBacking,farReductionPercent:near.residentBytes?100*(1-far.residentBytes/near.residentBytes):0,farReductionFromFullPercent:before.fullBytes?100*(1-far.residentBytes/before.fullBytes):0,farGlobalReductionPercent:before.globalResidentBytes?100*(1-far.globalResidentBytes/before.globalResidentBytes):0,farGlobalReductionFromFullPercent:before.globalFullBytes?100*(1-far.globalResidentBytes/before.globalFullBytes):0};
  }finally{
-  try{tm.autoBackingEnabled=false;tm.backingDemand=null;if(tm.backingJob)await tm.backingJob;for(const h of tm.handles)if(h.source.levels.some(l=>l.archived))await tm.restoreSource(h);crowd?.destroy();source.root.setEnabled(saved.root);r.textureStreamingEnabled=false;
+  try{tm.autoBackingEnabled=false;tm.backingDemand=null;if(tm.backingJob)await tm.backingJob;if(tm.encodedJob)await tm.encodedJob;for(const h of tm.handles)if(h.source.levels.some(l=>l.archived))await tm.restoreSource(h);crowd?.destroy();source.root.setEnabled(saved.root);r.textureStreamingEnabled=false;
    // Free excess residency before restoring finer mips; preserve requestedMip.
    for(const [h,m] of original)if(h.baseMip<m)tm.replace(h,m);
-   for(const [h,m] of original)if(h.baseMip>m)tm.replace(h,m);
+   for(const [h,m] of original)if(h.baseMip>m){if(h.source.encoded){const request=h.requestedMip;try{await tm.setMipAsync(h,m);}finally{h.requestedMip=request;}}else tm.replace(h,m);}
    r.render(returnCamera);await device.queue.onSubmittedWorkDone();
   }finally{tm.autoBackingEnabled=saved.auto;tm.backingDemand=null;tm.backingLastTick=null;r.textureStreamingEnabled=saved.enabled;r.materialStreamingEnabled=saved.materialStreaming;r.textureIdleSince=saved.idle;r.textureStreamingTime=saved.time;r.textureStreamingScan=saved.scan;r.geometryMetricsInterval=saved.metrics;tm.streamingChanges=saved.changes;tm.streamingError=saved.error;validation=await device.popErrorScope();}
  }

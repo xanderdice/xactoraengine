@@ -386,6 +386,7 @@ export function createSimulationEndpoint(post) {
                     if(message.sample!==undefined)acceptInput(message.sample);
                     post({id,ok:true,timing:engine.clock.report(),paused,...topologyState(),...audioState(),...takeAudioCommands(),...takePrefabRequest()});
                 }else if(type==='snapshot'){
+                    const packStart=performance.now();
                     validateSceneTopology();
                     const visual=message.visual===true,clock=engine.clock,presentation=engine.physicsPresentation;
                     if(visual&&!(presentation instanceof PhysicsPresentation))throw Error('Worker visual interpolation not enabled');
@@ -441,7 +442,8 @@ export function createSimulationEndpoint(post) {
                             if(sampleVisual){beginVisual();visualCamera=packMatrices(visualMatrixOffset,true);}
                             else values.fill(0,visualMatrixOffset);
                         }
-                        post({id,ok:true,buffer,timing:engine.clock.report(),metrics:metrics?.()??null,...(sceneShape?{camera}:{}),paused,...(visual?{visual:true,alpha}:{}),...(visualCamera!==undefined?{visualCamera}:{}),...(interpolatePoses?{poseEpoch}:{}),capturedAt:performance.timeOrigin+performance.now(),...topologyState(),...audio,...takeAudioCommands(),...takePrefabRequest()},[buffer]);
+                        const packedAt=performance.now();
+                        post({id,ok:true,buffer,timing:engine.clock.report(),metrics:metrics?.()??null,...(sceneShape?{camera}:{}),paused,...(visual?{visual:true,alpha}:{}),...(visualCamera!==undefined?{visualCamera}:{}),...(interpolatePoses?{poseEpoch}:{}),capturedAt:performance.timeOrigin+packedAt,packMs:packedAt-packStart,...topologyState(),...audio,...takeAudioCommands(),...takePrefabRequest()},[buffer]);
                     }finally{if(sampleVisual)presentation.end();}
                 }else if(type==='step'){
                     if(!paused)throw Error('Pause simulation before stepping');

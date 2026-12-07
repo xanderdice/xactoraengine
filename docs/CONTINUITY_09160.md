@@ -1,0 +1,3 @@
+# Continuidad 0.9.160 (candidata experimental)
+
+Leer AGENTS.md en solo lectura y documentación obligatoria, TEXTURES_09160.md, CONTINUITY_09159.md y roadmap. Base .159 física funcional: Krampus original 4K/1K/512 residente, política reemplazada por orden expresa del usuario. .160 requiere mip 0 original por defecto, compresión GPU persistente, Worker y fuentes paginadas. No declarar completadas las partes pendientes descritas en TEXTURES_09160.md. Prioridad siguiente: ejecutar Unified Update con Krampus original, verificar 25 subsecciones Worker, readback BC7, calidad y persistencia real. Continuar sólo después de revisar resultados; no modificar presupuestos ni AGENTS.md, no empaquetar validation/ ni Krampus.

@@ -24,6 +24,10 @@ export class ResourcePolicy {
   if(delta>0&&next>(decoded?this.decodedImportBudget():this.streamingSourceBudget()))throw Error(decoded?'GLB aggregate decoded budget exceeded':'GLB aggregate input budget exceeded');
   this[key]=next;
  }
+ // A short revisit window (ten existing 100 ms visibility refresh intervals).
+ // Cold pages consume the existing streaming allowance, never an extra budget.
+ streamingCacheTTL(){return 1000;}
+ streamingCacheBudget(){return Math.floor(this.plan.trackedTarget/64);}
  streamingBudget(own,other=0){return Math.max(0,Math.min(Math.floor(this.plan.trackedTarget/8)-other,this.plan.trackedTarget-this.resources.bytes+own-this.pendingLODBytes));}
  availableLOD(){return Math.max(0,Math.floor(Math.min(this.plan.lodBudget-this.resources.optionalLODBytes-this.pendingLODBytes,this.plan.trackedTarget-this.resources.bytes-this.pendingLODBytes)));}
  reserveLOD(estimate,requested=Infinity){if(!Number.isSafeInteger(estimate)||estimate<0||!(requested===Infinity||Number.isSafeInteger(requested)&&requested>=0))throw Error('Invalid LOD reservation');let remaining=Math.min(estimate,requested,this.availableLOD());if(!remaining){this.deniedLOD++;return null;}this.pendingLODBytes+=remaining;const policy=this;let closed=false;return {get remaining(){return remaining;},canFit(bytes){return !closed&&Number.isSafeInteger(bytes)&&bytes>=0&&bytes<=remaining&&policy.resources.bytes+policy.pendingLODBytes<=policy.plan.trackedTarget&&policy.resources.optionalLODBytes+policy.pendingLODBytes<=policy.plan.lodBudget;},commit(buffers){if(closed)throw Error('LOD reservation closed');const unique=[...new Set(buffers.filter(Boolean))];let bytes=0;for(const b of unique){const info=policy.resources.live.get(b);if(!info||info.optionalLOD)throw Error('Invalid LOD allocation');bytes+=info.bytes;}if(bytes>remaining)throw Error('LOD reservation exceeded');for(const b of unique)policy.resources.markOptionalLOD(b);remaining-=bytes;policy.pendingLODBytes-=bytes;},close(){if(closed)return;closed=true;policy.pendingLODBytes-=remaining;remaining=0;}};}

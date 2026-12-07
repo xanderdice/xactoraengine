@@ -1,3 +1,4 @@
+import {meshPipeline} from '../gpu/vertex-layout.js';
 import { lodFlags } from './mobility.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
@@ -99,5 +100,5 @@ export class LODManager {
         const pass=encoder.beginComputePass({label:'GPU LOD selection'});let active=null;
         for(const b of batches){const stable=this.r.stableVisibility&&this.orderedPipeline&&b.items.length>1,next=stable?this.orderedPipeline:this.pipeline;if(next!==active){pass.setPipeline(next);active=next;}pass.setBindGroup(0,b.lod.compute);pass.dispatchWorkgroups(stable?1:Math.ceil(b.items.length/64));this.dispatches++;}pass.end();
     }
-    draw(pass,b){const l=b.lod;if(!l)return false;for(let i=0;i<l.spec.meshes.length;i++){const m=l.spec.meshes[i];if(l.spec.impostor&&i===l.spec.meshes.length-1){if(b.windActive)pass.setPipeline(this.r.pipeline);pass.setBindGroup(1,l.spec.impostorGroup);}pass.setBindGroup(0,l.groups[i]);pass.setVertexBuffer(0,m.vertex);if(b.lightmapped)pass.setVertexBuffer(1,m.uv2);pass.setIndexBuffer(m.index,m.indexFormat);pass.drawIndexedIndirect(l.args,i*INDIRECT_BYTES);this.drawCalls++;}return true;}
+    draw(pass,b,base,current){const l=b.lod;if(!l)return false;for(let i=0;i<l.spec.meshes.length;i++){const m=l.spec.meshes[i];const impostor=l.spec.impostor&&i===l.spec.meshes.length-1;if(base){const next=meshPipeline(this.r,impostor&&b.windActive?this.r.pipeline:base,m);if(next!==current){pass.setPipeline(next);current=next;}}if(impostor){if(!base&&b.windActive)pass.setPipeline(this.r.pipeline);pass.setBindGroup(1,l.spec.impostorGroup);}pass.setBindGroup(0,l.groups[i]);pass.setVertexBuffer(0,m.vertex);if(b.lightmapped)pass.setVertexBuffer(1,m.uv2);pass.setIndexBuffer(m.index,m.indexFormat);pass.drawIndexedIndirect(l.args,i*INDIRECT_BYTES);this.drawCalls++;}return true;}
 }

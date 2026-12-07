@@ -113,6 +113,7 @@ export class PhysicsPresentation {
         const t=actant.transform;
         if(t.presentationEpoch!==epoch||local){t.presentationEpoch=epoch;t.presentationLocal=local;}
         t.presentationMatrixEpoch=0;
+        t.notifyChange();
         for(const child of actant.children)this.markBranch(child,epoch);
     }
     cameraPose(camera,local,target){

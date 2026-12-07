@@ -1,3 +1,4 @@
+import {vertexLayouts,vertexStride,packVertices,VERTEX_CHUNK,PACK_MIN_VERTICES,createVertexVariants,meshPipeline} from '../gpu/vertex-layout.js';
 import { cameraViewTarget } from '../core/camera.js';
 import {ParticleSystem} from './particles.js';
 import {isSolidBoxGeometry,geometryBounds} from './geometry.js';
@@ -37,6 +38,28 @@ function materialTextures(fallback, texture, normal, orm, lightmap, ao, emission
     if (specularColor) textures.push(specularColor);
     return textures;
 }
+// Slots are derived from resident batches; no world scan on transform edits.
+function releaseInstanceSlots(renderer,b){
+    for(const c of b.items){const t=c.actant.transform;if(renderer.instanceSlots?.get(t)?.b===b)renderer.instanceSlots.delete(t);}
+}
+function invalidateInstance(renderer,t){
+    const slot=renderer.instanceSlots?.get(t);
+    if(slot&&!slot.b.fullInstanceUpload)slot.b.dirtyIndices.add(slot.i);
+}
+function meshUV2(geometry){
+    if (!geometry.vertices.length || geometry.vertices.length % 8 || !geometry.indices.length || !Number.isFinite(geometry.radius) || geometry.radius < 0)throw Error('Invalid geometry');
+    const uv2=geometry.uv2;
+    if(uv2!==undefined&&(!(uv2 instanceof Float32Array)||uv2.length!==geometry.vertices.length/4))throw Error('Invalid UV2');
+    return uv2;
+}
+function publishMesh(renderer,geometry,bounds,vertex,index,uv2Buffer,{autoLOD=false,lodOptions={},consumeGeometry=false},vertexStride=32){
+    const mesh={id:renderer.nextId++,vertex,index,vertexStride,indexCount:geometry.indices.length,vertexCount:geometry.vertices.length/8,indexFormat:geometry.indices instanceof Uint32Array?'uint32':'uint16',radius:geometry.radius,bounds,lodErrorRatio:geometry.lodErrorRatio};
+    if(uv2Buffer)mesh.uv2=uv2Buffer;
+    if(isSolidBoxGeometry(geometry))mesh.solidBox=true;
+    renderer.meshes.add(mesh);
+    if(autoLOD)mesh.lodReady=geometry.uv2&&lodOptions.allowUV2!==true?Promise.resolve([]):renderer.generateLOD(mesh,geometry,lodOptions,consumeGeometry).catch(error=>{mesh.lodError=String(error.message||error);return [];});
+    return mesh;
+}
 export class Renderer {
     constructor(device, canvas, world, stableVisibility=true) {
         this.device = device;
@@ -58,6 +81,7 @@ export class Renderer {
         this.transparentBatchingEnabled=true;
         this.transparentOrder=new TransparentOrder();
         this.meshes = new Set();
+        this.vertexVariants=new Map();
         this.materials = new Set();
         this.textureManager = new TextureManager(device,this.resources,h=>this.refreshTexture(h));
         this.textureManager.compactSources=this.resourcePolicy.plan.tier==='small';
@@ -116,20 +140,27 @@ export class Renderer {
         const types=['uniform','read-only-storage','storage','storage'];
         this.visibilityLayout=d.createPipelineLayout({bindGroupLayouts:[d.createBindGroupLayout({entries:types.map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))})]});
         const [c, m, sh] = await Promise.all([module(cullingWGSL, 'culling'), module(renderWGSL, 'PBR'), module(shadowWGSL, 'shadow depth')]);
-        const vertex={module:m,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:1,offset:12,format:'float32x3'},{shaderLocation:2,offset:24,format:'float32x2'}]}]};
+        const vertex={module:m,entryPoint:'vs',buffers:[vertexLayouts[32]]};
         const layout=pbrLayout(d);
         const descriptor={layout,vertex,fragment:{module:m,entryPoint:'fs',targets:[{format:'rgba16float'}]},primitive:{topology:'triangle-list',cullMode:'none'},depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'less'}};
         const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};
         this.pbrDescriptor=descriptor;this.pbrBlend=blend;this.customPipelines=new Map();
         const mask=await module(maskedShadowWGSL,'Masked shadow');
+        const V=GPUShaderStage.VERTEX,F=GPUShaderStage.FRAGMENT;
+        const shadowEntries=[{binding:0,visibility:V,buffer:{type:'uniform'}},{binding:1,visibility:V,buffer:{type:'read-only-storage'}},{binding:2,visibility:V,buffer:{type:'read-only-storage'}}];
+        const rigidDepthLayout=d.createBindGroupLayout({entries:shadowEntries});
+        const shadowLayout=d.createPipelineLayout({bindGroupLayouts:[d.createBindGroupLayout({entries:[...shadowEntries,{binding:3,visibility:V,buffer:{type:'uniform'}}]})]});
+        const maskLayout=d.createPipelineLayout({bindGroupLayouts:[rigidDepthLayout,d.createBindGroupLayout({entries:[{binding:0,visibility:F,buffer:{type:'uniform'}},{binding:1,visibility:F,texture:{sampleType:'float'}},{binding:2,visibility:F,sampler:{type:'filtering'}}]})]});
+        const occluderLayout=d.createPipelineLayout({bindGroupLayouts:[rigidDepthLayout]});
+        const variants=descriptor=>createVertexVariants(this,descriptor);
         [this.compute,this.pipeline,this.blendPipeline,this.shadowPipeline,this.maskedShadowPipeline,this.windPipeline,this.occluderPipeline]=await Promise.all([
             d.createComputePipelineAsync({layout:this.visibilityLayout,compute:{module:c,entryPoint:'main'}}),
-            d.createRenderPipelineAsync(descriptor),
-            d.createRenderPipelineAsync({...descriptor,fragment:{...descriptor.fragment,targets:[{format:'rgba16float',blend}]},depthStencil:{...descriptor.depthStencil,depthWriteEnabled:false}}),
-            d.createRenderPipelineAsync({layout:'auto',vertex:{module:sh,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
-            d.createRenderPipelineAsync({layout:'auto',vertex:{module:mask,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:2,offset:24,format:'float32x2'}]}]},fragment:{module:mask,entryPoint:'fs',targets:[]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
-            d.createRenderPipelineAsync({...descriptor,vertex:{...vertex,constants:{USE_WIND:1}}}),
-            d.createRenderPipelineAsync({label:"Rigid occluder depth",layout:"auto",vertex:{module:sh,entryPoint:"rigid",buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:"float32x3"}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil})
+            variants(descriptor),
+            variants({...descriptor,fragment:{...descriptor.fragment,targets:[{format:'rgba16float',blend}]},depthStencil:{...descriptor.depthStencil,depthWriteEnabled:false}}),
+            variants({layout:shadowLayout,vertex:{module:sh,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
+            variants({layout:maskLayout,vertex:{module:mask,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:2,offset:24,format:'float32x2'}]}]},fragment:{module:mask,entryPoint:'fs',targets:[]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
+            variants({...descriptor,vertex:{...vertex,constants:{USE_WIND:1}}}),
+            variants({label:"Rigid occluder depth",layout:occluderLayout,vertex:{module:sh,entryPoint:"rigid",buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:"float32x3"}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil})
         ]);
         await this.skinning.init(module);
         this.environment = new EnvironmentManager(this);
@@ -227,7 +258,7 @@ export class Renderer {
             if(validation)throw Error(validation.message);
             const info=await m.getCompilationInfo(),errors=info.messages.filter(x=>x.type==='error');
             if(errors.length)throw Error(errors.map(x=>`${x.lineNum}: ${x.message}`).join('\n'));
-            const pipeline=await d.createRenderPipelineAsync({...base,layout:pbrLayout(d,GPUShaderStage,instanceAtlas?this.lightmapPipeline:this.pipeline,instanceAtlas),vertex:{...base.vertex,module:m,buffers:[...base.vertex.buffers,{arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}]},fragment:{...base.fragment,module:m}});
+            const pipeline=await createVertexVariants(this,{...base,layout:pbrLayout(d,GPUShaderStage,instanceAtlas?this.lightmapPipeline:this.pipeline,instanceAtlas),vertex:{...base.vertex,module:m,buffers:[...base.vertex.buffers,{arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}]},fragment:{...base.fragment,module:m}});
             if(this.disposed)throw Error('Renderer disposed');return this[key]=pipeline;
         })();
         const task=this[taskKey];try{return await task;}catch(error){if(this[taskKey]===task)this[taskKey]=null;throw error;}
@@ -311,22 +342,60 @@ export class Renderer {
         if (texture.pinned || materialUsesTexture(this.materials, texture)) return false;
         return this.textureManager.release(texture);
     }
-    createMesh(geometry,{autoLOD=false,lodOptions={}}={}) {
-        const u = bufferUsage();
-        if (!geometry.vertices.length || geometry.vertices.length % 8 || !geometry.indices.length || !Number.isFinite(geometry.radius) || geometry.radius < 0)
-            throw Error('Invalid geometry');
-        const bounds=geometryBounds(geometry);
-        const uv2=geometry.uv2;if(uv2!==undefined&&(!(uv2 instanceof Float32Array)||uv2.length!==geometry.vertices.length/4||!uv2.every(Number.isFinite)))throw Error('Invalid UV2');
-        let vertex,index,uv2Buffer;try{vertex=this.resources.buffer('mesh vertices',geometry.vertices.byteLength,u.VERTEX|u.COPY_DST,geometry.vertices);index=this.resources.buffer('mesh indices',geometry.indices.byteLength,u.INDEX|u.COPY_DST,geometry.indices);if(uv2)uv2Buffer=this.resources.buffer('mesh UV2',uv2.byteLength,u.VERTEX|u.COPY_DST,uv2);}catch(error){if(vertex)this.resources.release(vertex);if(index)this.resources.release(index);if(uv2Buffer)this.resources.release(uv2Buffer);throw error;}
-        const mesh = { id: this.nextId++, vertex, index, indexCount: geometry.indices.length, vertexCount: geometry.vertices.length / 8, indexFormat: geometry.indices instanceof Uint32Array ? 'uint32' : 'uint16', radius: geometry.radius, bounds, lodErrorRatio: geometry.lodErrorRatio };
-        if(uv2Buffer)mesh.uv2=uv2Buffer;
-        if(isSolidBoxGeometry(geometry))mesh.solidBox=true;
-        this.meshes.add(mesh);
-        // Until native HDR equivalence is confirmed, affine UV2 LOD is opt-in.
-        if(autoLOD)mesh.lodReady=uv2&&lodOptions.allowUV2!==true?Promise.resolve([]):this.generateLOD(mesh,geometry,lodOptions).catch(error=>{mesh.lodError=String(error.message||error);return [];});
-        return mesh;
+    createMesh(geometry,options={}) {
+        const u=bufferUsage(),uv2=meshUV2(geometry),bounds=geometryBounds(geometry),vertices=geometry.vertices;
+        if(uv2&&!uv2.every(Number.isFinite))throw Error('Invalid UV2');
+        const stride=options.compactVertices===true&&this.vertexVariants&&vertices.length/8>=PACK_MIN_VERTICES?vertexStride(vertices):32;
+        let vertex,index,uv2Buffer;
+        try{
+            if(stride===32)vertex=this.resources.buffer('mesh vertices',vertices.byteLength,u.VERTEX|u.COPY_DST,vertices);
+            else{
+                vertex=this.resources.buffer('mesh vertices',vertices.length/8*stride,u.VERTEX|u.COPY_DST);
+                const scratch=new Uint8Array(VERTEX_CHUNK*stride);
+                for(let i=0;i<vertices.length/8;i+=VERTEX_CHUNK){const data=packVertices(vertices.subarray(i*8,(i+VERTEX_CHUNK)*8),stride,scratch);this.device.queue.writeBuffer(vertex,i*stride,data);}
+            }
+            index=this.resources.buffer('mesh indices',geometry.indices.byteLength,u.INDEX|u.COPY_DST,geometry.indices);
+            if(uv2)uv2Buffer=this.resources.buffer('mesh UV2',uv2.byteLength,u.VERTEX|u.COPY_DST,uv2);
+            return publishMesh(this,geometry,bounds,vertex,index,uv2Buffer,options,stride);
+        }catch(error){for(const b of [vertex,index,uv2Buffer])if(b)this.resources.release(b);throw error;}
     }
-    async generateLOD(mesh,geometry,options={}){
+    async createMeshAsync(geometry,options,work){
+        const u=bufferUsage(),uv2=meshUV2(geometry),bounds={low:[Infinity,Infinity,Infinity],high:[-Infinity,-Infinity,-Infinity]},chunk=VERTEX_CHUNK*8,vertices=geometry.vertices;
+        let stride=this.vertexVariants&&vertices.length/8>=PACK_MIN_VERTICES?20:32;
+        for(let offset=0;offset<vertices.length;offset+=chunk){
+            const end=Math.min(vertices.length,offset+chunk);
+            work.run('meshBounds',()=>geometryBounds(geometry,bounds,offset,end));
+            if(stride!==32)stride=work.run('meshLayout',()=>vertexStride(vertices,offset,end,stride));
+            const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+        }
+        if(uv2)for(let offset=0;offset<uv2.length;offset+=chunk){
+            work.run('meshUV2',()=>{if(!uv2.subarray(offset,offset+chunk).every(Number.isFinite))throw Error('Invalid UV2');});
+            const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+        }
+        let vertex,index,uv2Buffer;
+        try{
+            if(stride===32)vertex=await this.resources.bufferAsync('mesh vertices',vertices,u.VERTEX|u.COPY_DST,work,'meshUpload');
+            else{
+                vertex=work.run('meshUpload',()=>this.resources.buffer('mesh vertices',vertices.length/8*stride,u.VERTEX|u.COPY_DST));
+                // One transferable scratch; its ownership returns from the resource worker per chunk.
+                const scratchBytes=VERTEX_CHUNK*32;work.reserveDecoded(scratchBytes);
+                try{
+                    let scratch=new Uint8Array(scratchBytes);
+                    for(let i=0;i<vertices.length/8;i+=VERTEX_CHUNK){
+                        const input=vertices.subarray(i*8,(i+VERTEX_CHUNK)*8),count=input.length/8;let data;
+                        if(options.packChunk){work.run('meshPackCopy',()=>new Float32Array(scratch.buffer).set(input));scratch=await options.packChunk(scratch,stride,count);data=scratch.subarray(0,count*stride);}
+                        else data=work.run('meshPack',()=>packVertices(input,stride,scratch));
+                        work.run('meshUpload',()=>this.device.queue.writeBuffer(vertex,i*stride,data));
+                        const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+                    }
+                }finally{work.releaseDecoded(scratchBytes);}
+            }
+            index=await this.resources.bufferAsync('mesh indices',geometry.indices,u.INDEX|u.COPY_DST,work,'meshUpload');
+            if(uv2)uv2Buffer=await this.resources.bufferAsync('mesh UV2',uv2,u.VERTEX|u.COPY_DST,work,'meshUpload');
+            work.check();return publishMesh(this,geometry,bounds,vertex,index,uv2Buffer,options,stride);
+        }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{for(const b of [vertex,index,uv2Buffer])if(b)this.resources.release(b);}throw error;}
+    }
+    async generateLOD(mesh,geometry,options={},consumeGeometry=false){
         if(mesh.lod)return mesh.lod.meshes.slice(1);
         // UV2 reduction is restricted to verified affine rectangular charts.
         if(!!geometry.uv2!==!!mesh.uv2)return [];
@@ -334,10 +403,10 @@ export class Renderer {
         if(geometry.indices.length/3<(options.minTriangles??64))return [];
         const policy=this.resourcePolicy, reservation=policy?.reserveLOD(staticLODBytes(geometry)*Math.min(3,options.ratios?.length??2));
         if(policy&&!reservation)return [];
-        mesh.lodJob=Promise.resolve().then(()=>this.lodJobs.generate(geometry,options)).then(levels=>{
+        mesh.lodJob=Promise.resolve().then(()=>this.lodJobs.generate(geometry,options,consumeGeometry)).then(levels=>{
             if(this.disposed||mesh.lod||!this.meshes.has(mesh))return [];
             const meshes=[];
-            try{for(const g of levels){const bytes=staticLODBytes(g);if(reservation&&!reservation.canFit(bytes))break;const m=this.createMesh(g);meshes.push(m);reservation?.commit([m.vertex,m.index,m.uv2]);}if(meshes.length)this.lod.set(mesh,meshes,options.thresholds?.slice(0,meshes.length));return meshes;}
+            try{for(const g of levels){const bytes=staticLODBytes(g);if(reservation&&!reservation.canFit(bytes))break;const m=this.createMesh(g,{compactVertices:mesh.vertexStride!==32});meshes.push(m);reservation?.commit([m.vertex,m.index,m.uv2]);}if(meshes.length)this.lod.set(mesh,meshes,options.thresholds?.slice(0,meshes.length));return meshes;}
             catch(error){for(const m of meshes){releaseStaticMesh(this,m);}throw error;}
         }).finally(()=>{reservation?.close();delete mesh.lodJob;});return mesh.lodJob;
     }
@@ -415,7 +484,7 @@ export class Renderer {
             if(errors.length)throw Error(errors.map(x=>`${x.lineNum}: ${x.message}`).join('\n'));
             if(validation)throw Error(validation.message);
             const blend=alpha.mode==='blend';
-            return d.createRenderPipelineAsync({...base,vertex:{...base.vertex,module},fragment:{...base.fragment,module,targets:[{format:'rgba16float',...(blend?{blend:this.pbrBlend}:{})}]},depthStencil:{...base.depthStencil,depthWriteEnabled:!blend}});
+            return createVertexVariants(this,{...base,vertex:{...base.vertex,module},fragment:{...base.fragment,module,targets:[{format:'rgba16float',...(blend?{blend:this.pbrBlend}:{})}]},depthStencil:{...base.depthStencil,depthWriteEnabled:!blend}});
         })();this.customPipelines.set(key,task);}
         let pipeline;try{pipeline=await task;}catch(error){if(this.customPipelines.get(key)===task)this.customPipelines.delete(key);throw error;}
         const mat=this.createMaterial(options);mat.customPipeline=pipeline;return mat;
@@ -464,6 +533,7 @@ export class Renderer {
         this.renderFilter=filter;this.revision=-1;
     }
     releaseBatch(b) {
+        releaseInstanceSlots(this,b);
         this.lod?.release(b);
         this.shadows.releaseBatch(b);
         if(b.atlasBuffer)this.resources.release(b.atlasBuffer);
@@ -471,7 +541,7 @@ export class Renderer {
             this.resources.release(r);
     }
     rebuild() {
-        const groups = new Map(),blends=[];
+        const groups = new Map(),blends=[],slots=this.instanceSlots??=new Map();
         // Structural churn (e.g. streamed pages) need not reset unchanged
         // opaque instance batches, including GPU-deformed wind receivers. Explicit touch/rebuild retains the full-refresh contract.
         const retain=this.revision>=0&&this.revision!==this.world.revision&&this.rebuildTouchRevision===this.world.touchRevision;
@@ -540,7 +610,9 @@ export class Renderer {
                 b = { ...g, capacity, data: new Float32Array(capacity * STRIDE / 4), versions: new Float64Array(capacity), instances: this.resources.buffer('instances', capacity * STRIDE, u.STORAGE | u.COPY_DST), visible: this.resources.buffer('visible indices', capacity * 4, u.STORAGE | (g.material.alphaMode==='blend'&&this.orderedTransparency?u.COPY_DST:0)), args: this.resources.buffer('indirect args', INDIRECT_BYTES, u.STORAGE | u.INDIRECT | u.COPY_DST | u.COPY_SRC, indirectData(g.mesh.indexCount)) };
                 this.batches.set(key, b);
             }
+            releaseInstanceSlots(this,b);
             b.items = g.items;
+            for(let i=0;i<count;i++)slots.set(b.items[i].actant.transform,{b,i});
             b.retainInstances=reusable;
             b.lightmapped=g.lightmapped;
             if(b.lightmapped&&g.material.instanceAtlas&&!b.atlasBuffer){b.atlasData=new Float32Array(b.capacity*4);b.atlasBuffer=this.resources.buffer('instance lightmap rects',b.capacity*16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);}
@@ -555,10 +627,18 @@ export class Renderer {
             b.occluderCount = g.items.reduce((n,c)=>n+Number(canOcclude(c)),0);
             this.occlusion.resetBatch(b);
             b.versions.fill(-1);b.shadowBoundsDirty=true;
+            b.fullInstanceUpload=true;b.dirtyIndices??=new Set();b.dirtyIndices.clear();
             this.shadows.resetBatch(b);
             b.computeGroup = g.material.alphaMode==='blend'&&this.orderedTransparency?null:makeGroup(this.device, this.compute, 0, [buf(this.cameraBuffer), buf(b.instances, count * STRIDE), buf(b.visible), buf(b.args)]);
             b.renderGroup = this.lod.renderGroup(b);
         }
+        // Register only resident render transforms. Rebuild remaps slots after
+        // structural changes; retained batches keep their pending invalidations.
+        if(!this.instanceObserver){
+            this.instanceObserver=t=>invalidateInstance(this,t);
+            (this.world.transformObservers??=new Set()).add(this.instanceObserver);
+        }
+        if(this.presentedTransforms)for(const t of this.presentedTransforms)if(!slots.has(t))this.presentedTransforms.delete(t);
         this.transparentBatches=[];this.opaqueBatches=[];
         for(const b of this.batches.values())(b.material.alphaMode==='blend'?this.transparentBatches:this.opaqueBatches).push(b);
         this.transparentOrder??=new TransparentOrder();
@@ -573,6 +653,15 @@ export class Renderer {
         let bytes = 0, atlasBytes=0,atlasUploads=0, instances = 0, windBytes=0,windInstances=0,windBatches=0, casterChanged = false, occluderChanged = false;
         let spatialSafe=!!(this.shadows?.cache&&this.shadows.coarseCulling),bounds=null;
         this.shadowTransformRevision=-1;
+        let checked=0,updated=0;
+        const presented=this.presentedTransforms??=new Set(),epoch=this.world?.presentationEpoch;
+        // Ending/changing a presentation epoch can restore the simulation
+        // matrix without marking the Transform simulation-dirty.
+        if(epoch!==this.instancePresentationEpoch){
+            for(const t of presented)invalidateInstance(this,t);
+            presented.clear();this.instancePresentationEpoch=epoch;
+        }
+        const order=this.instanceDirtyOrder??=[];
         for (const b of this.batches.values()) {
             // Once per frame with imported baked receivers; only upload atlas rows
             // on validity transitions. No geometry or shadow invalidation.
@@ -584,7 +673,11 @@ export class Renderer {
                 lightingChanged=(b.bakeLightingValid??true)!==valid;
                 b.bakeLightingValid=b.material.bakeLightingValid=valid;
             }
-            let start = -1;
+            const full=b.fullInstanceUpload||lightingChanged||!b.dirtyIndices||b.dirtyIndices.size===b.items.length;
+            order.length=0;
+            if(!full){for(const i of b.dirtyIndices)order.push(i);if(order.length>1)order.sort((a,b)=>a-b);}
+            const count=full?b.items.length:order.length;
+            let start = -1,last=-1;
             const flush = end => {
                 if (start < 0)
                     return;
@@ -594,14 +687,18 @@ export class Renderer {
                 bytes += length * 4;if(b.castShadows)b.shadowBoundsDirty=true;if(b.wind){windBytes+=length*4;b.windBounds=null;}
                 start = -1;
             };
-            for (let i = 0; i < b.items.length; i++) {
+            for (let k = 0; k < count; k++) {
+                const i=full?k:order[k];
+                if(last>=0&&i!==last+1)flush(last+1);
+                last=i;checked++;
                 const c = b.items[i], t = c.actant.transform, m = t.update();
+                if(t.presenting)presented.add(t);
                 if (b.versions[i] === t.version) {
                     if(lightingChanged)writeLightmapChart(c,m,b.atlasData,i*4);
                     flush(i);
                     continue;
                 }
-                const previousVersion=b.versions[i];
+                updated++;const previousVersion=b.versions[i];
                 b.versions[i] = t.version;
                 if (start < 0)
                     start = i;
@@ -635,7 +732,8 @@ export class Renderer {
                 b.data[j + 23] = (b.mesh.boundsRadius??b.mesh.radius) * Math.sqrt(Math.max(a0 * a0 + a1 * a1 + a2 * a2 + ab + ac, b0 * b0 + b1 * b1 + b2 * b2 + ab + bc, c0 * c0 + c1 * c1 + c2 * c2 + ac + bc))+bend;
                 if(b.castShadows&&spatialSafe)spatialSafe=extendShadowBounds(bounds,b.data,j+20);
             }
-            flush(b.items.length);
+            flush(last+1);
+            b.fullInstanceUpload=false;b.dirtyIndices?.clear();
             if(lightingChanged){this.device.queue.writeBuffer(b.atlasBuffer,0,b.atlasData,0,b.items.length*4);atlasUploads+=b.items.length*16;}
             if(b.atlasBuffer)atlasBytes+=b.capacity*16;
             instances += b.items.length;if(b.wind){windInstances+=b.items.length;windBatches++;b.windBounds??=windBatchBounds(b.data,b.items.length,STRIDE/4);}
@@ -643,6 +741,7 @@ export class Renderer {
         if(casterChanged){this.casterRevision++;if(spatialSafe&&bounds)this.shadowTransformRevision=this.casterRevision;}
         if (occluderChanged) this.occluderRevision++;
         this.stats.instanceUploadBytes = bytes;
+        this.stats.instanceChecks=checked;this.stats.instanceUpdates=updated;
         this.stats.lightmapInstanceBytes=atlasBytes;this.stats.lightmapInstanceUploadBytes=atlasUploads;
         this.stats.instances = instances;
         Object.assign(this.stats,{windInstances,windBatches,windInstanceUploadBytes:windBytes});
@@ -650,8 +749,8 @@ export class Renderer {
     // Reuse already packed instance spheres. Shared textures use the maximum
     // demand across all materials and instances; unknown consumers fail open.
     updateTextureStreaming(now){
-        if(!this.textureStreamingEnabled){this.textureIdleSince=null;if(this.textureManager.backingDemand)this.textureManager.backingDemand=null;return false;}
         if(now-this.textureStreamingTime<100)return false;
+        if(this.textureStreamingEnabled!==true){this.textureIdleSince=null;if(this.textureManager.backingDemand)this.textureManager.backingDemand=null;return false;}
         const continuous=now-this.textureStreamingTime<=500;
         this.textureStreamingTime=now;
         const demand=new Map(),eligible=new Map(),protectedHandles=new Set();
@@ -826,11 +925,11 @@ export class Renderer {
         pass.setBindGroup(3, this.clusters.renderGroup);
         let currentPipeline=this.pipeline;
         for (const b of this.opaqueBatches) {
-            const next=b.lightmapped?(b.atlasBuffer?this.atlasPipeline:this.lightmapPipeline):b.windActive?this.windPipeline:(b.material.customPipeline??this.pipeline);if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}
+            const base=b.lightmapped?(b.atlasBuffer?this.atlasPipeline:this.lightmapPipeline):b.windActive?this.windPipeline:(b.material.customPipeline??this.pipeline),next=meshPipeline(this,base,b.mesh);if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}
             pass.setBindGroup(0, b.renderGroup);
             pass.setBindGroup(1, b.lightmapped?b.material.lightmapGroup:b.material.group);
-            if(!this.lod.draw(pass,b))this.drawBatch(pass,b);
-            else if(b.lod.spec.impostor&&b.windActive)currentPipeline=this.pipeline;
+            if(!this.lod.draw(pass,b,base,next))this.drawBatch(pass,b);
+            else currentPipeline=null;
         }
         if(this.environment.enabled && this.environment.background){
             if(this.skyRevision!==this.environment.revision){this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer)]);this.skyRevision=this.environment.revision;}
@@ -839,7 +938,7 @@ export class Renderer {
         if(this.transparentBatches.length){
             pass.setPipeline(this.blendPipeline);pass.setBindGroup(2,this.shadows.group);pass.setBindGroup(3,this.clusters.renderGroup);
             currentPipeline=this.blendPipeline;
-            const bind=b=>{const next=b.material.customPipeline??this.blendPipeline;if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}pass.setBindGroup(0,b.renderGroup);pass.setBindGroup(1,b.material.group);};
+            const bind=b=>{const next=meshPipeline(this,b.material.customPipeline??this.blendPipeline,b.mesh);if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}pass.setBindGroup(0,b.renderGroup);pass.setBindGroup(1,b.material.group);};
             if(this.orderedTransparency){for(const run of this.transparentOrder.runs){const b=run.batch;bind(b);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexed(b.mesh.indexCount,run.count,0,0,run.start);}}
             else for(const b of sortTransparent(this.transparentBatches,this.view)){bind(b);this.drawBatch(pass,b);}
         }
@@ -963,7 +1062,7 @@ export class Renderer {
     async captureGeometryNow(camera,options) { this.captureGeometry=true;this.render(camera);return this.measureGeometry(options); }
     async measureVisible() { return (await this.measureGeometry()).visibleInstances; }
     dispose() {
-        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close();
+        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close();this.assetJobs?.close();
         this.occlusion?.release();
         this.impostors?.clear();
         this.profiler.dispose();this.cpuProfiler.configure(false);
@@ -974,8 +1073,10 @@ export class Renderer {
         this.context.unconfigure();
         this.skinning.assets.clear();this.skinning.meshes.clear();this.skinning.shared.clear();this.skinning.slots.clear();this.skinning.pending.length=0;
         this.transparentOrder.reset([]);
+        this.world?.transformObservers?.delete(this.instanceObserver);
+        this.instanceSlots?.clear();this.presentedTransforms?.clear();
         this.batches.clear();
         this.meshes.clear();
-        this.materials.clear();this.customPipelines?.clear();
+        this.materials.clear();this.customPipelines?.clear();this.vertexVariants?.clear();
     }
 }

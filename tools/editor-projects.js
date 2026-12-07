@@ -4,6 +4,9 @@ import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, r
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
+import { createReadStream } from 'node:fs';
+import { texturePageLayout, texturePageRange } from '../src/assets/texture-pages.js';
 import { spawn } from 'node:child_process';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
 import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
@@ -16,12 +19,17 @@ import { fileURLToPath } from 'node:url';
 import { gameSettings } from '../src/assets/project-game.js';
 import { touchLayout } from '../src/core/input.js';
 import { gameHUD } from '../src/core/game-ui.js';
+import { parseKTX2, textureCacheRangeLimit } from '../src/gpu/textures.js';
+import { readTextureRange } from './texture-cache-range.js';
+import {bc7KTX2Header} from '../src/gpu/bc7.js';
 import { parseGLB } from '../src/assets/glb.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
 
 
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
+const textureCacheFolder='.xactora-textures';
+const cacheRecipe=/^bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}$/;
 const importable=/\.(glb|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
@@ -125,7 +133,7 @@ function checkScript(source){
 
 export class EditorProjects {
     constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
-    run(op,data={},upload=null){const result=this.queue.then(()=>this.execute(op,data,upload));this.queue=result.catch(()=>{});return result;}
+    run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
     requireOutsideEngine(path){if(!this.protectedRoot)return;const rel=relative(this.protectedRoot,path);if(!rel||!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep))throw Error('Project folders must be outside the engine source directory');}
     async project(path){
         if(typeof path!=='string'||!isAbsolute(path))throw Error('Choose an absolute project path');
@@ -301,6 +309,94 @@ export class EditorProjects {
         }
         return {registered:registry.size,scenes,referenceCount,references,unreferencedCount,unreferenced};
     }
+    async texturePages(p,registry,op,data,signal){
+        const source=await inside(p.assets,registeredPath(registry,data.id),false);
+        if(textureMime(source)!=='image/png')throw Error('Paged preparation currently requires a non-interlaced RGB/RGBA8 PNG source');
+        const parent=textureCacheFolder+'/'+data.id;
+        if(op==='texturePageRead'){
+            if(!data.binary)throw Error('Binary texture page read required');
+            if(!/^[a-f0-9]{64}$/.test(data.hash))throw Error('Invalid page source hash');
+            const folder=parent+'/pages-v1-'+data.hash,manifest=await readJSON(await inside(p.assets,folder+'/manifest.json',false));
+            if(manifest.sourceHash!==data.hash)throw Error('Texture page identity mismatch');
+            const range=texturePageRange(manifest,data.x,data.y),file=await open(await inside(p.assets,folder+'/base.rgba',false),'r');
+            try{const bytes=Buffer.alloc(range.bytes);let n=0;while(n<bytes.length){const result=await file.read(bytes,n,bytes.length-n,range.offset+n);if(!result.bytesRead)throw Error('Truncated texture page');n+=result.bytesRead;}return {bytes};}finally{await file.close();}
+        }
+        if(!Number.isSafeInteger(data.maxDecodedBytes)||data.maxDecodedBytes<1||data.maxDecodedBytes>256*1048576)throw Error('Invalid texture page budget');
+        const digest=createHash('sha256');for await(const bytes of createReadStream(source,{signal}))digest.update(bytes);const hash=digest.digest('hex');
+        if(data.hash&&data.hash!==hash)throw Error('Original texture changed during preparation');
+        for(const relativePath of [textureCacheFolder,parent]){try{await mkdir(join(p.assets,relativePath));}catch(error){if(error.code!=='EEXIST')throw error;}await inside(p.assets,relativePath);}
+        const dir=await inside(p.assets,parent),name='pages-v1-'+hash,folder=parent+'/'+name;
+        try{const manifest=await readJSON(await inside(p.assets,folder+'/manifest.json',false)),layout=texturePageLayout(manifest.width,manifest.height,manifest.tileSize);if(manifest.sourceHash!==hash||(await lstat(await inside(p.assets,folder+'/base.rgba',false))).size!==layout.bytes)throw Error('Invalid persistent texture pages');return {...manifest,cached:true};}catch(error){if(error.code!=='ENOENT')throw error;}
+        const temporary=await mkdtemp(join(dir,'.prepare-'));let worker;
+        try{
+            signal?.throwIfAborted();
+            const result=await new Promise((resolve,reject)=>{
+                worker=new Worker(new URL('./texture-page-worker.js',import.meta.url),{workerData:{source,target:join(temporary,'base.rgba'),tileSize:256,maxDecodedBytes:data.maxDecodedBytes}});
+                const abort=()=>reject(signal.reason);signal?.addEventListener('abort',abort,{once:true});
+                worker.once('message',value=>value.error?reject(Error(value.error)):resolve(value.result));worker.once('error',reject);worker.once('exit',code=>reject(Error('Texture page worker exited '+code)));
+                worker.once('exit',()=>signal?.removeEventListener('abort',abort));if(signal?.aborted)abort();
+            });
+            if(result.sourceHash!==hash)throw Error('Original texture changed during page preparation');signal?.throwIfAborted();
+            await atomicJSON(join(temporary,'manifest.json'),result);await rename(temporary,join(dir,name));
+            // Derived versions only; the original asset is never touched.
+            for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isDirectory()&&entry.name!==name&&/^pages-v1-[a-f0-9]{64}$/.test(entry.name))await rm(await inside(p.assets,parent+'/'+entry.name),{recursive:true});
+            return {...result,cached:false};
+        }finally{await worker?.terminate();await rm(temporary,{recursive:true,force:true});}
+    }
+    async textureCache(p,registry,op,data,upload,signal){
+        const path=registeredPath(registry,data.id);
+        if(!textureMime(path)&&!/\.glb$/i.test(path))throw Error('Invalid texture cache asset');
+        if(typeof data.slot!=='string'||typeof data.key!=='string'||!/^image(?:[0-9]{1,6})?$/.test(data.slot)||!cacheRecipe.test(data.key))throw Error('Invalid texture cache key');
+        // The prefix + digest may exceed the ordinary asset name limit. Keep
+        // identities in a dedicated subdirectory, never register derivatives.
+        const folder=textureCacheFolder+'/'+data.id,shortName=data.slot+'-'+data.key+'.ktx2';
+        if(op==='textureCacheRead'){
+            if(!data.binary)throw Error('Binary texture cache read required');
+            try{const file=await inside(p.assets,folder+'/'+shortName,false);return data.range?await readTextureRange(file,{...data.range,maxBytes:data.maxBytes}):{bytes:await readBinaryAsset(file,data.maxBytes)};}
+            catch(error){if(error.code==='ENOENT')return {bytes:null};throw error;}
+        }
+        if(!upload)throw Error('Expected binary texture cache');
+        // Create each directory exclusively when absent and recheck no links.
+        for(const relativePath of [textureCacheFolder,folder]){
+            try{await mkdir(join(p.assets,relativePath));}catch(error){if(error.code!=='EEXIST')throw error;}
+            await inside(p.assets,relativePath);
+        }
+        const dir=await inside(p.assets,folder),file=join(dir,shortName);
+        try{await inside(p.assets,folder+'/'+shortName,false);}catch(error){if(error.code!=='ENOENT')throw error;}
+        // Stream the disk-backed File to a private candidate. Validate the
+        // canonical header and length before replacing any live derivative.
+        const length=Number(upload.headers['content-length']);
+        if(!Number.isSafeInteger(length)||length<80||length>ASSET_LIMIT)throw Error('Invalid BC7 upload length');
+        const temporary=file+'.'+randomUUID()+'.tmp';
+        try{
+            const handle=await open(temporary,'wx');let offset=0;
+            try{
+                for await(const chunk of upload){
+                    signal?.throwIfAborted();if(offset+chunk.length>length)throw Error('Invalid BC7 upload length');
+                    let n=0;while(n<chunk.length){const {bytesWritten}=await handle.write(chunk,n,chunk.length-n,offset+n);if(!bytesWritten)throw Error('Incomplete BC7 write');n+=bytesWritten;}offset+=n;
+                }
+                if(offset!==length||!upload.complete)throw Error('Incomplete BC7 upload');
+            }finally{await handle.close();}
+            const prefix=(await readTextureRange(temporary,{offset:0,length:80,maxBytes:length})).bytes,count=prefix.readUInt32LE(40),headerLength=Math.ceil((80+count*24+44)/16)*16;
+            if(count<1||count>32||headerLength>length)throw Error('Invalid compressed derivative header');
+            const header=(await readTextureRange(temporary,{offset:0,length:headerLength,maxBytes:length})).bytes,parsed=parseKTX2(header,length),canonical=bc7KTX2Header(parsed);
+            if(parsed.supercompression!==0||parsed.vk!==(data.key.includes('-srgb-')?146:145)||count!==(data.key.split('-')[4]==='1'?1+Math.floor(Math.log2(Math.max(parsed.width,parsed.height))):1)||canonical.size!==length||!header.equals(canonical.header))throw Error('Invalid compressed derivative');
+            // Preserve the inode/version on byte-identical recompression.
+            let identical=false;
+            try{
+                const stat=await lstat(file);
+                if(stat.size===length){let offset=0;identical=true;for await(const part of createReadStream(file,{highWaterMark:textureCacheRangeLimit})){const candidate=await readTextureRange(temporary,{offset,length:part.length,maxBytes:length});if(!part.equals(candidate.bytes)){identical=false;break;}offset+=part.length;}identical=identical&&offset===length;}
+            }catch(error){if(error.code!=='ENOENT')throw error;}
+            signal?.throwIfAborted();if(!identical)await retryBusy(()=>rename(temporary,file));
+        }finally{await unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+        // A candidate may have been prepared before source replacement commits.
+        // Keep the old derivative usable until that commit succeeds.
+        if(textureMime(path)){const digest=createHash('sha256');for await(const chunk of createReadStream(await inside(p.assets,path,false)))digest.update(chunk);if(digest.digest('hex')!==data.key.slice(-64))return {stored:true,bytes:length};}
+        // Only retire older derived versions of this exact slot and recipe.
+        const family=data.slot+'-'+data.key.slice(0,-64);
+        for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&entry.name!==shortName&&entry.name.startsWith(family)&&entry.name.length===shortName.length&&/^[a-f0-9]{64}\.ktx2$/.test(entry.name.slice(family.length)))await unlink(await inside(p.assets,folder+'/'+entry.name,false));
+        return {stored:true,bytes:length};
+    }
     async previewCache(p,registry,op,data,upload){
         const key=await this.previewKey(p,registry,data.id),size=PREVIEW_SIZE**2*4;
         if(op==='previewRead'){
@@ -395,17 +491,23 @@ export class EditorProjects {
             }
             await modules(join(engineRoot,'src'),'src');
             for(const file of ['index.html','game.js','game.css'])await copy(join(engineRoot,'tools','game-export',file),file);
+            const textureDerivatives=[];
+            for(const id of assets.keys()){
+                const folder=textureCacheFolder+'/'+id;let dir;
+                try{dir=await inside(p.assets,folder);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+                for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&/^image[0-9]*-bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}\.ktx2$/.test(entry.name)){const path='assets/'+folder+'/'+entry.name;await copy(await inside(p.assets,folder+'/'+entry.name,false),path);textureDerivatives.push(path);}
+            }
             if(scripts.size){
                 const entries=[...scripts].map(id=>[id,'./assets/'+assets.get(id).split('/').map(encodeURIComponent).join('/')]);
                 const registration=`import {registerModuleScripts} from './src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
                 await writeFile(join(target,'game-scripts.js'),registration,{flag:'wx'});fileCount++;
             }
-            const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
+            const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(textureDerivatives.length?{textureDerivatives}:{}),...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
             await writeFile(join(target,'game.json'),boundedJSON(manifest),{flag:'wx'});fileCount++; // publish the manifest last
         }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
         return {path:target,scenes:data.scenes.length,assets:assets.size,files:fileCount};
     }
-    async execute(op,data,upload){
+    async execute(op,data,upload,signal){
         if(op==='defaultBase')return {base:this.base};
         if(op==='create'){
             if(typeof data.base!=='string'||!isAbsolute(data.base))throw Error('Choose an absolute base folder');
@@ -538,6 +640,8 @@ export class EditorProjects {
             if(registry.size!==before)await this.saveRegistry(p,registry);
             return items.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.name.localeCompare(b.name));
         }
+        if(op==='texturePagePrepare'||op==='texturePageRead')return this.texturePages(p,registry,op,data,signal);
+        if(op==='textureCacheRead'||op==='textureCacheWrite')return this.textureCache(p,registry,op,data,upload,signal);
         if(op==='previewRead'||op==='previewWrite')return this.previewCache(p,registry,op,data,upload);
         if(op==='assetReferences')return this.assetReferences(p,registry,data.ids);
         if(op==='scriptLinks')return this.scriptLinks(p,registry,data.ids);
@@ -549,7 +653,7 @@ export class EditorProjects {
                 const dir=await inside(p.assets,folder);
                 for(const e of await readdir(dir,{withFileTypes:true})){
                     if(++visited>10000)throw Error('Asset catalogue exceeds 10000 entries');
-                    if(!nameValid(e.name))continue;const path=assetPath(folder,e.name);
+                    if(!nameValid(e.name)||e.name===textureCacheFolder)continue;const path=assetPath(folder,e.name);
                     if(e.isDirectory()){queue.push(path);continue;}
                     if(e.isFile()&&matches(e.name)){await inside(p.assets,path,false);items.push({id:register(path),path});}
                 }
@@ -693,13 +797,19 @@ export class EditorProjects {
                 if(!textureMime(path)||textureMime(path)!==textureMime(nameOf(data.name)))throw Error('Replacement must use the same texture format');
                 const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);if(!bytes.length)throw Error('Empty texture');
                 await atomicFile(file,bytes);
-                return {id:data.id,path,bytes:bytes.length};
+                // Source is committed; derivatives for obsolete content must no longer accumulate.
+                // A cleanup failure cannot roll back the already committed original.
+                let cacheCleanupWarning=null;
+                try{const relativePath=textureCacheFolder+'/'+data.id,dir=await inside(p.assets,relativePath),hash=createHash('sha256').update(bytes).digest('hex');
+                    for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&/^image-bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}\.ktx2$/.test(entry.name)&&!entry.name.endsWith(hash+'.ktx2'))await unlink(await inside(p.assets,relativePath+'/'+entry.name,false));
+                }catch(error){if(error.code!=='ENOENT')cacheCleanupWarning=String(error.message??error);}
+                return {id:data.id,path,bytes:bytes.length,...(cacheCleanupWarning?{cacheCleanupWarning}:{})};
             }
 
         }
         const folderPath=data.folder??'',folder=await inside(p.assets,folderPath);
         if(op==='assets'){
-            const before=registry.size,items=[];for(const e of await readdir(folder,{withFileTypes:true})){if(!nameValid(e.name)||!e.isDirectory()&&!e.isFile())continue;const s=await lstat(join(folder,e.name));if(s.isSymbolicLink())continue;items.push({id:e.name,assetId:e.isFile()?register(assetPath(folderPath,e.name)):null,folder:e.isDirectory(),kind:e.isDirectory()?'Carpeta':subassetKinds[subassetType(e.name)]??(extname(e.name).slice(1)||'Archivo'),icon:e.isDirectory()?'folder':assetIcon(e.name),bytes:e.isDirectory()?null:s.size,properties:{'Modificado':s.mtime.toISOString()}});}
+            const before=registry.size,items=[];for(const e of await readdir(folder,{withFileTypes:true})){if(!nameValid(e.name)||e.name===textureCacheFolder||!e.isDirectory()&&!e.isFile())continue;const s=await lstat(join(folder,e.name));if(s.isSymbolicLink())continue;items.push({id:e.name,assetId:e.isFile()?register(assetPath(folderPath,e.name)):null,folder:e.isDirectory(),kind:e.isDirectory()?'Carpeta':subassetKinds[subassetType(e.name)]??(extname(e.name).slice(1)||'Archivo'),icon:e.isDirectory()?'folder':assetIcon(e.name),bytes:e.isDirectory()?null:s.size,properties:{'Modificado':s.mtime.toISOString()}});}
             if(registry.size!==before)await this.saveRegistry(p,registry);
             const linked=new Set();for(const mesh of await this.modelLinks(p,registry))for(const primitive of mesh.primitives)if(primitive.material)linked.add(primitive.material);
             for(const id of [...linked]){const doc=materialSnapshot(await readJSON(await inside(p.assets,registeredPath(registry,id),false)));for(const texture of Object.values(doc.maps??{}))linked.add(texture);}
@@ -713,12 +823,21 @@ export class EditorProjects {
             if(data.kind==='folder')return {name};
             const id=register(assetPath(folderPath,name));try{await this.saveRegistry(p,registry);}catch(error){await unlink(file);throw error;}return {name,id};
         }
+        if(op==='assetImportTarget'){
+            const name=nameOf(data.name),path=assetPath(folderPath,name),model=/\.glb$/i.test(name);
+            const target=model?(paths.has(path)?path:assetPath(assetPath(folderPath,name.slice(0,-4)),name)):path;
+            const id=paths.get(target);if(!id)return null;
+            await inside(p.assets,target,false);return {id,path:target,folder:target.split('/').slice(0,-1).join('/'),name};
+        }
         if(op==='assetImport'){
             const name=nameOf(data.name);if(!importable.test(name)&&!isAudioAsset(name))throw Error('Unsupported asset extension');
-            const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64),path=assetPath(folderPath,name),file=join(folder,name);
+            const path=assetPath(folderPath,name),file=join(folder,name);
             if(/\.glb$/i.test(name)){
                 const stem=nameOf(name.slice(0,-4)),packagePath=assetPath(folderPath,stem),target=join(folder,stem);
+                const existing=paths.get(path)??paths.get(assetPath(packagePath,name));
+                if(existing&&data.replace===true){const result=await this.execute('modelReimport',{...data,id:existing,base64:data.base64},upload,signal);return {...result,name,folder:result.path.split('/').slice(0,-1).join('/'),reimported:true};}
                 if([...paths.keys()].some(path=>path===packagePath||path.startsWith(packagePath+'/')))throw Error('EEXIST: model package already registered');
+                const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);
                 const plan=planGLBPackage(name,bytes,(file,sourceGuid)=>{
                     const path=assetPath(packagePath,nameOf(file));if(path.length>2048||paths.has(path))throw Error('Invalid or conflicting package path');return register(path,sourceGuid);
                 });
@@ -729,7 +848,11 @@ export class EditorProjects {
                 }catch(error){for(const file of written)await unlink(file);await rmdir(target);throw error;}
                 return {name,id:plan.source,path:assetPath(packagePath,name),folder:packagePath,counts:plan.counts,extractedBytes:plan.extractedBytes};
             }
-            if(paths.has(path))throw Error('EEXIST: asset path already registered');
+            if(paths.has(path)){
+                if(data.replace===true&&textureMime(name)){const result=await this.execute('textureReplace',{...data,id:paths.get(path)},upload,signal);return {...result,name,reimported:true};}
+                throw Error('EEXIST: asset path already registered');
+            }
+            const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);
             if(isPrefabAsset(name)){
                 if(bytes.length>JSON_LIMIT)throw Error('Prefab JSON exceeds 2 MiB');
                 await this.sceneDocument(p,registry,prefabDocument(JSON.parse(bytes.toString('utf8'))));
@@ -760,11 +883,12 @@ export async function editorRequest(req,res,projects){
             ({op,data}=JSON.parse(Buffer.concat(chunks).toString('utf8')));
         }
         if(sceneWrite&&(upload||!sceneWriteOperation(op)))throw Error('Invalid scene write request');
-        if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&op==='previewWrite'))throw Error('Invalid upload request');
-        const read=(op==='assetRead'||op==='scriptRead'||op==='previewRead')&&req.headers.accept==='application/octet-stream';
-        if(op==='assetRead'||op==='scriptRead'||op==='previewRead')data={...data,binary:read};
-        const result=await projects.run(op,data,binary?req:null);
-        if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
+        if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&(op==='previewWrite'||op==='textureCacheWrite')))throw Error('Invalid upload request');
+        const read=(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')&&req.headers.accept==='application/octet-stream';
+        if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')data={...data,binary:read};
+        const controller=new AbortController();res.once('close',()=>{if(!res.writableFinished)controller.abort(new Error('Project request cancelled'));});
+        const result=await projects.run(op,data,binary?req:null,controller.signal);
+        if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='textureCacheRead'&&result.version?{'X-WebGPU-Texture-Version':result.version,'X-WebGPU-Texture-Bytes':result.totalBytes}:{}),...((op==='textureCacheRead'||op==='texturePageRead')?{}:op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
         else send(200,result);
     }catch(error){if(!res.destroyed&&!res.headersSent){const exists=error.code==='PROJECT_EXISTS';send(exists?409:400,{error:error.message,...(exists?{code:error.code,projectPath:error.projectPath}:{})});}}
     finally{if(binary&&!req.complete&&!req.destroyed)req.resume();}

@@ -18,9 +18,11 @@ export { CollisionFlags } from './character.js';
 export {cookTriangleMesh};
 const triangleSurface=s=>s.heightfield||s.trimesh;
 const staticOnlyCollider=type=>type==='obb'||type==='trimesh'||type==='convex';
-function shape(c) {
+const defaultHalf=Object.freeze([.5,.5,.5]);
+function shape(c,out=null) {
     const m = c.actant.transform.updateSimulation();
-    const center = [m[12], m[13], m[14]];
+    const center=out?out.center:[0,0,0];
+    for(let i=0;i<3;i++)center[i]=m[12+i];
     if(c.type==='obb'){
         const rb=c.actant.getComponent('rigidbody');if(rb?.enabled&&rb.type!=='static'||c.actant.getComponent('character')?.enabled)throw Error('OBB collider must be static');
         return orientedBoxShape(m,c.halfExtents);
@@ -33,10 +35,20 @@ function shape(c) {
     }
     if (c.type === 'sphere') {
         const radius = (c.radius ?? .5) * Math.max(Math.hypot(m[0], m[1], m[2]), Math.hypot(m[4], m[5], m[6]), Math.hypot(m[8], m[9], m[10]));
+        if(out){out.radius=radius;out.half.fill(radius);return out;}
         return { center, radius, half: [radius, radius, radius] };
     }
-    const h = c.halfExtents || [.5, .5, .5];
-    return { center, half: [Math.abs(m[0]) * h[0] + Math.abs(m[4]) * h[1] + Math.abs(m[8]) * h[2], Math.abs(m[1]) * h[0] + Math.abs(m[5]) * h[1] + Math.abs(m[9]) * h[2], Math.abs(m[2]) * h[0] + Math.abs(m[6]) * h[1] + Math.abs(m[10]) * h[2]] };
+    const h = c.halfExtents || defaultHalf,half=out?out.half:[0,0,0];
+    for(let i=0;i<3;i++)half[i]=Math.abs(m[i])*h[0]+Math.abs(m[4+i])*h[1]+Math.abs(m[8+i])*h[2];
+    if(out){out.radius=undefined;return out;}
+    return {center,half};
+}
+function bodyTriggerOverlap(s,p,other){
+    if(other.obb){
+        if(!s.parts)return s.radius!=null?capsuleDistance(p,s.radius,0,other).distance<=0:overlapBoxOBB(p,s.half,other);
+        return partShapes(s,p).some(part=>part.radius!=null?capsuleDistance(part.center,part.radius,0,other).distance<=0:overlapBoxOBB(part.center,part.half,other));
+    }
+    return !s.parts||partShapes(s,p).some(part=>!!primitiveContact(part,other));
 }
 function intersectBox(o, d, s, max) {
     let lo = 0, hi = max, axis = -1, sign = 0;
@@ -93,6 +105,14 @@ export class Physics {
         this.grid=new SpatialGrid();this.staticCache=new Map();this.dynamicQueryColliders=[];this.queryStats={staticCandidates:0,dynamicCandidates:0,streamedCandidates:0};this.indexRevision=-1;this.indexGeneration=0;this.lastStepIndexGeneration=-1;
         this.streaming=new PhysicsStreaming(world);this.solver=new DynamicSolver();this.jointSolver=new JointSolver();this.angular=new SphereAngular();
         this.triggerPairs=new Map();this.triggerEvents=[];this.stats={};
+        // Step-owned scratch; public queries and trigger events retain independent results.
+        this.stepBodies=[];this.stepCharacters=[];this.stepJoints=[];this.characterAnchors=[];
+        this.dynamicEntries=[];this.entryPool=[];
+        this.stepPosition=[0,0,0];this.stepDelta=[0,0,0];this.stepRemain=[0,0,0];
+        this.candidateScratch=new Set();this.streamCandidates=new Set();
+        this.candidateBounds={min:[0,0,0],max:[0,0,0]};this.motionBounds={min:[0,0,0],max:[0,0,0]};
+        this.sweepHit={normal:[0,0,0],fraction:0};this.bestSweep={normal:[0,0,0],fraction:0};
+        this.indexScratch=new Map();this.indexDynamicScratch=[];
     }
     // The existing solver integrates local TRS as world-space coordinates. An
     // identity authored container is safe; moving/transformed ancestors are not.
@@ -126,10 +146,12 @@ export class Physics {
         if(!invalid)for(const c of this.staticCache.keys())if(c.actant.destroyed){invalid=true;break;}
         if(invalid){
             this.grid.clear();this.staticCache.clear();this.dynamicQueryColliders.length=0;this.indexRevision=-1;
+            if(!this.dynamicEntries.length){this.entryPool.length=0;this.solver.releaseScratch();}
         }
     }
-    refreshIndex(){
-        const structural=this.indexRevision!==this.world.revision;let changed=structural;const next=new Map(),dynamic=[];
+    refreshIndex(reuse=false){
+        const structural=this.indexRevision!==this.world.revision;let changed=structural;
+        const next=reuse?this.indexScratch:new Map(),dynamic=reuse?this.indexDynamicScratch:[];next.clear();dynamic.length=0;
         for(const c of this.world.query('collider')){
             const rb=c.actant.getComponent('rigidbody');
             if(rb?.enabled&&rb.type!=='static'||c.actant.getComponent('character')?.enabled){if(staticOnlyCollider(c.type))throw Error('Collider must be static: '+c.type);dynamic.push(c);continue;}
@@ -138,11 +160,21 @@ export class Physics {
             if(!structural&&old?.version===version){next.set(c,old);continue;}
             const s=shape(c);next.set(c,{c,s,version,bounds:bounds(s.center,s.half)});changed=true;
         }
-        this.dynamicQueryColliders=dynamic;if(next.size!==this.staticCache.size)changed=true;
-        if(changed){this.grid.clear();for(const e of next.values()){if(e.s.parts){for(const s of partShapes(e.s))this.grid.insert({c:e.c,s,bounds:bounds(s.center,s.half)});}else this.grid.insert(e);}this.staticCache=next;this.indexRevision=this.world.revision;this.indexGeneration++;}
-        return changed;
+        // Public query iterators can survive nested queries; replace only on change.
+        if(!reuse)this.dynamicQueryColliders=dynamic;
+        else if(dynamic.length!==this.dynamicQueryColliders.length||dynamic.some((c,i)=>c!==this.dynamicQueryColliders[i]))this.dynamicQueryColliders=dynamic.slice();
+        if(next.size!==this.staticCache.size)changed=true;
+        if(changed){this.grid.clear();for(const e of next.values()){if(e.s.parts){for(const s of partShapes(e.s))this.grid.insert({c:e.c,s,bounds:bounds(s.center,s.half)});}else this.grid.insert(e);}if(reuse)this.indexScratch=this.staticCache;this.staticCache=next;this.indexRevision=this.world.revision;this.indexGeneration++;}
+        if(reuse){this.indexScratch.clear();dynamic.length=0;}return changed;
     }
-    candidates(p,h,d){this.streaming.syncOrigin();const b=bounds(p,h,d),list=this.grid.query(b);return this.streaming.enabled?[...list,...this.streaming.grid.query(b)]:list;}
+    candidates(p,h,d,reuse=false){
+        this.streaming.syncOrigin();
+        const b=bounds(p,h,d,reuse?this.candidateBounds:null),list=this.grid.query(b,reuse?this.candidateScratch:null);
+        if(!this.streaming.enabled)return list;
+        if(!reuse)return [...list,...this.streaming.grid.query(b)];
+        for(const e of this.streaming.grid.query(b,this.streamCandidates))list.add(e);
+        this.streamCandidates.clear();return list;
+    }
     accepts(c,other){return other.actant!==c.actant&&!!((c.mask??0xffffffff)&(other.layer??1))&&!!((other.mask??0xffffffff)&(c.layer??1));}
     castCharacter(c,cfg,p,d){let best=null;const h=[cfg.radius+cfg.skin,cfg.height/2+cfg.skin,cfg.radius+cfg.skin];
         for(const e of this.candidates(p,h,d)){if(e.c.trigger||!this.accepts(c,e.c))continue;this.stats.narrowTests++;const hit=(triangleSurface(e.s)?sweepHeightfieldCapsule:sweepCapsule)(p,cfg.radius,cfg.segment,d,e.s,cfg.skin);if(hit&&(!best||hit.fraction<best.fraction))best=hit;}return best;}
@@ -152,11 +184,14 @@ export class Physics {
     jump(actant){const c=actant.getComponent('character');if(!c)throw Error('Missing character component');c.jumpRequested=true;}
     wake(actant){const rb=actant.getComponent('rigidbody');if(rb){rb.sleeping=false;rb.sleepTime=0;}}
     preserveTriggers(actant){for(const [key,pair] of this.triggerPairs)if(pair.actant===actant)this.nextPairs.set(key,pair);}
-    trackTriggers(c,p,h,precise=null){for(const e of this.candidates(p,h,[0,0,0])){
-        if(!e.c.trigger||!this.accepts(c,e.c)||precise&&!precise(e.s))continue;
+    trackTriggers(c,p,h,precise=null,bodyShape=null){
+        const candidates=bodyShape?this.candidates(p,h,undefined,true):this.candidates(p,h,[0,0,0]);
+        try{for(const e of candidates){
+        if(!e.c.trigger||!this.accepts(c,e.c)||precise&&!precise(e.s)||bodyShape&&!bodyTriggerOverlap(bodyShape,p,e.s))continue;
         const key=`${c.actant.id}:${e.c.actant.id}`,pair={actant:c.actant,trigger:e.c.actant};if(this.nextPairs.has(key))continue;this.nextPairs.set(key,pair);
         this.triggerEvents.push({...pair,type:this.triggerPairs.has(key)?'stay':'enter'});
-    }}
+        }}finally{if(bodyShape)this.candidateScratch.clear();}
+    }
     *queryShapes(b=null){
         // Refresh before public queries so moving/disabling colliders between ticks is safe.
         this.streaming.syncOrigin();this.refreshIndex();const stat=this.queryStats={staticCandidates:0,dynamicCandidates:0,streamedCandidates:0};
@@ -199,12 +234,20 @@ export class Physics {
     raycast(origin, direction, options) {
         return this.raycastAll(origin, direction, options)[0] ?? null;
     }
-    sweepBody(c,s,p,delta){
+    sweepBody(c,s,p,delta,out=null){
         let best=null;
-        const candidates=this.candidates(p,s.half,delta),parts=s.parts?partShapes(s,p).map(part=>({part,b:bounds(part.center,part.half,delta)})):null;
-        for(const other of candidates){
+        const candidates=this.candidates(p,s.half,delta,true),parts=s.parts?partShapes(s,p).map(part=>({part,b:bounds(part.center,part.half,delta)})):null;
+        try{for(const other of candidates){
             if(other.c.trigger||!this.accepts(c,other.c))continue;
-            if(!parts){this.stats.narrowTests++;const hit=other.s.obb&&s.radius!=null?sweepCapsule(p,s.radius,0,delta,other.s):other.s.convex&&s.radius!=null?sweepHeightfieldCapsule(p,s.radius,0,delta,other.s):(triangleSurface(other.s)?sweepHeightfieldBox:sweepBox)(p,s.half,delta,other.s);if(hit&&(!best||hit.fraction<best.fraction))best=hit;continue;}
+            if(!parts){
+                this.stats.narrowTests++;
+                const hit=other.s.obb&&s.radius!=null?sweepCapsule(p,s.radius,0,delta,other.s):other.s.convex&&s.radius!=null?sweepHeightfieldCapsule(p,s.radius,0,delta,other.s):triangleSurface(other.s)?sweepHeightfieldBox(p,s.half,delta,other.s):sweepBox(p,s.half,delta,other.s,out?this.sweepHit:null);
+                if(hit&&(!best||hit.fraction<best.fraction)){
+                    if(out){out.fraction=hit.fraction;for(let i=0;i<3;i++)out.normal[i]=hit.normal[i];best=out;}
+                    else best=hit;
+                }
+                continue;
+            }
             for(const {part,b} of parts){
                 if(!overlaps(b,other.bounds))continue;
                 // Compound sphere children use rounded sweeps; box children retain the engine's AABB convention.
@@ -212,19 +255,19 @@ export class Physics {
                 const hit=part.radius!=null?(triangleSurface(other.s)?sweepHeightfieldCapsule:sweepCapsule)(part.center,part.radius,0,delta,other.s):(triangleSurface(other.s)?sweepHeightfieldBox:sweepBox)(part.center,part.half,delta,other.s);
                 if(hit&&(!best||hit.fraction<best.fraction))best=hit;
             }
-        }
-        return best;
+        }return best;}finally{this.candidateScratch.clear();}
     }
     trackBodyTriggers(c,s,p){
-        this.trackTriggers(c,p,s.half,other=>{if(other.obb)return (s.parts?partShapes(s,p):[{...s,center:p}]).some(part=>part.radius!=null?capsuleDistance(part.center,part.radius,0,other).distance<=0:overlapBoxOBB(part.center,part.half,other));return !s.parts||partShapes(s,p).some(part=>!!primitiveContact(part,other));});
+        this.trackTriggers(c,p,s.half,null,s);
     }
     // Clamp solver corrections against static geometry and missing streamed regions.
     correctDynamic(entry,delta){
         const {c,s}=entry,p=s.center,half=s.half;
-        if(!this.streaming.ready(bounds(p,half,delta)))return;
-        const fraction=this.sweepBody(c,s,p,delta)?.fraction??1;
+        if(!this.streaming.ready(bounds(p,half,delta,this.motionBounds)))return;
+        const fraction=this.sweepBody(c,s,p,delta,this.bestSweep)?.fraction??1;
         if(fraction<=0)return;
-        const next=add(p,delta,fraction);c.actant.transform.setPosition(...next);s.center=Array.from(c.actant.transform.position);
+        c.actant.transform.setPosition(p[0]+delta[0]*fraction,p[1]+delta[1]*fraction,p[2]+delta[2]*fraction);
+        const position=c.actant.transform.position;for(let i=0;i<3;i++)s.center[i]=position[i];
         if(entry.rb.sleeping&&Math.hypot(...delta)*fraction>.001)this.wake(c.actant);
     }
     angularBody(actant){const rb=actant.getComponent('rigidbody'),c=actant.getComponent('collider');if(actant.world!==this.world||!actant.active||!this.supportsMotion(actant)||!rb?.enabled||rb.type!=='dynamic'||rb.angular!==true||!c?.enabled||c.type!=='sphere'||c.trigger||actant.getComponent('character')?.enabled)throw Error('Angular motion requires an opted-in dynamic sphere');const radius=shape(c).radius;if(!(radius>0&&Number.isFinite(radius)))throw Error('Invalid sphere radius');return {rb,radius};}
@@ -241,51 +284,67 @@ export class Physics {
         if(!Number.isFinite(dt)||dt<=0)return;
         const start=performance.now();this.stats={staticColliders:0,gridCells:0,largeColliders:0,dynamicBodies:0,sleepingBodies:0,characters:0,narrowTests:0,indexRebuilt:false,stepMs:0,dynamicPairs:0,dynamicContacts:0,dynamicIterations:0,dynamicCandidateTests:0,joints:0,jointIterations:0,jointMaxError:0,jointsSkipped:0,angularBodies:0};
         this.triggerEvents=[];this.nextPairs=new Map();
-        const bodies=[...this.world.query('rigidbody')].filter(c=>c.type==='dynamic'),chars=[...this.world.query('character')],joints=this.world.components.get('joint')?.size?[...this.world.query('joint')]:[];
-        const stream=this.streaming,oldStream=stream.revision;stream.update(chars.map(c=>c.actant));
-        if(bodies.length||chars.length){
-            this.refreshIndex();const rebuilt=this.indexGeneration!==this.lastStepIndexGeneration;this.lastStepIndexGeneration=this.indexGeneration;this.stats.indexRebuilt=rebuilt;this.stats.staticColliders=this.grid.entries.length+stream.grid.entries.length;this.stats.gridCells=this.grid.cells.size;this.stats.largeColliders=this.grid.large.length;
-            const dynamic=[];
-            for(const rb of bodies){
-                const e=rb.actant,t=e.transform,c=e.getComponent('collider');if(!this.supportsMotion(e)||e.getComponent('character')?.enabled)continue;
-                this.stats.dynamicBodies++;const v=rb.velocity??(rb.velocity=[0,0,0]);let p=Array.from(t.position);const bodyShape=c?.enabled?shape(c):null,half=bodyShape?.half??null;
-                const entry=bodyShape&&!c.trigger?{c,rb,s:bodyShape,grounded:false,blocked:false}:null;
-                if(entry)dynamic.push(entry);
-                // Sleeping is opt-in; moved supports, explicit velocity, or teleport wake the body.
-                if(rb.sleeping&&(rebuilt||oldStream!==stream.revision||Math.hypot(...v)>.01||!rb.sleepPosition?.every((x,i)=>x===p[i])))this.wake(e);
-                if(stream.enabled&&half){const delta=v.map((x,i)=>(x+this.gravity[i]*(rb.gravityScale??1)*dt)*dt);if(!stream.ready(bounds(p,half,delta))){stream.blockedActors++;this.preserveTriggers(e);if(entry)entry.blocked=true;continue;}}
-                if(rb.angular===true&&entry&&c.type==='sphere'&&bodyShape.radius>0&&Number.isFinite(bodyShape.radius)){this.stats.angularBodies++;this.angular.step(rb,bodyShape.radius,dt);if(Math.hypot(...rb.angularVelocity)>.01&&rb.sleeping)this.wake(e);}
-                if(rb.sleeping){this.stats.sleepingBodies++;if(entry)entry.grounded=true;else if(half)this.trackBodyTriggers(c,bodyShape,p);continue;}
-                for(let i=0;i<3;i++)v[i]+=this.gravity[i]*(rb.gravityScale??1)*dt;
-                let remain=v.map(x=>x*dt),grounded=false;
-                for(let i=0;i<4&&Math.hypot(...remain)>1e-8;i++){
-                    const best=half&&!c.trigger?this.sweepBody(c,bodyShape,p,remain):null;
-                    if(!best){p=add(p,remain);break;}
-                    p=add(p,remain,best.fraction);const n=best.normal,inward=dot(v,n);if(n[1]>.5)grounded=true;
-                    if(inward<0){const bounce=Math.abs(inward)<.15?0:Math.max(0,Math.min(1,rb.restitution??0));for(let j=0;j<3;j++)v[j]-=(1+bounce)*inward*n[j];}
-                    remain=remain.map(x=>x*(1-best.fraction));const into=dot(remain,n);if(into<0)remain=add(remain,n,-into);
+        const bodies=this.stepBodies,chars=this.stepCharacters,joints=this.stepJoints,anchors=this.characterAnchors,dynamic=this.dynamicEntries;
+        let used=0;
+        try{
+            for(const c of this.world.query('rigidbody'))if(c.type==='dynamic')bodies.push(c);
+            for(const c of this.world.query('character')){chars.push(c);anchors.push(c.actant);}
+            if(this.world.components.get('joint')?.size)for(const c of this.world.query('joint'))joints.push(c);
+            const stream=this.streaming,oldStream=stream.revision;stream.update(anchors);
+            if(bodies.length||chars.length){
+                this.refreshIndex(true);const rebuilt=this.indexGeneration!==this.lastStepIndexGeneration;this.lastStepIndexGeneration=this.indexGeneration;this.stats.indexRebuilt=rebuilt;this.stats.staticColliders=this.grid.entries.length+stream.grid.entries.length;this.stats.gridCells=this.grid.cells.size;this.stats.largeColliders=this.grid.large.length;
+                for(const rb of bodies){
+                    const e=rb.actant,t=e.transform,c=e.getComponent('collider');if(!this.supportsMotion(e)||e.getComponent('character')?.enabled)continue;
+                    this.stats.dynamicBodies++;const v=rb.velocity??(rb.velocity=[0,0,0]),p=this.stepPosition;
+                    for(let i=0;i<3;i++)p[i]=t.position[i];
+                    let slot=null;
+                    if(c?.enabled){slot=this.entryPool[used]??(this.entryPool[used]={primitive:{center:[0,0,0],half:[0,0,0]},bounds:{min:[0,0,0],max:[0,0,0]}});used++;}
+                    const bodyShape=slot?shape(c,slot.primitive):null,half=bodyShape?.half??null;
+                    const entry=bodyShape&&!c.trigger?slot:null;
+                    if(entry){entry.c=c;entry.rb=rb;entry.s=bodyShape;entry.grounded=false;entry.blocked=false;}
+                    if(entry)dynamic.push(entry);
+                    // Sleeping is opt-in; moved supports, explicit velocity, or teleport wake the body.
+                    if(rb.sleeping&&(rebuilt||oldStream!==stream.revision||Math.hypot(...v)>.01||!rb.sleepPosition?.every((x,i)=>x===p[i])))this.wake(e);
+                    if(stream.enabled&&half){const delta=Array.isArray(v)?this.stepDelta:v.map((x,i)=>(x+this.gravity[i]*(rb.gravityScale??1)*dt)*dt);if(Array.isArray(v))for(let i=0;i<3;i++)delta[i]=(v[i]+this.gravity[i]*(rb.gravityScale??1)*dt)*dt;if(!stream.ready(bounds(p,half,delta,this.motionBounds))){stream.blockedActors++;this.preserveTriggers(e);if(entry)entry.blocked=true;continue;}}
+                    if(rb.angular===true&&entry&&c.type==='sphere'&&bodyShape.radius>0&&Number.isFinite(bodyShape.radius)){this.stats.angularBodies++;this.angular.step(rb,bodyShape.radius,dt);if(Math.hypot(...rb.angularVelocity)>.01&&rb.sleeping)this.wake(e);}
+                    if(rb.sleeping){this.stats.sleepingBodies++;if(entry)entry.grounded=true;else if(half)this.trackBodyTriggers(c,bodyShape,p);continue;}
+                    for(let i=0;i<3;i++)v[i]+=this.gravity[i]*(rb.gravityScale??1)*dt;
+                    const remain=Array.isArray(v)?this.stepRemain:v.map(x=>x*dt);let grounded=false;
+                    if(Array.isArray(v))for(let i=0;i<3;i++)remain[i]=v[i]*dt;
+                    for(let i=0;i<4&&Math.hypot(...remain)>1e-8;i++){
+                        const best=half&&!c.trigger?this.sweepBody(c,bodyShape,p,remain,this.bestSweep):null;
+                        if(!best){for(let j=0;j<3;j++)p[j]+=remain[j]*1;break;}
+                        for(let j=0;j<3;j++)p[j]+=remain[j]*best.fraction;const n=best.normal,inward=dot(v,n);if(n[1]>.5)grounded=true;
+                        if(inward<0){const bounce=Math.abs(inward)<.15?0:Math.max(0,Math.min(1,rb.restitution??0));for(let j=0;j<3;j++)v[j]-=(1+bounce)*inward*n[j];}
+                        for(let j=0;j<3;j++)remain[j]*=1-best.fraction;const into=dot(remain,n);if(into<0)for(let j=0;j<3;j++)remain[j]+=n[j]*-into;
+                    }
+                    t.setPosition(...p);
+                    if(rb.allowSleep===true&&grounded&&Math.hypot(...v)<.03&&(!(rb.angular===true&&c?.type==='sphere')||Math.hypot(...(rb.angularVelocity??[0,0,0]))<.01)){rb.sleepTime=(rb.sleepTime??0)+dt;if(rb.sleepTime>.5){rb.sleeping=true;rb.sleepPosition=Array.from(t.position);v.fill(0);}}else rb.sleepTime=0;
+                    if(entry){for(let i=0;i<3;i++)entry.s.center[i]=t.position[i];entry.grounded=grounded;}else if(half)this.trackBodyTriggers(c,bodyShape,p);
                 }
-                t.setPosition(...p);
-                if(rb.allowSleep===true&&grounded&&Math.hypot(...v)<.03&&(!(rb.angular===true&&c?.type==='sphere')||Math.hypot(...(rb.angularVelocity??[0,0,0]))<.01)){rb.sleepTime=(rb.sleepTime??0)+dt;if(rb.sleepTime>.5){rb.sleeping=true;rb.sleepPosition=Array.from(t.position);v.fill(0);}}else rb.sleepTime=0;
-                if(entry){entry.s.center=Array.from(t.position);entry.grounded=grounded;}else if(half)this.trackBodyTriggers(c,bodyShape,p);
-            }
-            this.solver.solve(this,dynamic);
-            this.jointSolver.solve(this,dynamic,joints,dt);
-            for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
-            let controls,relativeControls;
-            for(const c of chars){if(!this.supportsMotion(c.actant)||c.actant.getComponent('rigidbody')?.enabled)continue;this.stats.characters++;
-                const player=c.playerInput===true&&!c.actant.getComponent('npc')?.enabled&&readPlayerInput;
-                if(player)controls??=readPlayerInput();
-                if(stream.enabled){const cfg=characterConfig(c),p=Array.from(c.actant.transform.position),pad=cfg.radius+cfg.skin+cfg.radius*4+Math.abs(c.speed??4)*dt*4;
-                    if(!stream.ready(bounds(p,[pad,cfg.height,pad]))){stream.blockedActors++;this.preserveTriggers(c.actant);continue;}}
-                if(player){
-                    const move=c.cameraRelative===true&&cameraRelativeMove
-                        ? (relativeControls??=cameraRelativeMove(controls.x,controls.z)) : controls;
-                    this.setCharacterMove(c.actant,move.x,move.z);if(controls.jump)this.jump(c.actant);
-                }
-                stepCharacter(this,c,dt);}
+                this.solver.solve(this,dynamic);
+                this.jointSolver.solve(this,dynamic,joints,dt);
+                for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
+                let controls,relativeControls;
+                for(const c of chars){if(!this.supportsMotion(c.actant)||c.actant.getComponent('rigidbody')?.enabled)continue;this.stats.characters++;
+                    const player=c.playerInput===true&&!c.actant.getComponent('npc')?.enabled&&readPlayerInput;
+                    if(player)controls??=readPlayerInput();
+                    if(stream.enabled){const cfg=characterConfig(c),p=Array.from(c.actant.transform.position),pad=cfg.radius+cfg.skin+cfg.radius*4+Math.abs(c.speed??4)*dt*4;
+                        if(!stream.ready(bounds(p,[pad,cfg.height,pad]))){stream.blockedActors++;this.preserveTriggers(c.actant);continue;}}
+                    if(player){
+                        const move=c.cameraRelative===true&&cameraRelativeMove
+                            ? (relativeControls??=cameraRelativeMove(controls.x,controls.z)) : controls;
+                        this.setCharacterMove(c.actant,move.x,move.z);if(controls.jump)this.jump(c.actant);
+                    }
+                    stepCharacter(this,c,dt);}
+            }else this.solver.releaseScratch();
+            for(const [key,pair] of this.triggerPairs)if(!this.nextPairs.has(key))this.triggerEvents.push({...pair,type:'exit'});
+            this.triggerPairs=this.nextPairs;this.stats.streaming=stream.report();this.stats.triggerEvents=this.triggerEvents.length;this.stats.stepMs=performance.now()-start;
+        }finally{
+            bodies.length=chars.length=joints.length=anchors.length=dynamic.length=0;
+            this.entryPool.length=used;for(const entry of this.entryPool){entry.c=null;entry.rb=null;entry.s=null;}
+            this.candidateScratch.clear();this.streamCandidates.clear();
+            this.indexScratch.clear();this.indexDynamicScratch.length=0;
         }
-        for(const [key,pair] of this.triggerPairs)if(!this.nextPairs.has(key))this.triggerEvents.push({...pair,type:'exit'});
-        this.triggerPairs=this.nextPairs;this.stats.streaming=stream.report();this.stats.triggerEvents=this.triggerEvents.length;this.stats.stepMs=performance.now()-start;
     }
 }

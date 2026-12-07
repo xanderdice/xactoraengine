@@ -115,7 +115,7 @@ import {shadowWGSL} from '../src/renderer/shaders.js';
 test('Certified rigid occluders bind three resources and use their own depth pipeline, never the four-binding wind shadow pipeline',()=>{
  const pipe=n=>({getBindGroupLayout:()=>({n})}),rigid=pipe(3),shadow=pipe(4),select=pipe(4),filter=pipe(6),events=[];
  const device={createBindGroup(d){assert.equal(d.entries.length,d.layout.n);return d;}};
- const b={instances:{},visible:{},args:{},items:[{}],occluderCount:1},r={device,resources:{},instanceStride:112,cameraBuffer:{},depthView:{},occluderPipeline:rigid,shadowPipeline:shadow,batches:new Map([[1,b]]),dispatchVisibility(){},drawBatch(){events.push('draw');}};
+ const b={mesh:{vertexStride:32},instances:{},visible:{},args:{},items:[{}],occluderCount:1},r={device,resources:{},instanceStride:112,cameraBuffer:{},depthView:{},occluderPipeline:rigid,shadowPipeline:shadow,batches:new Map([[1,b]]),dispatchVisibility(){},drawBatch(){events.push('draw');}};
  const o=new OcclusionManager(r);o.selectOccluders=select;o.filter=filter;o.view={};o.uniform={};
  const groups=o.groupsFor(b);assert.equal(groups.depth.entries.length,3);assert.equal(o.groupsFor(b),groups);
  const encoder={beginRenderPass:()=>({setPipeline(p){events.push(p)},setBindGroup(i,g){assert.equal(g,groups.depth)},end(){}})};

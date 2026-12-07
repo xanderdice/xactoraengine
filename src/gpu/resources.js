@@ -30,6 +30,22 @@ export class Resources {
         } } catch(error) { this.release(b); throw error; }
         return b;
     }
+    async bufferAsync(label, data, usage, work, stage='bufferUpload') {
+        const bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),chunkBytes=256*1024;
+        const buffer=work.run(stage,()=>this.buffer(label,bytes.byteLength,usage));
+        try{
+            for(let offset=0;offset<bytes.length;offset+=chunkBytes){
+                work.run(stage,()=>{
+                    const length=Math.min(chunkBytes,bytes.length-offset);
+                    if(length%4){const tail=new Uint8Array(Math.ceil(length/4)*4);tail.set(bytes.subarray(offset,offset+length));this.device.queue.writeBuffer(buffer,offset,tail);}
+                    else this.device.queue.writeBuffer(buffer,offset,bytes,offset,length);
+                });
+                // Limit both individual writes and uninterrupted bursts, even during a stopped editor import.
+                const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+            }
+            work.check();return buffer;
+        }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{this.release(buffer);}throw error;}
+    }
     texture(label, descriptor, estimatedBytes) {
         return this.track(this.device.createTexture({ label, ...descriptor }), estimatedBytes, label);
     }
@@ -74,7 +90,24 @@ export class Resources {
             }
         }
     }
+    releaseAfterQueue(resource,onError){
+        if(this.#retirementBatch)this.release(resource);
+        else this.deferReleases(()=>this.release(resource),onError);
+    }
     async waitForRetirements(){await Promise.all(this.#retirements);}
+    inventory(){
+        const groups=new Map(),categories={compressedTextures:0,otherMaterialTextures:0,geometry:0,renderTargets:0,compressionTemporary:0,other:0};let bytes=0,retiringBytes=0;
+        for(const [resource,info] of this.live){
+            const texture=typeof resource.format==='string',label=info.label;
+            const descriptor=texture?{format:resource.format,width:resource.width,height:resource.height,layers:resource.depthOrArrayLayers,mips:resource.mipLevelCount,samples:resource.sampleCount}:{};
+            const category=/^BC7 (native mip staging|blocks|readback|band)$|^material mip staging /.test(label)?'compressionTemporary':label.startsWith('material texture ')?(/^(bc|etc2|eac|astc)/.test(resource.format??label.slice(17))?'compressedTextures':'otherMaterialTextures'):/^mesh (vertices|indices|UV2)$|^skin (bind vertices|deformed vertices|shared indices|influences)$/.test(label)?'geometry':texture&&/^HDR color$|^depth$|^Hi-Z |^shadow depth array$|^post (?!fallback$)|^impostor bake /i.test(label)?'renderTargets':'other';
+            const key=JSON.stringify([label,texture?'texture':'buffer',descriptor,!!info.retiring]);
+            let group=groups.get(key);if(!group){group={label,kind:texture?'texture':'buffer',category,...descriptor,retiring:!!info.retiring,count:0,bytes:0};groups.set(key,group);}
+            group.count++;group.bytes+=info.bytes;bytes+=info.bytes;categories[category]+=info.bytes;if(info.retiring)retiringBytes+=info.bytes;
+        }
+        if(bytes!==this.bytes||retiringBytes!==this.retiringBytes)throw Error('GPU inventory disagrees with Resources ledger');
+        return {trackedBytes:bytes,retiringBytes,resources:this.live.size,categories,byResource:[...groups.values()].sort((a,b)=>a.label.localeCompare(b.label)||a.bytes-b.bytes)};
+    }
     report() {
         return { retiringBytes:this.retiringBytes,allocatedBytes: this.bytes, peakBytes: this.peak, resources: this.live.size, byLabel: [...this.live.values()] };
     }
@@ -101,6 +134,7 @@ export async function openGPU() {
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter)
         throw Error('No hay adaptador WebGPU disponible');
-    const device = await adapter.requestDevice({requiredFeatures: ['timestamp-query','texture-compression-bc','texture-compression-etc2','texture-compression-astc'].filter(f=>adapter.features.has(f))});
+    const maxTextureDimension2D=adapter.limits?.maxTextureDimension2D;
+    const device = await adapter.requestDevice({...(Number.isSafeInteger(maxTextureDimension2D)?{requiredLimits:{maxTextureDimension2D}}:{}),requiredFeatures: ['timestamp-query','texture-compression-bc','texture-compression-etc2','texture-compression-astc'].filter(f=>adapter.features.has(f))});
     return { adapter, device };
 }

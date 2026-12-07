@@ -743,6 +743,7 @@ test('renderer retires a removed instance batch after queue completion without r
 });
 
 test('actual Worker and renderer grow and retire resident rigid batches with the same authored script as main',async()=>{
+ const {BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
  const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
  const {WorkerSceneSession}=await import('../src/core/worker-scene-session.js');
  const {Clock}=await import('../src/core/clock.js');
@@ -754,14 +755,14 @@ test('actual Worker and renderer grow and retire resident rigid batches with the
  r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(!b.destroyed&&o+n*unit<=b.size);};
  const oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[],errors=[];
  Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://lab.invalid/')});
- globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL){assert.equal(message.moduleURL,'https://lab.invalid/worker-scene-fixture.js');message={...message,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href};}post(message,transfer);};return proxy;}};
+ globalThis.Worker=class{constructor(url){if(url.pathname.endsWith('/chunk-worker.js'))return new BrowserWorkerAdapter(url);const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL){assert.equal(message.moduleURL,'https://lab.invalid/worker-scene-fixture.js');message={...message,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href};}post(message,transfer);};return proxy;}};
  let heldBuffers=0;
  r.device.queue.onSubmittedWorkDone=()=>{
   const pending=[...r.resources.live].filter(([,info])=>info.retiring).map(([resource])=>resource);
   // Each fence sees resources still alive, even after the caller's work returns.
   return new Promise(resolve=>setTimeout(resolve,5)).then(()=>{for(const b of pending)if(r.resources.live.has(b)){assert.ok(!b.destroyed);heldBuffers++;}});
  };
- const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e)};
+ const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{report:()=>({active:false,effectiveScale:1}),render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e)};
  engine.openWorkerScene=(document,options)=>WorkerSceneSession.open(engine,document,options);
  try{
   const result=await auditWorkerVisualTopology(engine,makeWorkerVisualTopologyScene(),assets,new URL('https://lab.invalid/worker-scene-fixture.js'));
@@ -820,6 +821,18 @@ test('actual Worker and renderer grow and retire resident rigid batches with the
     const inspected=await comparison.inspectActant('comparison-box-127');assert.equal(inspected.actant.components.find(c=>c.type==='render').data.mesh,'box');
    }finally{await comparison.close();}
    assert.equal(r.world.actants.size,baselineOwners);assert.deepEqual(errors,[]);
+   // Exercise large authored scenes through the production projection, not only
+   // the headless Worker. GPU buffers/submissions in this fixture are simulated.
+   const {makeWorkerScalabilityScene}=await import('../editor/audits/worker-scene-fixture.js');
+   const definition=getGLBSimulationDefinition(model,{morph:true});
+   const layout={modelNodes:definition.nodes.length,joints:model.animators.reduce((n,a)=>n+a.getComponent('animator').skeleton.jointCount,0),morphWeights:definition.morphs.reduce((n,m)=>n+m.defaults.length,0),clips:definition.animations.length};
+   for(const variant of ['static','physics','animated']){
+    const workload=makeWorkerScalabilityScene(5000,variant,layout);
+    const session=await engine.openWorkerScene(workload.document,{assets:comparisonAssets,moduleURL:new URL('https://lab.invalid/worker-scene-fixture.js'),interpolatePhysics:true,morph:true,interpolatePoses:variant==='animated',remoteAudio:true});
+    try{await session.step();assert.equal(session.client.targets.length,5000);assert.ok(session.submitted>0);assert.ok(session.snapshotBytes>0);}
+    finally{await session.close();}
+    assert.equal(r.world.actants.size,baselineOwners);assert.deepEqual(errors,[]);
+   }
    const bad=openTestWorker();threads.push(bad.worker);
    try{
     const invalid=makeWorkerNativeRetirementScene(true);delete invalid.entities[invalid.root].components.light;
@@ -844,16 +857,16 @@ test('simulation Worker streams actual HTTP GLB and procedural cells with shared
  const oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location'),threads=[],errors=[];
  Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://lab.invalid/')});
  globalThis.Worker=class{constructor(url){if(url.pathname.endsWith('/chunk-worker.js')){const worker=new BrowserWorkerAdapter(url),post=worker.postMessage.bind(worker);worker.postMessage=(message,transfer=[])=>{post(message,transfer);for(const b of transfer){assert.equal(b.byteLength,0);detached++;}};return worker;}const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL)message={...message,moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href};post(message,transfer);};return proxy;}};
- const {r}=renderer();r.stats={};r.width=640;r.renderSerial=0;r.resourcePolicy=new ResourcePolicy(r.resources,4);
+ const {r}=renderer();r.stats={};r.width=640;r.renderSerial=0;r.canvas={clientWidth:640,clientHeight:480,width:640,height:480};r.pixelRatio=1;r.resolutionScale=1;r.resourcePolicy=new ResourcePolicy(r.resources,4);
  r.device.queue.writeBuffer=(b,o,data,start=0,count)=>{const unit=data.BYTES_PER_ELEMENT??1,n=count??(data.byteLength/unit-start);assert.ok(!b.destroyed&&o+n*unit<=b.size);};
  let heldBuffers=0;r.device.queue.onSubmittedWorkDone=()=>{const pending=[...r.resources.live].filter(([,info])=>info.retiring).map(([b])=>b);return new Promise(resolve=>setTimeout(resolve,3)).then(()=>{for(const b of pending)if(r.resources.live.has(b)){assert.ok(!b.destroyed);heldBuffers++;}});};
- const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e),createActant:name=>r.world.createActant(name),loadGLB(input,options){return loadGLB(this,input,options);},updateStreaming:xactoraengine.prototype.updateStreaming};
+ const engine={renderer:r,world:r.world,device:r.device,clock:new Clock(),audio:new AudioSystem(r.world),quality:{report:()=>({active:false,effectiveScale:1}),render(){if(r.revision!==r.world.revision)r.rebuild();r.updateInstances();r.renderSerial++;}},frameCount:0,canSubmitFrame:()=>true,trackFrameSubmission(){},onError:e=>errors.push(e),createActant:name=>r.world.createActant(name),loadGLB(input,options){return loadGLB(this,input,options);},updateStreaming:xactoraengine.prototype.updateStreaming};
  engine.visualStreaming=new VisualStreaming(r,r.world);engine.staticStreaming=new StaticAssetStreaming(r,r.world,engine.visualStreaming);engine.visualStreaming.staticAssets=engine.staticStreaming;
  engine.openWorkerScene=(doc,o)=>WorkerSceneSession.open(engine,doc,o);
  const url=new URL(`http://127.0.0.1:${server.address().port}/static-world.glb`),baseline=r.resources.bytes;
  try{
   const result=await auditWorkerStreaming(engine,makeWorkerStreamingScene(),new URL('https://lab.invalid/worker-scene-fixture.js'),url);
-  assert.equal(result.passed,true);assert.equal(result.fileBytes,bytes.length);assert.equal(cancelled,1);assert.equal(completed,1);assert.ok(detached>=2);assert.ok(heldBuffers>=2);assert.equal(result.far.cellGPUBytes,0);assert.equal(r.batches.size,0);assert.equal(r.resources.bytes,baseline);assert.deepEqual(errors,[]);
+  assert.equal(result.passed,true);assert.equal(result.fileBytes,bytes.length);assert.equal(cancelled,1);assert.equal(completed,1);assert.ok(detached>=2);assert.ok(heldBuffers>=2);assert.equal(result.far.cellGPUBytes,0);for(const sample of [result.near,result.far,result.returned]){assert.equal(sample.gpuMemory.trackedBytes,sample.trackedGPUBytes);assert.equal(sample.gpuMemory.byResource.reduce((n,g)=>n+g.bytes,0),sample.trackedGPUBytes);assert.equal(sample.gpuMemory.retiringBytes,0);}assert.equal(result.memoryAfter.trackedBytes,baseline);assert.equal(r.batches.size,0);assert.equal(r.resources.bytes,baseline);assert.deepEqual(errors,[]);
   console.log('Worker HTTP GLB streaming (actual workers, simulated GPU)',JSON.stringify({...result,cancelledHTTP:cancelled,completedHTTP:completed,detachedInputs:detached,heldBuffers}));
   // The same real file also goes through the immutable package resource codec,
   // including a linked authored material (no flattened mesh alias is allocated).
@@ -874,4 +887,80 @@ test('simulation Worker streams actual HTTP GLB and procedural cells with shared
   assert.equal(completed,2);assert.equal(engine.staticStreaming.sourceBytes,0);assert.equal(r.resources.bytes,baseline);assert.deepEqual(errors,[]);
 
  }finally{engine.visualStreaming.disable();engine.staticStreaming.close();await Promise.all(threads.map(w=>w.terminate()));server.closeAllConnections();await new Promise(resolve=>server.close(resolve));if(oldWorker===undefined)delete globalThis.Worker;else globalThis.Worker=oldWorker;if(oldLocation)Object.defineProperty(globalThis,'location',oldLocation);else delete globalThis.location;}
+});
+
+test('instance dirty tracking skips static rows and coalesces only adjacent modified rows',()=>{
+    const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial(),other=r.createMaterial(),items=[];
+    const parent=r.world.createActant();r.stats={};
+    for(let i=0;i<1000;i++){const e=r.world.createActant();e.transform.setPosition(i,0,0);e.addComponent('render',{mesh,material});items.push(e);}
+    parent.addChild(items[0]);parent.addChild(items[1]);
+    const writes=[];r.device.queue.writeBuffer=(b,offset,data,start=0,count)=>writes.push({b,offset,bytes:(count??data.length-start)*(data.BYTES_PER_ELEMENT??1)});
+    r.rebuild();r.updateInstances();assert.equal(r.stats.instanceChecks,1000);assert.equal(r.stats.instanceUploadBytes,112000);
+    const batch=[...r.batches.values()][0];writes.length=0;r.updateInstances();assert.equal(r.stats.instanceChecks,0);assert.equal(writes.length,0);
+    parent.transform.setPosition(4,0,0);items[8].transform.setPosition(88,0,0);items[8].transform.setPosition(89,0,0);
+    r.updateInstances();assert.equal(r.stats.instanceChecks,3);assert.equal(r.stats.instanceUpdates,3);assert.equal(r.stats.instanceUploadBytes,336);
+    assert.deepEqual(writes.filter(w=>w.b===batch.instances).map(w=>[w.offset,w.bytes]),[[0,224],[896,112]]);
+    assert.equal(batch.data[12],4);assert.equal(batch.data[28+12],5);assert.equal(batch.data[8*28+12],89);
+    items[8].setEnabled(false);r.rebuild();r.updateInstances();assert.equal(r.instanceSlots.has(items[8].transform),false);
+    items[8].transform.setPosition(99,0,0);items[8].setEnabled(true);items[8].updateComponent('render',{material:other});r.rebuild();r.updateInstances();
+    const slot=r.instanceSlots.get(items[8].transform);assert.equal(slot.b.material,other);assert.equal(slot.b.data[slot.i*28+12],99);
+    items[8].transform.setPosition(100,0,0);r.updateInstances();assert.equal(r.stats.instanceChecks,1);assert.equal(slot.b.data[slot.i*28+12],100);
+    items[8].destroy();r.rebuild();r.updateInstances();assert.equal(r.instanceSlots.has(items[8].transform),false);
+    r.updateInstances();assert.equal(r.stats.instanceChecks,0);
+});
+
+test('dirty instances follow interpolated descendants and restore authoritative matrix after presentation',async()=>{
+    const {Physics}=await import('../src/physics/physics.js'),{PhysicsPresentation}=await import('../src/core/physics-presentation.js');
+    const {r}=renderer(),mesh=r.createMesh(boxGeometry()),material=r.createMaterial(),parent=r.world.createActant(),child=r.world.createActant();
+    parent.addComponent('rigidbody',{type:'dynamic'});parent.addChild(child);child.addComponent('render',{mesh,material});r.stats={};
+    r.device.queue.writeBuffer=()=>{};r.rebuild();r.updateInstances();
+    const p=new Physics(r.world),presentation=new PhysicsPresentation(r.world),b=[...r.batches.values()][0];
+    presentation.capture(p,1);parent.transform.setPosition(4,0,0);presentation.complete();r.updateInstances();assert.equal(b.data[12],4);
+    presentation.begin(.25,1);r.updateInstances();assert.equal(b.data[12],1);assert.equal(r.stats.instanceChecks,1);presentation.end();
+    r.updateInstances();assert.equal(b.data[12],4);assert.equal(r.stats.instanceChecks,1);
+    r.updateInstances();assert.equal(r.stats.instanceChecks,0);
+    presentation.begin(.75,1);r.updateInstances();assert.equal(b.data[12],3);presentation.end();r.updateInstances();assert.equal(b.data[12],4);
+});
+
+for(const originalPath of [null,...(process.env.XACTORA_KRAMPUS_GLB?[process.env.XACTORA_KRAMPUS_GLB]:[])])test(`project GLB disk BC7 cycle (${originalPath?'Krampus original':'fixture'}): first encode, fresh owner/cache read, explicit reimport, exact cleanup (GPU double)`,async t=>{
+ const {mkdtemp,readFile,readdir,rm,open,stat}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{EditorProjects}=await import('../tools/editor-projects.js'),{ProjectResources}=await import('../src/assets/project-resources.js'),{serializeScene}=await import('../src/core/scene.js'),{parseGLB,rasterDimensions}=await import('../src/assets/glb.js');
+ const {readTextureBytes}=await import('../src/assets/texture-transfer.js'),{openKTXWriter}=await import('../editor/projects.js'),{createReadStream}=await import('node:fs'),{BC7_BAND_BYTES}=await import('../src/gpu/bc7.js');
+ const dir=await mkdtemp(join(tmpdir(),'xe-bc7-cycle-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ // Same actual GLB fixture, replace its tiny embedded image with an aligned PNG.
+ let glb;if(originalPath)glb=await readFile(originalPath);else{
+ const fixture=parseGLB(await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)));
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFUlEQVR4nGNsaGj4z4AHMOGTHD4KAJViAo+06wciAAAAAElFTkSuQmCC','base64');
+ const view=fixture.json.bufferViews[fixture.json.images[0].bufferView],raw=Buffer.concat([Buffer.from(fixture.bin),png,Buffer.alloc((4-png.length%4)%4)]);view.byteOffset=fixture.bin.length;view.byteLength=png.length;fixture.json.buffers[0].byteLength=raw.length;
+ const j=Buffer.from(JSON.stringify(fixture.json)),json=Buffer.concat([j,Buffer.alloc((4-j.length%4)%4,32)]),glbSize=28+json.length+raw.length;glb=Buffer.alloc(glbSize);glb.writeUInt32LE(0x46546c67,0);glb.writeUInt32LE(2,4);glb.writeUInt32LE(glb.length,8);glb.writeUInt32LE(json.length,12);glb.writeUInt32LE(0x4e4f534a,16);json.copy(glb,20);glb.writeUInt32LE(raw.length,20+json.length);glb.writeUInt32LE(0x004e4942,24+json.length);raw.copy(glb,28+json.length);}
+ const n=originalPath?3:1,dimension=originalPath?4096:8,mips=originalPath?13:4;
+ let service=new EditorProjects(dir),world=new World(),root=world.createActant('Main'),project=await service.run('create',{base:dir,name:'BC7Cycle',document:{...serializeScene(root,{format:'entities'}),assets:[]}});
+ const request=(op,data={},upload)=>service.run(op,{project:project.path,...data},upload),binary=bytes=>({headers:{'content-length':String(bytes.length)},complete:true,async *[Symbol.asyncIterator](){yield Buffer.from(bytes);}});
+ const imported=await request('assetImport',{name:'Model.glb'},binary(glb)),items=await request('assets',{folder:imported.folder}),textures=items.filter(i=>i.icon==='image'),mat=items.find(i=>i.id.endsWith('.mat')),manifest=await readFile(join(project.path,project.info.file));assert.equal(textures.length,n);assert.ok(mat);
+ assert.equal((await request('assetImportTarget',{name:'Model.glb'})).id,imported.id);assert.equal((await request('assetImportTarget',{folder:'Model',name:'Model.glb'})).id,imported.id);
+ let decodes=0,dispatches=0,writes=0,hits=0,rangeCalls=0,rangeMax=0,uploadedRangeBytes=0,writeMax=0,writeCalls=0;
+ const expectedDispatches=Array.from({length:mips},(_,i)=>Math.max(1,dimension>>i)).reduce((n,w)=>n+Math.ceil(Math.ceil(w/4)/Math.max(1,Math.floor(BC7_BAND_BYTES/(Math.ceil(w/4)*16)))),0);
+ const prevBitmap=globalThis.createImageBitmap,prevCanvas=globalThis.OffscreenCanvas,prevMap=globalThis.GPUMapMode;
+ globalThis.createImageBitmap=async blob=>{decodes++;return {...rasterDimensions(new Uint8Array(await blob.arrayBuffer()),blob.type),close(){}};};globalThis.OffscreenCanvas=class{constructor(width,height){this.width=width;this.height=height;}getContext(){return {drawImage(){},getImageData:()=>({data:new Uint8ClampedArray(this.width*this.height*4)})};}};globalThis.GPUMapMode={READ:1};
+ t.after(()=>{globalThis.createImageBitmap=prevBitmap;globalThis.OffscreenCanvas=prevCanvas;globalThis.GPUMapMode=prevMap;});
+ const openResources=(force=false)=>{
+  const {r}=renderer();r.vertexVariants=new Map();r.stats={};r.resourcePolicy=new ResourcePolicy(r.resources,4);r.textureManager.budgetBytes=r.resourcePolicy.plan.textureBudget;GPUTextureUsage.RENDER_ATTACHMENT=8;GPUBufferUsage.MAP_READ=128;const d=r.device;d.features.add('texture-compression-bc');d.limits.maxComputeWorkgroupsPerDimension=65535;d.limits.maxStorageBufferBindingSize=134217728;d.limits.maxBufferSize=268435456;d.queue.writeTexture=(target,bytes,layout,size)=>{if(target.texture.format.startsWith('bc7-')){assert.ok(bytes.byteLength<=1048576);assert.equal(bytes.byteLength,layout.bytesPerRow*size[1]/4);assert.equal((target.origin?.[1]??0)%4,0);uploadedRangeBytes+=bytes.byteLength;}};d.queue.writeBuffer=(b,offset,data,start=0,length)=>{const bytes=length===undefined?data.byteLength:(data.BYTES_PER_ELEMENT??1)*length;assert.ok(offset+bytes<=b.size);};d.queue.onSubmittedWorkDone=async()=>{};d.queue.submit=()=>{};const buffer=d.createBuffer;d.createBuffer=desc=>{const b=buffer(desc);b.mapAsync=async()=>{};b.getMappedRange=()=>{const data=new Uint8Array(b.size);for(let i=0;i<data.length;i+=16)data[i]=64;return data.buffer;};b.unmap=()=>{};return b;};
+  const pipeline={getBindGroupLayout:()=>({})};d.createRenderPipeline=()=>pipeline;d.createComputePipelineAsync=async()=>pipeline;d.createCommandEncoder=()=>{const pass={setPipeline(){},setBindGroup(){},draw(){},dispatchWorkgroups(){dispatches++;},end(){}};return {beginRenderPass:()=>pass,beginComputePass:()=>pass,copyBufferToBuffer(){},finish:()=>({})};};r.lodJobs={generate:async()=>[]};
+  const engine={world:r.world,root:r.world.root,renderer:r,clock:{fps:60},createActant:n=>r.world.createActant(n),loadGLB(input,options){return loadGLB(this,input,options);}};
+  const make=(force=false)=>new ProjectResources(engine,new Map(),async(id,maxBytes)=>{const f=await request('assetRead',{id,binary:true,maxBytes:Number.isFinite(maxBytes)?maxBytes:undefined});return {...f,reimport:force};},id=>request('modelLinks',{id}),{textureCache:(id,slot)=>({readRange:async(key,signal,{maxBytes,verification,scratch,...range})=>{const f=await request('textureCacheRead',{id,slot,key,maxBytes,range,binary:true});if(range.offset===0&&!range.version&&!verification&&f.bytes)hits++;if(f.bytes){rangeCalls++;rangeMax=Math.max(rangeMax,f.bytes.byteLength);assert.ok(f.bytes.byteLength<=1048576);if(scratch){f.bytes=await readTextureBytes(new Blob([f.bytes]).stream(),scratch,range.length);f.scratchReused=true;}}return f.bytes?f:null;},openWriter:async(key,signal,size)=>{
+    const staging=await mkdtemp(join(dir,'writer-')),path=join(staging,'data.ktx2'),file=await open(path,'wx');
+    return openKTXWriter({createWritable:async()=>({async write(bytes){writeCalls++;writeMax=Math.max(writeMax,bytes.byteLength);assert.ok(bytes.byteLength<=BC7_BAND_BYTES);await file.writeFile(bytes);},close:()=>file.close(),abort:()=>file.close()}),getFile:async()=>({size:(await stat(path)).size})},signal,size,async result=>{
+        writes++;const upload=createReadStream(path,{highWaterMark:65536});upload.headers={'content-length':String(result.size)};upload.complete=true;return request('textureCacheWrite',{id,slot,key},upload);
+    },()=>rm(staging,{recursive:true,force:true}));
+  }})});
+  return {r,baseline:r.resources.bytes,resources:make(force),make};
+ };
+ const handles=resources=>[...new Set(Object.values(resources.loaded.get(mat.assetId).textures))];
+ const first=openResources(),loaded=await first.resources.load(imported.id,{forScene:true}),initialHandles=handles(first.resources);assert.ok(loaded.model.meshes.length);if(originalPath){const m=loaded.model.meshes[0];assert.equal(m.vertexCount,530808);assert.equal(m.vertexStride,24);assert.equal(m.vertex.size,12739392);assert.equal(m.index.size,9600000);}assert.equal(initialHandles.length,n);assert.ok(initialHandles.every(h=>h.width===dimension&&h.height===dimension&&h.baseMip===0&&h.compressionCacheHit===false));assert.equal(decodes,n);assert.equal(dispatches,n*expectedDispatches);assert.equal(writes,n);assert.equal(first.r.textureManager.report().sourceBytes,8);assert.equal(first.r.textureManager.report().diskSources,n);assert.ok(writeMax<=BC7_BAND_BYTES);assert.equal(writeCalls,n*(expectedDispatches+1));assert.equal(first.r.textureManager.report().diskSourceBytes,n*(originalPath?22370096:336));assert.ok(initialHandles.every(h=>h.source.disk&&h.source.levels.every(l=>!l.data)));
+ const files=await Promise.all(textures.map(async tex=>{const dir=join(project.path,'assets','.xactora-textures',tex.assetId),entries=await readdir(dir);assert.equal(entries.length,1);const file=join(dir,entries[0]),bytes=await readFile(file);assert.ok(bytes.length>100);return {dir,entries,file,bytes};}));
+ const firstInventory=first.r.resources.inventory();assert.equal(firstInventory.categories.compressionTemporary,0);assert.equal(firstInventory.categories.compressedTextures,originalPath?67108944:112);first.resources.dispose();assert.equal(first.r.resources.bytes,first.baseline);
+ service=new EditorProjects(dir);project=await service.run('open',{path:project.path});const fresh=openResources();await fresh.resources.load(imported.id,{forScene:true});const cached=handles(fresh.resources);assert.ok(cached.every(h=>h.compressionCacheHit));assert.equal(decodes,n);assert.equal(dispatches,n*expectedDispatches);assert.equal(writes,n);assert.equal(hits,n);assert.equal(fresh.r.textureManager.report().sourceBytes,8);assert.equal(fresh.r.textureManager.report().diskSources,n);assert.ok(cached.every(h=>h.source.levels.every(l=>!l.data)));assert.equal(fresh.r.textureManager.report().diskPendingBytes,0);
+ const replacement=fresh.make(true);await replacement.load(imported.id,{forScene:true});const newHandles=handles(replacement);assert.deepEqual(newHandles,cached);assert.equal(decodes,2*n);assert.equal(dispatches,2*n*expectedDispatches);assert.equal(writes,2*n);assert.ok(newHandles.every(h=>h.compressionCacheHit===false));assert.equal(fresh.r.textureManager.report().sourceBytes,8);assert.equal(fresh.r.textureManager.report().diskPendingBytes,0);
+ const replaced=await request('assetImport',{name:'Model.glb',replace:true},binary(glb));assert.equal(replaced.id,imported.id);assert.equal(replaced.reimported,true);assert.equal((await request('assets',{folder:'Model'})).length,items.length);assert.deepEqual(await readFile(join(project.path,project.info.file)),manifest);assert.deepEqual(await readFile(join(project.path,'assets',imported.path)),glb);for(const f of files){assert.deepEqual(await readdir(f.dir),f.entries);assert.deepEqual(await readFile(f.file),f.bytes);}
+ fresh.resources.dispose();assert.ok(newHandles.every(h=>fresh.r.textureManager.handles.has(h)));replacement.dispose();const inventory=fresh.r.resources.inventory();assert.equal(inventory.trackedBytes,fresh.baseline);assert.equal(inventory.categories.compressionTemporary,0);assert.equal(inventory.categories.compressedTextures,0);assert.equal(fresh.r.resourcePolicy.pendingDecodedBytes,0);assert.equal(fresh.r.resourcePolicy.pendingImportBytes,0);
+ console.log('Disk BC7 cycle JSON '+JSON.stringify({original:!!originalPath,decodes,dispatches,writes,hits,rangeCalls,rangeMax,uploadedRangeBytes,writeMax,writeCalls,firstInventory,finalInventory:inventory}));
 });

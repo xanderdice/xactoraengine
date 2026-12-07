@@ -4,7 +4,7 @@ import { gameHUD, mountGameHUD, hudTypes, hudAnchors, hudActions } from '../src/
 import { touchLayout } from '../src/core/input.js';
 import { ProjectResources, createBuiltinAssets, referencedAssets, assetBytes, readModelDescriptor } from './project-resources.js';
 import { renderMaterialFields, materialDocument, textureMime, isMaterialAsset, sameMaterialMaps } from './material.js';
-import { ProjectSession, absoluteProjectInput, readProject, writeProject, clearProject, ASSET_LIMIT, JSON_LIMIT, SCENE_LIMIT } from './projects.js';
+import { ProjectSession, openProjectKTXWriter, absoluteProjectInput, readProject, writeProject, clearProject, ASSET_LIMIT, JSON_LIMIT, SCENE_LIMIT } from './projects.js';
 import { setLanguage, t } from './i18n.js';
 import { sceneModelRoot, sceneNodeDocument, captureSceneComponent, instantiateScene, xactoraengine, Gizmos } from '../src/engine.js';
 import { AssetBrowser, renderAssetInspector, renderAssetProperties, formatBytes, isPreview3D } from './assets.js';
@@ -15,6 +15,7 @@ import { SceneSession } from './session.js';
 import { isPrefabAsset, prefabDocument, snapshotJSON } from './scenes.js';
 import { renderInspector, patchCommonComponent, componentDefaults, componentLabel, pasteCommonComponent, setScriptBindings } from './inspector.js';
 import { labelControl, selectControl } from './fields.js';
+import { memoryTrace } from './memory-trace.js';
 import { auditAudio } from './audits/audio-smoke.js';
 import { previewAsset3D, previewCanvas, PREVIEW_SIZE, PreviewQueue } from './preview.js';
 import { defaults, normalizePreferences, readPreferences, writePreferences } from './preferences.js';
@@ -274,9 +275,14 @@ async function openSceneEntry(entry){
 }
 async function adoptProject(result){
     const previous=projectResources,oldProject=project.current;
-    const resources=oldProject?.path===result.path?previous:new ProjectResources(engine,builtinAssets,(id,maxBytes=ASSET_LIMIT,signal)=>project.request('assetRead',{project:result.path,id,maxBytes:Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget())},signal),(id,signal)=>project.request('modelLinks',{project:result.path,id},signal));
+    const resources=oldProject?.path===result.path?previous:new ProjectResources(engine,builtinAssets,(id,maxBytes=ASSET_LIMIT,signal)=>project.request('assetRead',{project:result.path,id,maxBytes:Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget())},signal),(id,signal)=>project.request('modelLinks',{project:result.path,id},signal),{textureCache:(id,slot)=>({
+        readRange:async(key,signal,{maxBytes,verification,scratch,...range})=>{const data=await project.request('textureCacheRead',{project:result.path,id,slot,key,maxBytes,range,scratch},signal);if(range.offset===0&&range.version===undefined)console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:data.bytes?(verification?'verified':'hit'):'miss',bytes:data.totalBytes??0,range:true}));return data.bytes?data:null;},
+        write:async(key,bytes,signal)=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file:new Blob([bytes])},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:bytes.byteLength}));return resultData;},
+        ...(typeof navigator.storage?.getDirectory==='function'?{openWriter:(key,signal,size)=>openProjectKTXWriter(signal,size,async file=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:file.size,incremental:true}));return resultData;})}:{}),
+        ...(slot==='image'?{preparePages:(maxDecodedBytes,signal)=>project.request('texturePagePrepare',{project:result.path,id,maxDecodedBytes},signal)}:{})
+    })});
     const document=result.document,retained=new Set(resources.loaded.keys());
-    let committed=false;
+    let committed=false;const trace=memoryTrace(engine,'project-load');
     try{
         const refreshedMaterials=await resources.prepare(document,session);
         switchScene(()=>{const root=session.replace(document,resources.assets);committed=true;project.adopt(result);scriptSearchSerial++;scriptNames=new Map((document.assets??[]).map(({id,path})=>[id,path]));projectResources=resources;return root;});
@@ -285,7 +291,7 @@ async function adoptProject(result){
     }catch(error){
         if(!committed){if(resources!==previous)resources.dispose();else resources.releaseExcept(retained);}
         throw error;
-    }
+    }finally{trace.mark(committed?'project-prepared':'project-failed');console.info('Editor texture memory timeline JSON '+JSON.stringify(trace.finish()));}
     if(oldProject?.path!==result.path){scriptEditor?.reset();if(layer==='scripteditor')await showScriptEditor();}
     if(previous!==resources){actantClipboard=componentClipboard=null;engine.scripts.clearRegistrations();warmAssets.clear();previewDone.clear();if(previous)previous.dispose();}
     pruneSceneResources(document);
@@ -466,28 +472,28 @@ async function placeAsset(id){
 }
 // Reconstruct a resident scene against staged resources before replacing the
 // disk source. On validation or write failure the original scene stays alive.
-async function reimportModel(id,assetName,source){
+async function reimportModel(id,assetName,source,insideImport=false){
     const previous=projectResources,wasRunning=engine.running,resident=previous.loaded.has(id),begin=performance.now();
     const budget=Math.min(ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget());
     if(!/\.glb$/i.test(source.name)||source.size>budget)throw Error('Invalid GLB or model exceeds read budget');
     if(!confirm(t('Reimportar GLB? Se restablecerán sus materiales originales y, si están en uso, el historial de la escena.')))return;
-    await withProject(async()=>{
+    const replace=async()=>{
         let staged=null,resources=null,committed=false,diskChanged=false;
         engine.stop();
         try{
+            await engine.device.queue.onSubmittedWorkDone();await engine.renderer.resources.waitForRetirements();
             await project.writes;if(project.unsaved)await queueSceneSave(session.document());
             const args={id,name:source.name,file:source,scene:project.current.scene};
             const plan=await project.call('modelReimport',{...args,preview:true});
-            if(!plan.changed){status('Modelo sin cambios');return;}
-            const resetMaterials=new Map(Object.entries(plan.materials));
-            let candidate={path:assetName,bytes:new Uint8Array(await source.arrayBuffer())};
-            resources=new ProjectResources(engine,builtinAssets,(key,maxBytes=Infinity,signal)=>{
+            const resetMaterials=new Map(Object.entries(plan.materials)),textureIds=new Set([...resetMaterials.values()].flatMap(doc=>Object.values(doc.maps??{})));
+            let candidate={path:assetName,bytes:new Uint8Array(await source.arrayBuffer()),reimport:true};
+            resources=new ProjectResources(engine,builtinAssets,async(key,maxBytes=Infinity,signal)=>{
                 signal?.throwIfAborted();
                 if(candidate&&resetMaterials.has(key))return Promise.resolve({path:key+'.mat',bytes:new TextEncoder().encode(JSON.stringify(resetMaterials.get(key)))});
-                if(key!==id||!candidate)return previous.read(key,maxBytes,signal);
+                if(key!==id||!candidate){const file=await previous.read(key,maxBytes,signal);return candidate&&textureIds.has(key)?{...file,reimport:true}:file;}
                 if(candidate.bytes.byteLength>maxBytes)throw Error('Model exceeds read budget');
                 return Promise.resolve(candidate);
-            },previous.modelLinks);
+            },previous.modelLinks,{textureCache:previous.textureCache});
             await resources.load(id,{forScene:true});
             if(resident||[...resetMaterials.keys()].some(key=>previous.loaded.has(key))){
                 const document=session.document();await resources.prepare(document);
@@ -495,16 +501,17 @@ async function reimportModel(id,assetName,source){
             }
             const validationMs=performance.now()-begin;
             const result=await project.enqueueWrite(()=>project.call('modelReimport',args));diskChanged=result.changed;candidate=null;resources.read=previous.read;
-            if(result.changed&&staged){
+            if(staged){
                 const old=session;session=staged;staged=null;projectResources=resources;resources=null;committed=true;
                 old.root.destroy();previous.dispose();switchScene(()=>session.root);pruneSceneResources(session.document());
             }
-            if(result.changed){warmAssets.clear();await assetBrowser.refreshSelection();if(assetBrowser.items.some(a=>a.id===assetName)){assetBrowser.select(assetName);refreshInspector();}}
-            status(result.changed?'Modelo reimportado':'Modelo sin cambios');
-            console.info('Editor model reimport JSON '+JSON.stringify({id,bytes:source.size,changed:result.changed,sceneRebuilt:committed,validationMs,totalMs:performance.now()-begin,passed:true}));
+            warmAssets.clear();previewDone.clear();await assetBrowser.refreshSelection();if(assetBrowser.items.some(a=>a.id===assetName)){assetBrowser.select(assetName);refreshInspector();}
+            status('Modelo reimportado');
+            console.info('Editor model reimport JSON '+JSON.stringify({id,bytes:source.size,changed:result.changed,sceneRebuilt:committed,validationMs,totalMs:performance.now()-begin,passed:true}));return {...result,folder:result.path.split('/').slice(0,-1).join('/'),reimported:true};
         }catch(error){console.error('Editor model reimport JSON '+JSON.stringify({id,bytes:source.size,diskChanged,sceneRebuilt:committed,totalMs:performance.now()-begin,passed:false,error:error.message}));throw error;}
         finally{try{staged?.root.destroy();resources?.dispose();}finally{if(wasRunning&&!engine.disposed&&!engine.deviceLoss)engine.startPreview();}}
-    });
+    };
+    return insideImport?replace():withProject(replace);
 }
 function previewKind(asset){return {mesh:/\.mesh\.json$/i.test(asset.id),clip:/\.animation\.json$/i.test(asset.id)};}
 function requestPreview(asset,priority=0){
@@ -1274,7 +1281,10 @@ async function showProfiler(){
         if(s.gpuTiming?.passes)renderAssetProperties(stat,'GPU · ms',s.gpuTiming.passes);
         const pipeline=engine.framePipelineReport();
         renderAssetProperties(stat,'Pipeline',{'Límite de envíos':pipeline.limit,'Envíos pendientes':pipeline.inFlight,'Presentaciones omitidas por cola':pipeline.skipped,'Omitidas por recuperación CPU':pipeline.cpuRecoverySkips,'Notificación GPU media · ms':value(pipeline.fenceMeanMs),'Callbacks del navegador':pipeline.rafCallbacks,'Presentaciones omitidas por límite FPS':pipeline.pacingSkips});
-        renderAssetProperties(stat,'Memoria',{'Heap JS':bytes(memory.heap?.usedBytes),'GPU contabilizada':bytes(memory.gpuTrackedBytes),'Pico GPU contabilizado':bytes(memory.gpuTrackedPeakBytes),'Fuentes de textura':bytes(memory.textureSourceBytes),'Texturas GPU':bytes(memory.textureGPUBytes),'Fuentes de geometría':bytes(memory.staticGeometrySourceBytes),'Fuentes de terreno':bytes(memory.terrainSourceBytes),'Recursos residentes':projectResources?.loaded.size??0});
+        renderAssetProperties(stat,'Memoria',{'Heap JS':bytes(memory.heap?.usedBytes),'GPU contabilizada':bytes(memory.gpuTrackedBytes),'Pico GPU contabilizado':bytes(memory.gpuTrackedPeakBytes),'Fuentes CPU de textura':bytes(memory.textureSourceBytes),'Fuentes KTX2 en disco':bytes(memory.textureDiskSourceBytes),'Lectura KTX2 pendiente':bytes(memory.textureDiskPendingBytes),'Pico lectura KTX2':bytes(memory.textureDiskPeakPendingBytes),'Texturas GPU':bytes(memory.textureGPUBytes),'Fuentes de geometría':bytes(memory.staticGeometrySourceBytes),'Fuentes de terreno':bytes(memory.terrainSourceBytes),'Recursos residentes':projectResources?.loaded.size??0});
+        const inventory=r.resources.inventory();console.info('Editor GPU inventory JSON '+JSON.stringify(inventory));
+        renderAssetProperties(stat,'GPU · inventario contabilizado',Object.fromEntries(Object.entries(inventory.categories).map(([key,n])=>[key,bytes(n)])));
+        renderAssetProperties(stat,'GPU · recursos',Object.fromEntries(inventory.byResource.map((g,i)=>[`${g.label} · ${i+1}`,bytes(g.bytes)])));
         const pages=engine.staticStreaming?.report(),chunks=engine.visualStreaming?.report();
         if(pages&&chunks)renderAssetProperties(stat,'Streaming',{'Páginas residentes':pages.residentPages,'Chunks residentes':chunks.residentChunks,'Chunks pendientes':chunks.pendingChunks,'Geometría de páginas':bytes(pages.geometryBytes),'Geometría de chunks':bytes(chunks.geometryBytes)});
         renderCpuProfile(r.cpuProfiler?.report());
@@ -1313,15 +1323,35 @@ async function importFiles(files){
     if(!files.length||!importReady())return;
     const folder=assetBrowser.folder,results=[],panel=$('assetPanel');
     panel.inert=true;
-    let refreshed=false;
+    let refreshed=false;const trace=memoryTrace(engine,'asset-import');
     try{await withProject(async()=>{
         for(const file of files){
             status(`${t('Importando assets')} · ${results.length+1}/${files.length} · ${file.name}`);
             const start=performance.now();
             try{
                 if(file.size>ASSET_LIMIT)throw Error(`${t('Asset supera el límite de tamaño')} (${ASSET_LIMIT/1048576} MiB)`);
-                const item=await project.call('assetImport',{folder,name:file.name,file});
-                results.push({name:file.name,bytes:file.size,id:item.id,...(item.folder?{folder:item.folder,path:item.path,counts:item.counts,extractedBytes:item.extractedBytes}:{}),passed:true,ms:performance.now()-start});
+                const target=await project.call('assetImportTarget',{folder,name:file.name});
+                let item;
+                if(target&&/\.glb$/i.test(file.name)){
+                    item=await reimportModel(target.id,file.name,file,true);if(!item)throw Error('Reimportación cancelada');
+                }else if(target&&textureMime(file.name)){
+                    const bytes=new Uint8Array(await file.arrayBuffer());
+                    await projectResources.refreshTexture(target.id,session,{file:{path:target.path,bytes},save:()=>project.call('textureReplace',{id:target.id,name:file.name,file})});
+                    item={...target,reimported:true};previewDone.clear();
+                }else item=await project.call('assetImport',{folder,name:file.name,file});
+                let pages=null;
+                if(/\.png$/i.test(file.name)){
+                    const header=new DataView(await file.slice(0,24).arrayBuffer());
+                    if(header.byteLength===24&&header.getUint32(0)===0x89504e47){
+                        const width=header.getUint32(16),height=header.getUint32(20),r=engine.renderer,policy=r.resourcePolicy;
+                        const limit=r.device.limits.maxTextureDimension2D;
+                        if(width>limit||height>limit||width*height*4>policy.decodedImportBudget()||width*height*4/3>policy.plan.textureBudget){
+                            try{pages=await project.call('texturePagePrepare',{id:item.id,maxDecodedBytes:policy.decodedImportBudget()});}
+                            catch(error){pages={error:String(error.message??error)};console.warn('Texture pages:',file.name,pages.error);}
+                        }
+                    }
+                }
+                results.push({name:file.name,bytes:file.size,id:item.id,...(item.folder?{folder:item.folder,path:item.path,counts:item.counts,extractedBytes:item.extractedBytes}:{}),...(pages?{pages}:{}),...(item.reimported?{reimported:true}:{}),passed:true,ms:performance.now()-start});
             }catch(error){results.push({name:file.name,bytes:file.size,passed:false,error:error.message??String(error),ms:performance.now()-start});}
         }
         refreshed=await assetBrowser.refresh();
@@ -1329,7 +1359,7 @@ async function importFiles(files){
             try{for(const item of await project.assets(result.folder))if(isPreview3D(item))warmAssets.set(item.assetId,item);}
             catch(error){console.warn('Preview warmup:',error.message);}
         }
-    });}finally{panel.inert=false;}
+    });}finally{panel.inert=false;trace.mark('asset-import-finished');console.info('Editor texture memory timeline JSON '+JSON.stringify(trace.finish()));}
     const failed=results.filter(item=>!item.passed),passed=results.length-failed.length;
     const message=`${t('Assets importados')}: ${passed}/${files.length}`;
     console.info('Editor asset import JSON '+JSON.stringify({version:$('engineVersion').textContent,folder,results,refreshed,passed:!failed.length&&refreshed}));

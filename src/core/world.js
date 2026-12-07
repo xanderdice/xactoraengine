@@ -87,9 +87,14 @@ export class Transform {
     moveAt(x,y,z){return this.#applyRate('position',x,y,z);}
     rotateAt(x,y,z){return this.#applyRate('rotation',x,y,z);}
     scaleAt(x,y,z){return this.#applyRate('scale',x,y,z);}
+    notifyChange(){
+        const observers=this.actant.world.transformObservers;
+        if(observers)for(const observer of observers)observer(this);
+    }
     markDirty() {
         if (!this.dirty) {
             this.dirty = true;
+            this.notifyChange();
             for (const e of this.actant.children)
                 e.transform.markDirty();
         }

@@ -1,3 +1,4 @@
+import {readRGBA8Mip} from './texture-audit.js';
 import {serializeScene,instantiateScene} from '../../src/core/scene.js';
 import {loadGLB} from '../../src/assets/glb.js';
 import {VisualStreaming} from '../../src/streaming/visual.js';
@@ -653,7 +654,7 @@ export function auditIndependentAO(engine,camera){return fixture(engine,camera,a
  try{
   model.root.setEnabled(false);const [separate,packed,only]=model.materials;
   check(model.warnings.length===0&&separate.data[9]===3&&packed.data[9]===1&&only.data[9]===2&&separate.aoMap===only.aoMap,'GLB AO import',model.warnings);
-  const ao=separate.aoMap,texels=[separate.textures[2],ao,packed.textures[2]].map(t=>Array.from(t.source.levels[0].data));receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:separate,castShadows:false,receiveShadows:false,lod:false});
+  const ao=separate.aoMap,texels=await Promise.all([separate.textures[2],ao,packed.textures[2]].map(async t=>Array.from(await readRGBA8Mip(r,t,0))));receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:separate,castShadows:false,receiveShadows:false,lod:false});
   const use=m=>receiver.updateComponent('render',{material:m});
   const a=await sample();use(packed);const b=await sample();use(only);const c=await sample();use(separate);
   r.setMaterialTextures(separate,{aoMap:null});const noAO=await sample();r.setMaterialTextures(separate,{aoMap:ao});const restored=await sample();
@@ -687,7 +688,7 @@ export function auditEmissiveHDR(engine,camera){return fixture(engine,camera,asy
   receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:mapped,castShadows:false,receiveShadows:false,lod:false});
   const use=m=>receiver.updateComponent('render',{material:m});
   const a=await sample();use(constant);const b=await sample();use(off);const c=await sample();use(mapped);const restored=await sample();
-  const texels=Array.from(mapped.emissiveMap.source.levels[0].data),exactTexels=texels.join(',')==='255,0,255,255';
+  const texels=Array.from(await readRGBA8Mip(r,mapped.emissiveMap,0)),exactTexels=texels.join(',')==='255,0,255,255';
   const expected=[half(2),0,half(.5)],actual=center(a.pixels),dark=center(c.pixels),constantDiff=delta(a.pixels,b.pixels),restoreDiff=delta(a.pixels,restored.pixels);
   const scalar=material({color:[.5,.25,0,1],emissive:2});use(scalar);const legacy=center((await sample()).pixels);
   await r.prepareLightmapPipeline(true);const previous=new Set(r.textureManager.handles),atlas=r.createLightmap(1,1,new Float32Array([1,1,1]));if(!previous.has(atlas))textures.push(atlas);

@@ -1,3 +1,4 @@
+import {meshPipeline} from '../gpu/vertex-layout.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 
 // Half-resolution, power-of-two padded maximum-depth pyramid. Padding and
@@ -91,8 +92,9 @@ export class OcclusionManager {
         // Reuse main visibility scratch. The final visibility pass overwrites it.
         r.dispatchVisibility(encoder,this.selectOccluders,b=>this.groupsFor(b).select,b=>b.occluderCount>0,'Select opaque occluders',this.orderedSelect);
         const pass=encoder.beginRenderPass({label:'Occluder depth prepass',colorAttachments:[],depthStencilAttachment:{view:r.depthView,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});
-        pass.setPipeline(r.occluderPipeline);
+        let pipeline=null;
         for(const b of r.batches.values())if(b.occluderCount){
+            const next=meshPipeline(r,r.occluderPipeline,b.mesh);if(next!==pipeline){pass.setPipeline(next);pipeline=next;}
             pass.setBindGroup(0,this.groupsFor(b).depth);r.drawBatch(pass,b);this.drawCalls++;this.dispatches++;
         }
         pass.end();

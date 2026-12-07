@@ -11,6 +11,8 @@ export function auditDynamics(){
  const samples=[];let maxPairs=0,maxCandidates=0;
  for(let i=0;i<300;i++){p.step(1/60);if(i>=60)samples.push(p.stats.stepMs);maxPairs=Math.max(maxPairs,p.stats.dynamicPairs);maxCandidates=Math.max(maxCandidates,p.stats.dynamicCandidateTests);}
  const heights=stacks.map(({e})=>e.transform.position[1]),maxHeightError=Math.max(...heights.map((y,i)=>Math.abs(y-(.5+i%3))));check(maxHeightError<.08,'stack heights '+maxHeightError);
+ const scratch={bodyRecords:p.entryPool.length,contactRecords:p.solver.pairs.length,emptyCellArrays:p.solver.grid.freeCells.length,referencesReleased:p.entryPool.every(e=>e.c===null&&e.rb===null&&e.s===null)&&p.solver.pairs.every(e=>e.a===null&&e.b===null)&&p.candidateScratch.size===0&&p.solver.candidates.size===0&&p.solver.grid.freeCells.every(c=>c.length===0)};
+ check(scratch.referencesReleased,'scratch references retained');
  samples.sort((a,b)=>a-b);
- return {simulation:true,elastic,stackBodies:stacks.length,maxHeightError,maxPairs,maxCandidates,allPossiblePairs:stacks.length*(stacks.length-1)/2,iterations:p.solver.iterations,cpuStepP50Ms:samples[Math.floor(samples.length*.5)],cpuStepP95Ms:samples[Math.ceil(samples.length*.95)-1],samples:samples.length};
+ return {simulation:true,scratch,elastic,stackBodies:stacks.length,maxHeightError,maxPairs,maxCandidates,allPossiblePairs:stacks.length*(stacks.length-1)/2,iterations:p.solver.iterations,cpuStepP50Ms:samples[Math.floor(samples.length*.5)],cpuStepP95Ms:samples[Math.ceil(samples.length*.95)-1],samples:samples.length};
 }

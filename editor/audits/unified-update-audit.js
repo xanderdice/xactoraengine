@@ -10,6 +10,7 @@ import { multiply } from '../../src/core/math.js';
 import { stepSimulation } from '../../src/core/simulation-step.js';
 import { cameraRelativeMove } from '../../src/core/input.js';
 import { configureSimulation } from './async-simulation-fixture.js';
+import { auditDynamics } from './dynamic-audit.js';
 
 // Isolated CPU audit: identical simulated input at different presentation caps.
 // Measures presentation coherence, smoothness and simulation independence.
@@ -52,7 +53,7 @@ export function auditUnifiedUpdate() {
             results.push(result);
         }finally{scripts.dispose();}
     }
-    return {passed:true,mode:'CPU synthetic timestamps; independent script and presentation rates; real physics, scripts, skeletal pose and camera; physical TRS interpolation; no GPU render',results,stress:auditTemporalStress(),camera:auditCameraParity()};
+    return {passed:true,mode:'CPU synthetic timestamps; independent script and presentation rates; real physics, scripts, skeletal pose and camera; physical TRS interpolation; no GPU render',results,stress:auditTemporalStress(),camera:auditCameraParity(),physicsHotPath:{passed:true,...auditDynamics()}};
 }
 
 // Long graphics intervals without blocking the simulation thread. The same

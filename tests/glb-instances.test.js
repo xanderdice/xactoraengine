@@ -345,3 +345,27 @@ test('Worker hierarchy cuts still reject reparenting native GLB owners or descen
         }
     }finally{source.destroy();cleanup();}
 });
+
+test('scalability fixtures have exact expanded Worker rosters and real physics/pose snapshots',async()=>{
+    const {source,cleanup}=await setup();
+    const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
+    const {makeWorkerScalabilityScene}=await import('../editor/audits/worker-scene-fixture.js');
+    const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+    const definition=getGLBSimulationDefinition(source,{morph:true});
+    const layout={modelNodes:definition.nodes.length,joints:source.animators.reduce((n,a)=>n+a.getComponent('animator').skeleton.jointCount,0),morphWeights:definition.morphs.reduce((n,m)=>n+m.defaults.length,0),clips:definition.animations.length};
+    try{
+        for(const count of [1000,2500,5000])for(const variant of ['static','physics','animated']){
+            const workload=makeWorkerScalabilityScene(count,variant,layout);
+            assert.equal(workload.status,'ready');
+            const {client,worker}=openTestWorker();
+            try{
+                const ready=await client.request('init',{scene:workload.document,startPaused:true,options:{models:variant==='animated'?[['robot',definition]]:[],renderAssets:[['box','mesh'],['mat','material']],interpolatePhysics:true,interpolatePoses:variant==='animated'}});
+                Object.assign(client,ready);assert.equal(ready.targets.length,count);
+                await client.step();const state=await client.snapshot();assert.equal(state.timing.fixedFrame,1);assert.ok(state.buffer.byteLength>count*64);
+                if(variant==='animated'){assert.equal(ready.poses.length,workload.animated);assert.equal(ready.morphs.length,workload.animated);}
+                await client.close();
+                console.log('Scalability fixture',variant,count,workload.animated,state.buffer.byteLength);
+            }finally{client.dispose();await worker.terminate();}
+        }
+    }finally{source.destroy();cleanup();}
+});
