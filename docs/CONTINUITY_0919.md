@@ -1,5 +1,0 @@
-# Xactora Engine 0.9.19 — Continuidad
-
-Base: 0.9.18. Leer AGENTS.md y EDITOR_0919.md. Este checkpoint reemplaza las reglas anteriores de configuración global y editor sin proyecto. LocalStorage exclusivo con prefijo xe; nombre/ruta obligatorios, validación de disco y modal no cancelable hasta abrir/crear. Origen START fijo 8918 (npm start 8080 independiente). No modificar los formatos de proyectos; no volver a introducir configuración global en disco, escenas temporales sin proyecto o importaciones pendientes. Con proyecto activo el selector nativo importa directamente en la carpeta actual. No incluir validation/ en ZIP.
-
-746/746 Node, 250 controles de sintaxis; integración Chromium con almacenamiento y GPU simulados, HTTP y assets reales, sin errores de página. Núcleo idéntico a 0.9.18. Mantener las reglas de autorización del operador y la auditoría de desarrollo centralizada. Pendientes anteriores intactos: miniaturas reales, preview 3D, GLB animado, reimportación, archivos grandes, audio, cache y gameplay F; validación nativa de reemplazo desde 0.9.17, estabilidad prolongada y móvil. Ver continuidad 0.9.17/0.9.18 para contexto histórico.

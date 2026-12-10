@@ -1,5 +1,5 @@
 import {createSimulationEndpoint} from './simulation-worker-runtime.js';
-const endpoint=createSimulationEndpoint((message,transfer=[])=>self.postMessage(message,transfer));
+const endpoint=createSimulationEndpoint((message,transfer=[])=>self.postMessage(message,transfer),{createContactWorker:()=>new Worker(new URL('../physics/contact-worker.js',import.meta.url),{type:'module'})});
 self.addEventListener('message',event=>{
     // Browser runtime accepts explicitly trusted, same-origin modules only.
     if(event.data?.type==='init'&&event.data.moduleURL!==undefined){

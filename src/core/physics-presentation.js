@@ -7,6 +7,7 @@ export class PhysicsPresentation {
         this.records=[];
         this.frame=-1;
         this.serial=0;
+        this.quatBefore=new Float64Array(4);this.quatAfter=new Float64Array(4);
         this.rateRecords=new Map();
         this.rateTime=0;this.rateStep=0;
         world.ratePresentation=this;
@@ -20,6 +21,8 @@ export class PhysicsPresentation {
         }
     }
     cancelRate(t,kind){
+        // Most physical setters have no live script rate to cancel.
+        if(!this.rateRecords.size)return;
         const r=this.rateRecords.get(t);if(!r)return;
         if(kind)r.channels.delete(kind);else r.channels.clear();
         if(!r.channels.size)this.rateRecords.delete(t);
@@ -38,56 +41,113 @@ export class PhysicsPresentation {
         record.channels.set(kind,{from,to:Array.from(t[kind]),start,end:start+dt});
     }
     rateValue(r,time){const a=Math.max(0,Math.min(1,(time-r.start)/(r.end-r.start)));return r.from.map((v,i)=>v+(r.to[i]-v)*a);}
-    capture(physics,frame) {
-        this.records.length=0;
+    capture(physics,frame,bodies=this.world.query('rigidbody'),characters=this.world.query('character')) {
+        let used=0;
         this.frame=frame;
         this.origin=this.world.originShifts;
-        for(const type of ['rigidbody','character']) for(const c of this.world.query(type)) {
-            const actant=c.actant;
-            if(type==='rigidbody'&&c.type!=='dynamic'||type==='character'&&actant.getComponent('rigidbody')?.enabled||!physics.supportsMotion(actant))continue;
-            this.captureActant(actant);
-        }
+        // Previous moving endpoints already occupy the usual ordered slots.
+        // Reuse those records only for the same Transform; WeakMap handles
+        // changed membership, order, and stationary bodies.
+        try{
+            if(bodies===physics.stepBodies){
+                // The collected step roster is read synchronously, without user callbacks.
+                // Reuse only the immediately preceding parent's eligibility, never across steps.
+                let parent=null,eligible=false;
+                for(const c of bodies){
+                    const a=c.actant;
+                    if(c.type!=='dynamic'||!a.parent||a.transform.matrixOverride)continue;
+                    if(a.parent!==parent){parent=a.parent;eligible=physics.supportsMotionParent(parent);}
+                    if(eligible)this.captureActant(a,null,used++);
+                }
+            }else for(const c of bodies)if(c.type==='dynamic'&&physics.supportsMotion(c.actant))this.captureActant(c.actant,null,used++);
+            for(const c of characters)if(!c.actant.components.get('rigidbody')?.enabled&&physics.supportsMotion(c.actant))this.captureActant(c.actant,null,used++);
+            this.records.length=used;
+        }catch(error){this.records.length=0;throw error;}
     }
-    captureActant(actant,controller=null){
+    captureActant(actant,controller=null,index=this.records.length){
         const t=actant.transform;
-        let record=this.cache.get(t);
-        if(!record){record={actant,before:new Float64Array(9),after:new Float64Array(9),trs:new Float64Array(10),local:identity()};this.cache.set(t,record);}
+        let record=this.records[index];
+        if(record?.transform!==t)record=this.cache.get(t);
+        if(!record){record={actant,transform:t,before:new Float64Array(9),after:new Float64Array(9),trs:new Float64Array(10),local:identity()};this.cache.set(t,record);}
+        const parent=actant.parent?.transform;
         record.parent=actant.parent;
-        record.parent?.transform.updateSimulation();
-        record.parentVersion=record.parent?.transform.simulationVersion;
+        if(parent?.dirty)parent.updateSimulation();
+        record.parentVersion=parent?.simulationVersion;
         record.controller=controller;record.mode=controller?.mode;
         this.read(record.before,t);
-        this.records.push(record);
+        this.records[index]=record;
     }
     captureCamera(camera){
         const c=camera?.active&&camera.getComponent('cameraController');
         const view=camera?.getComponent('camera');
         if(c?.enabled&&view?.enabled&&(!view.target||c.viewDelta)&&(c.mode==='freeFly'||c.mode==='wasdFly')&&!camera.transform.matrixOverride&&!camera.getComponent('rigidbody')?.enabled&&!camera.getComponent('character')?.enabled)this.captureActant(camera,c);
     }
-    read(out,t){out.set(t.position,0);out.set(t.rotation,3);out.set(t.scale,6);}
-    matches(values,t){for(let i=0;i<3;i++)if(values[i]!==t.position[i]||values[i+3]!==t.rotation[i]||values[i+6]!==t.scale[i])return false;return true;}
-    complete() {for(const r of this.records)this.read(r.after,r.actant.transform);}
+    read(out,t){
+        const p=t.position,r=t.rotation,s=t.scale;
+        out[0]=p[0];out[1]=p[1];out[2]=p[2];
+        out[3]=r[0];out[4]=r[1];out[5]=r[2];
+        out[6]=s[0];out[7]=s[1];out[8]=s[2];
+    }
+    matches(values,t){
+        const p=t.position,r=t.rotation,s=t.scale;
+        return values[0]===p[0]&&values[3]===r[0]&&values[6]===s[0]&&
+            values[1]===p[1]&&values[4]===r[1]&&values[7]===s[1]&&
+            values[2]===p[2]&&values[5]===r[2]&&values[8]===s[2];
+    }
+    complete() {
+        // The fixed step has finished: retain only interpolable endpoint pairs.
+        // Reuse the capture list; unchanged bodies remain in simulation.
+        let count=0;
+        for(const r of this.records){
+            const t=r.actant.transform;
+            if(this.matches(r.before,t))continue;
+            this.read(r.after,t);
+            this.records[count++]=r;
+        }
+        this.records.length=count;
+    }
     begin(alpha,frame,manual=false) {
         if(this.world.presentationEpoch)throw Error('Nested physics presentation');
         if(manual)return;
         const physical=frame===this.frame&&this.origin===this.world.originShifts&&alpha<1&&this.records.length;
         if(!physical&&!this.rateRecords.size)return;
         const epoch=++this.serial;
+        let previous=null;
         if(physical)for(const r of this.records){
             const a=r.actant,t=a.transform;
             if(!a.active||a.parent!==r.parent||t.matrixOverride||!this.matches(r.after,t))continue;
-            r.parent?.transform.updateSimulation();
-            if(r.parent?.transform.simulationVersion!==r.parentVersion)continue;
+            const parent=r.parent?.transform;
+            if(parent?.dirty)parent.updateSimulation();
+            if(parent?.simulationVersion!==r.parentVersion)continue;
             if(r.controller){
                 if(a.getComponent('cameraController')!==r.controller||!r.controller.enabled||r.controller.mode!==r.mode||!a.getComponent('camera')?.enabled||a.getComponent('rigidbody')?.enabled||a.getComponent('character')?.enabled)continue;
-            }else if(!a.getComponent('character')?.enabled&&!(a.getComponent('rigidbody')?.enabled&&a.getComponent('rigidbody').type==='dynamic'))continue;
-            if(r.before.every((v,i)=>v===r.after[i]))continue;
+            }else {
+                const rb=a.getComponent('rigidbody');
+                // An enabled dynamic body already qualifies; only check the
+                // controller for the remaining records.
+                if(!(rb?.enabled&&rb.type==='dynamic')&&!a.getComponent('character')?.enabled)continue;
+            }
             for(let i=0;i<3;i++){
                 r.trs[i]=r.before[i]+(r.after[i]-r.before[i])*alpha;
                 r.trs[i+7]=r.before[i+6]+(r.after[i+6]-r.before[i+6])*alpha;
             }
-            slerpQuat(fromEuler(r.before.subarray(3,6)),fromEuler(r.after.subarray(3,6)),alpha,r.trs,0,0,3);
-            composeQuatTRS(r.trs,0,r.local);
+            // Consecutive bodies with identical linear TRS endpoints share
+            // the exact composed columns for this sample only. Translation is
+            // independent; signed zero must not alias a different rotation.
+            let same=previous!==null&&!this.world.transformObservers?.size;
+            if(same)for(let i=3;i<9;i++)if(!Object.is(r.before[i],previous.before[i])||!Object.is(r.after[i],previous.after[i])){same=false;break;}
+            if(same){
+                for(let i=3;i<7;i++)r.trs[i]=previous.trs[i];
+                r.local.set(previous.local);
+                r.local[12]=r.trs[0];r.local[13]=r.trs[1];r.local[14]=r.trs[2];
+            }else{
+                const before=fromEuler(r.before,this.quatBefore,3);
+                const sameRotation=Object.is(r.before[3],r.after[3])&&Object.is(r.before[4],r.after[4])&&Object.is(r.before[5],r.after[5]);
+                const after=sameRotation?before:fromEuler(r.after,this.quatAfter,3);
+                slerpQuat(before,after,alpha,r.trs,0,0,3);
+                composeQuatTRS(r.trs,0,r.local);
+            }
+            previous=r;
             this.markBranch(a,epoch,r.local);
         }
         const time=this.rateTime-this.rateStep+alpha*this.rateStep;
@@ -114,7 +174,7 @@ export class PhysicsPresentation {
         if(t.presentationEpoch!==epoch||local){t.presentationEpoch=epoch;t.presentationLocal=local;}
         t.presentationMatrixEpoch=0;
         t.notifyChange();
-        for(const child of actant.children)this.markBranch(child,epoch);
+        if(actant.children.size)for(const child of actant.children)this.markBranch(child,epoch);
     }
     cameraPose(camera,local,target){
         const epoch=this.world.presentationEpoch;

@@ -64,6 +64,15 @@ test('each request shares one validated asset registry and revalidates external 
     assert.equal((await request('assetRead',{id:b.id})).path,'Renamed.txt');
     assert.equal((await request('projectInfo')).assetCount,2);
 });
+test('asset path lookup uses registered identity, rejects invalid IDs and tracks renames',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Paths',document});
+    const request=(op,data={})=>service.run(op,{project:p.path,...data}),a=await request('assetCreate',{kind:'material',name:'Copper'});
+    assert.deepEqual(await request('assetPaths',{ids:[a.id,a.id]}),[{id:a.id,path:'Copper.mat'}]);
+    await assert.rejects(request('assetPaths',{ids:['../secret']}),/Invalid/);
+    await assert.rejects(request('assetPaths',{ids:Array(65).fill(a.id)}),/Invalid/);
+    await request('assetMove',{id:a.id,name:'Blue.mat'});
+    assert.deepEqual(await request('assetPaths',{ids:[a.id]}),[{id:a.id,path:'Blue.mat'}]);
+});
 test('scene files survive restart, explicit save and exclusive creation',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),client=new ProjectSession((op,data)=>service.run(op,data));client.adopt(p);
     const next=structuredClone(document);next.entities[next.root].name='Changed';await client.save(next);
@@ -475,6 +484,21 @@ test('10000 actants persist over HTTP, retain GUIDs and material sync under a se
     t.diagnostic(JSON.stringify({count:sceneLimits.maxActants,prettyBytes:pretty,storedBytes:stored.length,saveMs,totalMs:performance.now()-begin}));
 });
 
+test('oversized chunked JSON is discarded without invoking project operations',async t=>{
+    const {JSON_LIMIT}=await import('../editor/projects.js');
+    const {request}=await import('node:http');let calls=0;
+    const server=createServer((req,res)=>editorRequest(req,res,{run(){calls++;throw Error('Unexpected project operation');}}));
+    server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}`;
+    const reply=await new Promise((resolve,reject)=>{
+        const req=request(url,{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1',Origin:url,Connection:'close'}},res=>{
+            let body='';res.setEncoding('utf8');res.on('data',chunk=>body+=chunk);res.on('error',reject);res.on('end',()=>resolve({status:res.statusCode,body}));
+        });
+        req.on('error',reject);req.write(Buffer.alloc(JSON_LIMIT,120));req.end(Buffer.alloc(128*1024,120));
+    });
+    assert.equal(reply.status,413);assert.equal(JSON.parse(reply.body).error,'Request too large');assert.equal(calls,0);
+});
+
 test('detached authored documents transfer to FIFO save without cloning live ECS state',async()=>{
     const world=new World(),root=world.createActant('Before');
     const docs=[];let release;
@@ -816,4 +840,22 @@ test('script dependency badges include inactive bindings, other scenes and prefa
     await call('sceneSave',{name:'Main.json',document});await call('sceneSave',{name:'Second.json',document});
     prefab.nodes[0].components=[];await call('prefabSave',{id:imported.id,document:prefab});
     assert.deepEqual(await call('scriptLinks',{ids:[a,b,c,d]}),[]);assert.equal((await call('assets')).filter(x=>x.linked).length,0);
+});
+
+
+test('queued scene save cannot be redirected by later scene selection',async()=>{
+    let release;const gate=new Promise(r=>release=r),calls=[];
+    const client=new ProjectSession(async(op,data)=>{calls.push(data);return {name:data.name};});
+    const project={path:'/project',scene:'A.json',scenes:[{name:'A.json'},{name:'B.json'}]};
+    client.adopt(project);const wait=client.enqueueWrite(()=>gate);const pending=client.save({value:'A'});
+    project.scene='B.json';release();await Promise.all([wait,pending]);
+    assert.equal(calls[0].name,'A.json');assert.equal(calls[0].project,'/project');
+    assert.equal(calls[0].document.value,'A');
+});
+
+test('product audit rejects caller supplied parameters',async t=>{
+    const {service}=await fixture(t);
+    await assert.rejects(service.run('productAudit',{command:'invalid'}),/Invalid product audit parameters/);
+    await assert.rejects(service.run('auditHostMemory',{command:'invalid'}),/Invalid host memory audit parameters/);
+    const sample=await service.run('auditHostMemory',{});assert.ok(Number.isSafeInteger(sample.totalBytes)&&sample.totalBytes>0&&sample.freeBytes>=0&&sample.freeBytes<=sample.totalBytes);assert.equal(sample.usedBytes,sample.totalBytes-sample.freeBytes);assert.ok(Number.isSafeInteger(sample.timestamp));
 });

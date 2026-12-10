@@ -1,3 +1,19 @@
+# 0.9.214 — Low-End Certification Alignment
+
+- Un módulo src modificado: FrameDiagnostics, modo diferido opcional para LoAF del import audit. 114 módulos src, 1,294,998→1,295,659 bytes raw (+661), gzip9 408,673→408,869 (+196). Sin cambios al Clock, física, protocolos, renderer o presupuestos. No nuevo Worker, dependencia o loop. Buffer browser bounded, atribución no garantiza cobertura completa.
+- Gate autorizado por política, validador Best-Effort único compartido y continuidad histórica explícita. Soak recrea targets existentes antes de baseline, no excluye recursos. GPU nativa pendiente. Ver CONTINUITY_09214.md.
+
+# 0.9.213 — Ceiling-Only / Best-Effort Runtime
+
+- Diez módulos src modificados, mismo Clock, Worker y renderer, sin otra autoridad ni dependencias. Ring de timing 120 muestras + scratch 120 doubles (1920 B explícitos), guardas de sleeping en WeakMap sólo al dormir implícitamente. No almacenamiento duplicado de matrices o geometría. Políticas de ritmo en Clock y sesión existente; auxiliar sigue la única admisión central.
+- Núcleo: 114 JS, 1,289,207 → 1,294,998 B raw (+5791); gzip9 acumulado por archivo 406,963 → 408,673 B (+1710). Sin recorte de resolución de texturas ni cambio WGSL. Adaptación de resolución de render y sombras sí autorizada. No se modifica precisión, número de iteraciones del solver ni fixture histórico. No se implementó time-slicing físico por cámara ni migración contigua; la latencia P95 de sleeping no demuestra mejora reproducible. Ver continuidad y evidencia A/B.
+- Nuevo gate independiente de best-effort, mantiene reporte funcional histórico y descarte observable. La certificación física y FPS visibles requieren equipo real. AGENTS y referencia .184 conservados.
+
+# 0.9.208 — Auditoría Low-End y recuperación
+
+- Cinco módulos de núcleo modificados: shadows, resources, renderer, engine y lod-jobs. Una copia activa de 784 B para uniformes, feedback acotado por import, terminal LOD en pérdida/disposición; no nuevas capas, dependencias, Workers, shaders ni cambios del Clock/solver. Física experimental revertida tras paridad exacta y P95 mixto. Referencia .184 y AGENTS intactos.
+- 114 JS src, 1,285,175 B (+2234), suma gzip9 405,765 B (+533), excluye editor/docs/assets/tests. 1160 casos distintos aprobados (1023 + 166, 29 repetidos, primera corrida interrumpida); 320/320 producto, 376 sintaxis. GPU física no disponible; ver CONTINUITY_09208.md. Nueva evidencia nativa y RAM global separada no sustituye memoria física atribuible, FPS, ni checkpoint Low-End.
+
 # Xactora Engine 0.9.19 — Proyecto obligatorio y sesión local del navegador
 
 - Eliminada la configuración global en disco: preferencias y sesión se guardan exclusivamente en LocalStorage, con claves `xeProjectName`, `xeProjectPath`, `xeProjectScene` y `xePreferences`. Los proyectos externos y `project.json` permanecen compatibles.
@@ -354,3 +370,7 @@ Importación en carpeta actual; carpeta exclusiva por modelo con original intact
 - 775/775 Node y 252/252 sintaxis. Nueva regresión esquelética/morph, límites y liberación; integración Chromium con GPU/LocalStorage simulados. Grafo 252 módulos/960 aristas, 0 ciclos/imports ausentes/externos no nativos. Núcleo +0.1641%, editor JS +1.5800%, herramientas idénticas; cero nuevas dependencias, módulos y shaders. Seek + lectura P50/P95/P99 esquelético 0.005148/0.007186/0.040242 ms (1000 muestras, sin pose/render). Ver `docs/EDITOR_0931.md`, `docs/CONTINUITY_0931.md`.
 - Nuevo gate preview3D.seekControls pendiente de ejecución física. START 8918; ZIP sin validation/. Siguiente: preview interactivo de assets y resto de roadmap, estabilidad y móviles sin cerrar.
 
+
+
+## 0.9.207
+Auditoría local, cambios acotados al transporte delta, feedback de escritura de geometría, contabilidad de texturas y diagnóstico. 1157/1157; sin modificación de física o Clock. Las variantes físicas no demostraron mejora integral y fueron revertidas. Ver [continuidad y límites de evidencia](CONTINUITY_09207.md).

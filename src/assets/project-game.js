@@ -20,23 +20,45 @@ const safePath=(path)=>{
 };
 const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 
+// Shared preflight: the exporter and standalone loader use the same manifest
+// contract, before publishing the package or creating GPU/Worker resources.
+export function validateGameManifest(manifest){
+    const record=v=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype;
+    const unique=v=>Array.isArray(v)&&new Set(v).size===v.length;
+    if(!record(manifest)||manifest.version!==2||!unique(manifest.scenes)||!manifest.scenes.length||manifest.scenes.length>1000||!manifest.scenes.includes(manifest.startScene)||!record(manifest.assets)||!record(manifest.modelLinks))throw Error('Invalid game manifest; export again with the current engine');
+    for(const name of manifest.scenes){if(typeof name!=='string'||name.includes('/')||!/\.json$/i.test(name))throw Error('Invalid packaged scene');safePath(name);}
+    const paths=new Set();
+    for(const [id,path] of Object.entries(manifest.assets)){
+        if(!id||paths.has(path))throw Error('Invalid packaged asset registry');safePath(path);paths.add(path);
+    }
+    for(const [id,links] of Object.entries(manifest.modelLinks)){
+        if(!Object.hasOwn(manifest.assets,id)||!/\.glb$/i.test(manifest.assets[id])||!unique(links)||links.some(key=>typeof key!=='string'||!Object.hasOwn(manifest.assets,key)||!/\.mesh\.json$/i.test(manifest.assets[key])))throw Error('Invalid packaged model links');
+    }
+    const derivatives=manifest.textureDerivatives??[];
+    if(!unique(derivatives))throw Error('Invalid packaged texture derivatives');
+    for(const path of derivatives){safePath(path);if(!path.startsWith('assets/.xactora-textures/')||!/\.ktx2$/i.test(path))throw Error('Invalid packaged texture derivative');}
+    const prefabIds=runtimePrefabSelection(manifest.prefabs);
+    if(prefabIds.some(id=>!Object.hasOwn(manifest.assets,id)||!isPrefabAsset(manifest.assets[id])))throw Error('Invalid packaged prefab');
+    const scripts=manifest.scripts??[];
+    if(!unique(scripts)||scripts.length>10000||scripts.some(id=>typeof id!=='string'||!Object.hasOwn(manifest.assets,id)||!/\.js$/i.test(manifest.assets[id])))throw Error('Invalid packaged scripts');
+    const settings=gameSettings(manifest.settings),layout=touchLayout(manifest.touchLayout),hud=gameHUD(manifest.hud);
+    for(const widget of hud)if(widget.type==='image'&&!Object.hasOwn(manifest.assets,widget.asset))throw Error('Invalid packaged HUD image');
+    return {prefabIds,scripts,settings,layout,hud};
+}
+
 // One runtime owner for a packaged project's resources. SceneManager remains
 // responsible for reconstruction, GUIDs, script preparation and scene lifetime.
 export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,onError=console.error}={}){
     const url=new URL(manifestURL,globalThis.location?.href),base=new URL('./',url);
     const read=(path,maxBytes,signal)=>readAssetBytes(new URL(safePath(path),base),{maxBytes,label:'Game package',signal});
     const manifest=decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
-    if(manifest.version!==2||!Array.isArray(manifest.scenes)||!manifest.scenes.includes(manifest.startScene)||!manifest.assets||!manifest.modelLinks)throw Error('Invalid game manifest; export again with the current engine');
-    const prefabIds=runtimePrefabSelection(manifest.prefabs);
-    if(prefabIds.some(id=>!Object.hasOwn(manifest.assets,id)||!isPrefabAsset(manifest.assets[id])))throw Error('Invalid packaged prefab');
+    const {prefabIds,scripts,settings,layout,hud}=validateGameManifest(manifest);
     const prefabs=[],prefabAssets=new Set(),deferredDocuments=new Map();
-    const scripts=manifest.scripts??[];
-    if(!Array.isArray(scripts)||scripts.length>10000||new Set(scripts).size!==scripts.length||scripts.some(id=>typeof id!=='string'||!Object.hasOwn(manifest.assets,id)||!/\.js$/i.test(manifest.assets[id])))throw Error('Invalid packaged scripts');
     if(scripts.length&&!allowProjectScripts)throw Error('Packaged scripts require explicit trust');
-    const settings=gameSettings(manifest.settings),layout=touchLayout(manifest.touchLayout);manifest.hud=gameHUD(manifest.hud);
+    manifest.hud=hud;
     const scriptModule=scripts.length?new URL('game-scripts.js',base):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
-    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,bakingLights:'off'});
+    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
     async function readAsset(id,maxBytes=Infinity,signal){

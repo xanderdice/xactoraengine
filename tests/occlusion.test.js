@@ -96,9 +96,11 @@ test('Hi-Z resources are demand allocated, reused, resized and released when dis
     b.occluderCount=1;o.prepare();assert.equal(o.active,true);const old=o.texture;assert.equal(r.resources.bytes,o.layout.bytes+16);
     o.prepare();assert.equal(o.texture,old);
     const enc={beginComputePass:()=>({setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}})};
-    o.build(enc);o.prepare();assert.equal(o.dirty,false);assert.equal(o.stats().occlusionCached,true);
+    o.build(enc);assert.equal(o.valid,false);o.prepare();assert.equal(o.dirty,true);
+    o.build(enc);o.submitted();o.prepare();assert.equal(o.dirty,false);assert.equal(o.stats().occlusionCached,true);
     r.vp[0]=1;o.prepare();assert.equal(o.dirty,true);o.build(enc);
-    r.occluderRevision++;o.prepare();assert.equal(o.dirty,true);o.build(enc);
+    o.prepare();assert.equal(o.dirty,true);o.build(enc);o.submitted();o.prepare();assert.equal(o.dirty,false);
+    r.occluderRevision++;o.prepare();assert.equal(o.dirty,true);o.build(enc);o.submitted();
     o.cache=false;o.prepare();assert.equal(o.dirty,true);o.cache=true;
     r.width=257;r.depth={};o.prepare();assert.ok(old.dead);assert.equal(r.resources.bytes,o.layout.bytes+16);
     o.enabled=false;o.prepare();assert.equal(r.resources.bytes,0);assert.equal(o.stats().hiZBytes,0);assert.equal(o.active,false);

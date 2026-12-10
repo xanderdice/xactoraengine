@@ -6,21 +6,45 @@ export function sameMaterialMaps(a={},b={}){return Object.keys(a).length===Objec
 export const isMaterialAsset=path=>/\.(mat|material\.json)$/i.test(path);
 const imageTypes=Object.freeze({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',ktx2:'image/ktx2'});
 export function textureMime(path){const extension=/\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase();return Object.hasOwn(imageTypes,extension)?imageTypes[extension]:undefined;}
-const unit=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1;
-const hdr=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=65504;
-const vector=(v,n,valid)=>Array.isArray(v)&&v.length===n&&v.every(valid);
+// The authored field contract is consumed by both the codec and Inspector.
+// Identity, provenance and texture IDs have their own validation below.
+export const materialFieldSchema=Object.freeze({
+    baseColor:{kind:4,default:[1,1,1,1],max:1,required:true,color:true},
+    roughness:{kind:'number',default:.65,max:1,required:true,sgDefault:0},
+    metallic:{kind:'number',default:0,max:1,required:true,metallicOnly:true},
+    workflow:{kind:'string',default:'metallicRoughness',options:['metallicRoughness','specularGlossiness'],readonly:true},
+    specularFactor:{kind:'number',default:1,max:1,metallicOnly:true},
+    specularColor:{kind:3,default:[1,1,1],max:65504,sgMax:1,color:true},
+    normalScale:{kind:'number',default:1,max:65504},
+    aoStrength:{kind:'number',default:1,max:1},
+    emissiveColor:{kind:3,default:[0,0,0],max:65504,color:true},
+    unlit:{kind:'boolean',default:false},
+    alphaMode:{kind:'string',default:'opaque',options:['opaque','mask','blend']},
+    alphaCutoff:{kind:'number',default:.5,max:1}
+});
+for(const field of Object.values(materialFieldSchema)){
+    if(Array.isArray(field.default))Object.freeze(field.default);
+    if(field.options)Object.freeze(field.options);
+    Object.freeze(field);
+}
+export function materialFieldMax(field,document){return document.workflow==='specularGlossiness'?(field.sgMax??field.max):field.max;}
 const record=value=>!!value&&Object.getPrototypeOf(value)===Object.prototype;
 export function materialDocument(value,{includeProvenance=true}={}){
-    if(!value||value.version!==1||Object.keys(value).some(k=>!['version','guid','gltf','baseColor','roughness','metallic','maps','emissiveColor','alphaMode','alphaCutoff','normalScale','aoStrength','unlit','workflow','specularFactor','specularColor'].includes(k)))throw Error('Unsupported material document');
-    if(!vector(value.baseColor,4,unit)||!unit(value.roughness)||!unit(value.metallic))throw Error('Invalid PBR values (0–1)');
-    const result={version:1,baseColor:value.baseColor.slice(),roughness:value.roughness,metallic:value.metallic};
+    if(!value||value.version!==1||Object.keys(value).some(k=>!['version','guid','gltf','maps'].includes(k)&&!Object.hasOwn(materialFieldSchema,k)))throw Error('Unsupported material document');
+    const result={version:1};
+    for(const [key,field] of Object.entries(materialFieldSchema)){
+        const v=value[key];if(v===undefined&&!field.required)continue;
+        const max=materialFieldMax(field,value),valid=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=max;
+        const ok=typeof field.kind==='number'?Array.isArray(v)&&v.length===field.kind&&v.every(valid):field.kind==='number'?valid(v):typeof v===field.kind&&(!field.options||field.options.includes(v));
+        if(!ok)throw Error('Invalid '+key);
+        result[key]=Array.isArray(v)?v.slice():v;
+    }
     if(value.guid!==undefined){if(typeof value.guid!=='string'||!value.guid.trim()||value.guid.length>512)throw Error('Invalid material GUID');result.guid=value.guid;}
     if(value.gltf!==undefined){
         const source=value.gltf;
         if(!record(source)||!assetIdValid(source.model)||(source.index!==null&&(!Number.isInteger(source.index)||source.index<0))||!record(source.material)||!Array.isArray(source.presentExtensions)||!source.presentExtensions.every(x=>typeof x==='string')||!record(source.textures)||Object.entries(source.textures).some(([key,info])=>!/^\d+$/.test(key)||!assetIdValid(info?.asset)))throw Error('Invalid GLB material provenance');
         if(includeProvenance)result.gltf=structuredClone(source);
     }
-    if(value.unlit!==undefined){if(typeof value.unlit!=='boolean')throw Error('Invalid unlit flag');result.unlit=value.unlit;}
     if(value.maps!==undefined){
         if(!value.maps||Object.getPrototypeOf(value.maps)!==Object.prototype)throw Error('Invalid texture references');
         const maps={};
@@ -31,14 +55,6 @@ export function materialDocument(value,{includeProvenance=true}={}){
         result.maps=maps;
     }
     specularPolicy({...value,...value.maps});
-    if(value.workflow!==undefined)result.workflow=value.workflow;
-    if(value.specularFactor!==undefined)result.specularFactor=value.specularFactor;
-    if(value.specularColor!==undefined){if(!Array.isArray(value.specularColor))throw Error('Invalid specular color');result.specularColor=value.specularColor.slice();}
-    if(value.emissiveColor!==undefined){if(!vector(value.emissiveColor,3,hdr))throw Error('Invalid HDR emissive color');result.emissiveColor=value.emissiveColor.slice();}
-    if(value.alphaMode!==undefined){if(!['opaque','mask','blend'].includes(value.alphaMode))throw Error('Invalid alpha mode');result.alphaMode=value.alphaMode;}
-    for(const key of ['alphaCutoff','aoStrength','normalScale'])if(value[key]!==undefined){
-        if(!(key==='normalScale'?hdr:unit)(value[key]))throw Error('Invalid '+key);result[key]=value[key];
-    }
     return result;
 }
 // The original identity and source data are not editable PBR values.
@@ -54,4 +70,4 @@ export function createAuthoredMaterial(renderer,document,textures={}){
     return renderer.createMaterial({color:baseColor,...options,...textures});
 }
 
-export function newMaterialDocument(){return {version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0};}
+export function newMaterialDocument(){return {version:1,...Object.fromEntries(Object.entries(materialFieldSchema).filter(([,field])=>field.required).map(([key,field])=>[key,structuredClone(field.default)]))};}

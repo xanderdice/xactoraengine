@@ -72,3 +72,33 @@ test('compact source cache reuses exact pixels without expanding backing; misses
   tm.releaseOwner(owner);assert.equal(tm.rgbaCache.size,0);assert.equal(tm.report().sourceBytes,0);assert.equal(tm.resources.bytes,0);
  }finally{tm.dispose();}
 });
+
+test('wait start yields a real task before starting after budget, even in paused import; ownership is returned before further abort checks',async()=>{
+    let now=0;const events=[],engine={running:false,clock:{fps:60}};
+    const work=new CooperativeWork(engine,{now:()=>now,yieldTask:async()=>events.push('task')});
+    work.run('prepare',()=>now+=5);
+    const result=await work.wait('write',()=>{events.push('write');now+=9;return {owned:true};});
+    assert.deepEqual(events,['task','write']);assert.deepEqual(result,{owned:true});
+    assert.equal(work.report().maxSliceMs,9);assert.equal(work.report().slowOperations[0].stage,'writeStart');
+    assert.equal(work.report().slowOperations[0].startedAt,5);
+    work.abort();await assert.rejects(work.wait('next',()=>assert.fail('aborted operation ran')));
+    assert.equal(await work.wait('cleanup',()=>42,false),42);
+});
+
+
+test('geometry normal-priority checkpoint uses a real task hook without changing budget or cancellation',async()=>{
+    let now=0,normal=0,boosted=0;
+    const w=new CooperativeWork({running:true,clock:{fps:60}},{now:()=>now,yieldTask:async()=>{boosted++;},normalYieldTask:async()=>{normal++;}});
+    w.run('geometrySourceCopy',()=>now+=4);await w.checkpoint(true,true);assert.equal(normal,1);assert.equal(boosted,0);assert.equal(w.sliceMs,0);assert.equal(w.maxSliceMs,4);
+    w.run('other',()=>now+=4);await w.checkpoint();assert.equal(boosted,1);assert.equal(w.yields,2);
+    w.abort(Error('geometry cancelled'));assert.throws(()=>w.checkpoint(true,true),/geometry cancelled/);
+});
+
+test('paused visible editor yields normal-priority tasks at the existing import budget',async()=>{
+    const previous=globalThis.document;globalThis.document={hidden:false};
+    try{
+        let now=0,normal=0,boosted=0;const work=new CooperativeWork({running:false,clock:{fps:60}},{now:()=>now,yieldTask:async()=>{boosted++;},normalYieldTask:async()=>{normal++;}});
+        work.run('upload',()=>now+=4);await work.checkpoint();assert.equal(normal,1);assert.equal(boosted,0);assert.equal(work.maxSliceMs,4);
+        globalThis.document.hidden=true;work.run('upload',()=>now+=4);assert.equal(work.checkpoint(),null);assert.equal(normal,1);
+    }finally{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;}
+});

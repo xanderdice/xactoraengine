@@ -89,3 +89,45 @@ export async function auditRuntimeSmoke(engine){
     player.destroy();await run(3);check(calls.destroy===1&&calls.disable===2&&engine.scripts.records.size===0&&!engine.world.actants.has(body.id),'destroy hierarchy and scripts');
     return {firstX,wallX,events:[...events],calls,frames:engine.frameCount,fixedSteps:clock.fixedFrame,paused:true,childDestroyed:body.destroyed};
 }
+
+// Independent native devices; no destruction of the operator's live scene.
+// The second device reconstructs a bounded authored recipe, not a transparent
+// restoration of arbitrary GPU resources or a running simulation session.
+export async function auditDeviceLifecycle(create){
+    const check=(ok,label)=>{if(!ok)throw Error('GPU lifecycle: '+label);};
+    const draw=async probe=>{
+        const r=probe.renderer;
+        r.setCanvasResolution(16,16);r.setResolutionScale(1);
+        probe.device.pushErrorScope('validation');
+        let actor,pixels;
+        try{
+            const mesh=r.createMesh(boxGeometry()),material=r.createMaterial({unlit:true,color:[.25,.5,.75,1]});
+            actor=probe.createActant('Recovery fixture');actor.transform.setPosition(0,0,3);actor.addComponent('render',{mesh,material,castShadows:false});
+            const camera=probe.createActant('Recovery camera');camera.addComponent('camera',{target:[0,0,3],near:.1,far:10});probe.camera=camera;
+            r.render(camera);pixels=await r.readHDR();await probe.device.queue.onSubmittedWorkDone();
+            check(r.stats.drawCalls>0&&pixels.length===16*16*4,'fixture did not render');
+            actor.setEnabled(false);r.render(camera);const background=await r.readHDR();actor.setEnabled(true);
+            check(background.length===pixels.length&&pixels.some((v,i)=>v!==background[i]),'fixture not visible in HDR');
+        }finally{const error=await probe.device.popErrorScope();if(error)throw Error('GPU lifecycle validation: '+error.message);}
+        return {actor,pixels};
+    };
+    let probe,replacement;
+    try{
+        probe=await create();const errors=[];probe.onError=error=>errors.push(error);
+        const first=await draw(probe),before=probe.renderer.resources.report();
+        check(errors.length===0,'initial device errors');
+        probe.startPreview();probe.device.destroy();await probe.device.lost;
+        let rejected=false;try{probe.startPreview();}catch(error){rejected=error===probe.deviceLoss;}
+        check(!probe.running&&rejected&&errors.length===1&&errors[0]===probe.deviceLoss&&!probe.deviceLoss.cleanupErrors?.length,'loss/stop contract');
+        check(!first.actor.destroyed&&first.actor.transform.position[2]===3,'authored state lost');
+        const a=probe.dispose(),b=probe.dispose();check(a===b,'concurrent disposal');await a;
+        const after=probe.renderer.resources.report();check(after.allocatedBytes===0&&after.resources===0,'retained tracked GPU resources');
+        replacement=await create();check(replacement.device!==probe.device,'replacement device not independent');
+        const replacementErrors=[];replacement.onError=error=>replacementErrors.push(error);
+        const second=await draw(replacement);let differingChannels=0;
+        for(let i=0;i<first.pixels.length;i++)if(first.pixels[i]!==second.pixels[i])differingChannels++;
+        check(replacementErrors.length===0,'replacement device errors');
+        await replacement.dispose();const replacementAfter=replacement.renderer.resources.report();check(replacementAfter.allocatedBytes===0&&replacementAfter.resources===0,'replacement tracked GPU resources');
+        return {passed:true,scope:'Native deliberate device.destroy, tracked release and fresh engine rendering of identical generated recipe; no transparent scene restoration, spontaneous driver loss or physical VRAM claim',beforeBytes:before.allocatedBytes,afterBytes:after.allocatedBytes,replacementAfterBytes:replacementAfter.allocatedBytes,restartRejected:rejected,authoredStatePreserved:true,errorNotifications:errors.length,sharedDisposal:a===b,replacementRendered:true,differingHDRChannels:differingChannels};
+    }finally{try{await replacement?.dispose();}finally{await probe?.dispose();}}
+}

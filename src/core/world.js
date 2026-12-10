@@ -34,21 +34,33 @@ export class Transform {
         this.local = identity();
         this.world = identity();
         this._version = this.simulationVersion = 0;
-        this.dirty = true;
+        this.dirty = true;this.translationDirty=false;
     }
-    setLocalMatrix(matrix) {
-        if(matrix.length!==16||!Array.from(matrix).every(Number.isFinite))throw Error('Invalid transform matrix');
+    setLocalMatrix(matrix,offset) {
+        const packed=offset!==undefined;
+        if(packed?(!Number.isSafeInteger(offset)||offset<0||offset+16>matrix.length):matrix.length!==16)throw Error('Invalid transform matrix');
+        const start=offset??0;
+        for(let i=0;i<16;i++)if(!Number.isFinite(matrix[start+i]))throw Error('Invalid transform matrix');
         this.actant.world.ratePresentation?.cancelRate(this);
-        this.matrixOverride=new this.position.constructor(matrix);return this.markDirty();
+        if(packed){
+            // Projection owns this storage; do not retain or create a view of
+            // the transferable snapshot. Keep the ordinary setter's copy contract.
+            const Type=this.position.constructor;
+            const out=this.matrixOverride instanceof Type&&this.matrixOverride.length===16?this.matrixOverride:new Type(16);
+            for(let i=0;i<16;i++)out[i]=matrix[start+i];
+            this.matrixOverride=out;
+        }else this.matrixOverride=new this.position.constructor(matrix);
+        return this.markDirty();
     }
     clearLocalMatrix(){if(this.matrixOverride){this.matrixOverride=null;this.markDirty();}return this;}
     setPosition(x, y, z) {
         if(!this._applyingRate)this.actant.world.ratePresentation?.cancelRate(this,'position');
-        this.clearLocalMatrix();
-        const precise=this.position.BYTES_PER_ELEMENT===8;
-        if (this.position[0] === (precise?x:Math.fround(x)) && this.position[1] === (precise?y:Math.fround(y)) && this.position[2] === (precise?z:Math.fround(z))) return this;
-        this.position[0] = x; this.position[1] = y; this.position[2] = z;
-        return this.markDirty();
+        if(this.matrixOverride)this.clearLocalMatrix();
+        const position=this.position;
+        if(position.BYTES_PER_ELEMENT!==8){x=Math.fround(x);y=Math.fround(y);z=Math.fround(z);}
+        if(position[0]===x&&position[1]===y&&position[2]===z)return this;
+        position[0]=x;position[1]=y;position[2]=z;
+        return this.markDirty(true);
     }
     setRotation(x, y, z) {
         if(!this._applyingRate)this.actant.world.ratePresentation?.cancelRate(this,'rotation');
@@ -91,12 +103,14 @@ export class Transform {
         const observers=this.actant.world.transformObservers;
         if(observers)for(const observer of observers)observer(this);
     }
-    markDirty() {
+    markDirty(translationOnly=false) {
+        // The cached linear columns remain valid only for setter-driven
+        // translation. Ancestor changes and explicit invalidation clear the hint.
+        this.translationDirty=translationOnly&&(!this.dirty||this.translationDirty);
         if (!this.dirty) {
             this.dirty = true;
             this.notifyChange();
-            for (const e of this.actant.children)
-                e.transform.markDirty();
+            if(this.actant.children.size)for(const e of this.actant.children)e.transform.markDirty();
         }
         return this;
     }
@@ -119,13 +133,18 @@ export class Transform {
     updateSimulation() {
         if (!this.dirty)
             return this.world;
-        if(this.matrixOverride)this.local.set(this.matrixOverride);else compose(this.position, this.rotation, this.scale, this.local);
-        const parent = this.actant.parent;
-        if (parent)
-            multiply(parent.transform.updateSimulation(), this.local, this.world);
-        else
-            this.world.set(this.local);
-        this.dirty = false;
+        const parent = this.actant.parent?.transform;
+        const parentWorld=parent?(parent.dirty?parent.updateSimulation():parent.world):null;
+        if(this.translationDirty&&!this.matrixOverride){
+            for(let i=0;i<3;i++)this.local[12+i]=this.position[i];
+            if(parentWorld)multiply(parentWorld,this.local,this.world,0,12,12,1);
+            else for(let i=12;i<16;i++)this.world[i]=this.local[i];
+        }else{
+            if(this.matrixOverride)this.local.set(this.matrixOverride);else compose(this.position,this.rotation,this.scale,this.local);
+            if(parentWorld)multiply(parentWorld,this.local,this.world);
+            else this.world.set(this.local);
+        }
+        this.dirty=false;this.translationDirty=false;
         this.simulationVersion=++this._version;
         return this.world;
     }
@@ -151,7 +170,10 @@ export class Actant {
         return result;
     }
     get active() {
-        return !this.destroyed && this.enabled && (!this.parent || this.parent.active);
+        // Walk the actual hierarchy; no cached activation state or recursive
+        // accessor calls for every ancestor in physics and snapshot traversal.
+        for(let a=this;a;a=a.parent)if(a.destroyed||!a.enabled)return false;
+        return true;
     }
     setEnabled(v) {
         this.enabled = !!v;

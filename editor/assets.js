@@ -1,7 +1,7 @@
 import { isPrefabAsset } from './scenes.js';
 import { VirtualRows } from './virtual-rows.js';
 import { t } from './i18n.js';
-import { isMaterialAsset, textureMime } from './material.js';
+import { isMaterialAsset, textureMime } from '../src/assets/material-document.js';
 import { isAudioAsset } from '../src/audio/audio.js';
 const THUMBNAIL_BYTES=8*1024*1024;
 export const isPreview3D=asset=>asset?.assetId&&!asset.folder&&(/\.(glb|mesh\.json|animation\.json)$/i.test(asset.id)||isMaterialAsset(asset.id));
@@ -17,6 +17,9 @@ export function describeAsset(id, asset, renderer) {
 }
 export function formatBytes(bytes) {
     return bytes >= 1048576 ? `${(bytes/1048576).toFixed(2)} MiB` : bytes >= 1024 ? `${(bytes/1024).toFixed(1)} KiB` : `${bytes} B`;
+}
+export function thumbnailCanvas(source){
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=64;canvas.dataset.previewKind='3d';canvas.getContext('2d').drawImage(source,0,0,64,64);return canvas;
 }
 export class AssetBrowser {
     constructor(panel, assets, renderer, onSelect, previewTexture) {
@@ -103,7 +106,7 @@ export class AssetBrowser {
         if(canvas)this.previewTargets.get(id)?.append(canvas);
     }
     cache3D(id,source){
-        const canvas=document.createElement('canvas');canvas.width=canvas.height=64;canvas.dataset.previewKind='3d';canvas.getContext('2d').drawImage(source,0,0,64,64);this.cachePreview(id,canvas);
+        this.cachePreview(id,thumbnailCanvas(source));
     }
     invalidate3D(ids=null){
         for(const [id,canvas] of this.previews)if(canvas?.dataset.previewKind==='3d'&&(ids===null||ids.has(id))){canvas.remove();this.previews.delete(id);}

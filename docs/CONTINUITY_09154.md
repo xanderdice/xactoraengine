@@ -1,3 +1,0 @@
-# Continuidad 0.9.154
-
-Leer AGENTS.md (sólo lectura), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP, [EDITOR_09154](EDITOR_09154.md), [EDITOR_09153](EDITOR_09153.md) y contratos anteriores. Scripts es ahora multilenguaje, con parejas y diagnósticos automáticos. Mantener único módulo de UI, parser real JS/JSON, comprobaciones estructurales HTML/CSS explícitamente acotadas, guardado atómico por hash y rutas protegidas. No ejecutar ni montar contenido authored en origen del editor. Sin cambios de núcleo ni modo de juego convencional. Último informe físico del runtime aprobado .146; pendientes anteriores de estabilización y prueba del editor en hardware real.

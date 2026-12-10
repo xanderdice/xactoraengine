@@ -61,7 +61,14 @@ export function skinPaletteData(palette,layout,scratch){
 }
 // Convex combination of bone-transformed points lies inside the largest
 // transformed source sphere. No per-vertex CPU work and no GPU readback.
-export function skinRadius(radius,palette,usedJoints=null){let bound=0;for(let i=0;i<(usedJoints?.length??palette.length/16);i++){const j=(usedJoints?usedJoints[i]:i)*16,m=palette.subarray(j,j+16),a=m[0]**2+m[1]**2+m[2]**2,b=m[4]**2+m[5]**2+m[6]**2,c=m[8]**2+m[9]**2+m[10]**2,ab=Math.abs(m[0]*m[4]+m[1]*m[5]+m[2]*m[6]),ac=Math.abs(m[0]*m[8]+m[1]*m[9]+m[2]*m[10]),bc=Math.abs(m[4]*m[8]+m[5]*m[9]+m[6]*m[10]);bound=Math.max(bound,Math.hypot(m[12],m[13],m[14])+radius*Math.sqrt(Math.max(a+ab+ac,b+ab+bc,c+ac+bc)));}return bound*(1+1e-6)+1e-6;}
+export function skinRadius(radius,palette,usedJoints=null){let bound=0;
+ for(let i=0;i<(usedJoints?.length??palette.length/16);i++){
+  const j=(usedJoints?usedJoints[i]:i)*16,m=palette;
+  const a=m[j]**2+m[j+1]**2+m[j+2]**2,b=m[j+4]**2+m[j+5]**2+m[j+6]**2,c=m[j+8]**2+m[j+9]**2+m[j+10]**2;
+  const ab=Math.abs(m[j]*m[j+4]+m[j+1]*m[j+5]+m[j+2]*m[j+6]),ac=Math.abs(m[j]*m[j+8]+m[j+1]*m[j+9]+m[j+2]*m[j+10]),bc=Math.abs(m[j+4]*m[j+8]+m[j+5]*m[j+9]+m[j+6]*m[j+10]);
+  bound=Math.max(bound,Math.hypot(m[j+12],m[j+13],m[j+14])+radius*Math.sqrt(Math.max(a+ab+ac,b+ab+bc,c+ac+bc)));
+ }return bound*(1+1e-6)+1e-6;
+}
 // CPU oracle for diagnostics only, not part of the runtime deformation path.
 export function referenceSkin(vertices,influence,palette){const out=vertices.slice(),w=new Float32Array(influence.buffer,influence.byteOffset,influence.length);for(let i=0;i<vertices.length/8;i++){const s=i*8,t=i*5,m=new Float64Array(16);for(let k=0;k<4;k++){const off=((influence[t]>>>(8*k))&255)*16;for(let a=0;a<16;a++)m[a]+=palette[off+a]*w[t+1+k];}for(let k=0;k<3;k++)out[s+k]=m[k]*vertices[s]+m[4+k]*vertices[s+1]+m[8+k]*vertices[s+2]+m[12+k];const a=m.subarray(0,3),b=m.subarray(4,7),c=m.subarray(8,11),x=cross3(b,c),y=cross3(c,a),z=cross3(a,b),sign=a[0]*x[0]+a[1]*x[1]+a[2]*x[2]<0?-1:1;let n=x.map((v,k)=>(v*vertices[s+3]+y[k]*vertices[s+4]+z[k]*vertices[s+5])*sign);if(Math.hypot(...n)<1e-8)n=Array.from(vertices.subarray(s+3,s+6));const len=Math.hypot(...n);if(len>1e-8)n=n.map(v=>v/len);out.set(n,s+3);}return out;}
 export class SkinningManager{
@@ -82,16 +89,37 @@ export class SkinningManager{
   const meshes=this.byActor.get(actor),skeleton=meshes?.values().next().value?.skinAsset.skeleton;
   if(actor?.world!==this.r.world||actor.destroyed||actor.getComponent('animator')||!skeleton)throw Error('Invalid external skin owner');
   for(const m of meshes)if(m.skinAsset.skeleton!==skeleton||m.skinAsset.morph&&!m.morphState?.external)throw Error('Invalid external skin owner');
-  if(!(palette instanceof Float32Array)||palette.length!==skeleton.jointCount*16||!palette.every(Number.isFinite)||!Number.isSafeInteger(frame)||frame<0||!Number.isSafeInteger(sample)||sample<0)throw Error('Invalid external skin pose');
+  if(!(palette instanceof Float32Array)||palette.length!==skeleton.jointCount*16||!Number.isSafeInteger(frame)||frame<0||!Number.isSafeInteger(sample)||sample<0)throw Error('Invalid external skin pose');
   const previous=this.externalPoses?.get(actor);
   if(previous&&(frame<previous.frame||frame===previous.frame&&sample<previous.sample))throw Error('Stale external skin pose');
-  const unchanged=previous&&palette.every((v,i)=>v===previous.pose.palette[i]);
+  let unchanged=!!previous;
+  const old=previous?.pose.palette;
+  for(let i=0;i<palette.length;i++){const v=palette[i];if(!Number.isFinite(v))throw Error('Invalid external skin pose');if(unchanged&&v!==old[i])unchanged=false;}
   if(previous&&frame===previous.frame&&sample===previous.sample&&!unchanged)throw Error('Conflicting external skin pose');
   return unchanged?previous.pose:null;
  }
- publishExternalPose(actor,palette,frame,sample=0){
+ publishExternalPose(actor,palette,frame,sample=0,groups=null){
   const unchanged=this.validateExternalPose(actor,palette,frame,sample);
-  (this.externalPoses??=new WeakMap()).set(actor,{frame,sample,pose:unchanged??{palette:palette.slice()}});
+  const poses=this.externalPoses??=new WeakMap(),previous=poses.get(actor);
+  let pose=unchanged;
+  // Publication-local interning restores the exact pose identity used by
+  // existing GPU slot sharing. A hash collision can never merge distinct data.
+  if(groups&&this.byActor.get(actor).values().next().value.sharePose){
+   const skeleton=this.byActor.get(actor).values().next().value.skinAsset.skeleton;
+   let bucket=groups.get(skeleton);if(!bucket)groups.set(skeleton,bucket=new Map());
+   const words=new Uint32Array(palette.buffer,palette.byteOffset,palette.length);let key=2166136261;
+   for(let i=0;i<words.length;i++)key=Math.imul(key^words[i],16777619);
+   const candidate=bucket.get(key);
+   if(candidate){const old=new Uint32Array(candidate.palette.buffer,candidate.palette.byteOffset,candidate.palette.length);let equal=old.length===words.length;
+    for(let i=0;equal&&i<words.length;i++)if(old[i]!==words[i])equal=false;
+    if(equal)pose=candidate;
+   }
+   if(!pose)pose={palette:palette.slice()};
+   if(!candidate)bucket.set(key,pose);
+  }
+  pose??={palette:palette.slice()};
+  if(previous){previous.frame=frame;previous.sample=sample;previous.pose=pose;}
+  else poses.set(actor,{frame,sample,pose});
  }
  poseFor(mesh){
   const actor=mesh.skinActor,external=this.externalPoses?.get(actor);
@@ -131,7 +159,7 @@ export class SkinningManager{
    if(main&&r.animation?.isDeferred?.(m.skinActor)&&items.every(item=>{const mat=item.actant.transform.update();return !skinSphereVisible(main,mat,0)||(wallCones.length&&sphereOccludedByBoxCones(wallCones,mat,0));})){
     let envelope;if(blend?.fromBlend||blend?.toBlend){const list=motionClips(c.clip,blend),key=motionClipsKey(list),cache=base.graphEnvelopes??(base.graphEnvelopes=new Map());if(!cache.has(key)){if(cache.size>=32)cache.delete(cache.keys().next().value);cache.set(key,clipSkinEnvelope(base.skeleton,list[0],base.usedJoints,null,list.slice(1)));}envelope=cache.get(key);}else{const from=blend?.fromClip;let envelopes=base.clipEnvelopes??(base.clipEnvelopes=new WeakMap());if(from){const pairs=base.blendEnvelopes??=new WeakMap();let bySource=pairs.get(c.clip);if(!bySource)pairs.set(c.clip,bySource=new WeakMap());envelopes=bySource;}const envelopeKey=from??c.clip;envelope=envelopes.get(envelopeKey);if(envelope===undefined){envelope=clipSkinEnvelope(base.skeleton,c.clip,base.usedJoints,from);envelopes.set(envelopeKey,envelope);}}
     if(envelope){const radius=(envelope.offset+envelope.scale*(base.radius+(weights?morphRadius(base.morph,weights):0)))*(1+1e-5)+1e-6;
-     let wallRejected=false;const needed=items.some(item=>{const t=item.actant.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}const worldRadius=radius*scale.value;if(skinSphereVisible(main,mat,worldRadius)){if(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius))return true;wallRejected=true;}return item.castShadows!==false&&item.material.alphaMode!=='blend'&&shadowPlanes.some(p=>skinSphereVisible(p,mat,worldRadius));});
+     let wallRejected=false;const needed=items.some(item=>{const t=item.actant.transform,mat=t.update();const scale=this.#worldScale(t,mat);const worldRadius=radius*scale;if(skinSphereVisible(main,mat,worldRadius)){if(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius))return true;wallRejected=true;}return item.castShadows!==false&&item.material.alphaMode!=='blend'&&shadowPlanes.some(p=>skinSphereVisible(p,mat,worldRadius));});
      if(!needed){lodStats.skinCullingCandidates++;lodStats.skinCulledMeshes++;lodStats.skinCulledBaseVertices+=base.vertexCount;lodStats.skinCPUEarlyRejected++;if(wallRejected)lodStats.skinWallRejected++;if(!m.culled){m.culled=true;changed=true;}continue;}
     }
    }
@@ -145,9 +173,9 @@ export class SkinningManager{
    let level=0,pixels=0,visible=!main,shadow=false,relativeExtent=Infinity;
    if(main||useLOD||useMorphLOD){
     let byPose=bounds.get(base);if(!byPose)bounds.set(base,byPose=new Map());let byWeights=byPose.get(pose);if(!byWeights)byPose.set(pose,byWeights=new Map());let bound=byWeights.get(rawKey);if(bound===undefined){const extent=weights?morphRadius(base.morph,weights):0;bound={radius:skinRadius(base.radius+extent,pose.palette,base.usedJoints),extent};byWeights.set(rawKey,bound);}const {radius,extent}=bound;if(useMorphLOD)relativeExtent=extent/Math.max(1e-9,base.radius+extent);
-    for(const item of items){const t=item.actant.transform,mat=t.update();let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}
-     if(useLOD||useMorphLOD)pixels=Math.max(pixels,skinProjectedPixels(mat,radius,cam,scale.value));
-     if(main){const worldRadius=radius*scale.value;visible ||= skinSphereVisible(main,mat,worldRadius)&&(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius));
+    for(const item of items){const t=item.actant.transform,mat=t.update();const scale=this.#worldScale(t,mat);
+     if(useLOD||useMorphLOD)pixels=Math.max(pixels,skinProjectedPixels(mat,radius,cam,scale));
+     if(main){const worldRadius=radius*scale;visible ||= skinSphereVisible(main,mat,worldRadius)&&(!wallCones.length||!sphereOccludedByBoxCones(wallCones,mat,worldRadius));
       if(!visible&&!shadow&&item.castShadows!==false&&item.material.alphaMode!=='blend')for(const planes of shadowPlanes)if(skinSphereVisible(planes,mat,worldRadius)){shadow=true;break;}
      }
     }
@@ -168,12 +196,13 @@ export class SkinningManager{
   for(const slot of this.slots)if(!used.has(slot)){this.freeOutput(slot);this.slots.delete(slot);}
   return changed;
  }
+ #worldScale(t,mat){let scale=this.worldScales.get(t);if(!scale||scale.version!==t.version){scale={version:t.version,value:skinWorldScale(mat)};this.worldScales.set(t,scale);}return scale.value;}
  releaseMesh(m){if(!this.meshes.delete(m))return false;const r=this.r;const actorMeshes=this.byActor.get(m.skinActor);actorMeshes?.delete(m);if(!actorMeshes?.size)this.externalPoses?.delete(m.skinActor);r.meshes.delete(m);if(this.shared.delete(m)){const slot=m.slot;if(slot){slot.members.delete(m);if(!slot.members.size){this.freeOutput(slot);this.slots.delete(slot);}m.slot=null;}}else this.freeOutput(m);m.skinAsset.refs--;r.world.touch();return true;}
  releaseAsset(a){if(!this.assets.has(a)||a.refs||a.lodParent)return false;for(const l of a.levels??[]){for(const b of [l.vertex,l.index,l.influence,l.morphBuffer])this.lodAssetBytes-=b?.size??0;delete l.lodParent;this.releaseAsset(l);}this.assets.delete(a);if(a.morph)this.morphAssetCount--;for(const b of [a.vertex,a.index,a.influence,a.morphBuffer])if(b)this.r.resources.release(b);return true;}
  prune(){for(const m of this.meshes)if(m.skinActor.destroyed)this.releaseMesh(m);}
  prepare(){const r=this.r;this.pending.length=0;if(!this.assets.size&&!this.meshes.size){if(this.stats.skinBytes)this.stats={skinMeshes:0,skinDispatches:0,skinVertices:0,skinUploadBytes:0,skinPaletteBytes:0,skinFullPaletteEquivalentBytes:0,skinPaletteUploadBytes:0,skinFullPaletteUploadEquivalentBytes:0,skinBytes:0,morphMeshes:0,morphBytes:0,skinSharedActors:0,skinSharedSlots:0,skinSharedOutputBytes:0,skinSharedIndependentBytes:0,skinMorphLODDispatches:0,skinMorphLODSkippedEntries:0,...this.lodStats};return;}let upload=0,paletteUpload=0,fullPaletteUpload=0,vertices=0,morphLODDispatches=0,morphLODSkippedEntries=0;const seen=new Set();for(const b of r.batches.values()){const m=b.mesh;if(!m.skinAsset||seen.has(m))continue;seen.add(m);const a=m.skinAsset,c=m.skinActor.getComponent('animator');if(c?.enabled&&c.skeleton!==a.skeleton)throw Error('Skin skeleton changed');const pose=this.poseFor(m);const suppressed=!!m.morphLODOff,modeChanged=suppressed!==!!m.lastMorphLODOff;const weights=suppressed?null:m.morphState?.sample(c?.enabled?c.clip:null,r.animation?.getSampleTime(m.skinActor)??0,r.animation?.getBlendSample?.(m.skinActor)),morphChanged=!!weights&&(!m.lastWeights||weights.some((v,i)=>v!==m.lastWeights[i]));if(pose===m.lastPose&&!morphChanged&&!modeChanged)continue;m.lastMorphLODOff=suppressed;if(suppressed){morphLODDispatches++;morphLODSkippedEntries+=a.morph.entries;if(!m.plainSkinGroup)m.plainSkinGroup=makeGroup(r.device,this.pipeline,0,[buf(a.vertex),buf(a.influence),buf(m.palette),buf(m.vertex)]);}if(pose!==m.lastPose){m.lastPose=pose;const layout=a.paletteLayout;if(layout&&!layout.contiguous&&(!this.paletteScratch||this.paletteScratch.length<layout.count*16))this.paletteScratch=new Float32Array(layout.count*16);const data=skinPaletteData(pose.palette,layout,this.paletteScratch);r.device.queue.writeBuffer(m.palette,0,data);upload+=data.byteLength;paletteUpload+=data.byteLength;fullPaletteUpload+=pose.palette.byteLength;}if(morphChanged){if(!m.lastWeights)m.lastWeights=weights.slice();else m.lastWeights.set(weights);r.device.queue.writeBuffer(m.morphWeights,0,weights);upload+=weights.byteLength;}vertices+=m.vertexCount;this.pending.push(m);m.radius=skinRadius(a.radius+(weights?morphRadius(a.morph,weights):0),pose.palette,a.usedJoints);}
  const changed=new Set(this.pending);let cast=false;for(const b of r.batches.values())if(changed.has(b.mesh)){b.versions.fill(-1);cast ||= b.castShadows;}if(cast)r.casterRevision++;
- let bytes=0,morphBytes=0,morphMeshes=0;for(const a of this.assets)for(const b of [a.vertex,a.index,a.influence,a.morphBuffer])if(b)bytes+=b.size;for(const a of this.assets)morphBytes+=a.morphBuffer?.size??0;let outputBytes=0,logicalBytes=0,sharedActors=0,paletteBytes=0,fullPaletteBytes=0;for(const m of this.meshes){if(m.sharePose){if(m.slot){sharedActors++;logicalBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);}continue;}outputBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);paletteBytes+=m.palette.size;fullPaletteBytes+=m.skinAsset.skeleton.jointCount*64;morphBytes+=m.morphWeights?.size??0;if(m.morphWeights)morphMeshes++;}for(const m of this.slots){outputBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);paletteBytes+=m.palette.size;fullPaletteBytes+=m.skinAsset.skeleton.jointCount*64;morphBytes+=m.morphWeights?.size??0;if(m.morphWeights)morphMeshes++;}let sharedOutputBytes=0;for(const m of this.slots)sharedOutputBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);this.stats={skinMeshes:seen.size,skinDispatches:this.pending.length,skinVertices:vertices,skinUploadBytes:upload,skinPaletteBytes:paletteBytes,skinFullPaletteEquivalentBytes:fullPaletteBytes,skinPaletteUploadBytes:paletteUpload,skinFullPaletteUploadEquivalentBytes:fullPaletteUpload,skinBytes:bytes+outputBytes,morphBytes,morphMeshes,skinSharedActors:sharedActors,skinSharedSlots:this.slots.size,skinSharedOutputBytes:sharedOutputBytes,skinSharedIndependentBytes:logicalBytes,skinMorphLODDispatches:morphLODDispatches,skinMorphLODSkippedEntries:morphLODSkippedEntries,...this.lodStats};}
+ let bytes=0,morphBytes=0,morphMeshes=0;for(const a of this.assets)for(const b of [a.vertex,a.index,a.influence,a.morphBuffer])if(b)bytes+=b.size;for(const a of this.assets)morphBytes+=a.morphBuffer?.size??0;let outputBytes=0,logicalBytes=0,sharedActors=0,paletteBytes=0,fullPaletteBytes=0,sharedOutputBytes=0;for(const m of this.meshes){if(m.sharePose){if(m.slot){sharedActors++;logicalBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);}continue;}outputBytes+=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);paletteBytes+=m.palette.size;fullPaletteBytes+=m.skinAsset.skeleton.jointCount*64;morphBytes+=m.morphWeights?.size??0;if(m.morphWeights)morphMeshes++;}for(const m of this.slots){const size=m.vertex.size+m.palette.size+(m.morphWeights?.size??0);outputBytes+=size;sharedOutputBytes+=size;paletteBytes+=m.palette.size;fullPaletteBytes+=m.skinAsset.skeleton.jointCount*64;morphBytes+=m.morphWeights?.size??0;if(m.morphWeights)morphMeshes++;}this.stats={skinMeshes:seen.size,skinDispatches:this.pending.length,skinVertices:vertices,skinUploadBytes:upload,skinPaletteBytes:paletteBytes,skinFullPaletteEquivalentBytes:fullPaletteBytes,skinPaletteUploadBytes:paletteUpload,skinFullPaletteUploadEquivalentBytes:fullPaletteUpload,skinBytes:bytes+outputBytes,morphBytes,morphMeshes,skinSharedActors:sharedActors,skinSharedSlots:this.slots.size,skinSharedOutputBytes:sharedOutputBytes,skinSharedIndependentBytes:logicalBytes,skinMorphLODDispatches:morphLODDispatches,skinMorphLODSkippedEntries:morphLODSkippedEntries,...this.lodStats};}
  render(encoder){if(!this.pending.length)return;const pass=encoder.beginComputePass({label:'GPU Skinning'});let pipeline=null;for(const m of this.pending){const p=m.morphState&&!m.morphLODOff?this.morphPipeline:this.pipeline;if(p!==pipeline){pass.setPipeline(p);pipeline=p;}pass.setBindGroup(0,m.morphLODOff?m.plainSkinGroup:m.skinGroup);pass.dispatchWorkgroups(Math.ceil(m.vertexCount/64));}pass.end();this.pending.length=0;}
  async readMesh(m){if(!this.meshes.has(m)||m.culled||!m.lastPose)throw Error('Skin not rendered');m=this.resolveMesh(m);const r=this.r,u=GPUBufferUsage,staging=r.resources.buffer('skin audit readback',m.vertex.size,u.MAP_READ|u.COPY_DST);try{const enc=r.device.createCommandEncoder();enc.copyBufferToBuffer(m.vertex,0,staging,0,m.vertex.size);r.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);const result=new Float32Array(staging.getMappedRange()).slice();staging.unmap();return result;}finally{r.resources.release(staging);}}
 }

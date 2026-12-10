@@ -256,8 +256,8 @@ fn surfaceORM(uv:vec2f)->vec3f{
 }
 `;
 export const normalWGSL = /* wgsl */ `
-fn surfaceNormal(inputNormal:vec3f,pos:vec3f,uv:vec2f)->vec3f{
- var n=normalize(inputNormal);
+fn surfaceNormalUnit(inputNormal:vec3f,pos:vec3f,uv:vec2f)->vec3f{
+ var n=inputNormal;
  if(material.maps.x>0.5){
    // Uniform material branch: derivatives precede per-fragment tests.
    let dx=dpdx(pos);let dy=dpdy(pos);let ux=dpdx(uv);let uy=dpdy(uv);
@@ -286,6 +286,7 @@ fn surfaceNormal(inputNormal:vec3f,pos:vec3f,uv:vec2f)->vec3f{
  }
  return n;
 }
+fn surfaceNormal(inputNormal:vec3f,pos:vec3f,uv:vec2f)->vec3f{return surfaceNormalUnit(normalize(inputNormal),pos,uv);}
 `;
 export const directBRDFWGSL = /* wgsl */ `
 const PI:f32=3.14159265;
@@ -356,16 +357,20 @@ fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{re
 @fragment fn fs(v:VOut)->@location(0) vec4f{
  let baseSample=textureSample(baseTexture,baseSampler,v.uv);
  var base=baseSample.rgb*material.factor.rgb*v.color.rgb;
- var emission=material.emission.rgb;
- if(material.emission.w>0.5){emission*=textureSample(emissiveTexture,baseSampler,v.uv).rgb;}
- let orm=surfaceORM(v.uv);
- var metal=clamp(material.surface.x*orm.b,0.0,1.0);var rough=clamp(material.surface.y*orm.g,0.045,1.0);
+ var emission=material.emission.rgb;var orm=vec3f(1.0);
+ var metal=0.0;var rough=1.0;
  var specular=material.specular;
  let specMode=material.specularParams.x;
- if(material.specularParams.y>0.5){specular.w*=textureSample(specularTexture,baseSampler,v.uv).a;}
- if(material.specularParams.z>0.5){let specSample=textureSample(specularColorTexture,baseSampler,v.uv);specular=vec4f(specular.rgb*specSample.rgb,specular.w);if(specMode==2.0){rough=clamp(1.0-(1.0-material.surface.y)*specSample.a,0.045,1.0);}}
+ // Uniform material branch; unlit output uses none of these lighting maps.
+ if(material.surface.w<=0.5){
+   if(material.emission.w>0.5){emission*=textureSample(emissiveTexture,baseSampler,v.uv).rgb;}
+   orm=surfaceORM(v.uv);
+   metal=clamp(material.surface.x*orm.b,0.0,1.0);rough=clamp(material.surface.y*orm.g,0.045,1.0);
+   if(material.specularParams.y>0.5){specular.w*=textureSample(specularTexture,baseSampler,v.uv).a;}
+   if(material.specularParams.z>0.5){let specSample=textureSample(specularColorTexture,baseSampler,v.uv);specular=vec4f(specular.rgb*specSample.rgb,specular.w);if(specMode==2.0){rough=clamp(1.0-(1.0-material.surface.y)*specSample.a,0.045,1.0);}}
+ }
  let meshNormal=normalize(v.normal);var n=meshNormal;
- if(material.maps.x<0.0){n=worldNormal(instances[v.instanceId].model,textureSample(normalTexture,baseSampler,v.uv).xyz*2.0-1.0);}else{n=surfaceNormal(v.normal,v.pos,v.uv);}
+ if(material.maps.x<0.0){n=worldNormal(instances[v.instanceId].model,textureSample(normalTexture,baseSampler,v.uv).xyz*2.0-1.0);}else{n=surfaceNormalUnit(meshNormal,v.pos,v.uv);}
  // Opt-in opaque water: two periodic analytic normal waves; fade unresolved frequencies.
  if(material.surface.w==0.125||material.surface.w==0.375){
    let p=(v.pos.xz+vec2f(environment.sh[5].w,environment.sh[6].w))/16.0;
@@ -439,11 +444,13 @@ fn customSurface(base:vec3f,worldPosition:vec3f,uv:vec2f,normal:vec3f)->vec3f{re
  else if(weight<1.0){result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao*(1.0-weight);}`:`if(environment.params.w>0.5){if(environment.params.x>0.0){result+=environmentLight(n,eye,base,metal,rough,ao,v.pos,material.surface.w<0.0,reflectance);}}else{result+=base*camera.ambient.rgb*(1.0-metal*0.7)*ao;}`}
  if(camera.sun.w>0.0 && !bakedSun){let l=normalize(-camera.sun.xyz);var shade=1.0;if(v.receive>0.5 && dot(n,l)>0.0){shade=sunShadowFactor(camera.options.z,v.pos,biasNormal,l)${lightmapped?"*staticVisibility":""};}result+=directLighting(n,eye,l,base,metal,rough,camera.sunColor.rgb*camera.sun.w,matte,reflectance)*shade;}
  var lightCount=camera.options.x;var listOffset=0u;var useList=false;
- if(clusters.grid.w>0u){listOffset=clusterOffset(v.clip.xy,v.pos);let count=clusterLists[listOffset];if(count<=CLUSTER_CAPACITY){lightCount=count;useList=true;}}
- for(var i=0u;i<lightCount;i++){var lightIndex=i;if(useList){lightIndex=clusterLists[listOffset+1u+i];}let light=lights[lightIndex];let delta=light.position.xyz-v.pos;let d2=max(dot(delta,delta),0.01);let dist=sqrt(d2);let l=delta/dist;
+ if(lightCount>0u && clusters.grid.w>0u){listOffset=clusterOffset(v.clip.xy,v.pos);let count=clusterLists[listOffset];if(count<=CLUSTER_CAPACITY){lightCount=count;useList=true;}}
+ for(var i=0u;i<lightCount;i++){var lightIndex=i;if(useList){lightIndex=clusterLists[listOffset+1u+i];}let light=lights[lightIndex];let delta=light.position.xyz-v.pos;let d2=max(dot(delta,delta),0.01);let dist=sqrt(d2);
+   if(light.position.w>0.0 && dist>=light.position.w){continue;}
+   let l=delta/dist;if(!(dot(n,l)>0.0)){continue;}
    let attenuation=pow(max(1.0-pow(dist/light.position.w,4.0),0.0),2.0)/d2;
    var cone=1.0;if(light.params.x>0.5){cone=smoothstep(light.direction.w,light.params.y,dot(-l,light.direction.xyz));}
-   if(attenuation*cone>0.0 && dot(n,l)>0.0){var shade=1.0;var slot=u32(light.params.z);if(v.receive>0.5 && slot>0u){if(light.params.x<0.5){slot+=pointFace(-delta);}shade=shadowFactor(slot,v.pos,biasNormal,l);}result+=directLighting(n,eye,l,base,metal,rough,light.color.rgb*light.color.w*attenuation*cone,matte,reflectance)*shade;}
+   if(attenuation*cone>0.0){var shade=1.0;var slot=u32(light.params.z);if(v.receive>0.5 && slot>0u){if(light.params.x<0.5){slot+=pointFace(-delta);}shade=shadowFactor(slot,v.pos,biasNormal,l);}result+=directLighting(n,eye,l,base,metal,rough,light.color.rgb*light.color.w*attenuation*cone,matte,reflectance)*shade;}
  }
  result=applyFog(result,v.pos);
  return vec4f(result,outputAlpha);

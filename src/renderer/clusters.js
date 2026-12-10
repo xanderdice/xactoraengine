@@ -85,7 +85,7 @@ export class ClusterManager {
         const positions=r.lightData;
         this.cached=!!(this.active&&this.cache&&this.valid&&positions&&this.cachedParams.every((v,i)=>v===this.u[i]));
         if(this.cached)for(let i=0;i<count&&this.cached;i++)for(let j=0;j<4;j++)if(positions[i*16+j]!==this.cachedPositions[i*4+j]){this.cached=false;break;}
-        if(!this.active||!this.cache)this.valid=false;
+        if(!this.cached)this.valid=false;
         if(!this.cached)this.device.queue.writeBuffer(this.uniform,0,this.data);
         this.dispatches=0;
     }
@@ -93,13 +93,13 @@ export class ClusterManager {
         if(!this.active||this.cached)return;
         const p=encoder.beginComputePass({label:'Clustered light assignment'});p.setPipeline(this.pipeline);p.setBindGroup(0,this.computeGroup);p.dispatchWorkgroups(Math.ceil(this.count/64));p.end();this.dispatches=1;
         const positions=this.r.lightData,count=this.u[19];
-        this.valid=!!(this.cache&&positions);
-        if(this.valid){
+        if(this.cache&&positions){
             if(this.cachedPositions.length<count*4)this.cachedPositions=new Float32Array(positions.length/4);
             this.cachedParams.set(this.u);
             for(let i=0;i<count;i++)for(let j=0;j<4;j++)this.cachedPositions[i*4+j]=positions[i*16+j];
         }
     }
+    submitted(){if(this.dispatches)this.valid=!!(this.cache&&this.r.lightData);}
     async measure(){
         if(!this.active)return {clusters:0,overflow:0,averageCandidates:0,maxCandidates:0};
         const count=this.count,bytes=this.listBytes;

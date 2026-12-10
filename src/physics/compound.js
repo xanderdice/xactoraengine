@@ -1,3 +1,4 @@
+import {maxAxisScale} from '../core/math.js';
 // Immutable local-space compound shape assets. Each instance owns only transformed proxies.
 const assets=new WeakSet();
 const vec=(value,label,positive=false)=>{
@@ -17,7 +18,7 @@ export function cookCompound(parts){
 }
 export function compoundShape(asset,m){
     if(!assets.has(asset))throw Error('Compound collider requires a cooked asset');
-    const center=[m[12],m[13],m[14]],half=[0,0,0],scale=Math.max(Math.hypot(m[0],m[1],m[2]),Math.hypot(m[4],m[5],m[6]),Math.hypot(m[8],m[9],m[10]));
+    const center=[m[12],m[13],m[14]],half=[0,0,0],scale=maxAxisScale(m);
     const parts=asset.parts.map((p,partIndex)=>{
         const o=p.offset,offset=[m[0]*o[0]+m[4]*o[1]+m[8]*o[2],m[1]*o[0]+m[5]*o[1]+m[9]*o[2],m[2]*o[0]+m[6]*o[1]+m[10]*o[2]];
         const radius=p.type==='sphere'?p.radius*scale:undefined,h=p.halfExtents;

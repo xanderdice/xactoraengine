@@ -1,3 +1,0 @@
-# Continuidad 0.9.155
-
-Leer AGENTS.md (solo lectura), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP y [EDITOR_09155](EDITOR_09155.md). Se amplía el espacio Scripts a MD/TXT y edición authored de JSON con validación de escena/prefab y recarga del editor. Mantener protección de archivos administrados, guardado por hash, un único módulo de editor de texto y runtime Worker único. Marcas de dependencias JS por referencias authored y separadores activos durante Play. Último checkpoint físico del runtime .146; pruebas de UI con GPU simulada, sin nueva certificación física.

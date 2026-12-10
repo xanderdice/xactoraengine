@@ -1,5 +1,0 @@
-# Continuidad 0.9.111
-
-Base 0.9.110 íntegra salvo laboratorio, pruebas, versión y documentación. Consultar AGENTS.md (solo lectura), CODING_RULES.md, COORDINATES.md, [EDITOR_09111.md](EDITOR_09111.md), [CONTINUITY_09110.md](CONTINUITY_09110.md), ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md. AGENTS SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`. START.bat puerto 8918. Sin validation/ ni nuevas dependencias.
-
-Operador exige que Hz de script y FPS de presentación sean independientes. Corregido selector del laboratorio. Node 934/934, sintaxis 279, Chromium runtime-entry con prueba de controles aprobada; otras suites Chromium no repetidas. Matriz CPU 16/16 aprobada. Hardware real pendiente. No modificar núcleo sin evidencia de problema; pendiente interpolación de Transform authored no físico y validación visual. Mantener API Actant, `onUpdate()` sin argumentos, `this.dt` y tasas vs setters absolutos. Física externa/WASM aplazados, DDGI no autorizado, demás gates y decisiones sin cambios.

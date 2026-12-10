@@ -9,7 +9,7 @@ export function renderMobility(c,ignoreStaticOverride=false) {
     if (c.mobility==='static'&&!ignoreStaticOverride) return 'static';
     for (let e=c.actant;e;e=e.parent) {
         const body=e.getComponent('rigidbody');
-        if (body && body.type!=='static' || e.getComponent('script') || (e.getComponent('characterController') || e.getComponent('character'))) return 'dynamic';
+        if (body && body.type!=='static' || e.getComponent('script') || e.getComponent('character')) return 'dynamic';
         if (e.getComponent('render')?.mobility==='dynamic') return 'dynamic';
     }
     return 'static';

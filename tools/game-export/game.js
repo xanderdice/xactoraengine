@@ -7,7 +7,7 @@ $('stop').hidden=!preview||embedded;
 document.querySelector('nav').hidden=embedded;
 if(embedded){document.body.dataset.embedded='';status.hidden=true;}
 const parentOrigin=embedded&&document.referrer?new URL(document.referrer).origin:null;
-function notify(state){if(parentOrigin)parent.postMessage({type:'xe-preview-state',state},parentOrigin);}
+function notify(state){if(parentOrigin)parent.postMessage({type:'xe-preview-state',state,...(state==='error'?{error:status.textContent.slice(0,4096)}:{})},parentOrigin);}
 function report(error){status.hidden=false;status.textContent=error.message??String(error);console.error(error);}
 function refresh(){
     const disabled=busy||failed||!game||!!game.engine.deviceLoss;

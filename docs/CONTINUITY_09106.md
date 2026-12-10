@@ -1,3 +1,0 @@
-# Continuidad 0.9.106
-
-AGENTS.md solo lectura, SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`. Consultar [checkpoint vigente](EDITOR_09106.md), CODING_RULES.md, COORDINATES.md, ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md, README y CHANGELOG. START.bat puerto 8918. Extraer en carpeta nueva y comprobar Ayuda → Acerca de: 0.9.106. Probar apertura/cambio de escenas y sincronización de .mat compartido, después Ayuda → Auditar editor. Dos auditorías físicas 0.9.105 aprobadas. No iniciar vistas ortográficas, timeline ni Path Tracing Baker. Priorizar integración gameplay/juego mínimo, consolidación acotada y estabilidad física/móvil. No declarar 1.0 estable. ZIP sin validation/.

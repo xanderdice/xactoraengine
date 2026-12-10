@@ -1,3 +1,0 @@
-# Continuidad 0.9.152
-
-Leer AGENTS.md (sólo lectura; hash obligatorio), CODING_RULES, COORDINATES, README, CHANGELOG, PROJECT_DECISIONS_HISTORY, ROADMAP, [EDITOR_09152](EDITOR_09152.md) y contratos anteriores. .152 añade el espacio Scripts contextual en `editor/script-editor.js`; no modifica el núcleo. Preservar exclusión de espacios, borradores y protección de escritura. No añadir dependencias, parser externo ni arquitectura paralela sin aprobación. Worker único según EDITOR_09148; no recuperar gameplay local. Último informe físico aprobado .146; validar Scripts/Play en equipo real. Pendientes generales: residencia CPU y expulsión de assets, componentes complejos, sonido audible, sesiones prolongadas y móviles.

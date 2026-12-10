@@ -83,9 +83,11 @@ export class ProjectSession {
         const viewport=editorViewport===undefined?{}:{editorViewport:structuredClone(editorViewport)};
         const prepared=serialized&&this.request===projectRequest;
         const snapshot=prepared?document:serialized?JSON.parse(document):takeOwnership?document:structuredClone(document);
+        // Capture the scene name now, not when an earlier queued write finishes.
+        const {path,scene:name}=current;
         return this.enqueueWrite(async()=>{
             try{
-                const data={project:current.path,name:current.scene,summaryOnly:true,...viewport};
+                const data={project:path,name,summaryOnly:true,...viewport};
                 // Injected request adapters keep receiving ordinary documents.
                 const entry=prepared?await this.request('sceneSave',data,undefined,snapshot):await this.request('sceneSave',{...data,document:snapshot});
                 current.scenes=current.scenes.map(scene=>scene.name===entry.name?entry:scene);

@@ -13,14 +13,14 @@ export function pointFace(d) {
     return x>=y && x>=z ? (d[0]>=0?0:1) : y>=z ? (d[1]>=0?2:3) : (d[2]>=0?4:5);
 }
 const finite = (v, fallback, min, max) => Number.isFinite(v) ? Math.min(max,Math.max(min,v)) : fallback;
-export function shadowViews(light, position, direction, center, resolution, cameraFar) {
+export function shadowViews(light, position, direction, center, resolution, cameraFar, distanceScale=1) {
     const range = finite(light.range,10,.05,1e5);
     const near = finite(light.shadowNear,Math.min(.1,range*.05),.001,range*.5);
     const dir = normalize(direction);
     if (Math.hypot(...dir)<.001 && light.type !== 'point') return [];
     if(light.type==='directional') {
         // Stable, camera-target-centered orthographic coverage. CSM is a later upgrade.
-        const extent=finite(light.shadowDistance,Math.min(cameraFar,40),1,1e5);
+        const extent=Math.max(1,finite(light.shadowDistance,Math.min(cameraFar,40),1,1e5)*distanceScale);
         const up=Math.abs(dir[1])>.99?[0,0,1]:[0,1,0];
         const right=normalize(cross(dir,up)), vertical=cross(right,dir);
         const texel=2*extent/resolution;
@@ -43,9 +43,9 @@ export function shadowViews(light, position, direction, center, resolution, came
 }
 // Practical split scheme; each slice is enclosed by a rotation-independent
 // sphere. Overlap covers the preceding slice's final 10% for cross-fading.
-export function directionalCascades(light,direction,camera,resolution,count) {
+export function directionalCascades(light,direction,camera,resolution,count,distanceScale=1) {
     const {eye,view,proj,near,far}=camera;
-    const end=Math.min(far,finite(light.shadowDistance,Math.min(far,40),1,1e5));
+    const end=Math.min(far,Math.max(1,finite(light.shadowDistance,Math.min(far,40),1,1e5)*distanceScale));
     if(!(end>near)||!(proj[0]>0&&proj[5]>0)||count<2)return [];
     const lambda=finite(light.shadowSplitLambda,.75,0,1),dir=normalize(direction);
     if(Math.hypot(...dir)<.001)return [];
@@ -103,27 +103,31 @@ export function shadowBatchBounds(data,count,stride,b=new Float64Array(7)){
     for(let i=0;i<count;i++)if(!extendShadowBounds(b,data,i*stride+20))return null;
     return b;
 }
-export function shadowBatchOutside(b,planes){
-    if(!b)return false;
+// -1: whole batch rejected; 0: GPU must decide; 1: singleton guaranteed
+// to pass all six GPU acceptance planes. The same f32 rounding guard is
+// applied in both directions; non-finite/uncertain values fail open.
+export function shadowBatchRelation(b,planes,singleton=false){
+    if(!b)return 0;
+    let accepted=singleton;
     for(let i=0;i<24;i+=4){
         const x=planes[i],y=planes[i+1],z=planes[i+2],w=planes[i+3];
         const a=x*b[x>=0?3:0],c=y*b[y>=0?4:1],d=z*b[z>=0?5:2];
         const upper=a+c+d+w+b[6];
-        // Bound rounding uncertainty at large coordinates; do not reject
-        // near a plane where the shader's f32 dot might disagree.
         const margin=1e-5*(1+Math.abs(a)+Math.abs(c)+Math.abs(d)+Math.abs(w)+b[6]);
-        if(Number.isFinite(upper)&&upper < -margin)return true;
+        if(Number.isFinite(upper)&&upper < -margin)return -1;
+        if(!Number.isFinite(upper)||upper<=margin)accepted=false;
     }
-    return false;
+    return accepted?1:0;
 }
+export function shadowBatchOutside(b,planes){return shadowBatchRelation(b,planes)===-1;}
 const equal = (a,b) => a && a.every((v,i)=>v===b[i]);
 export class ShadowManager {
     constructor(renderer) {
         this.renderer=renderer; this.device=renderer.device; this.resources=renderer.resources;
         this.enabled=true; this.resolution=1024; this.maxViews=MAX_SHADOW_VIEWS;
-        this.softness=1; this.bias=.001; this.normalBias=.025; this.strength=1; this.cache=true;this.coarseCulling=true;this.coarseRejected=0;this.coarseInstances=0;
-        this.views=[]; this.pending=[]; this.data=new Float32Array(MAX_SHADOW_VIEWS*24+4);this.cascades=[];
-        this.layers=0; this.size=0; this.drawCalls=0; this.dispatches=0; this.dropped=0; this.cached=0;this.spatiallyCached=0;
+        this.softness=1; this.bias=.001; this.normalBias=.025; this.strength=1; this.cache=true;this.coarseCulling=true;this.directSingletons=true;this.directDraws=0;this.coarseRejected=0;this.coarseInstances=0;
+        this.views=[]; this.pending=[]; this.data=new Float32Array(MAX_SHADOW_VIEWS*24+4);this.cascades=[];this.dataWords=new Uint32Array(this.data.buffer);
+        this.layers=0; this.size=0;this.uniformUploads=0;this.uniformUploadBytes=0;this.uploadedData=null; this.drawCalls=0; this.dispatches=0; this.dropped=0; this.cached=0;this.spatiallyCached=0;
         this.noLOD=this.resources.buffer('shadow rigid LOD policy',32,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,new Uint32Array(8));
         this.uniform=this.resources.buffer('shadow sampling data',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
         this.sampler=this.device.createSampler({compare:'less-equal',magFilter:'linear',minFilter:'linear',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'});
@@ -141,10 +145,10 @@ export class ShadowManager {
         let cascades=[];
         if(light.type==='directional'&&this.camera){
             const requested=Math.floor(finite(light.shadowCascades,1,1,3));
-            cascades=directionalCascades(light,direction,this.camera,this.requestedSize,Math.min(requested,Math.floor(limit-this.pending.length)));
+            cascades=directionalCascades(light,direction,this.camera,this.requestedSize,Math.min(requested,Math.floor(limit-this.pending.length)),this.distanceScale??1);
             if(cascades.length)this.cascades=cascades;
         }
-        const matrices=cascades.length?cascades.map(c=>c.vp):shadowViews(light,position,direction,this.center,this.requestedSize,this.far);
+        const matrices=cascades.length?cascades.map(c=>c.vp):shadowViews(light,position,direction,this.center,this.requestedSize,this.far,this.distanceScale??1);
         if(!matrices.length)return 0;
         const slot=this.pending.length+1;
         for(let i=0;i<matrices.length;i++) this.pending.push({maskBake,directional:light.type==='directional',soft:directionalSoftShadow(light,matrices[i],this.requestedSize),key:`${light.actant.id}:${i}`,vp:matrices[i],bias:finite(light.shadowBias,this.bias,0,.05)*(cascades[i]?.biasScale??1),normalBias:finite(light.shadowNormalBias,this.normalBias,0,10),softness:finite(light.shadowSoftness,this.softness,0,4),strength:finite(light.shadowStrength,this.strength,0,1)});
@@ -166,10 +170,10 @@ export class ShadowManager {
     }
     resetBatch(b) { if(b.shadow)b.shadow.groups.clear(); }
     prepare(casterRevision) {
-        this.allocate();this.data.fill(0);this.cached=0;this.spatiallyCached=0;this.drawCalls=0;this.dispatches=0;this.coarseRejected=0;this.coarseInstances=0;
+        this.allocate();this.data.fill(0);this.uniformUploads=0;this.uniformUploadBytes=0;this.cached=0;this.spatiallyCached=0;this.drawCalls=0;this.dispatches=0;this.coarseRejected=0;this.coarseInstances=0;this.directDraws=0;
         const n=this.pending.length, r=this.renderer, u=GPUBufferUsage;
         while(this.views.length>n){const v=this.views.pop();this.resources.release(v.camera); for(const b of r.batches.values())b.shadow?.groups.delete(v);}
-        if(!n){for(const b of r.batches.values())this.releaseBatch(b);return;}
+        if(!n){for(const b of r.batches.values())this.releaseBatch(b);this.resources.release(this.singletonIndex);this.singletonIndex=null;return;}
         for(let i=0;i<n;i++) {
             const p=this.pending[i];let v=this.views[i];
             if(!v){v={camera:this.resources.buffer('shadow camera',CAMERA_BYTES,u.UNIFORM|u.COPY_DST),data:new ArrayBuffer(CAMERA_BYTES),valid:false};this.views[i]=v;}
@@ -181,14 +185,23 @@ export class ShadowManager {
             const spatial=unchanged&&this.coarseCulling&&v.casterRevision+1===casterRevision&&r.shadowTransformRevision===casterRevision&&v.planes&&shadowBatchOutside(r.shadowTransformBounds,v.planes);
             v.dirty=!unchanged||(v.casterRevision!==casterRevision&&!spatial);
             if(spatial)this.spatiallyCached++;
-            if(v.dirty){const f=new Float32Array(v.data);f.set(p.vp,0);frustumPlanes(p.vp,f.subarray(20,44));new Uint32Array(v.data)[57]=1;const wind=this.renderer.environment?.wind;if(wind){const main=this.renderer.cameraF;f.set(main.subarray(16,20),16);f.set([main[3],main[7],main[11],main[15]],44);f.set(main.subarray(CAMERA_BASE_BYTES/4,CAMERA_BASE_BYTES/4+wind.gpuLength),CAMERA_BASE_BYTES/4);}this.device.queue.writeBuffer(v.camera,0,v.data,0,wind?CAMERA_BASE_BYTES+wind.gpuLength*4:v.data.byteLength);}
+            if(v.dirty){v.valid=false;const f=new Float32Array(v.data);f.set(p.vp,0);frustumPlanes(p.vp,f.subarray(20,44));new Uint32Array(v.data)[57]=1;const wind=this.renderer.environment?.wind;if(wind){const main=this.renderer.cameraF;f.set(main.subarray(16,20),16);f.set([main[3],main[7],main[11],main[15]],44);f.set(main.subarray(CAMERA_BASE_BYTES/4,CAMERA_BASE_BYTES/4+wind.gpuLength),CAMERA_BASE_BYTES/4);}this.device.queue.writeBuffer(v.camera,0,v.data,0,wind?CAMERA_BASE_BYTES+wind.gpuLength*4:v.data.byteLength);}
             else this.cached++;
             v.key=p.key;v.maskBake=p.maskBake;v.vp=p.vp;v.casterRevision=casterRevision;
             this.data.set(p.vp,i*20);this.data.set([p.bias,p.normalBias,p.softness,p.strength],i*20+16);
             this.data.set(p.soft,MAX_SHADOW_VIEWS*20+4+i*4);
         }
         if(this.cascades.length){const offset=MAX_SHADOW_VIEWS*20;this.data.set(this.cascades.map(c=>c.split),offset);this.data[offset+3]=this.cascades.length;}
-        this.device.queue.writeBuffer(this.uniform,0,this.data);
+        // Sampling data is independent of the depth-cache revision. Skip the
+        // native write only when the entire f32 payload is bit-identical.
+        const words=this.dataWords,previous=this.uploadedData;
+        let changed=!previous;
+        if(previous)for(let i=0;i<words.length;i++)if(words[i]!==previous[i]){changed=true;break;}
+        if(changed){
+            this.device.queue.writeBuffer(this.uniform,0,this.data);
+            (this.uploadedData??=new Uint32Array(words.length)).set(words);
+            this.uniformUploads++;this.uniformUploadBytes+=this.data.byteLength;
+        }
     }
     render(encoder) {
         const r=this.renderer,u=GPUBufferUsage;
@@ -198,25 +211,40 @@ export class ShadowManager {
             for(const b of r.batches.values()) {
                 if(!b.castShadows)continue;
                 if(v.maskBake&&b.items.every(c=>this.staticCasters.has(c)))continue;
+                let direct=false;
                 if(this.coarseCulling){
                     if(b.shadowBounds===undefined||b.shadowBoundsDirty){b.shadowBounds=shadowBatchBounds(b.data,b.items.length,r.instanceStride/4,b.shadowBounds??undefined);b.shadowBoundsDirty=false;}
-                    if(shadowBatchOutside(b.shadowBounds,planes)){this.coarseRejected++;this.coarseInstances+=b.items.length;continue;}
+                    const relation=shadowBatchRelation(b.shadowBounds,planes,this.directSingletons&&b.items.length===1);
+                    if(relation===-1){this.coarseRejected++;this.coarseInstances+=b.items.length;continue;}
+                    direct=relation===1;
                 }
-                if(!b.shadow)b.shadow={visible:this.resources.buffer('shadow visible indices',b.capacity*4,u.STORAGE),args:this.resources.buffer('shadow indirect args',INDIRECT_BYTES,u.STORAGE|u.INDIRECT|u.COPY_DST,indirectData(b.mesh.indexCount)),groups:new Map()};
+                if(!b.shadow)b.shadow={groups:new Map()};
                 const s=b.shadow;
-                const masked=b.material.alphaMode==='mask',lod=b.wind&&b.lod?.spec.impostor?b.lod.params:this.noLOD;
-                if(!s.groups.has(v)||s.groups.get(v).lod!==lod){
-                    const common=[buf(v.camera),buf(b.instances,b.items.length*r.instanceStride),buf(s.visible)];
-                    s.groups.set(v,{lod,compute:makeGroup(this.device,r.compute,0,[...common,buf(s.args)]),depth:makeGroup(this.device,masked?r.maskedShadowPipeline:r.shadowPipeline,0,masked?common:[...common,buf(lod)])});
+                if(direct){
+                    this.singletonIndex??=this.resources.buffer('shadow singleton index',4,u.STORAGE|u.COPY_DST,new Uint32Array(1));
+                }else if(!s.visible){
+                    s.visible=this.resources.buffer('shadow visible indices',b.capacity*4,u.STORAGE);
+                    s.args=this.resources.buffer('shadow indirect args',INDIRECT_BYTES,u.STORAGE|u.INDIRECT|u.COPY_DST,indirectData(b.mesh.indexCount));
                 }
-                encoder.clearBuffer(s.args,4,4);batches.push(b);
+                const masked=b.material.alphaMode==='mask',lod=b.wind&&b.lod?.spec.impostor?b.lod.params:this.noLOD;
+                const visible=direct?this.singletonIndex:s.visible,previous=s.groups.get(v);
+                if(!previous||previous.lod!==lod||previous.direct!==direct){
+                    const common=[buf(v.camera),buf(b.instances,b.items.length*r.instanceStride),buf(visible)];
+                    s.groups.set(v,{lod,direct,compute:direct?null:makeGroup(this.device,r.compute,0,[...common,buf(s.args)]),depth:makeGroup(this.device,masked?r.maskedShadowPipeline:r.shadowPipeline,0,masked?common:[...common,buf(lod)])});
+                }
+                if(!direct)encoder.clearBuffer(s.args,4,4);
+                batches.push(b);
             }
-            if(batches.length){const c=encoder.beginComputePass({label:'Shadow frustum culling'});c.setPipeline(r.compute);for(const b of batches){c.setBindGroup(0,b.shadow.groups.get(v).compute);c.dispatchWorkgroups(Math.ceil(b.items.length/64));this.dispatches++;}c.end();}
+            let c=null;
+            for(const b of batches){const group=b.shadow.groups.get(v);if(group.direct)continue;if(!c){c=encoder.beginComputePass({label:'Shadow frustum culling'});c.setPipeline(r.compute);}c.setBindGroup(0,group.compute);c.dispatchWorkgroups(Math.ceil(b.items.length/64));this.dispatches++;}
+            c?.end();
             const pass=encoder.beginRenderPass({label:'Shadow depth',colorAttachments:[],depthStencilAttachment:{view:v.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});
             let pipeline=null;
-            for(const b of batches){const next=meshPipeline(r,b.material.alphaMode==='mask'?r.maskedShadowPipeline:r.shadowPipeline,b.mesh);if(next!==pipeline){pass.setPipeline(next);pipeline=next;}if(b.material.alphaMode==='mask')pass.setBindGroup(1,b.material.shadowGroup);pass.setBindGroup(0,b.shadow.groups.get(v).depth);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexedIndirect(b.shadow.args,0);this.drawCalls++;}
-            pass.end();v.valid=true;
+            for(const b of batches){const next=meshPipeline(r,b.material.alphaMode==='mask'?r.maskedShadowPipeline:r.shadowPipeline,b.mesh),group=b.shadow.groups.get(v);if(next!==pipeline){pass.setPipeline(next);pipeline=next;}if(b.material.alphaMode==='mask')pass.setBindGroup(1,b.material.shadowGroup);pass.setBindGroup(0,group.depth);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);if(group.direct){pass.drawIndexed(b.mesh.indexCount,1);this.directDraws++;}else pass.drawIndexedIndirect(b.shadow.args,0);this.drawCalls++;}
+            pass.end();
         }
     }
-    stats() {return {shadowViews:this.views.length,shadowCachedViews:this.cached,shadowSpatiallyCachedViews:this.spatiallyCached,shadowDrawCalls:this.drawCalls,shadowCoarseRejectedBatches:this.coarseRejected,shadowCoarseRejectedInstances:this.coarseInstances,shadowDispatches:this.dispatches,shadowMapBytes:this.size*this.size*this.layers*4,shadowDroppedLights:this.dropped,shadowCascades:this.cascades.length||Number(this.pending.some(p=>p.directional)),shadowCascadeSplits:this.cascades.map(c=>c.split),shadowCascadeTexelMeters:this.cascades.map(c=>c.texel),shadowPCSSViews:this.pending.filter(p=>p.soft[0]>0).length};}
+    // Depth is reusable only after the enclosing command buffer is submitted.
+    submitted(){for(const v of this.views)if(v.dirty)v.valid=true;}
+    stats() {return {shadowViews:this.views.length,shadowCachedViews:this.cached,shadowSpatiallyCachedViews:this.spatiallyCached,shadowDrawCalls:this.drawCalls,shadowDirectDraws:this.directDraws,shadowCoarseRejectedBatches:this.coarseRejected,shadowCoarseRejectedInstances:this.coarseInstances,shadowDispatches:this.dispatches,shadowUniformUploads:this.uniformUploads,shadowUniformUploadBytes:this.uniformUploadBytes,shadowMapBytes:this.size*this.size*this.layers*4,shadowDroppedLights:this.dropped,shadowCascades:this.cascades.length||Number(this.pending.some(p=>p.directional)),shadowCascadeSplits:this.cascades.map(c=>c.split),shadowCascadeTexelMeters:this.cascades.map(c=>c.texel),shadowPCSSViews:this.pending.filter(p=>p.soft[0]>0).length};}
 }

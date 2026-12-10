@@ -38,6 +38,16 @@ function materialTextures(fallback, texture, normal, orm, lightmap, ao, emission
     if (specularColor) textures.push(specularColor);
     return textures;
 }
+// One synchronous binding transaction may reference the same texture in
+// several slots or groups. Reuse its identical default view within that
+// transaction only; a replacement or rollback never retains a cached view.
+function materialViewResolver(){
+    const views=new Map();
+    return texture=>{
+        if(!views.has(texture))views.set(texture,texture.createView());
+        return views.get(texture);
+    };
+}
 // Slots are derived from resident batches; no world scan on transform edits.
 function releaseInstanceSlots(renderer,b){
     for(const c of b.items){const t=c.actant.transform;if(renderer.instanceSlots?.get(t)?.b===b)renderer.instanceSlots.delete(t);}
@@ -53,20 +63,34 @@ function meshUV2(geometry){
     return uv2;
 }
 function publishMesh(renderer,geometry,bounds,vertex,index,uv2Buffer,{autoLOD=false,lodOptions={},consumeGeometry=false},vertexStride=32){
-    const mesh={id:renderer.nextId++,vertex,index,vertexStride,indexCount:geometry.indices.length,vertexCount:geometry.vertices.length/8,indexFormat:geometry.indices instanceof Uint32Array?'uint32':'uint16',radius:geometry.radius,bounds,lodErrorRatio:geometry.lodErrorRatio};
+    const mesh={
+        id:renderer.nextId++,
+        vertex,
+        index,
+        vertexStride,
+        indexCount:geometry.indices.length,
+        vertexCount:geometry.vertices.length/8,
+        indexFormat:geometry.indices instanceof Uint32Array?'uint32':'uint16',
+        radius:geometry.radius,
+        bounds,
+        lodErrorRatio:geometry.lodErrorRatio
+    };
     if(uv2Buffer)mesh.uv2=uv2Buffer;
     if(isSolidBoxGeometry(geometry))mesh.solidBox=true;
     renderer.meshes.add(mesh);
-    if(autoLOD)mesh.lodReady=geometry.uv2&&lodOptions.allowUV2!==true?Promise.resolve([]):renderer.generateLOD(mesh,geometry,lodOptions,consumeGeometry).catch(error=>{mesh.lodError=String(error.message||error);return [];});
+    if(autoLOD)mesh.lodReady=geometry.uv2&&lodOptions.allowUV2!==true?Promise.resolve([]):renderer.generateLOD(mesh,geometry,lodOptions,consumeGeometry).catch(error=>{
+        mesh.lodError=String(error.message||error);
+        return [];
+    });
     return mesh;
 }
 export class Renderer {
-    constructor(device, canvas, world, stableVisibility=true) {
+    constructor(device, canvas, world, stableVisibility=true, memoryHint) {
         this.device = device;
         this.canvas = canvas;
         this.world = world;
         this.resources = new Resources(device);
-        this.resourcePolicy=new ResourcePolicy(this.resources);
+        this.resourcePolicy=new ResourcePolicy(this.resources,memoryHint);
         this.profiler = new GPUProfiler(device,this.resources);
         this.cpuProfiler = new CPUFrameProfiler();
         this.skinning=new SkinningManager(this);
@@ -113,6 +137,7 @@ export class Renderer {
         this.cameraF = new Float32Array(this.cameraData);
         this.cameraU = new Uint32Array(this.cameraData);
         this.lightData = new Float32Array(INITIAL_LIGHTS * 16);
+        this.lightUploadedCount=0;
         this.maxLocalLights = 4096;
         this.revision = -1;
         this.instanceStride = STRIDE;
@@ -142,7 +167,13 @@ export class Renderer {
         const [c, m, sh] = await Promise.all([module(cullingWGSL, 'culling'), module(renderWGSL, 'PBR'), module(shadowWGSL, 'shadow depth')]);
         const vertex={module:m,entryPoint:'vs',buffers:[vertexLayouts[32]]};
         const layout=pbrLayout(d);
-        const descriptor={layout,vertex,fragment:{module:m,entryPoint:'fs',targets:[{format:'rgba16float'}]},primitive:{topology:'triangle-list',cullMode:'none'},depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'less'}};
+        const descriptor={
+            layout,
+            vertex,
+            fragment:{module:m,entryPoint:'fs',targets:[{format:'rgba16float'}]},
+            primitive:{topology:'triangle-list',cullMode:'none'},
+            depthStencil:{format:'depth32float',depthWriteEnabled:true,depthCompare:'less'}
+        };
         const blend={color:{srcFactor:'src-alpha',dstFactor:'one-minus-src-alpha',operation:'add'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha',operation:'add'}};
         this.pbrDescriptor=descriptor;this.pbrBlend=blend;this.customPipelines=new Map();
         const mask=await module(maskedShadowWGSL,'Masked shadow');
@@ -157,17 +188,39 @@ export class Renderer {
             d.createComputePipelineAsync({layout:this.visibilityLayout,compute:{module:c,entryPoint:'main'}}),
             variants(descriptor),
             variants({...descriptor,fragment:{...descriptor.fragment,targets:[{format:'rgba16float',blend}]},depthStencil:{...descriptor.depthStencil,depthWriteEnabled:false}}),
-            variants({layout:shadowLayout,vertex:{module:sh,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
-            variants({layout:maskLayout,vertex:{module:mask,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:2,offset:24,format:'float32x2'}]}]},fragment:{module:mask,entryPoint:'fs',targets:[]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil}),
+            variants({
+            layout:shadowLayout,
+            vertex:{module:sh,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'}]}]},
+            primitive:descriptor.primitive,
+            depthStencil:descriptor.depthStencil
+        }),
+            variants({
+            layout:maskLayout,
+            vertex:{module:mask,entryPoint:'vs',buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:'float32x3'},{shaderLocation:2,offset:24,format:'float32x2'}]}]},
+            fragment:{module:mask,entryPoint:'fs',targets:[]},
+            primitive:descriptor.primitive,
+            depthStencil:descriptor.depthStencil
+        }),
             variants({...descriptor,vertex:{...vertex,constants:{USE_WIND:1}}}),
-            variants({label:"Rigid occluder depth",layout:occluderLayout,vertex:{module:sh,entryPoint:"rigid",buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:"float32x3"}]}]},primitive:descriptor.primitive,depthStencil:descriptor.depthStencil})
+            variants({
+            label:"Rigid occluder depth",
+            layout:occluderLayout,
+            vertex:{module:sh,entryPoint:"rigid",buffers:[{arrayStride:32,attributes:[{shaderLocation:0,offset:0,format:"float32x3"}]}]},
+            primitive:descriptor.primitive,
+            depthStencil:descriptor.depthStencil
+        })
         ]);
         await this.skinning.init(module);
         this.environment = new EnvironmentManager(this);
         this.clusters = new ClusterManager(this);
         await this.clusters.init(module);
         const skyModule=await module(skyWGSL,'HDR sky');
-        this.skyPipeline=await d.createRenderPipelineAsync({layout:'auto',vertex:{module:skyModule,entryPoint:'vs'},fragment:{module:skyModule,entryPoint:'fs',targets:[{format:'rgba16float'}]},depthStencil:{format:'depth32float',depthWriteEnabled:false,depthCompare:'equal'}});
+        this.skyPipeline=await d.createRenderPipelineAsync({
+            layout:'auto',
+            vertex:{module:skyModule,entryPoint:'vs'},
+            fragment:{module:skyModule,entryPoint:'fs',targets:[{format:'rgba16float'}]},
+            depthStencil:{format:'depth32float',depthWriteEnabled:false,depthCompare:'equal'}
+        });
         this.shadows = new ShadowManager(this);
         this.occlusion = new OcclusionManager(this);
         this.lod = new LODManager(this);
@@ -201,7 +254,12 @@ export class Renderer {
         }
         if(width*height*8>budget)throw Object.assign(Error('Lightmap exceeds texture budget'),{code:'TEXTURE_BUDGET'});
         const pixels=new Uint16Array(width*height*4);
-        for(let i=0,j=0;i<pixels.length;i+=4,j+=3){pixels[i]=half(rgb[j]);pixels[i+1]=half(rgb[j+1]);pixels[i+2]=half(rgb[j+2]);pixels[i+3]=shadowMask===null||shadowMask[j/3]===1?0x3c00:0;}
+        for(let i=0,j=0;i<pixels.length;i+=4,j+=3){
+            pixels[i]=half(rgb[j]);
+            pixels[i+1]=half(rgb[j+1]);
+            pixels[i+2]=half(rgb[j+2]);
+            pixels[i+3]=shadowMask===null||shadowMask[j/3]===1?0x3c00:0;
+        }
         return this.textureManager.create({format:textureFormat(97),levels:[{width,height,data:new Uint8Array(pixels.buffer)}]},{owner});
     }
     // Shared native format selection for standalone and regional lightmaps.
@@ -226,7 +284,13 @@ export class Renderer {
         return this.createLightmap(width,height,pixels,{format,owner});
     }
     get bakingLights(){return this._bakingLights??'autobake';}
-    set bakingLights(mode){if(!['autobake','off'].includes(mode))throw Error('bakingLights must be autobake or off');if(mode!==this.bakingLights){this._bakingLights=mode;this.world.touch();}}
+    set bakingLights(mode){
+        if(!['autobake','off'].includes(mode))throw Error('bakingLights must be autobake or off');
+        if(mode!==this.bakingLights){
+            this._bakingLights=mode;
+            this.world.touch();
+        }
+    }
     // Caller supplies authored total irradiance and explicit receiver charts.
     // Null uninstalls; stale inputs automatically fall back to realtime.
     setDirectBake(config){
@@ -243,7 +307,13 @@ export class Renderer {
         if(actant.world!==this.world||!c||actant.destroyed)throw Error('Lightmap chart requires a render receiver in this world');
         if(rect!==null&&(!c.material?.instanceAtlas||!c.mesh||!bakedReceiver(c,c.mesh,'autobake',windStrength(c)>0)))throw Error('Lightmap chart requires a static atlas receiver');
         if(worldMatrix!==null&&(worldMatrix.length!==16||!Array.from(worldMatrix).every(Number.isFinite)))throw Error('Invalid authored lightmap placement');
-        const chart=rect===null?null:Object.freeze({rect:Object.freeze(lightmapRect(c.material.lightmap,rect)),matrix:Object.freeze(Array.from(worldMatrix??actant.transform.update())),origin:worldMatrix===null?this.world.origin:Object.freeze([0,0,0]),material:c.material,mesh:c.mesh});
+        const chart=rect===null?null:Object.freeze({
+            rect:Object.freeze(lightmapRect(c.material.lightmap,rect)),
+            matrix:Object.freeze(Array.from(worldMatrix??actant.transform.update())),
+            origin:worldMatrix===null?this.world.origin:Object.freeze([0,0,0]),
+            material:c.material,
+            mesh:c.mesh
+        });
         actant.updateComponent('render',{lightmapChart:chart});
     }
     async prepareLightmapPipeline(instanceAtlas=false){
@@ -254,11 +324,20 @@ export class Renderer {
             const d=this.device,base=this.pbrDescriptor;let m,validation;
             this.irradianceSampler??=d.createSampler({magFilter:"linear",minFilter:"linear",mipmapFilter:"nearest",addressModeU:"clamp-to-edge",addressModeV:"clamp-to-edge",maxAnisotropy:1});
             d.pushErrorScope('validation');
-            try{m=d.createShaderModule({code:pbrShader(true,instanceAtlas),label:instanceAtlas?'PBR instanced irradiance atlas':'PBR baked indirect irradiance'});}finally{validation=await d.popErrorScope();}
+            try{
+                m=d.createShaderModule({code:pbrShader(true,instanceAtlas),label:instanceAtlas?'PBR instanced irradiance atlas':'PBR baked indirect irradiance'});
+            }finally{
+                validation=await d.popErrorScope();
+            }
             if(validation)throw Error(validation.message);
             const info=await m.getCompilationInfo(),errors=info.messages.filter(x=>x.type==='error');
             if(errors.length)throw Error(errors.map(x=>`${x.lineNum}: ${x.message}`).join('\n'));
-            const pipeline=await createVertexVariants(this,{...base,layout:pbrLayout(d,GPUShaderStage,instanceAtlas?this.lightmapPipeline:this.pipeline,instanceAtlas),vertex:{...base.vertex,module:m,buffers:[...base.vertex.buffers,{arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}]},fragment:{...base.fragment,module:m}});
+            const pipeline=await createVertexVariants(this,{
+                ...base,
+                layout:pbrLayout(d,GPUShaderStage,instanceAtlas?this.lightmapPipeline:this.pipeline,instanceAtlas),
+                vertex:{...base.vertex,module:m,buffers:[...base.vertex.buffers,{arrayStride:8,attributes:[{shaderLocation:3,offset:0,format:'float32x2'}]}]},
+                fragment:{...base.fragment,module:m}
+            });
             if(this.disposed)throw Error('Renderer disposed');return this[key]=pipeline;
         })();
         const task=this[taskKey];try{return await task;}catch(error){if(this[taskKey]===task)this[taskKey]=null;throw error;}
@@ -272,27 +351,52 @@ export class Renderer {
     createLightmapVariant(base,atlas){
         if(!this.materials.has(base)||base.lightmap||base.water||base.customPipeline||base.alphaMode!=='opaque'||base.data[7]>.5)throw Error('Regional lightmap requires an opaque lit base material');
         const a=base.data,[texture,normal,orm]=base.textures;
-        return this.createMaterial({color:a.subarray(0,4),metallic:a[4],roughness:a[5],emissive:a[6],emissiveColor:a.subarray(16,19),emissiveMap:base.emissiveMap,workflow:base.workflow,specularFactor:a[SPECULAR_FACTOR],specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),specularMap:base.specularMap,specularColorMap:base.specularColorMap,weatherExposure:base.weatherExposure,lightingModel:a[7]<0?'lambert':'pbr',specularAA:a[7]===.25,texture,normalMap:a[8]?normal:null,ormMap:(a[9]&1)?orm:null,aoMap:base.aoMap,normalScale:a[10],aoStrength:a[11],alphaMode:base.alphaMode,alphaCutoff:base.alphaCutoff,lightmap:{texture:atlas,instanced:true}});
+        return this.createMaterial({
+            color:a.subarray(0,4),
+            metallic:a[4],
+            roughness:a[5],
+            emissive:a[6],
+            emissiveColor:a.subarray(16,19),
+            emissiveMap:base.emissiveMap,
+            workflow:base.workflow,
+            specularFactor:a[SPECULAR_FACTOR],
+            specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),
+            specularMap:base.specularMap,
+            specularColorMap:base.specularColorMap,
+            weatherExposure:base.weatherExposure,
+            lightingModel:a[7]<0?'lambert':'pbr',
+            specularAA:a[7]===.25,
+            texture,
+            normalMap:a[8]?normal:null,
+            ormMap:(a[9]&1)?orm:null,
+            aoMap:base.aoMap,
+            normalScale:a[10],
+            aoStrength:a[11],
+            alphaMode:base.alphaMode,
+            alphaCutoff:base.alphaCutoff,
+            lightmap:{texture:atlas,instanced:true}
+        });
     }
-    bindMaterial(material,lightmapped=false,pipeline=lightmapped?this.lightmapPipeline:this.pipeline) {
+    bindMaterial(material,lightmapped=false,pipeline=lightmapped?this.lightmapPipeline:this.pipeline,view=materialViewResolver()) {
         const [texture,normal,orm]=material.textures;
-        return makeGroup(this.device,pipeline,1,[buf(material.buffer),texture.createView(),this.sampler,normal.createView(),orm.createView(),(material.aoMap||this.whiteLinear).createView(),(material.emissiveMap||this.white).createView(),(material.specularMap||this.whiteLinear).createView(),(material.specularColorMap||this.white).createView(),...(lightmapped?[material.lightmap.createView(),this.irradianceSampler]:[])]);
+        return makeGroup(this.device,pipeline,1,[buf(material.buffer),view(texture),this.sampler,view(normal),view(orm),view(material.aoMap||this.whiteLinear),view(material.emissiveMap||this.white),view(material.specularMap||this.whiteLinear),view(material.specularColorMap||this.white),...(lightmapped?[view(material.lightmap),this.irradianceSampler]:[])]);
     }
     // Stage every dependent group before publishing any: TextureManager can
     // roll back a failed texture replacement without leaving stale GPU views.
-    buildMaterialGroups(material) {
-        const groups = { group: this.bindMaterial(material) };
-        if (material.lightmap) groups.lightmapGroup = this.bindMaterial(material, true);
+    buildMaterialGroups(material,view=materialViewResolver()) {
+        const groups = { group: this.bindMaterial(material,false,this.pipeline,view) };
+        if (material.lightmap) groups.lightmapGroup = this.bindMaterial(material,true,this.lightmapPipeline,view);
         if (material.alphaMode === 'mask') {
             groups.shadowGroup = makeGroup(this.device, this.maskedShadowPipeline, 1,
-                [buf(material.buffer), material.textures[0].createView(), this.sampler]);
+                [buf(material.buffer), view(material.textures[0]), this.sampler]);
         }
         return groups;
     }
     refreshTexture(handle) {
         const replacements = [];
+        let view;
         for (const m of this.materials) {
-            if (m.textures.includes(handle)) replacements.push([m, this.buildMaterialGroups(m)]);
+            if (m.textures.includes(handle)) replacements.push([m, this.buildMaterialGroups(m,view??=materialViewResolver())]);
         }
         for (const [m, groups] of replacements) {
             Object.assign(m, groups);
@@ -310,7 +414,18 @@ export class Renderer {
         specularColorMap = material.specularColorMap
     } = {}) {
         if (!this.materials.has(material)) throw Error('Material desconocido');
-        const a=material.data,mode=specularPolicy({workflow:material.workflow,metallic:a[4],specularFactor:a[SPECULAR_FACTOR],specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),ormMap,specularMap,specularColorMap,unlit:a[7]>.5,lightingModel:a[7]<0?'lambert':'pbr',water:material.water});
+        const a=material.data,mode=specularPolicy({
+            workflow:material.workflow,
+            metallic:a[4],
+            specularFactor:a[SPECULAR_FACTOR],
+            specularColor:a.subarray(SPECULAR_COLOR,SPECULAR_FACTOR),
+            ormMap,
+            specularMap,
+            specularColorMap,
+            unlit:a[7]>.5,
+            lightingModel:a[7]<0?'lambert':'pbr',
+            water:material.water
+        });
         if (material.directBake && (normalMap || ormMap || aoMap || specularMap || specularColorMap)) throw Error('Direct bake cannot use normal/ORM/AO maps');
         const old = { textures: material.textures, aoMap: material.aoMap, emissiveMap: material.emissiveMap, specularMap:material.specularMap,specularColorMap:material.specularColorMap };
         material.aoMap = aoMap || undefined;
@@ -352,7 +467,10 @@ export class Renderer {
             else{
                 vertex=this.resources.buffer('mesh vertices',vertices.length/8*stride,u.VERTEX|u.COPY_DST);
                 const scratch=new Uint8Array(VERTEX_CHUNK*stride);
-                for(let i=0;i<vertices.length/8;i+=VERTEX_CHUNK){const data=packVertices(vertices.subarray(i*8,(i+VERTEX_CHUNK)*8),stride,scratch);this.device.queue.writeBuffer(vertex,i*stride,data);}
+                for(let i=0;i<vertices.length/8;i+=VERTEX_CHUNK){
+                    const data=packVertices(vertices.subarray(i*8,(i+VERTEX_CHUNK)*8),stride,scratch);
+                    this.device.queue.writeBuffer(vertex,i*stride,data);
+                }
             }
             index=this.resources.buffer('mesh indices',geometry.indices.byteLength,u.INDEX|u.COPY_DST,geometry.indices);
             if(uv2)uv2Buffer=this.resources.buffer('mesh UV2',uv2.byteLength,u.VERTEX|u.COPY_DST,uv2);
@@ -383,10 +501,13 @@ export class Renderer {
                     let scratch=new Uint8Array(scratchBytes);
                     for(let i=0;i<vertices.length/8;i+=VERTEX_CHUNK){
                         const input=vertices.subarray(i*8,(i+VERTEX_CHUNK)*8),count=input.length/8;let data;
-                        if(options.packChunk){work.run('meshPackCopy',()=>new Float32Array(scratch.buffer).set(input));scratch=await options.packChunk(scratch,stride,count);data=scratch.subarray(0,count*stride);}
+                        if(options.packChunk){
+                            work.run('meshPackCopy',()=>new Float32Array(scratch.buffer).set(input));
+                            scratch=await options.packChunk(scratch,stride,count);
+                            data=scratch.subarray(0,count*stride);
+                        }
                         else data=work.run('meshPack',()=>packVertices(input,stride,scratch));
-                        work.run('meshUpload',()=>this.device.queue.writeBuffer(vertex,i*stride,data));
-                        const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+                        await this.resources.writeBufferAsync(vertex,i*stride,data,work,'meshUpload');
                     }
                 }finally{work.releaseDecoded(scratchBytes);}
             }
@@ -396,6 +517,7 @@ export class Renderer {
         }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{for(const b of [vertex,index,uv2Buffer])if(b)this.resources.release(b);}throw error;}
     }
     async generateLOD(mesh,geometry,options={},consumeGeometry=false){
+        if(this.lodJobs?.terminalError)throw this.lodJobs.terminalError;
         if(mesh.lod)return mesh.lod.meshes.slice(1);
         // UV2 reduction is restricted to verified affine rectangular charts.
         if(!!geometry.uv2!==!!mesh.uv2)return [];
@@ -404,13 +526,51 @@ export class Renderer {
         const policy=this.resourcePolicy, reservation=policy?.reserveLOD(staticLODBytes(geometry)*Math.min(3,options.ratios?.length??2));
         if(policy&&!reservation)return [];
         mesh.lodJob=Promise.resolve().then(()=>this.lodJobs.generate(geometry,options,consumeGeometry)).then(levels=>{
+            if(this.lodJobs?.terminalError)throw this.lodJobs.terminalError;
             if(this.disposed||mesh.lod||!this.meshes.has(mesh))return [];
             const meshes=[];
-            try{for(const g of levels){const bytes=staticLODBytes(g);if(reservation&&!reservation.canFit(bytes))break;const m=this.createMesh(g,{compactVertices:mesh.vertexStride!==32});meshes.push(m);reservation?.commit([m.vertex,m.index,m.uv2]);}if(meshes.length)this.lod.set(mesh,meshes,options.thresholds?.slice(0,meshes.length));return meshes;}
+            try{
+                for(const g of levels){
+                    const bytes=staticLODBytes(g);
+                    if(reservation&&!reservation.canFit(bytes))break;
+                    const m=this.createMesh(g,{compactVertices:mesh.vertexStride!==32});
+                    meshes.push(m);
+                    reservation?.commit([m.vertex,m.index,m.uv2]);
+                }
+                if(meshes.length)this.lod.set(mesh,meshes,options.thresholds?.slice(0,meshes.length));
+                return meshes;
+            }
             catch(error){for(const m of meshes){releaseStaticMesh(this,m);}throw error;}
         }).finally(()=>{reservation?.close();delete mesh.lodJob;});return mesh.lodJob;
     }
-    createMaterial({ water = false, color = water ? [.015,.07,.09,1] : [1, 1, 1, 1], metallic = 0, roughness = water ? .12 : .65, emissive = 0, emissiveColor = [0,0,0], emissiveMap = null, workflow = 'metallicRoughness', specularFactor = 1, specularColor = [1,1,1], specularMap = null, specularColorMap = null, weatherExposure = 0, unlit = false, lightingModel = 'pbr', texture = this.white, normalMap = null, ormMap = null, aoMap = null, specularAA = water || !!normalMap, normalScale = 1, aoStrength = 1, alphaMode = 'opaque', alphaCutoff = .5, textureStreaming = false, lightmap = null } = {}) {
+    createMaterial({
+        water = false,
+        color = water ? [.015,.07,.09,1] : [1, 1, 1, 1],
+        metallic = 0,
+        roughness = water ? .12 : .65,
+        emissive = 0,
+        emissiveColor = [0,0,0],
+        emissiveMap = null,
+        workflow = 'metallicRoughness',
+        specularFactor = 1,
+        specularColor = [1,1,1],
+        specularMap = null,
+        specularColorMap = null,
+        weatherExposure = 0,
+        unlit = false,
+        lightingModel = 'pbr',
+        texture = this.white,
+        normalMap = null,
+        ormMap = null,
+        aoMap = null,
+        specularAA = water || !!normalMap,
+        normalScale = 1,
+        aoStrength = 1,
+        alphaMode = 'opaque',
+        alphaCutoff = .5,
+        textureStreaming = false,
+        lightmap = null
+    } = {}) {
         const u = bufferUsage();
         const alpha=alphaPolicy(alphaMode,alphaCutoff);
         if(typeof water!=='boolean'||water&&(unlit||lightingModel!=='pbr'||metallic!==0||weatherExposure!==0||lightmap||alpha.mode!=='opaque'))throw Error('Water requires opaque nonmetallic realtime PBR without weather coating or lightmap');
@@ -430,7 +590,17 @@ export class Renderer {
             if(lightmap.direct===true&&(lightingModel!=='lambert'||normalMap||ormMap||aoMap||lightmap.instanced!==true||intensity!==1||blend!==1))throw Error('Direct lightmap requires Lambert, full strength, UV2 atlas and no normal/ORM/AO map');
         }
         const data = new Float32Array([color[0], color[1], color[2], color[3] ?? 1, metallic, roughness, emissive, lightingModel==='lambert'?-1:unlit?1:water?(specularAA ? .375 : .125):specularAA ? .25 : 0, Number(!!normalMap), Number(!!ormMap)+2*Number(!!aoMap), normalScale, aoStrength,alpha.code,alpha.cutoff,intensity,lightmap?.shadowMask===true?-2:lightmap?.direct===true?-blend:blend,...emissiveColor,Number(!!emissiveMap)+weatherExposure*.25,...specularColor,specularFactor,specMode,Number(!!specularMap),Number(!!specularColorMap),0,...(rect??[])]);
-        const material = { id: this.nextId++, alphaMode:alpha.mode, alphaCutoff:alpha.cutoff, textureStreaming, weatherExposure, water, workflow, data, buffer: this.resources.buffer('material', data.byteLength, u.UNIFORM | u.COPY_DST, data) };
+        const material = {
+            id: this.nextId++,
+            alphaMode:alpha.mode,
+            alphaCutoff:alpha.cutoff,
+            textureStreaming,
+            weatherExposure,
+            water,
+            workflow,
+            data,
+            buffer: this.resources.buffer('material', data.byteLength, u.UNIFORM | u.COPY_DST, data)
+        };
         if (lm) {
             material.lightmap = lm;
             material.directBake = lightmap.direct === true;
@@ -484,7 +654,12 @@ export class Renderer {
             if(errors.length)throw Error(errors.map(x=>`${x.lineNum}: ${x.message}`).join('\n'));
             if(validation)throw Error(validation.message);
             const blend=alpha.mode==='blend';
-            return createVertexVariants(this,{...base,vertex:{...base.vertex,module},fragment:{...base.fragment,module,targets:[{format:'rgba16float',...(blend?{blend:this.pbrBlend}:{})}]},depthStencil:{...base.depthStencil,depthWriteEnabled:!blend}});
+            return createVertexVariants(this,{
+                    ...base,
+                    vertex:{...base.vertex,module},
+                    fragment:{...base.fragment,module,targets:[{format:'rgba16float',...(blend?{blend:this.pbrBlend}:{})}]},
+                    depthStencil:{...base.depthStencil,depthWriteEnabled:!blend}
+                });
         })();this.customPipelines.set(key,task);}
         let pipeline;try{pipeline=await task;}catch(error){if(this.customPipelines.get(key)===task)this.customPipelines.delete(key);throw error;}
         const mat=this.createMaterial(options);mat.customPipeline=pipeline;return mat;
@@ -607,7 +782,15 @@ export class Renderer {
                 const u = bufferUsage();
                 if (capacity * STRIDE > this.device.limits.maxStorageBufferBindingSize)
                     throw Error('Instance batch exceeds GPU binding limit');
-                b = { ...g, capacity, data: new Float32Array(capacity * STRIDE / 4), versions: new Float64Array(capacity), instances: this.resources.buffer('instances', capacity * STRIDE, u.STORAGE | u.COPY_DST), visible: this.resources.buffer('visible indices', capacity * 4, u.STORAGE | (g.material.alphaMode==='blend'&&this.orderedTransparency?u.COPY_DST:0)), args: this.resources.buffer('indirect args', INDIRECT_BYTES, u.STORAGE | u.INDIRECT | u.COPY_DST | u.COPY_SRC, indirectData(g.mesh.indexCount)) };
+                b = {
+                    ...g,
+                    capacity,
+                    data: new Float32Array(capacity * STRIDE / 4),
+                    versions: new Float64Array(capacity),
+                    instances: this.resources.buffer('instances', capacity * STRIDE, u.STORAGE | u.COPY_DST),
+                    visible: this.resources.buffer('visible indices', capacity * 4, u.STORAGE | (g.material.alphaMode==='blend'&&this.orderedTransparency?u.COPY_DST:0)),
+                    args: this.resources.buffer('indirect args', INDIRECT_BYTES, u.STORAGE | u.INDIRECT | u.COPY_DST | u.COPY_SRC, indirectData(g.mesh.indexCount))
+                };
                 this.batches.set(key, b);
             }
             releaseInstanceSlots(this,b);
@@ -615,7 +798,10 @@ export class Renderer {
             for(let i=0;i<count;i++)slots.set(b.items[i].actant.transform,{b,i});
             b.retainInstances=reusable;
             b.lightmapped=g.lightmapped;
-            if(b.lightmapped&&g.material.instanceAtlas&&!b.atlasBuffer){b.atlasData=new Float32Array(b.capacity*4);b.atlasBuffer=this.resources.buffer('instance lightmap rects',b.capacity*16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);}
+            if(b.lightmapped&&g.material.instanceAtlas&&!b.atlasBuffer){
+                b.atlasData=new Float32Array(b.capacity*4);
+                b.atlasBuffer=this.resources.buffer('instance lightmap rects',b.capacity*16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+            }
             // Classify only on structural/component changes, not per frame.
             b.lodEligible=0;b.impostorEligible=0;
             for(let i=0;i<count;i++){
@@ -626,7 +812,7 @@ export class Renderer {
             this.lod?.release(b);
             b.occluderCount = g.items.reduce((n,c)=>n+Number(canOcclude(c)),0);
             this.occlusion.resetBatch(b);
-            b.versions.fill(-1);b.shadowBoundsDirty=true;
+            b.versions.fill(-1);b.shadowBoundsDirty=true;b.visibilityFrame=-1;
             b.fullInstanceUpload=true;b.dirtyIndices??=new Set();b.dirtyIndices.clear();
             this.shadows.resetBatch(b);
             b.computeGroup = g.material.alphaMode==='blend'&&this.orderedTransparency?null:makeGroup(this.device, this.compute, 0, [buf(this.cameraBuffer), buf(b.instances, count * STRIDE), buf(b.visible), buf(b.args)]);
@@ -684,6 +870,8 @@ export class Renderer {
                 const offset = start * STRIDE / 4, length = (end - start) * STRIDE / 4;
                 this.device.queue.writeBuffer(b.instances, start * STRIDE, b.data, offset, length);
                 if(b.atlasBuffer&&!lightingChanged){this.device.queue.writeBuffer(b.atlasBuffer,start*16,b.atlasData,start*4,(end-start)*4);atlasUploads+=(end-start)*16;}
+                if(b.lod)b.lod.cacheFrame=-1;
+                b.visibilityFrame=-1;
                 bytes += length * 4;if(b.castShadows)b.shadowBoundsDirty=true;if(b.wind){windBytes+=length*4;b.windBounds=null;}
                 start = -1;
             };
@@ -766,7 +954,17 @@ export class Renderer {
             for(const jobs of [this.impostors.pending,this.impostors.records])for(const job of jobs?.values()??[])
                 for(const h of eligible.get(job.material)??[])protectedHandles.add(h);
         }
-        const scan=this.textureStreamingScan={eligibleMaterials:eligible.size,protectedHandles:protectedHandles.size,checkedInstances:0,demandedHandles:0,fullDemandHandles:0,idleWaitingHandles:0,idleDemandHandles:0,aborted:false,changed:false};
+        const scan=this.textureStreamingScan={
+            eligibleMaterials:eligible.size,
+            protectedHandles:protectedHandles.size,
+            checkedInstances:0,
+            demandedHandles:0,
+            fullDemandHandles:0,
+            idleWaitingHandles:0,
+            idleDemandHandles:0,
+            aborted:false,
+            changed:false
+        };
         for(const h of protectedHandles)if(h.baseMip>h.requestedMip)demand.set(h,Infinity);
         if(!eligible.size&&!demand.size){this.textureIdleSince=null;this.textureManager.backingDemand=null;this.textureManager.backingLastTick=null;return false;}
         let checked=0;const eye=this.cameraF,view=this.view,scale=this.height*Math.abs(this.proj[5]);
@@ -777,7 +975,13 @@ export class Renderer {
             if(this.impostors?.enabled&&b.impostorEligible>0)pixels=Infinity;
             else for(let i=0;i<b.items.length;i++){
                 scan.checkedInstances=++checked;
-                if(checked>4096){scan.aborted=true;this.textureIdleSince=null;this.textureManager.backingDemand=null;this.textureManager.backingLastTick=null;return false;} // never use partial demand
+                if(checked>4096){
+                    scan.aborted=true;
+                    this.textureIdleSince=null;
+                    this.textureManager.backingDemand=null;
+                    this.textureManager.backingLastTick=null;
+                    return false;
+                } // never use partial demand
                 const j=i*(STRIDE/4),d=b.data,x=d[j+20]-eye[16],y=d[j+21]-eye[17],z=d[j+22]-eye[18];
                 const r=b.mesh.skinAsset?b.mesh.radius*skinWorldScale(b.items[i].actant.transform.update()):d[j+23];
                 // Skinning.prepare has updated the current pose bound.
@@ -809,6 +1013,7 @@ export class Renderer {
         const data=new Float32Array(capacity*16);data.set(this.lightData);this.lightData=data;
         const old=this.lightBuffer;
         this.lightBuffer=this.resources.buffer('lights',data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+        this.lightUploadedCount=0;
         for(const b of this.batches.values())b.renderGroup=this.lod.renderGroup(b);
         this.resources.release(old);
     }
@@ -829,6 +1034,11 @@ export class Renderer {
         this.shadows.staticCasters=bake?.staticCasters??null;
         if(bake){const {staticCasters,...report}=bake;report.validationMs=performance.now()-bakeStart;this.stats.directBake=report;}else this.stats.directBake=null;
         let count = 0, sun = false, localRegistered = 0, localCulled = 0, localOverflow = 0;
+        // The staging prefix mirrors the last successful upload, not a second retained light list.
+        // Invalidate before mutating it: interrupted preparation must never suppress a retry.
+        const uploaded=this.lightUploadedCount??0,previousLightBuffer=this.lightBuffer;
+        this.lightUploadedCount=0;
+        let lightDirty=false;
         this.lightLimit=Math.max(0,Math.min(Math.floor(this.maxLocalLights??4096),Math.floor((this.device.limits?.maxStorageBufferBindingSize??262144)/64),Math.floor((this.device.limits?.maxBufferSize??262144)/64)));
         for (const light of this.world.query('light')) {
             const color = light.color || [1, 1, 1], intensity = light.intensity ?? 1;
@@ -860,7 +1070,18 @@ export class Renderer {
                 const j = count++ * 16;
                 const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
                 const shadowSlot = this.shadows.register(light, position, direction);
-                this.lightData.set([mat[12], mat[13], mat[14], range, ...color, intensity, ...direction, Math.cos((light.outerAngle ?? 35) * Math.PI / 180), Number(light.type === 'spot'), Math.cos((light.innerAngle ?? 20) * Math.PI / 180), shadowSlot, 0], j);
+                const values=[mat[12], mat[13], mat[14], range, ...color, intensity, ...direction, Math.cos((light.outerAngle ?? 35) * Math.PI / 180), Number(light.type === 'spot'), Math.cos((light.innerAngle ?? 20) * Math.PI / 180), shadowSlot, 0];
+                if(!lightDirty){
+                    lightDirty=count>uploaded||this.lightBuffer!==previousLightBuffer||values.length!==16;
+                    // Object.is preserves signed zero; never assume NaN payloads are identical.
+                    for(let k=0;k<16&&!lightDirty;k++){
+                        const raw=values[k];
+                        if(typeof raw!=='number'){lightDirty=true;break;}
+                        const value=Math.fround(raw);
+                        lightDirty=Number.isNaN(value)||!Object.is(value,this.lightData[j+k]);
+                    }
+                }
+                if(lightDirty)this.lightData.set(values,j);
             }
         }
         f[55]=bake?.mask?2:Number(!!bake?.active);
@@ -882,8 +1103,9 @@ export class Renderer {
         const wind=this.environment.wind;
         if(wind){f.set(wind.gpuData.subarray(0,wind.gpuLength),CAMERA_BASE_BYTES/4);f[82]=this.height*Math.abs(this.proj[5]);}
         this.device.queue.writeBuffer(this.cameraBuffer,0,this.cameraData,0,wind?CAMERA_BASE_BYTES+wind.gpuLength*4:this.cameraData.byteLength);
-        if (count)
-            this.device.queue.writeBuffer(this.lightBuffer, 0, this.lightData, 0, count * 16);
+        if(count&&lightDirty)this.device.queue.writeBuffer(this.lightBuffer,0,this.lightData,0,count*16);
+        this.lightUploadedCount=count;
+        this.localLightUploadBytes=lightDirty?count*64:0;
         const lighting=this.environment?.prepare();
         this.clusters?.prepare(count,c.near??.1,c.far??1000);return lighting;
     }
@@ -901,45 +1123,99 @@ export class Renderer {
         const task=this.orderedVisibilityTask;try{await task;}finally{if(this.orderedVisibilityTask===task)this.orderedVisibilityTask=null;}
     }
     dispatchVisibility(encoder,pipeline,group,include=()=>true,label='GPU visibility',ordered=null) {
-        for(const b of this.batches.values())if(include(b)){encoder.clearBuffer(b.args,4,4); if(this.sampleThisFrame)encoder.clearBuffer(b.args,INDIRECT_FRUSTUM_OFFSET,4);}
+        let count=0;
+        for(const b of this.batches.values())if(include(b)){count++;encoder.clearBuffer(b.args,4,4);if(this.sampleThisFrame)encoder.clearBuffer(b.args,INDIRECT_FRUSTUM_OFFSET,4);}
+        if(!count)return 0;
         const pass=encoder.beginComputePass({label});let active=null;
         for(const b of this.batches.values())if(include(b)){
             const stable=this.stableVisibility&&ordered&&b.items.length>1,next=stable?ordered:pipeline;
             if(next!==active){pass.setPipeline(next);active=next;}
             pass.setBindGroup(0,group(b));pass.dispatchWorkgroups(stable?1:Math.ceil(b.items.length/64));
         }
-        pass.end();
+        pass.end();return count;
     }
     cull(encoder) {
-        const o=this.occlusion;
-        if(o.active)this.dispatchVisibility(encoder,o.filter,b=>o.groupsFor(b).filter,undefined,'GPU frustum + Hi-Z culling',o.orderedFilter);
-        else if(!this.orderedTransparency||this.opaqueBatches.length)this.dispatchVisibility(encoder,this.compute,b=>b.computeGroup,b=>!this.orderedTransparency||b.material.alphaMode!=='blend','GPU frustum culling',this.orderedCompute);
+        const o=this.occlusion,frame=this.renderSerial;
+        this.visibilityDispatches=0;this.visibilityCachedBatches=0;
+        if(o.active){
+            this.visibilityFrame=-1;
+            this.visibilityDispatches=this.dispatchVisibility(encoder,o.filter,b=>o.groupsFor(b).filter,undefined,'GPU frustum + Hi-Z culling',o.orderedFilter);
+            return;
+        }
+        if(this.orderedTransparency&&!this.opaqueBatches.length){this.visibilityFrame=-1;return;}
+        // Reuse only ordered, submitted pure-frustum results. Rebuilds and
+        // actual instance writes invalidate individual batches; camera cuts,
+        // sampling and Hi-Z invalidate the entire result.
+        const cacheable=this.visibilityCache!==false&&this.stableVisibility&&!!this.orderedCompute&&Number.isSafeInteger(frame)&&this.cameraF?.length>=44;
+        const planes=this.visibilityPlanes??(this.visibilityPlanes=new Float32Array(24));
+        let same=cacheable&&this.visibilityFrame===frame-1&&this.visibilitySubmittedFrame===frame-1&&this.visibilityCulling===this.culling&&this.visibilityOrdered===this.orderedTransparency;
+        if(cacheable)for(let i=0;i<24;i++){const value=this.cameraF[20+i];if(!Number.isFinite(value)||value!==planes[i])same=false;planes[i]=value;}
+        this.visibilityFrame=cacheable?frame:-1;this.visibilityCulling=this.culling;this.visibilityOrdered=this.orderedTransparency;
+        const pending=this.visibilityPending??(this.visibilityPending=new Set());pending.clear();
+        for(const b of this.batches.values()){
+            if(this.orderedTransparency&&b.material.alphaMode==='blend'){b.visibilityFrame=-1;continue;}
+            if(same&&!this.sampleThisFrame&&b.visibilityFrame===frame-1)this.visibilityCachedBatches++;
+            else pending.add(b);
+            b.visibilityFrame=cacheable?frame:-1;
+        }
+        this.visibilityDispatches=this.dispatchVisibility(encoder,this.compute,b=>b.computeGroup,b=>pending.has(b),'GPU frustum culling',this.orderedCompute);
+        pending.clear();
     }
     drawBatch(pass,b,args=b.args){
-        pass.setVertexBuffer(0,b.mesh.vertex);if(b.lightmapped)pass.setVertexBuffer(1,b.mesh.uv2);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexedIndirect(args,0);
+        pass.setVertexBuffer(0,b.mesh.vertex);
+        if(b.lightmapped)pass.setVertexBuffer(1,b.mesh.uv2);
+        pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);
+        pass.drawIndexedIndirect(args,0);
     }
     opaque(encoder) {
-        const pass = encoder.beginRenderPass({ label: 'HDR opaque', colorAttachments: [{ view: this.hdrView, clearValue: this.fogClear??this.clearColor, loadOp: 'clear', storeOp: 'store' }], depthStencilAttachment: { view: this.depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: this.postprocessing.depthNeeded||this.gizmos?.enabled?'store':'discard' } });
+        const pass = encoder.beginRenderPass({
+            label: 'HDR opaque',
+            colorAttachments: [{ view: this.hdrView, clearValue: this.fogClear??this.clearColor, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: { view: this.depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: this.postprocessing.depthNeeded||this.gizmos?.enabled?'store':'discard' }
+        });
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(2, this.shadows.group);
         pass.setBindGroup(3, this.clusters.renderGroup);
         let currentPipeline=this.pipeline;
         for (const b of this.opaqueBatches) {
-            const base=b.lightmapped?(b.atlasBuffer?this.atlasPipeline:this.lightmapPipeline):b.windActive?this.windPipeline:(b.material.customPipeline??this.pipeline),next=meshPipeline(this,base,b.mesh);if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}
+            const base=b.lightmapped?(b.atlasBuffer?this.atlasPipeline:this.lightmapPipeline):b.windActive?this.windPipeline:(b.material.customPipeline??this.pipeline),next=meshPipeline(this,base,b.mesh);
+            if(next!==currentPipeline){
+                pass.setPipeline(next);
+                currentPipeline=next;
+            }
             pass.setBindGroup(0, b.renderGroup);
             pass.setBindGroup(1, b.lightmapped?b.material.lightmapGroup:b.material.group);
             if(!this.lod.draw(pass,b,base,next))this.drawBatch(pass,b);
             else currentPipeline=null;
         }
         if(this.environment.enabled && this.environment.background){
-            if(this.skyRevision!==this.environment.revision){this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer)]);this.skyRevision=this.environment.revision;}
+            if(this.skyRevision!==this.environment.revision){
+                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer)]);
+                this.skyRevision=this.environment.revision;
+            }
             pass.setPipeline(this.skyPipeline);pass.setBindGroup(0,this.skyGroup);pass.draw(3);
         }
         if(this.transparentBatches.length){
             pass.setPipeline(this.blendPipeline);pass.setBindGroup(2,this.shadows.group);pass.setBindGroup(3,this.clusters.renderGroup);
             currentPipeline=this.blendPipeline;
-            const bind=b=>{const next=meshPipeline(this,b.material.customPipeline??this.blendPipeline,b.mesh);if(next!==currentPipeline){pass.setPipeline(next);currentPipeline=next;}pass.setBindGroup(0,b.renderGroup);pass.setBindGroup(1,b.material.group);};
-            if(this.orderedTransparency){for(const run of this.transparentOrder.runs){const b=run.batch;bind(b);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);pass.drawIndexed(b.mesh.indexCount,run.count,0,0,run.start);}}
+            const bind=b=>{
+                const next=meshPipeline(this,b.material.customPipeline??this.blendPipeline,b.mesh);
+                if(next!==currentPipeline){
+                    pass.setPipeline(next);
+                    currentPipeline=next;
+                }
+                pass.setBindGroup(0,b.renderGroup);
+                pass.setBindGroup(1,b.material.group);
+            };
+            if(this.orderedTransparency){
+                for(const run of this.transparentOrder.runs){
+                    const b=run.batch;
+                    bind(b);
+                    pass.setVertexBuffer(0,b.mesh.vertex);
+                    pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);
+                    pass.drawIndexed(b.mesh.indexCount,run.count,0,0,run.start);
+                }
+            }
             else for(const b of sortTransparent(this.transparentBatches,this.view)){bind(b);this.drawBatch(pass,b);}
         }
         this.particles.draw(pass);
@@ -976,7 +1252,8 @@ export class Renderer {
         this.lod.prepare();
         cpu?.mark();
         const wind=this.environment.wind;
-        const f=this.cameraF,eye=f.subarray(16,19);let activeWindBatches=0,inactiveWindInstances=0,windCasters=false,windImpostorOnlyBatches=0,windImpostorOnlyInstances=0,windLODShadows=false;
+        const f=this.cameraF,eye=f.subarray(16,19);
+        let activeWindBatches=0,inactiveWindInstances=0,windCasters=false,windImpostorOnlyBatches=0,windImpostorOnlyInstances=0,windLODShadows=false;
         for(const b of this.opaqueBatches){
             b.windActive=!!(b.wind&&wind.frameSettings.enabled&&wind.maxSpeed>0&&windBatchMayDeform(b.windBounds,eye,f[82]));
             if(b.windActive&&windBatchOnlyImpostors(b,f)){b.windActive=false;windImpostorOnlyBatches++;windImpostorOnlyInstances+=b.items.length;}
@@ -992,7 +1269,7 @@ export class Renderer {
         cpu?.mark();
         this.occlusion.prepare();
         if(this.orderedTransparency&&this.transparentBatches.length)this.transparentOrder.prepare(this.transparentBatches,this.view,this.culling?this.cameraF.subarray(20,44):null,this.device.queue);
-        this.postprocessing.prepare(camera,timing);
+        this.postprocessing.prepare(camera,timing,target);
         cpu?.mark();
         const encoder = this.device.createCommandEncoder();
         const gpuTiming=target?null:this.profiler.begin(encoder,this.renderSerial,begin);
@@ -1000,25 +1277,78 @@ export class Renderer {
         this.profiler.encode(encoder,gpuTiming);
         cpu?.mark();
         this.device.queue.submit([encoder.finish()]);
+        this.lod.submitted();this.visibilitySubmittedFrame=this.renderSerial;
+        this.shadows.submitted();this.occlusion.submitted();this.clusters.submitted();
         this.profiler.submitted(gpuTiming);
         cpu?.mark();
         const transparentDraws=this.orderedTransparency?this.transparentOrder.draws:this.transparentBatches.length;
-        const visibilityDispatches=this.orderedTransparency?this.opaqueBatches.length:this.batches.size;
-        Object.assign(this.stats, { orderedTransparency:this.orderedTransparency,transparentDraws,transparentOrderUploadBytes:this.orderedTransparency?this.transparentOrder.uploadedBytes:0,visibilityDispatches,cpuSubmitMs: performance.now() - begin, transparentBatches:this.transparentBatches.length, drawCalls: this.particles.stats.particleDraws + this.opaqueBatches.length + transparentDraws - this.lod.dispatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.enabled&&this.environment.background) + this.shadows.drawCalls + this.occlusion.drawCalls, dispatches: this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches, renderWidth: this.width, renderHeight: this.height, allocatedBytes: this.resources.bytes, visibleInstances: null, gpuMs: this.profiler.sample?.gpuMs??null, gpuTiming:this.profiler.sample, gpuTimingSupported:this.profiler.supported, environmentBytes:this.environment.bytes, environmentEnabled:this.environment.enabled, ...this.shadows.stats(), ...this.occlusion.stats(), ...this.clusters.stats(), ...this.impostors.stats(), ...this.postprocessing.stats(), ...this.skinning.stats, ...this.particles.stats });
+        const visibilityDispatches=this.batches.size?this.visibilityDispatches??0:0;
+        Object.assign(this.stats, {
+            orderedTransparency:this.orderedTransparency,
+            transparentDraws,
+            transparentOrderUploadBytes:this.orderedTransparency?this.transparentOrder.uploadedBytes:0,
+            visibilityDispatches,
+            visibilityCachedBatches:this.batches.size?this.visibilityCachedBatches??0:0,
+            lodDispatches:this.lod.dispatches,
+            lodCachedBatches:this.lod.cachedBatches,
+            cpuSubmitMs: performance.now() - begin,
+            transparentBatches:this.transparentBatches.length,
+            drawCalls: this.particles.stats.particleDraws + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.enabled&&this.environment.background) + this.shadows.drawCalls + this.occlusion.drawCalls,
+            dispatches: this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches,
+            renderWidth: this.width,
+            renderHeight: this.height,
+            allocatedBytes: this.resources.bytes,
+            visibleInstances: null,
+            gpuMs: this.profiler.sample?.gpuMs??null,
+            gpuTiming:this.profiler.sample,
+            gpuTimingSupported:this.profiler.supported,
+            environmentBytes:this.environment.bytes,
+            environmentEnabled:this.environment.enabled,
+            ...this.shadows.stats(),
+            ...this.occlusion.stats(),
+            ...this.clusters.stats(),
+            localLightUploadBytes:this.localLightUploadBytes,
+            ...this.impostors.stats(),
+            ...this.postprocessing.stats(),
+            ...this.skinning.stats,
+            ...this.particles.stats
+        });
         if(autoSample){
             this.geometrySampleTime=begin;
-            this.geometryPending=this.measureGeometry().then(m=>{this.geometryMetrics=m;this.geometryMetricsError=null;}).catch(e=>{this.geometryMetricsError=String(e.message||e);}).finally(()=>{this.geometryPending=null;});
+            this.geometryPending=this.measureGeometry().then(m=>{
+                this.geometryMetrics=m;
+                this.geometryMetricsError=null;
+            }).catch(e=>{
+                this.geometryMetricsError=String(e.message||e);
+            }).finally(()=>{
+                this.geometryPending=null;
+            });
         }
     }
     // Read actual GPU indirect instance counts. Snapshot metadata before awaiting.
     async measureGeometry({details=false}={}) {
         const batches = [...this.batches.values()];
-        const metadata=batches.map(b=>({count:b.items.length,indexCount:b.mesh.indexCount,vertexCount:b.mesh.vertexCount,impostor:b.lod?.spec.impostor,levels:b.lod?.spec.meshes.map(m=>({indexCount:m.indexCount,vertexCount:m.vertexCount}))}));
+        const metadata=batches.map(b=>({
+            count:b.items.length,
+            indexCount:b.mesh.indexCount,
+            vertexCount:b.mesh.vertexCount,
+            impostor:b.lod?.spec.impostor,
+            levels:b.lod?.spec.meshes.map(m=>({indexCount:m.indexCount,vertexCount:m.vertexCount}))
+        }));
         const slots=metadata.reduce((n,m)=>n+2+(m.levels?.length??0),0);
         const frustumMeasured=!this.occlusion.active || this.sampleThisFrame;
         const sample={frame:this.renderSerial, timestamp:performance.now(), occlusion:this.occlusion.active, culling:this.culling};
         if (!batches.length) return {...sample,...summarizeGeometry(metadata,[],true),...(details?{heaviestBatches:[]}:{})};
-        const descriptions=details?batches.map(b=>({meshId:b.mesh.id,exampleActant:b.items[0]?.actant.name,exampleParent:b.items[0]?.actant.parent?.name,lodEligible:b.lodEligible??null,lodAvailable:!!b.mesh.lod,lodError:b.mesh.lodError??null,lodThresholds:b.lod?this.lod.effectiveThresholds(b.lod.spec):[],lodUnit:b.lod?.spec.distanceMode?'world':'pixels'})):null;
+        const descriptions=details?batches.map(b=>({
+            meshId:b.mesh.id,
+            exampleActant:b.items[0]?.actant.name,
+            exampleParent:b.items[0]?.actant.parent?.name,
+            lodEligible:b.lodEligible??null,
+            lodAvailable:!!b.mesh.lod,
+            lodError:b.mesh.lodError??null,
+            lodThresholds:b.lod?this.lod.effectiveThresholds(b.lod.spec):[],
+            lodUnit:b.lod?.spec.distanceMode?'world':'pixels'
+        })):null;
         const u = bufferUsage();
         const staging = this.resources.buffer('visibility audit staging', slots * 4, u.MAP_READ | u.COPY_DST);
         try {
@@ -1041,7 +1371,16 @@ export class Renderer {
             const result=summarizeGeometry(metadata,pairs,frustumMeasured,lodCounts);
             if(descriptions)result.heaviestBatches=metadata.map((m,i)=>{
                 const {registeredInstances,visibleInstances,submittedTriangles,lodInstances,impostorInstances}=summarizeGeometry([m],pairs.subarray(i*2,i*2+2),frustumMeasured,[lodCounts[i]]);
-                return {...descriptions[i],registeredInstances,visibleInstances,trianglesPerInstance:m.indexCount/3,levelTriangles:m.levels?.map(l=>l.indexCount/3)??[],submittedTriangles,lodInstances,impostorInstances};
+                return {
+                    ...descriptions[i],
+                    registeredInstances,
+                    visibleInstances,
+                    trianglesPerInstance:m.indexCount/3,
+                    levelTriangles:m.levels?.map(l=>l.indexCount/3)??[],
+                    submittedTriangles,
+                    lodInstances,
+                    impostorInstances
+                };
             }).sort((a,b)=>b.submittedTriangles-a.submittedTriangles).slice(0,10);
             staging.unmap();
             return {...sample,...result};
@@ -1053,7 +1392,9 @@ export class Renderer {
         const width=this.width,height=this.height,row=Math.ceil(width*8/256)*256;
         const staging=this.resources.buffer('HDR audit staging',row*height,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
         try{
-            const encoder=this.device.createCommandEncoder();encoder.copyTextureToBuffer({texture:this.hdr},{buffer:staging,bytesPerRow:row,rowsPerImage:height},[width,height]);this.device.queue.submit([encoder.finish()]);
+            const encoder=this.device.createCommandEncoder();
+            encoder.copyTextureToBuffer({texture:this.hdr},{buffer:staging,bytesPerRow:row,rowsPerImage:height},[width,height]);
+            this.device.queue.submit([encoder.finish()]);
             await staging.mapAsync(GPUMapMode.READ);const raw=new Uint16Array(staging.getMappedRange()),pixels=new Uint16Array(width*height*4);
             for(let y=0;y<height;y++)pixels.set(raw.subarray(y*row/2,y*row/2+width*4),y*width*4);
             staging.unmap();return pixels;
@@ -1062,7 +1403,7 @@ export class Renderer {
     async captureGeometryNow(camera,options) { this.captureGeometry=true;this.render(camera);return this.measureGeometry(options); }
     async measureVisible() { return (await this.measureGeometry()).visibleInstances; }
     dispose() {
-        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close();this.assetJobs?.close();
+        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close(Error('Renderer disposed'),true);this.assetJobs?.close();
         this.occlusion?.release();
         this.impostors?.clear();
         this.profiler.dispose();this.cpuProfiler.configure(false);

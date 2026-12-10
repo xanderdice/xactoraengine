@@ -17,10 +17,32 @@ export function parseGLB(input){
 }
 export function viewBytes(asset,index){const v=asset.json.bufferViews?.[index];if(!v||v.buffer!==0||!Number.isSafeInteger(v.byteLength)||v.byteLength<0||!Number.isSafeInteger(v.byteOffset??0)||(v.byteOffset??0)<0||(v.byteOffset??0)+v.byteLength>Math.min(asset.bin.length,asset.json.buffers?.[0]?.byteLength??0))throw Error('GLB bufferView inválido');return asset.bin.subarray(v.byteOffset??0,(v.byteOffset??0)+v.byteLength);}
 
-export function accessor(asset,index){
+// Borrow only immutable-for-this-call float attributes; default callers own their data.
+const littleEndian=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
+export function accessor(asset,index,{borrowFloat32=false,borrowStridedFloat32=false,borrowIndices=false}={}){
     const a=asset.json.accessors?.[index],c=components[a?.componentType],n=sizes[a?.type];
     if(!a||!c||!n||!Number.isSafeInteger(a.count)||a.count<1||a.count*n>16777216)throw Error('GLB accessor no soportado');
     if(a.type==='MAT4'&&a.componentType!==5126)throw Error('GLB MAT4 requiere Float32');
+    if(borrowFloat32&&littleEndian&&a.componentType===5126&&!a.sparse&&a.bufferView!==undefined){
+        const v=asset.json.bufferViews?.[a.bufferView],stride=v?.byteStride??n*4,offset=a.byteOffset??0;
+        if(stride===n*4||borrowStridedFloat32&&Number.isSafeInteger(stride)&&stride>=n*4&&stride%4===0){
+            const bytes=viewBytes(asset,a.bufferView);
+            if(!Number.isSafeInteger(offset)||offset<0||offset+(a.count-1)*stride+n*4>bytes.length)throw Error('GLB accessor fuera de límites');
+            if(bytes.buffer instanceof ArrayBuffer&&(bytes.byteOffset+offset)%4===0)return {data:new Float32Array(bytes.buffer,bytes.byteOffset+offset,(a.count-1)*(stride/4)+n),...(stride===n*4?{}:{stride:stride/4}),count:a.count,size:n,componentType:a.componentType,normalized:!!a.normalized};
+        }
+    }
+    // Geometry may read packed unsigned indices without mutating the source.
+    if(borrowIndices&&littleEndian&&a.type==='SCALAR'&&!a.normalized&&!a.sparse&&a.bufferView!==undefined&&[5121,5123,5125].includes(a.componentType)){
+        const v=asset.json.bufferViews?.[a.bufferView],width=c[0],offset=a.byteOffset??0;
+        if((v?.byteStride??width)===width){
+            const bytes=viewBytes(asset,a.bufferView);
+            if(!Number.isSafeInteger(offset)||offset<0||offset+a.count*width>bytes.length)throw Error('GLB accessor fuera de límites');
+            if(bytes.buffer instanceof ArrayBuffer&&(bytes.byteOffset+offset)%width===0){
+                const Type=width===1?Uint8Array:width===2?Uint16Array:Uint32Array;
+                return {data:new Type(bytes.buffer,bytes.byteOffset+offset,a.count),count:a.count,size:n,componentType:a.componentType,normalized:false,borrowed:true};
+            }
+        }
+    }
     asset.work?.reserveDecoded(a.count*n*4);
     const out=a.type==='SCALAR'&&!a.normalized&&a.componentType!==5126?new Uint32Array(a.count):new Float32Array(a.count*n);
     const decode=(d,offset)=>{const value=d[c[1]](offset,true);return a.normalized&&a.componentType!==5126?Math.max(-1,value/c[2]):value;};

@@ -1,6 +1,14 @@
+import {isConstrainedHardware} from '../gpu/resource-policy.js';
+
 // One row is the indivisible upload unit. For ordinary 4K RGBA the scratch
 // holds sixteen rows; the renderer can submit fewer rows based on timing.
 export const RGBA_BAND_BYTES=256*1024;
+export const LOW_END_RGBA_BAND_BYTES=128*1024;
+// Hardware hints choose a call size, not a memory budget. Keep the existing
+// full scratch/queue reservation; a native write cannot split a single row.
+export function rgbaUploadBandBytes(memoryHint=globalThis.navigator?.deviceMemory,cores=globalThis.navigator?.hardwareConcurrency){
+    return isConstrainedHardware(memoryHint,cores)?LOW_END_RGBA_BAND_BYTES:RGBA_BAND_BYTES;
+}
 
 // A bounded range reader for native byte streams. BYOB transfers the buffer's
 // ownership to the stream and returns it (possibly as a different JS object).
@@ -21,7 +29,7 @@ export async function readTextureBytes(stream,scratch,length){
         // correct Content-Length. The probe cannot extend the range scratch.
         const tail=await (byob?reader.read(new Uint8Array(1)):reader.read());
         if(!tail.done||tail.value?.byteLength)throw Error('Invalid texture range body length');
-        return scratch.subarray(0,length);
+        return length===capacity?scratch:scratch.subarray(0,length);
     }catch(error){try{await reader.cancel();}catch{}throw error;}
     finally{reader.releaseLock();}
 }

@@ -8,15 +8,75 @@ Motor 3D y editor visual para crear juegos y experiencias interactivas en la web
 
 Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni una certificación de calidad AAA o rendimiento móvil. La versión de distribución está en [`package.json`](package.json). Las capacidades de runtime descritas aquí no implican que todas estén expuestas como controles de autoría en el editor.
 
-## Streaming visual y residencia TTL — 0.9.166 (candidata a checkpoint)
+## 0.9.221 — Schema-Driven Inspector (candidata)
 
-Extiende la residencia existente, sin otro planificador: prioridad conservadora por visibilidad, reutilización de páginas GPU frías y tiles procedurales elegibles durante 1 s, expulsión por presupuesto antes que demanda activa. Conserva cobertura espacial anterior, sombras, física, audio, identidad lógica y fences. No cambia calidad, formatos, Clock ni presupuestos. El perfil medium limita la geometría fría a 4 MiB por productor dentro de la capacidad compartida existente. Unified Update incorpora la fase TTL en `workerScene.spatialStreaming.cache`, sin acciones ni informes adicionales. Comparación local y límites: [Continuidad .166](docs/CONTINUITY_09166.md). Prueba física de .166 pendiente.
+Referencias `mesh` y `material` con carpeta separada alineada arriba; `color` reúne selector sRGB y vector lineal en la misma fila. Cabeceras: `enabled`, copiar, pegar compatible, quitar. Propiedades y enumeraciones canónicas del esquema de escenas; el Inspector de materiales y el codec `.mat` comparten `materialFieldSchema` para tipos, valores, límites y serialización. Sin cambios en el formato persistente, shaders, simulación, dependencias ni puertas físicas. [Continuidad vigente](docs/CONTINUITY_09221.md).
 
-## Texturas raster y geometría — 0.9.165 (checkpoint funcional físico)
+## 0.9.220 — Inspector & Component Consistency (candidata)
 
-No se reduce automáticamente la residencia de texturas. Se admite el mip 0 original o se informa que no cabe; el streaming por mip requiere activación explícita. BC7 modo 6 WGSL experimental para raster alineado y dispositivos BC, con KTX2 derivado bajo `assets/.xactora-textures/` e identidad de receta y contenido. Decodificación y geometría base en Worker de recursos, GPU en Main. Preparación paginada PNG RGB/RGBA8 no entrelazado; todavía no renderiza texturas virtuales. La .160 pasó compresión BC7 física y el operador confirmó el aspecto de Krampus. La .161 estabiliza reimportación, caché en disco, subida de geometría por trozos e inventario; la auditoría física .161 pasó en UHD 605. La .162 elimina el respaldo CPU residente de derivados BC7 con lectura persistente por rangos; validación física .162 aprobada en UHD 605: 8 B de fuentes CPU, tres mapas BC7 4K y heap final observado 7,42 MiB. La .163 empaqueta mallas rígidas densas en 20/24 B por vértice con posición y UV exactas, limita escrituras RGBA y copias de readback a franjas, y usa Blob multipartes para persistencia KTX2. La .164 reemplaza esa ruta de persistencia por bandas BC7 de hasta 256 KiB, escritura incremental OPFS y transferencia binaria a disco, y prepara franjas RGBA de hasta 1 MiB en el Worker sin transferir el raster completo. El respaldo nativo del decodificador y la pirámide RGBA temporal GPU permanecen; no se promete eliminar los picos físicos hasta auditoría. [Continuidad .164](docs/CONTINUITY_09164.md). [Continuidad .163](docs/CONTINUITY_09163.md). [Continuidad .162](docs/CONTINUITY_09162.md) · [Contrato y límites](docs/TEXTURES_09160.md) · [Continuidad .161](docs/CONTINUITY_09161.md).
+Inspector alineado al inicio, referencias de malla/material con carpetas centradas verticalmente, Actante y Añadir componente siempre abiertos y adyacentes, campos compuestos adaptables al ancho. Las cabeceras muestran las claves canónicas sin alias y un interruptor que edita el `enabled` real de los once componentes de autoría mediante el contrato del motor, validación y Undo/Redo. Los componentes internos de GLB y sistemas sin codec de autoría siguen protegidos. No se renombra ninguna clave persistente ni se modifica el protocolo Worker. [Continuidad vigente](docs/CONTINUITY_09220.md).
 
-La .165 acota el scratch raster a 256 KiB y adapta las escrituras RGBA (inicio 128 KiB; mínimo una fila, máximo 256 KiB) según el tiempo síncrono medido. El scratch se transfiere por propiedad; las lecturas KTX2 reutilizan almacenamiento de hasta 1 MiB mediante streams. Canvas aún crea una banda temporal; la memoria nativa y las pausas del driver no tienen garantía dura. [Continuidad .165](docs/CONTINUITY_09165.md). Informe físico del operador: PASS funcional, 25/25 Worker; Krampus tres BC7 4096², 800.000 triángulos, 24 B/vértice; frío 10,922 s, recarga 2,122 s, maxSlice 14,12 ms, máximo RGBA 0,345 ms. Objetivo rAF frío aún fuera de rango (133,37 ms, recarga 17,69 ms); incremento heap recarga ~32,83 MiB, casi igual a .164. No certificar cierre temporal ni extrapolar a móvil.
+## 0.9.219 — Compact Render Inspector (candidata)
+
+Papelera accesible en la cabecera de los componentes removibles; Render presenta nombre y miniatura de malla/material, selector de GLB por icono de carpeta y selector de material integrado. Los modelos con varias primitivas muestran un resumen de sus materiales registrados en el grupo, sin alterar la representación ECS. Miniaturas visibles bajo demanda, misma PreviewQueue, caché acotada y captura PBR; se reutilizan las de descriptor de malla cuando corresponde a una sola primitiva. Sin cambios en `src/` ni formatos de escena. [Continuidad vigente](docs/CONTINUITY_09219.md).
+
+## 0.9.218 — Editor Inline Properties (candidata)
+
+Inspector de componentes con edición directa, campos opcionales visibles, estados sin fijar/fijado/bloqueado, reset discreto y borrado al confirmar vacío. La ausencia conserva el contrato del codec; las referencias mantienen sus sentinelas existentes, los vectores son propiedades atómicas y los campos obligatorios no se eliminan. Selección múltiple, Undo/Redo, validación y persistencia existentes. Los controles de creación siguen disponibles. Estilos compartidos y tokens Ice/Matrix/Graphite; sin cambios en `src/`, dependencias, presupuestos ni puertas de auditoría. Base .217 congelada por el operador (High-End 16/16, Low-End 15/16 con excepción importTiming). [Continuidad vigente](docs/CONTINUITY_09218.md).
+
+## 0.9.217 — Code Quality & Clean Refactor (candidata)
+
+.216 física Low-End: 15/16 y después 16/16, una aprobación consecutiva. Refactorización acotada de constantes, detección de hints, gobernador de calidad, preparación BC7 y elegibilidad de sleeping; mantiene los contratos OR/AND, precedencia de FPS, operaciones del solver, presupuestos y gates. Regresión 1178/1178, producto 320/320, sintaxis 377 JS, A/B de estados exactos y reevaluación idéntica de ambos JSON físicos .216. Tiempos A/B mixtos, sin prueba WebGPU física. Persisten funciones transaccionales largas; no se declara conformidad SonarQube. [Continuidad vigente](docs/CONTINUITY_09217.md).
+
+## 0.9.216 — Low-End Import Latency (candidata)
+
+.215 física Low-End 15/16: sólo importTiming (rAF 266.59 ms, slice 36.49 ms, escritura RGBA 33.325 ms). Best-Effort 38.10 envíos/s, paridad nativa BC7 exacta y subida directa sin relecturas de payload. Limitar escritura RGBA a 128 KiB con RAM indicada <=4 GB o <=4 hilos; mantener scratch y cola de 256 KiB. Muestreo frío 250 ms, demás fases 100 ms, correlación de operaciones fuera de rAF. Cesiones normales antes de apertura y primera banda de raster grande en equipo limitado y timing de apertura separado; no prometer decode nativo incremental. Sin cambios en gates, presupuesto, calidad, Clock o física. A/B 36→64 escrituras con máximo 256→128 KiB, 32 fences y bytes exactos. 1177/1177, producto 320/320, sintaxis 377 JS. GPU física pendiente. [Continuidad](docs/CONTINUITY_09216.md).
+
+## 0.9.215 — BC7 Cold Import (candidata)
+
+.214 física Low-End 15/16: sólo importTiming falla (rAF 283.32 ms, slice 5.35 ms); Best-Effort optimizado 39.60 envíos/s, soak PASS, continuidad estricta FAIL. `textureDiskFence` corresponde al GPU tras relectura desde caché, no a escritura OPFS. Reutilizar la banda BC7 mapeada para subir a textura residente y escribir KTX2 en fragmentos <=128 KiB con cesión de tarea. Commit/cabecera/validación antes de publicar; no diferir durabilidad. Solapamiento de una textura con staging sólo si cabe en presupuesto existente; fallback serial conservado. Sin cambios de calidad, mips, shader, límites, gates, Clock ni física. Paridad nativa amplía comparación a los bloques GPU residentes. 1174/1174 pruebas, producto 320/320, sintaxis 377; GPU física pendiente. [Continuidad vigente](docs/CONTINUITY_09215.md).
+
+## 0.9.214 — Low-End Certification Alignment (candidata)
+
+Por autorización del operador, el gate `simulationContinuity` usa la evidencia Best-Effort para el perfil `reference-4gb` en host no emulado con RAM indicada <=4 GB o <=4 procesadores lógicos. El mismo Engine ya predetermina best-effort desde .213; no se cambia el Clock ni el solver. Los nueve ensayos históricos a calidad fija siguen ejecutándose como diagnóstico de continuidad estricta y cobertura/presupuesto, y el JSON conserva `strictSimulationContinuity` separado. La selección se declara en `checkpoint.simulationPolicy`. Para otros hosts continúa el gate estricto de cero descarte. Best-Effort no equivale a preservar 60 Hz físicos ni FPS visibles.
+
+Soak: materializar render targets a escala authored antes de cada inventario inicial, esperar retiro y conservar igualdad estricta final. Importación: recuperar LoAF buffered después de ventanas medidas; no callbacks LoAF activos en el import audit, atribución limitada por buffer nativo. Se conservan rAF, Long Tasks, slices, recargas y límites. El pico frío .213 no tiene causa única demostrada. [Continuidad vigente](docs/CONTINUITY_09214.md).
+
+## 0.9.213 — Ceiling-Only / Best-Effort Runtime (candidata)
+
+Nuevo contrato explícitamente autorizado: `runtimePolicy: 'best-effort'` por defecto en Engine y juegos exportados. `fps` / `targetFPS` / `maxFPS` son aliases de techo de admisión visual (prioridad maxFPS > targetFPS > fps; 0 sin techo adicional). `fixedHz` sigue independiente: para física a 30 Hz configurarlo explícitamente. En saturación se conservan pasos de duración fija, máximo dos por tick (uno si el presupuesto se agota), fracción de fase y descarte registrado; la simulación puede avanzar menos que el tiempo real. No se limita la captura para recuperar deuda. `runtimePolicy: 'continuity'` conserva el contrato de referencia para comparación con las versiones anteriores, no crea un segundo motor ni Clock activo.
+
+Auxiliar físico sólo admisible con 6+ procesadores lógicos y presupuesto existente. Sleeping implícito conservador en best-effort para primitivas elegibles con soporte estático único, sin restricciones de joints/streaming, opt-out `allowSleep:false`; mantiene contactos y despierta ante cambios. Telemetría CPU del Worker, calidad adaptativa 1.0/.75/.55 relativa al ajuste authored, distancia de sombras direccionales, LOD y recuperación lenta (180 frames consecutivos con margen válido). No se aplica dt*2 a cuerpos lejanos, ni se migra Transform a almacenamiento contiguo; ambos quedan pendientes de diseño/paridad y A/B. El dirty tracking y codec lossless existentes se reutilizan.
+
+Unified Update: mismo botón y JSON. Los 16 gates históricos se mantienen para `continuity`. `workerScene.bestEffort` mide dos ventanas separadas de 10 s con 5000 Actantes (4997 cuerpos), activa y sleep-eligible, calidad auto, presupuesto/deuda acotada/sin recovery skips y objetivo >=28 envíos GPU/s en la optimizada. No equivale a FPS visibles ni 60 Hz reales. [Continuidad vigente](docs/CONTINUITY_09213.md).
+
+## 0.9.212 — Physics Debt Recovery (candidata)
+
+.211 física Low-End 15/16 (importación PASS; continuidad 5000 físicos pendiente), alta 16/16. Priorización temporal de simulación mediante polls en lugar de capturas visuales bajo deuda; recuperación del Worker por tarea MessageChannel sin espera activa; retiro de auxiliar rechazado sin consumidor de contactos. Sin cambio de Clock, carga, solver, precisión ni gates. A/B interno con Workers reales y afinidad a una CPU lógica, sin GPU: deuda al salir del calentamiento 513/174 ms → 8.7/8.6 ms; no certifica UHD605. Variante de integración revertida por P95 mixto. Regresión 1166/1166, producto 320/320, 376 JS. [Continuidad histórica](docs/CONTINUITY_09212.md).
+
+## 0.9.211 — Certification Integrity (candidata)
+
+.210 física en gama alta 16/16, producto 320/320, soak 300 s y abandono/reintento de frame HDR exacto. Se corrige la aprobación global: deviceLifecycle es obligatorio, ensayos auxiliares sólo admiten éxito completo o no admisión explícita, error de restauración bloquea publicación de PASS. Seis falsos positivos reproducidos con copias del JSON real; informe original conserva PASS. Núcleo idéntico byte por byte; 1163/1163 regresiones en cinco lotes disjuntos, producto 320/320, 376 JS. Medir esta misma candidata en N5030/UHD605/4 GB y gama media; no seguir acumulando microoptimizaciones sin evidencia física actualizada. [Continuidad vigente](docs/CONTINUITY_09211.md).
+
+## 0.9.210 — Render Cache Submission Safety (candidata)
+
+.209 física en gama alta 16/16, producto 320/320, luces locales HDR exactas y recuperación WebGPU aislada PASS. La .210 corrige validez prematura de cachés de sombras, Hi-Z y clusters: sólo se confirma tras submit del frame. Regresión con GPU simulada .209 30/33 → .210 33/33; nueva prueba nativa de frame abandonado integrada en renderWork, pendiente ejecución física. 1161/1161 pruebas en cuatro lotes disjuntos; producto 320/320; sintaxis 376 JS. Sin cambios de física, calidad, Clock, presupuestos ni gates. Tras aprobar candidata en gama alta, medir misma versión en gama baja y media para cerrar bloqueantes con datos actuales en lugar de acumular microversiones. [Continuidad vigente](docs/CONTINUITY_09210.md).
+
+## 0.9.208 — Low-End Performance & Recovery (candidata)
+
+.207 física gama alta 16/16; última Low-End .205 14/16. Uniformes de sombras bit idénticos no se reenvían, feedback de banda geométrica se conserva dentro de la importación, cancelación terminal de jobs al perder WebGPU. Unified Update añade RAM agregada del host y prueba nativa de dispositivo aislado/recreación de fixture; no emulación ni certificación física. Dos experimentos físicos revertidos por latencia mixta. 1160 casos distintos aprobados en dos lotes solapados, producto 320/320, sintaxis 376 JS. [Continuidad](docs/CONTINUITY_09208.md).
+
+## 0.9.207 — Low-End Consolidation (candidata)
+
+Base .206 física en gama alta 16/16 con presupuesto de 4 GB, no emulación. Última gama baja .205 14/16. Copia contigua de bloques delta con paridad binaria, escrituras geométricas adaptativas con feedback existente, una sola pasada de contabilidad de texturas; diagnóstico `lowEndEvidence` en Unified Update sin alterar los 16 gates. Dos experimentos de física con latencia mixta descartados. Pruebas 1157/1157, producto 320/320, 376 JS. No certificada en UHD605; ver [continuidad](docs/CONTINUITY_09207.md).
+
+## 0.9.206 — Low-End Efficiency (candidata)
+
+Base física .205 PASS funcional, producto 320/320, soak 300 s, checkpoint 14/16. Persisten `simulationContinuity` e `importTiming`. Reutilización de vistas WebGPU idénticas dentro de una transacción de material o sustitución de textura; sin caché persistente. Dos experimentos CPU de recorrido integral con paridad exacta y P95 mixto, descartados. Clock, física, importador, calidad y gates intactos.
+
+**Unified Update:** una acción y un JSON. Desarrollo diario en equipo potente; reservar N5030/UHD605/4GB para una candidata con mejora integral demostrada y dos ejecuciones consecutivas 16/16. No confundir resultados de gama alta con certificación de referencia.
+
+[Continuidad vigente](docs/CONTINUITY_09206.md), [roadmap](docs/ROADMAP_1_0.md), [historial separado](docs/HISTORY.md).
 
 ## Principios de diseño
 
@@ -78,8 +138,8 @@ No hay selector de modalidad, ejecución local alternativa ni fallback al hilo g
 | Mundo abierto | Streaming visual regional, partición de GLB estáticos elegibles, HLOD exacto y simplificado conservador, LOD de terreno, prioridad de visibilidad, cancelación de trabajos, floating origin XZ y streaming físico por anclas independientes. |
 | Animación | Importación de skins, clips y morph targets GLB; GPU skinning, morph GPU, animadores, blending, blend trees 1D/2D, máquinas de estados, retargeting offline y políticas LOD de geometría/animación. |
 | Física | Rigidbodies estáticos/dinámicos, colisiones y barridos, colliders AABB/esfera/OBB/compound/convex/trimesh según restricciones, heightfields, capas/máscaras, triggers, sleeping, dinámica y joints limitados; consultas raycast y sphere cast. |
-| Gameplay | Character Controller independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado, gamepad estándar y gestos multitouch opt-in, movimiento relativo a cámara opcional y componente NPC para excluir input humano. |
-| Cámaras | Camera para proyección; Camera Controller independiente con ocho modos, target explícito por GUID, control táctil de vista/vuelo, Pointer Lock opt-in y prevención opcional de obstáculos en tercera persona y órbita. |
+| Gameplay | `character` independiente, movimiento físico de IA o jugador, gravedad, salto, suelo, escalones y pendientes; teclado, gamepad estándar y gestos multitouch opt-in, movimiento relativo a cámara opcional y componente `npc` para excluir input humano. |
+| Cámaras | `camera` para proyección; `cameraController` independiente con ocho modos, target explícito por GUID, control táctil de vista/vuelo, Pointer Lock opt-in y prevención opcional de obstáculos en tercera persona y órbita. |
 | Audio | Web Audio nativo, AudioSource/AudioListener, audio espacial, volumen, loop, buses master/music/sfx/voice y presupuesto acumulativo de voces y PCM activo; actualización independiente de la admisión gráfica y transporte de estado authored desde el Worker. |
 | Scripts | Clases de confianza registradas explícitamente; Unified Update: `onUpdate()` sin argumentos, `this.dt`, `this.actant`, `onInitialize/onEnable/onDisable/onDestroy`, frecuencia individual opcional. Sin callbacks legacy. Vinculación por asset en editor, sin ejecución implícita de JavaScript importado. |
 | Recursos | Ownership de buffers/texturas, reutilización de mallas y materiales, admisión de importaciones, mips y residencia de texturas, formatos GPU según soporte, liberación y cancelación. |
@@ -105,7 +165,7 @@ Los mecanismos regionales requieren fuentes y configuración adecuadas al juego;
 
 ### Gameplay y cámaras
 
-Character Controller se dedica al movimiento físico. Puede recibir órdenes de una IA, de código del juego o de la entrada del jugador. Camera Controller decide posición y orientación de una cámara, sin exigir que el target sea un jugador o un personaje. Ambos componentes funcionan independientemente.
+`character` se dedica al movimiento físico. Puede recibir órdenes de una IA, de código del juego o de la entrada del jugador. `cameraController` decide posición y orientación de una cámara, sin exigir que el target sea un jugador o un personaje. Ambos componentes funcionan independientemente.
 
 | Modo de cámara | Comportamiento |
 | --- | --- |
@@ -191,7 +251,7 @@ onUpdate() {
 }
 ```
 
-NPC es un marcador habilitable que excluye input humano; no añade IA ni avoidance. Las consultas por tags son sensibles a mayúsculas. Pointer Lock se solicita mediante un gesto explícito en el canvas del juego; Pause/Stop liberan la captura. El editor no ejecuta scripts de proyecto en su origen.
+`npc` es un marcador habilitable que excluye input humano; no añade IA ni avoidance. Las consultas por tags son sensibles a mayúsculas. Pointer Lock se solicita mediante un gesto explícito en el canvas del juego; Pause/Stop liberan la captura. El editor no ejecuta scripts de proyecto en su origen.
 
 ### Uso del multihilo en juegos y en la API
 
@@ -272,20 +332,8 @@ Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-a
 - [LOD e impostores](docs/LOD_IMPOSTORS.md), [world streaming](docs/WORLD_STREAMING_ARCHITECTURE.md), [física regional](docs/PHYSICS_STREAMING.md), [lightmaps](docs/LIGHTMAPS.md) y [postprocesado](docs/POSTPROCESSING.md): diseño, API y restricciones por subsistema.
 - [Controladores de cámara](docs/EDITOR_0958.md) y [colisiones de cámara](docs/EDITOR_0959.md): contrato de gameplay.
 - [Autoguardado de proyecto y menú de jerarquía](docs/EDITOR_0963.md), [búsqueda](docs/EDITOR_0964.md) y [controles y ramas](docs/EDITOR_0965.md): contratos de autoría.
-- [Checkpoint 0.9.158](docs/EDITOR_09158.md) y [continuidad](docs/CONTINUITY_09158.md): diagnóstico GPU e instrumentación de escalabilidad; validación física pendiente.
-- [Checkpoint 0.9.157](docs/EDITOR_09157.md) y [continuidad](docs/CONTINUITY_09157.md): reutilización de scratch físico y seguimiento incremental de instancias; validación física aprobada posteriormente en Lenovo.
-- [Checkpoint 0.9.156](docs/EDITOR_09156.md) y [continuidad](docs/CONTINUITY_09156.md): pacing Worker por fase rAF, diagnóstico ABBA y validación física Lenovo aprobada posteriormente.
-- [Checkpoint 0.9.155](docs/EDITOR_09155.md) y [continuidad](docs/CONTINUITY_09155.md): edición JSON authored, Markdown/TXT, dependencias de scripts y separadores activos durante Play.
-- [Checkpoint 0.9.154](docs/EDITOR_09154.md) y [continuidad](docs/CONTINUITY_09154.md): parejas de delimitadores, edición multilenguaje y diagnóstico automático.
-- [Checkpoint 0.9.153](docs/EDITOR_09153.md) y [continuidad](docs/CONTINUITY_09153.md): paleta legible, iconos y menús contextuales por espacio.
-- [Checkpoint 0.9.152](docs/EDITOR_09152.md) y [continuidad](docs/CONTINUITY_09152.md): espacio Scripts contextual y suspensión de espacios inactivos.
-- [Checkpoint 0.9.151](docs/EDITOR_09151.md) y [continuidad](docs/CONTINUITY_09151.md): consolidación del editor sin cambios de runtime.
-- [Checkpoint 0.9.150](docs/EDITOR_09150.md) y [continuidad](docs/CONTINUITY_09150.md): toolbar exclusiva de juego y bloqueo de autoría.
-- [Checkpoint 0.9.149](docs/EDITOR_09149.md) y [continuidad](docs/CONTINUITY_09149.md): mejoras de viewport y diagnóstico.
-- [Checkpoint 0.9.148](docs/EDITOR_09148.md) y [continuidad](docs/CONTINUITY_09148.md): Worker como único runtime de juego, contratos y pruebas.
-- [Checkpoint 0.9.146](docs/EDITOR_09146.md): integración espacial y evidencia interna previa a la validación física.
 - [Roadmap 1.0](docs/ROADMAP_1_0.md), [plan maestro](docs/MASTER_PLAN.md) y [decisiones del proyecto](docs/PROJECT_DECISIONS_HISTORY.md): alcance, contratos y objetivos.
-- [CHANGELOG.md](CHANGELOG.md): historial de cambios y checkpoints anteriores. La documentación histórica puede describir técnicas sustituidas; prevalece el contrato vigente.
+- [CHANGELOG.md](CHANGELOG.md): cambios vigentes; [historial completo separado](docs/HISTORY.md). La documentación histórica puede describir técnicas sustituidas; prevalece el contrato vigente.
 - [Terceros y atribuciones](docs/THIRD_PARTY.md).
 
 El Inspector de assets organiza los materiales en secciones plegables, muestra metadatos de geometría fuente e imágenes automáticamente y permite orbitar/zoom con el mouse (doble clic restablece). Las acciones de recarga, reemplazo y movimiento de texturas están en el menú contextual Assets, no en el Inspector. No hay controles ficticios de sampler por textura.

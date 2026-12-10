@@ -15,3 +15,12 @@ test('adaptive LOD profile affects automatic geometry only',()=>{const lod=new L
 test('timestamp-less fallback refuses CPU-bound frames and lowers quality only after sustained misses',()=>{const r=make(),q=new AdaptiveQuality(r);r.profiler.supported=false;q.configure({enabled:true});for(let i=0;i<160;i++)q.render(null,{now:i*30,frameTimeMs:30,cpuGameMs:14,fps:60});assert.equal(q.policy.level,0);for(let i=160;i<260;i++)q.render(null,{now:i*30,frameTimeMs:30,cpuGameMs:1,fps:60});assert.ok(q.policy.level>0);assert.equal(q.report().source,'frame-fallback');assert.equal(r.profiler.interval,0);});
 test('manual setting changes invalidate in-flight samples',()=>{const r=make(),q=new AdaptiveQuality(r);q.configure({enabled:true});q.render(null,{now:0});r.profiler.sample={frame:1,timestamp:0,gpuMs:30};r.resolutionScale=.75;q.render(null,{now:600});assert.equal(q.policy.over,0);assert.equal(q.report().effectiveScale,.75);r.profiler.sample={frame:r.renderSerial,timestamp:600,gpuMs:30};r.canvasResolution=[360,640];q.render(null,{now:1200});assert.equal(q.policy.over,0);});
 test('reusable settings signature detects nested authored changes without rebuilding its storage',()=>{const r=make(),q=new AdaptiveQuality(r);q.configure({enabled:true});q.render(null,{now:0});const storage=q.signature,n=storage.length;r.profiler.sample={frame:r.renderSerial,timestamp:0,gpuMs:25};q.render(null,{now:600});assert.equal(q.policy.over,1);assert.equal(q.signature,storage);assert.equal(storage.length,n);r.postprocessing.ao.strength=.8;q.render(null,{now:1200});assert.equal(q.policy.over,0);assert.equal(q.signature,storage);});
+
+test('best-effort light start and CPU pressure change visual workload, not authored settings',()=>{
+ const r=make(),q=new AdaptiveQuality(r);q.configure({enabled:true,bestEffort:true,lightStart:true});
+ assert.equal(q.report().effectiveScale,.75);assert.equal(q.report().shadowDistanceScale,.75);
+ for(let i=0;i<4;i++)q.render(null,{now:i*20,timing:{workerStepP95Ms:30}});
+ assert.equal(q.policy.level,4);assert.equal(r.actual.scale,.55);assert.equal(q.report().shadowDistanceScale,.55);assert.equal(r.resolutionScale,1);assert.equal(r.shadows.distanceScale,undefined);
+ for(let i=0;i<180;i++){const now=9000+i*100;r.profiler.sample={frame:r.renderSerial,timestamp:now,gpuMs:3};q.render(null,{now,timing:{workerStepP95Ms:2}});if(i<179)assert.equal(q.policy.level,4);}
+ assert.equal(q.policy.level,3);
+});

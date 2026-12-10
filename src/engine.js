@@ -24,7 +24,8 @@ export { CollisionFlags } from './physics/character.js';
 export { Script } from './core/scripts.js';
 export { SimulationWorker } from './core/simulation-worker.js';
 import {WorkerSceneSession} from './core/worker-scene-session.js';
-import { Clock } from './core/clock.js';
+import { Clock, DEFAULT_PRESENTATION_FPS } from './core/clock.js';
+import {isConstrainedHardware} from './gpu/resource-policy.js';
 import { Input } from './core/input.js';
 export { Input } from './core/input.js';
 export { Gizmos } from './renderer/gizmos.js';
@@ -91,11 +92,11 @@ export class xactoraengine {
         this.world = new World();
         this.root = this.world.root;
         this.scenes = new SceneManager(this);
-        this.clock = new Clock(options);
+        this.clock = new Clock({runtimePolicy:'best-effort',...options});
         this.scripts = new ScriptSystem(this);
         this.adapter = adapter;
         this.device = device;
-        this.renderer = new Renderer(device, canvas, this.world, options.stableVisibility);
+        this.renderer = new Renderer(device, canvas, this.world, options.stableVisibility, options.memoryHint);
         this.renderer.bakingLights=options.bakingLights??'autobake';
         this.quality = new AdaptiveQuality(this.renderer);
         this.physics = new Physics(this.world);
@@ -127,12 +128,22 @@ export class xactoraengine {
         device.addEventListener('uncapturederror',this._gpuError);
         device.lost.then(info => {
             if(this.disposed)return;
-            this.deviceLoss=Error(`GPU lost: ${info.message||info.reason}`);
-            this._input?.dispose();
-            for(const work of this._activeGLBImports)work.abort(this.deviceLoss);
-            this.stop();
-            this.scenes.cancelLoad();
-            this.onError(this.deviceLoss);
+            const loss=this.deviceLoss=Error(`GPU lost: ${info.message||info.reason}`);
+            // Stop producers even if one cleanup fails. Keep the authored World
+            // and asset recipes available for the editor's save/reload recovery.
+            const cleanupErrors=[];
+            const clean=fn=>{try{fn();}catch(error){cleanupErrors.push(error);}};
+            for(const work of this._activeGLBImports)clean(()=>work.abort(loss));
+            clean(()=>this.scenes.cancelLoad());
+            clean(()=>this.stop());
+            clean(()=>this._input?.dispose());
+            clean(()=>this.renderer.lodJobs?.close(loss,true));
+            clean(()=>this.renderer.assetJobs?.close());
+            clean(()=>this.staticStreaming.jobs?.close());
+            for(const key of this.visualStreaming.pending.keys())clean(()=>this.visualStreaming.cancel(key));
+            clean(()=>this.visualStreaming.jobs?.close());
+            if(cleanupErrors.length)loss.cleanupErrors=cleanupErrors;
+            this.onError(loss);
         });
     }
     get input() {
@@ -182,7 +193,7 @@ export class xactoraengine {
     // One public profile; existing subsystem controls remain optional advanced overrides.
     setQuality(profile='auto') {
         const r=this.renderer, policy=r.resourcePolicy, plan=policy.configure(profile);
-        this.quality.configure({enabled:profile==='auto',targetFPS:plan.targetFPS});
+        this.quality.configure({enabled:profile==='auto',targetFPS:plan.targetFPS,bestEffort:this.clock.bestEffort,lightStart:this.clock.bestEffort&&isConstrainedHardware(plan.memoryHint,globalThis.navigator?.hardwareConcurrency,'both')&&(this.clock.fps===0||this.clock.fps===DEFAULT_PRESENTATION_FPS)});
         if(profile!=='manual'){
             this.animation.preset=plan.animationPreset;
             r.lod.configure({mode:'auto',profile:plan.lodProfile});
@@ -317,20 +328,21 @@ export class xactoraengine {
         }).finally(()=>{this._gpuInFlight--;});
     }
     stop({preserveAudioIntents=false}={}) {
-        if(!preserveAudioIntents)this.audio?.cancelClipCommands?.();
-        if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
-        this._workerScene?.abort();
+        // Publish the stopped state and cancel the frame before callbacks that
+        // can fail while releasing a Worker projection or an audio command.
         this.running = false;
-        this._input?.exitPointerLock?.();
-        this._input?.clear();
+        if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
         this.frameDiagnostics?.stop();
         globalThis.document?.removeEventListener?.('visibilitychange',this._visibilityReset);
         this._visibilityReset=null;
         if(this.raf!=null)globalThis.cancelAnimationFrame?.(this.raf);
         this.raf=null;
+        try{if(!preserveAudioIntents)this.audio?.cancelClipCommands?.();}
+        finally{try{this._workerScene?.abort();}
+        finally{this._input?.exitPointerLock?.();this._input?.clear();}}
     }
     memoryReport() {
-        const r=this.renderer,t=r.textureManager.report(),heap=globalThis.performance?.memory;
+        const r=this.renderer,t=r.textureManager.report(false),heap=globalThis.performance?.memory;
         return {heap:heap&&Number.isFinite(heap.usedJSHeapSize)?{usedBytes:heap.usedJSHeapSize,totalBytes:heap.totalJSHeapSize,limitBytes:heap.jsHeapSizeLimit}:null,
             textureSourceBytes:t.sourceBytes,textureDiskSourceBytes:t.diskSourceBytes,textureDiskSources:t.diskSources,textureDiskReadBytes:t.diskReadBytes,textureDiskReadCalls:t.diskReadCalls,textureDiskPendingBytes:t.diskPendingBytes,textureDiskPeakPendingBytes:t.diskPeakPendingBytes,textureGPUBytes:t.residentBytes,compactTextureLevels:t.compactLevels,
             staticGeometrySourceBytes:this.staticStreaming.sourceBytes,terrainSourceBytes:this.visualStreaming.sourceBytes,

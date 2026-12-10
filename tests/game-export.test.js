@@ -303,3 +303,58 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
     assert.deepEqual(await readFile(join(nativePackage.path,'assets','Native.prefab.json')),nativeSource);
 
 });
+
+
+test('export preflight and shipped worker run without editor, source tree or network dependencies',async t=>{
+    const {call,settings}=await fixture(t),{path}=await call('gameExport',settings);
+    const {pathToFileURL}=await import('node:url'),{openTestWorker}=await import('./fixtures/simulation-worker-node.js');
+    const manifest=JSON.parse(await readFile(join(path,'game.json'))),{validateGameManifest}=await import(pathToFileURL(join(path,'src/assets/project-game.js')).href);
+    assert.deepEqual(validateGameManifest(manifest).settings,settings.settings);
+    for(const mutate of [m=>m.scenes.push(m.startScene),m=>m.scenes.push('../bad.json'),m=>m.assets.bad='../bad.js',m=>m.modelLinks.bad=['absent'],m=>m.textureDerivatives=['assets/../bad.ktx2'],m=>m.scripts=['absent']]){
+        const bad=structuredClone(manifest);mutate(bad);assert.throws(()=>validateGameManifest(bad),/Invalid/);
+    }
+    const doc=JSON.parse(await readFile(join(path,'scenes',manifest.startScene)));delete doc.assets;
+    // Populate a sparse authored roster in the test, without altering package files.
+    for(let i=0;i<100;i++){const id='package-delta-'+i;doc.entities[id]={resource_id:id,name:id,parent:doc.root,children:[],enabled:true,position:[i,0,0],rotation:[0,0,0],scale:[1,1,1],components:{}};doc.entities[doc.root].children.push(id);}
+    const {client,worker}=openTestWorker(pathToFileURL(join(path,'src/core/simulation-worker-runtime.js')).href);
+    try{
+        await client.request('init',{scene:doc,startPaused:true});const full=await client.exchange(undefined,{delta:true}),exact=full.buffer.slice();
+        const delta=await client.exchange(full.buffer,{delta:true});assert.equal(delta.snapshotEncoding,'delta');assert.deepEqual(delta.buffer,exact);assert.ok(delta.wireBytes<delta.buffer.byteLength/100);await client.step();
+    }finally{await client.close();await worker.terminate();}
+    // Every declared package file resolves; the previous build remains untouched.
+    for(const file of [...manifest.scenes.map(n=>'scenes/'+n),...Object.values(manifest.assets).map(n=>'assets/'+n),...(manifest.textureDerivatives??[])])assert.ok((await stat(join(path,file))).isFile());
+});
+
+test('native export preflight adapts authored imports, verifies static dependencies and produces identical builds',async t=>{
+    const {p,call,settings}=await fixture(t),entry=await call('assetCreate',{kind:'script',name:'Logic'}),helper=await call('assetCreate',{kind:'script',name:'Helper'});
+    const path=join(p.path,'assets','Logic.js');
+    const valid='// retained header\nimport { Script as Base } from "xactora";\nimport { value } from "./Helper.js";\nconst literal = /from "xactora"/;\nif (value) /from "xactora"/.test(value);\nexport default class Logic extends Base { onUpdate(){this.actant.name=value;} }\n';
+    await writeFile(path,valid);await writeFile(join(p.path,'assets','Helper.js'),'export const value="Ready";');
+    const doc=scene('Main');doc.entities[doc.root].components.script={asset:entry.id};await call('sceneSave',{name:'Main.json',document:doc});
+    const build=await call('gameExport',{...settings,trustedScripts:true}),second=await call('gameExport',{...settings,name:'Repeat',trustedScripts:true});
+    async function contents(root,dir=''){
+        const files=new Map();for(const e of await readdir(join(root,dir),{withFileTypes:true})){
+            const name=dir?dir+'/'+e.name:e.name;
+            if(e.isDirectory())for(const [key,value] of await contents(root,name))files.set(key,value);
+            else files.set(name,await readFile(join(root,name)));
+        }return files;
+    }
+    assert.deepEqual(await contents(build.path),await contents(second.path));assert.equal(await readFile(path,'utf8'),valid);
+    const shipped=await readFile(join(build.path,'assets','Logic.js'),'utf8');
+    assert.match(shipped,/from "\.\.\/src\/engine\.js"/);
+    assert.ok(shipped.includes('if (value) /from "xactora"/.test(value);'));
+    assert.ok(shipped.includes('const literal = /from "xactora"/;'));
+    for(const [name,source] of [['Missing','import "./Missing.js"; export default class Logic {}'],['NoDefault','export class Logic {}'],['WrongExport','import { missing } from "./Helper.js"; export default class Logic {}'],['Syntax','export default class {']]){
+        await writeFile(path,source);await assert.rejects(call('gameExport',{...settings,name,trustedScripts:true}),/Script export preflight/);await assert.rejects(stat(join(p.path,'exports',name)),{code:'ENOENT'});
+    }
+});
+
+test('packaged Worker reports script file, Actant GUID and failing callback',async t=>{
+    const {p,call,settings}=await fixture(t),entry=await call('assetCreate',{kind:'script',name:'Faulty'});
+    await writeFile(join(p.path,'assets','Faulty.js'),'import {Script} from "xactora"; export default class Faulty extends Script {onUpdate(){throw Error("runtime failure oracle");}}');
+    const doc=scene('Fault Actor');doc.entities[doc.root].components.script={enabled:true,bindings:[{asset:entry.id,enabled:true,attributes:{}}]};
+    await call('sceneSave',{name:'Main.json',document:doc});
+    const result=await call('gameExport',{...settings,trustedScripts:true}),h=await packageHarness(t,result.path),game=await h.open(true);
+    try{await assert.rejects(game.step(),error=>error.message.includes('Faulty.js')&&error.message.includes('Fault Actor')&&error.message.includes(doc.root)&&error.message.includes('onUpdate')&&error.message.includes('runtime failure oracle'));}
+    finally{await game.dispose();await h.engine.audio.dispose();}
+});

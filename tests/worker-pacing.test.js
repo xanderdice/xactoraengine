@@ -4,7 +4,7 @@ import {WorkerSceneSession} from '../src/core/worker-scene-session.js';
 
 // Exercise the production session with deterministic rAF, transport and GPU
 // admission. These are virtual milliseconds, not a hardware benchmark.
-async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,skip=()=>false}={}){
+async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,skip=()=>false,timing=()=>({}),runtimePolicy='continuity'}={}){
     const keys=['performance','requestAnimationFrame','cancelAnimationFrame'];
     const saved=keys.map(k=>Object.getOwnPropertyDescriptor(globalThis,k));
     let now=0,serial=0,pending=null,exchanges=0,polls=0,peak=0;
@@ -12,7 +12,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
     Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now,timeOrigin:0}});
     globalThis.requestAnimationFrame=fn=>{callbacks.set(++serial,fn);return serial;};
     globalThis.cancelAnimationFrame=id=>callbacks.delete(id);
-    const engine={clock:{fps},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(){engine.renderer.renderSerial++;submissions.push(now);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
+    const engine={clock:{fps,runtimePolicy},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(){engine.renderer.renderSerial++;submissions.push(now);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
     const client={exchange(buffer,{capture}){
         assert.equal(pending,null,'overlapping exchange');
         const delay=latencies[exchanges++%latencies.length];if(!capture)polls++;
@@ -23,7 +23,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
     async function finishThrough(end){
         if(pending&&pending.at<=end){
             const p=pending;pending=null;now=p.at;
-            p.resolve({timing:{fixedTime:now/1000},topologyRevision:0,...(p.capture?{buffer:p.buffer??new ArrayBuffer(64),capturedAt:now,packMs:0}: {})});
+            p.resolve({timing:{fixedTime:now/1000,...timing(now)},topologyRevision:0,...(p.capture?{buffer:p.buffer??new ArrayBuffer(64),capturedAt:now,packMs:0}: {})});
             await session.inFlight;
         }
         now=end;
@@ -41,7 +41,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
         }
         await finishThrough(seconds*1000+Math.max(...latencies));
         session.cancelFrame();assert.equal(callbacks.size,0);
-        return {...session.report(),exchanges,polls,peak,submissions};
+        return {...session.report(),exchanges,polls,peak,submissions,cpuRecoverySkips:engine._cpuRecoverySkips??0};
     }finally{for(const [i,k] of keys.entries())if(saved[i])Object.defineProperty(globalThis,k,saved[i]);else delete globalThis[k];}
 }
 
@@ -70,4 +70,54 @@ test('Worker drops missed opportunities without catch-up and polls under GPU rej
     assert.equal(r.submitted,60);assert.equal(r.presentationSkips,30);assert.equal(r.polls,30);
     assert.equal(r.exchanges,90);assert.equal(r.peak,1);
     assert.ok(r.submissions.every((at,i,a)=>i===0||at-a[i-1]>16));
+});
+
+
+test('CPU recovery prioritizes the authoritative debt without skipping input/timing polls',async()=>{
+    const r=await run({seconds:4,timing:now=>({fixedHz:60,budgetLimitedTicks:Math.floor(now/16),physicsDebt:now<1000?0:now<2000?3/60:now<3000?10/60:0})});
+    const count=(a,b)=>r.submissions.filter(t=>t>=a&&t<b).length;
+    assert.equal(count(0,1000),60);
+    assert.ok(count(1000,2000)>=30&&count(1000,2000)<=31);
+    assert.ok(count(2000,3000)>=15&&count(2000,3000)<=16);
+    assert.ok(count(3000,4000)>=59);
+    assert.equal(r.exchanges,240);assert.equal(r.peak,1);
+    assert.equal(r.cpuRecoverySkips,r.polls);assert.equal(r.recoveryLevel,0);
+    console.log('Virtual CPU recovery',JSON.stringify({submitted:r.submitted,polls:r.polls,skips:r.cpuRecoverySkips,windows:[count(0,1000),count(1000,2000),count(2000,3000),count(3000,4000)]}));
+    const slow=await run({fps:10,timing:()=>({fixedHz:60,budgetLimitedTicks:1,physicsDebt:.5})});
+    assert.equal(slow.submitted,20);assert.equal(slow.cpuRecoverySkips,0);
+});
+
+test('Worker catch-up yields a single task and cancels it across pause/resume',async()=>{
+    const {createSimulationEndpoint}=await import('../src/core/simulation-worker-runtime.js');
+    const keys=['performance','setTimeout','clearTimeout','MessageChannel','__xe212Step'];
+    const saved=keys.map(k=>Object.getOwnPropertyDescriptor(globalThis,k));
+    let now=0,sequence=0,channels=0,closed=0,result;
+    const timers=new Map(),tasks=[];
+    Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now,timeOrigin:0}});
+    globalThis.setTimeout=fn=>{timers.set(++sequence,fn);return sequence;};
+    globalThis.clearTimeout=id=>timers.delete(id);
+    globalThis.__xe212Step=()=>{now+=20;};
+    globalThis.MessageChannel=class {
+        constructor(){channels++;this.port1={onmessage:null,close(){closed++;}};this.port2={postMessage:()=>tasks.push(this.port1.onmessage),close(){closed++;}};}
+    };
+    const endpoint=createSimulationEndpoint(message=>{result=message;});
+    const send=async(type,options={})=>{await endpoint.receive({id:++sequence,type,...options});assert.equal(result.ok,true,result.error);return result;};
+    const runTimer=()=>{const [id,fn]=timers.entries().next().value;timers.delete(id);fn();};
+    try{
+        const moduleURL='data:text/javascript,'+encodeURIComponent('export function configureSimulation(engine){engine.fixedSystems.add(()=>globalThis.__xe212Step());return {actants:[]};}');
+        await send('init',{moduleURL,startPaused:true});await send('resume');assert.equal(timers.size,1);
+        now=100;runTimer();assert.equal(timers.size,0);assert.equal(tasks.length,1);assert.equal(channels,1);
+        let r=await send('poll');assert.equal(r.timing.fixedFrame,1);assert.equal(r.timing.droppedSimulationTime,0);
+        tasks.shift()();assert.equal(tasks.length,1);r=await send('poll');assert.equal(r.timing.fixedFrame,2);assert.equal(r.timing.droppedSimulationTime,0);
+        const stale=tasks.shift();await send('pause');assert.equal(closed,2);await send('resume');stale();assert.equal(timers.size,1);assert.equal(tasks.length,0);
+        r=await send('poll');assert.equal(r.timing.fixedFrame,2);await send('close');assert.equal(timers.size,0);
+    }finally{endpoint.dispose();for(const [i,k] of keys.entries())if(saved[i])Object.defineProperty(globalThis,k,saved[i]);else delete globalThis[k];}
+});
+
+test('best effort never skips capture to chase physical debt and retains the FPS ceiling',async()=>{
+    const timing=()=>({fixedHz:60,physicsDebt:.5,budgetLimitedTicks:10});
+    for(const [fps,latency,submitted] of [[60,0,120],[60,20,60],[30,0,60]]){
+        const r=await run({runtimePolicy:'best-effort',fps,latencies:[latency],timing});
+        assert.equal(r.submitted,submitted);assert.equal(r.cpuRecoverySkips,0);assert.equal(r.recoveryLevel,0);assert.equal(r.peak,1);assert.equal(r.observedDebtMax,.5);
+    }
 });

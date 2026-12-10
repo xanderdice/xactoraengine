@@ -108,6 +108,9 @@ export async function compressBC7(manager,texture,levels,work,sink=null){
     const capacity=Math.min(limit,bc7LevelBytes(levels[0]));
     if(policy&&resources.bytes+policy.pendingLODBytes+2*capacity+16>policy.plan.trackedTarget)throw Error('BC7 staging exceeds tracked GPU budget');
     const result=sink?null:levels.map(l=>({...l,data:null}));let output,readback,uniform;
+    // Wall-clock map wait includes queue work, GPU execution, mapping and JS
+    // scheduling. These counters are diagnostic, not a GPU timestamp query.
+    const stats=work.textureTransfers.bc7??(work.textureTransfers.bc7={bands:0,bytes:0,maxBandBytes:0,submitMs:0,mapWaitMs:0,mapOver32Ms:0,mapOver100Ms:0,mapStartMs:0,rangeMs:0,sinkMs:0,unmapMs:0,worstMap:null});
     work.reserveDecoded(capacity);
     try{
         output=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 blocks',capacity,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC));
@@ -124,11 +127,19 @@ export async function compressBC7(manager,texture,levels,work,sink=null){
             for(let y=0;y<rows;y+=step){
                 const h=Math.min(step,rows-y),bytes=h*row;params[0]=y;params[1]=h;
                 work.run('textureBC7BandSubmit',()=>{device.queue.writeBuffer(uniform,0,params);const encoder=device.createCommandEncoder({label:'BC7 mip '+i+' band '+y});const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(cols/8),Math.ceil(h/8));pass.end();encoder.copyBufferToBuffer(output,0,readback,0,bytes);device.queue.submit([encoder.finish()]);});
+                const submitMs=work.lastOperation.ms;stats.submitMs+=submitMs;
                 await work.wait('textureBC7MapWait',()=>readback.mapAsync(GPUMapMode.READ,0,bytes));
+                const wait=work.lastWait.ms,mapStartMs=work.lastOperation.ms;
+                stats.bands++;stats.bytes+=bytes;stats.maxBandBytes=Math.max(stats.maxBandBytes,bytes);stats.mapWaitMs+=wait;stats.mapStartMs+=mapStartMs;
+                if(wait>=32)stats.mapOver32Ms++;if(wait>=100)stats.mapOver100Ms++;
+                if(!stats.worstMap||wait>stats.worstMap.waitMs)stats.worstMap={mip:i,width:l.width,height:l.height,blockRow:y,blockRows:h,bytes,submitMs,mapStartMs,waitMs:wait};
                 try{
                     work.check();const mapped=work.run('textureBC7Map',()=>new Uint8Array(readback.getMappedRange(0,bytes),0,bytes));
-                    if(sink)await sink(i,y*row,mapped);else work.run('textureBC7ReadbackCopy',()=>result[i].data.set(mapped,y*row));
-                }finally{readback.unmap();}
+                    stats.rangeMs+=work.lastOperation.ms;
+                    const start=work.now();
+                    try{if(sink)await sink(i,y*row,mapped);else work.run('textureBC7ReadbackCopy',()=>result[i].data.set(mapped,y*row));}
+                    finally{stats.sinkMs+=work.now()-start;}
+                }finally{const start=work.now();readback.unmap();stats.unmapMs+=work.now()-start;}
                 await work.checkpoint(true);
             }
         }

@@ -54,7 +54,8 @@ export function previewView(view){
     const length=Math.hypot(...dir),a=Math.atan2(dir[0],dir[2])+yaw*Math.PI/180,b=Math.asin(dir[1]/length)+pitch*Math.PI/180;
     return {dir:[Math.sin(a)*Math.cos(b)*length,Math.sin(b)*length,Math.cos(a)*Math.cos(b)*length],zoom};
 }
-export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=false,clip=false,view}={}){
+export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=false,clip=false,view,residentKind}={}){
+    if(residentKind!==undefined&&!['mesh','material'].includes(residentKind))throw Error('Invalid resident preview kind');
     const {dir,zoom}=previewView(view);
     const engine=resources.engine,r=engine.renderer,d=engine.device,owned=r.resources,retained=new Set(resources.loaded.keys()),size=PREVIEW_SIZE,row=Math.ceil(size*4/256)*256;
     const previous={running:engine.running,sceneEnabled:sceneRoot.enabled,gizmos:gizmos.enabled,post:r.postprocessing.enabled,background:r.environment.background,weather:r.environment.weather.enabled,fog:r.fog,clear:r.clearColor,tonemap:r.tonemap,exposure:r.exposure,debug:r.lod.debug};
@@ -63,7 +64,9 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
     try{
         // Loading can yield; do not stop the viewport until all assets are ready.
         const descriptor=mesh||clip?await readModelDescriptor(resources,id,mesh,signal):null;
-        const item=await resources.load(descriptor?.source??id,{signal,forPreview:true});signal?.throwIfAborted();
+        const item=residentKind?null:await resources.load(descriptor?.source??id,{signal,forPreview:true});signal?.throwIfAborted();
+        const resident=residentKind?resources.assets.get(id):null;
+        if(residentKind&&!(residentKind==='mesh'?r.meshes:r.materials).has(resident))throw Error('Resident preview resource unavailable');
         loadMs=performance.now()-begin;
         if(engine.disposed||engine.deviceLoss)throw Error('Editor closed');
         if(!/^(rgba8unorm|bgra8unorm)(-srgb)?$/.test(r.format))throw Error('Unsupported preview output format');
@@ -71,7 +74,9 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
         r.postprocessing.enabled=false;r.environment.background=false;r.environment.weather.enabled=false;r.fog={...r.fog,enabled:false};r.clearColor=[.035,.04,.05,1];r.tonemap='neutral';r.exposure=1;r.lod.debug=false;
         group=engine.createActant('Asset preview');
         let subject=group;
-        if(mesh){
+        if(residentKind){
+            group.addComponent('render',{mesh:residentKind==='mesh'?resident:resources.assets.get('sphere'),material:residentKind==='material'?resident:resources.assets.get('matte'),castShadows:false,receiveShadows:false});
+        }else if(mesh){
             const materials=new Map(),stack=[item.model.root];while(stack.length){const e=stack.pop(),c=e.getComponent('render');if(c)materials.set(c.mesh,c.material);for(const child of e.children)stack.push(child);}
             for(let i=0;i<descriptor.primitives.length;i++){const mesh=item.model.getStaticMesh(descriptor.index,i);if(!mesh||!materials.has(mesh)){if(item.nativeInstance)throw Error('Skinned mesh preview requires the full model');continue;}const e=engine.createActant('Preview primitive');group.addChild(e);e.addComponent('render',{mesh,material:materials.get(mesh),castShadows:false,receiveShadows:false});}
         }else if(item.kind==='model'){modelRoot=item.model.root;modelEnabled=modelRoot.enabled;modelRoot.setEnabled(true);subject=modelRoot;}

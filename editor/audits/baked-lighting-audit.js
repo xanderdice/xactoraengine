@@ -1,10 +1,12 @@
+import {buf,makeGroup} from '../../src/gpu/bindings.js';
+import {POST_EXACT_TEXEL} from '../../src/renderer/postprocessing-shaders.js';
 import {readRGBA8Mip} from './texture-audit.js';
 import {serializeScene,instantiateScene} from '../../src/core/scene.js';
 import {loadGLB} from '../../src/assets/glb.js';
 import {VisualStreaming} from '../../src/streaming/visual.js';
 import {StaticAssetStreaming} from '../../src/streaming/static-assets.js';
 import {encodeGLBLightmapPackage} from '../../src/assets/glb-lightmap-package.js';
-import {boxGeometry} from '../../src/renderer/geometry.js';
+import {boxGeometry,sphereGeometry} from '../../src/renderer/geometry.js';
 import {releaseStaticMesh} from '../../src/gpu/resources.js';
 import {diffuseSH,bakeCube,half} from '../../src/renderer/environment.js';
 import {createSkeleton,createAnimationClip} from '../../src/animation/pose.js';
@@ -44,6 +46,98 @@ async function fixture(engine,returnCamera,run){
 }
 const planeGeometry=()=>({vertices:new Float32Array([-2,0,-2,0,1,0,0,1, -2,0,2,0,1,0,0,0, 2,0,2,0,1,0,1,0, 2,0,-2,0,1,0,1,1]),indices:new Uint16Array([0,1,2,0,2,3]),uv2:new Float32Array([0,1,0,0,1,0,1,1]),radius:Math.sqrt(8)});
 function check(condition,description,value){if(!condition)throw Error(description+' '+JSON.stringify(value));}
+// Same renderer, same scene, same quality: legacy dispatches vs exact reuse.
+// Readbacks/fences and timestamp waits are audit-only, not runtime work.
+export function auditRenderWork(engine,camera){return fixture(engine,camera,async({r,sh,p,cam,actant,mesh,material,sample,delta})=>{
+ const saved={direct:sh.directSingletons,lodCache:r.lod.cache,visibilityCache:r.visibilityCache,query:p.query,sample:p.sample,last:p.last,error:p.error,completion:p.completion};
+ const base=mesh(sphereGeometry(24,16)),lower=mesh(sphereGeometry(8,6)),box=mesh(boxGeometry());
+ r.lod.set(base,[lower],[100]);r.lod.enabled=true;sh.coarseCulling=true;sh.resolution=1024;
+ const add=(name,g,m,position,scale,extra={})=>{const a=actant(name);a.transform.setPosition(...position).setScale(...scale);a.addComponent('render',{mesh:g,material:m,lod:false,impostor:false,...extra});return a;};
+ const receiver=add('Receiver',box,material({color:[.65,.65,.65,1]}),[0,-.1,0],[12,.2,12],{castShadows:false});
+ const sphere=add('LOD caster',base,material({color:[.8,.3,.2,1]}),[-1,.5,0],[1,1,1],{lod:true});
+ add('Masked singleton',box,material({alphaMode:'mask',color:[.3,.7,.2,1]}),[1.5,.5,0],[1,1,1]);
+ const shared=material({color:[.3,.4,.8,1]});add('Shared A',box,shared,[-2,.5,2],[1,1,1]);add('Shared B',box,shared,[2,.5,2],[1,1,1]);
+ const sun=actant('Audit sun');sun.addComponent('light',{type:'directional',direction:[-.4,-1,-.3],intensity:3,castShadows:true,shadowDistance:24});
+ actant('Audit ambient').addComponent('light',{type:'ambient',intensity:.25});
+ cam.getComponent('camera').target=[0,.5,0];cam.transform.setPosition(0,4,-12);
+ const mode=enabled=>{sh.directSingletons=enabled;r.lod.cache=enabled;r.visibilityCache=enabled;};
+ const counts=()=>({visibilityDispatches:r.stats.visibilityDispatches,visibilityCachedBatches:r.stats.visibilityCachedBatches,lodDispatches:r.stats.lodDispatches,lodCachedBatches:r.stats.lodCachedBatches,shadowDispatches:r.stats.shadowDispatches,shadowDirectDraws:r.stats.shadowDirectDraws,shadowDrawCalls:r.stats.shadowDrawCalls,drawCalls:r.stats.drawCalls,trackedBytes:r.resources.bytes});
+ try{
+  // Optimized first: legacy fallback allocations must not contaminate its cold inventory.
+  mode(true);const optimizedGeometry=await r.captureGeometryNow(cam),optimizedSample=await sample(),optimized=counts();
+  mode(false);const baselineGeometry=await r.captureGeometryNow(cam),baselineSample=await sample(),baseline=counts(),hdr=delta(baselineSample.pixels,optimizedSample.pixels);
+  check((!r.stableVisibility||!r.orderedCompute||optimized.visibilityDispatches===0&&optimized.visibilityCachedBatches>0&&baseline.visibilityDispatches>0)&&hdr.channels===0&&optimized.lodDispatches===0&&optimized.lodCachedBatches===1&&baseline.lodDispatches===1&&optimized.shadowDirectDraws===2&&optimized.shadowDispatches===1&&baseline.shadowDispatches===3&&optimized.shadowDrawCalls===baseline.shadowDrawCalls&&optimized.drawCalls===baseline.drawCalls&&optimizedGeometry.lodInstances[1]===1&&baselineGeometry.submittedTriangles===optimizedGeometry.submittedTriangles,'Render dispatch parity',{baseline,optimized,hdr,baselineGeometry,optimizedGeometry});
+  // Confirm the pixel comparison actually includes a visible shadow.
+  sh.enabled=false;const unshadowed=await sample(),shadowContribution=delta(baselineSample.pixels,unshadowed.pixels);sh.enabled=true;
+  check(shadowContribution.channels>0,'Shadow fixture has no visible shadow',shadowContribution);
+  const records={baseline:[],optimized:[]};
+  for(const enabled of [false,true,true,false]){
+   mode(enabled);p.interval=0;for(let i=0;i<2;i++){r.render(cam);await waitForGPUProfile(r);}
+   p.interval=p.supported?1:0;
+   for(let i=0;i<2;i++){
+    p.last=-Infinity;r.render(cam);const cpu=r.stats.cpuSubmitMs,frame=r.renderSerial;await waitForGPUProfile(r);
+    const gpu=p.sample;if(p.supported&&(gpu?.frame!==frame||gpu.gpuMs==null||gpu.truncated))throw Error('Incomplete render timestamp sample: '+(p.error??frame));
+    records[enabled?'optimized':'baseline'].push({cpu,gpuMs:p.supported?gpu.gpuMs:null,shadowMs:p.supported?(gpu.passes['Shadow depth']??0)+(gpu.passes['Shadow frustum culling']??0):null,lodMs:p.supported?gpu.passes['GPU LOD selection']??0:null});
+   }
+  }
+  p.interval=0;mode(true);cam.transform.setPosition(0,2,-3);const near=await r.captureGeometryNow(cam),nearCounts=counts();
+  cam.transform.setPosition(0,4,-12);const far=await r.captureGeometryNow(cam),farCounts=counts();
+  sphere.transform.setPosition(-1.5,.5,0);await r.captureGeometryNow(cam);const moved=counts();
+  check(near.lodInstances[1]===0&&near.submittedTriangles>far.submittedTriangles&&far.lodInstances[1]===1&&nearCounts.lodDispatches===1&&farCounts.lodDispatches===1&&moved.lodDispatches===1,'LOD camera/instance invalidation',{near,far,nearCounts,farCounts,moved});
+  sh.cache=true;await sample();const cached=counts();check(r.stats.shadowCachedViews===1&&cached.shadowDispatches===0&&cached.shadowDrawCalls===0,'Existing shadow depth cache',cached);
+  const unchanged=await sample();sh.uploadedData=null;const forced=await sample(),shadowUniform={cachedWrites:unchanged.stats.shadowUniformUploads,forcedWrites:forced.stats.shadowUniformUploads,bytes:forced.stats.shadowUniformUploadBytes,hdr:delta(unchanged.pixels,forced.pixels)};
+  check(shadowUniform.cachedWrites===0&&shadowUniform.forcedWrites===1&&shadowUniform.hdr.channels===0,'Shadow uniform upload parity',shadowUniform);
+  const point=actant('Audit local light');point.transform.setPosition(0,3,-3);point.addComponent('light',{type:'point',color:[.7,.6,1],intensity:4,range:12,castShadows:false});
+  const changedLight=await sample(),cachedLight=await sample();r.lightUploadedCount=0;const forcedLight=await sample();
+  point.setComponentEnabled('light',false);const noLocalLight=await sample();
+  const localLightUpload={changedBytes:changedLight.stats.localLightUploadBytes,cachedBytes:cachedLight.stats.localLightUploadBytes,forcedBytes:forcedLight.stats.localLightUploadBytes,hdr:delta(cachedLight.pixels,forcedLight.pixels),contribution:delta(forcedLight.pixels,noLocalLight.pixels)};
+  check(localLightUpload.changedBytes===64&&localLightUpload.cachedBytes===0&&localLightUpload.forcedBytes===64&&localLightUpload.hdr.channels===0&&localLightUpload.contribution.channels>0,'Local light upload parity',localLightUpload);
+  // Abandon a real encoded frame before presentation/submission. A retry must
+  // regenerate every dirty GPU cache, not trust CPU metadata from that frame.
+  const clusterPolicy={enabled:r.clusters.enabled,minLights:r.clusters.minLights,cache:r.clusters.cache},occlusionCache=r.occlusion.cache;
+  let abandonedFrame;
+  try{
+   point.setComponentEnabled('light',true);receiver.updateComponent('render',{occluder:true});r.occlusion.enabled=true;r.occlusion.cache=true;
+   Object.assign(r.clusters,{enabled:true,minLights:1,cache:true});r.render(cam);r.render(cam);
+   check(r.stats.shadowCachedViews>0&&r.stats.occlusionCached&&r.stats.clusterCached,'Abandoned frame fixture caches not established',r.stats);
+   sun.updateComponent('light',{direction:[.4,-1,-.3]});cam.transform.setPosition(0,4,-11);point.transform.setPosition(1,3,-3);
+   const present=r.graph.passes.get('present'),run=present.run,abort=Error('Audit abandons encoded frame');let intercepted=false;
+   present.run=()=>{throw abort;};
+   try{r.render(cam);}catch(error){if(error!==abort)throw error;intercepted=true;}finally{present.run=run;}
+   const notSubmitted=r.visibilitySubmittedFrame!==r.renderSerial;
+   check(intercepted&&notSubmitted,'Encoded frame was not abandoned',{intercepted,notSubmitted});
+   const retry=await sample();
+   sh.cache=false;r.occlusion.cache=false;r.clusters.cache=false;
+   const fresh=await sample();
+   abandonedFrame={intercepted,notSubmitted,shadowDrawCalls:retry.stats.shadowDrawCalls,occlusionDispatches:retry.stats.occlusionDispatches,clusterDispatches:retry.stats.clusterDispatches,hdr:delta(retry.pixels,fresh.pixels)};
+   check(abandonedFrame.shadowDrawCalls>0&&abandonedFrame.occlusionDispatches>0&&abandonedFrame.clusterDispatches>0&&abandonedFrame.hdr.channels===0,'Abandoned frame cache retry',abandonedFrame);
+  }finally{sh.cache=true;r.occlusion.enabled=false;r.occlusion.cache=occlusionCache;Object.assign(r.clusters,clusterPolicy);}
+  const toneMapping=await auditExactTone(r);
+  const timing=Object.fromEntries(Object.entries(records).map(([key,rows])=>[key,{cpuSubmitMs:summarizeSamples(rows.map(x=>x.cpu)),gpuMs:p.supported?summarizeSamples(rows.map(x=>x.gpuMs)):null,shadowMs:p.supported?summarizeSamples(rows.map(x=>x.shadowMs)):null,lodMs:p.supported?summarizeSamples(rows.map(x=>x.lodMs)):null}]));
+  return {passed:true,scope:'native same-scene HDR bit parity; ABBA serialized submissions, not FPS; shadow scratch includes resident allocations, not physical VRAM',baseline,optimized,hdr,toneMapping,shadowUniform,localLightUpload,abandonedFrame,shadowContribution,geometry:{baseline:baselineGeometry,optimized:optimizedGeometry,near,far},invalidation:{near:nearCounts,far:farCounts,moved},cached,timestampSupported:p.supported,timing};
+ }finally{
+  await waitForGPUProfile(r);sh.directSingletons=saved.direct;r.lod.cache=saved.lodCache;r.visibilityCache=saved.visibilityCache;p.interval=0;
+  if(!saved.query&&p.query){p.dispose();p.query=p.resolve=p.read=null;}
+  p.sample=saved.sample;p.last=saved.last;p.error=saved.error;p.completion=saved.completion;
+ }
+});}
+// Isolate actual base tone shader paths at odd dimensions; compare output codes.
+async function auditExactTone(r){
+ const d=r.device,resources=r.resources,post=r.postprocessing,w=33,h=25,row=256,owned=[];
+ const tex=(label,format,usage,bytes)=>{const t=resources.texture(label,{size:[w,h],format,usage},w*h*bytes);owned.push(t);return t;};
+ const buffer=(label,size,usage)=>{const b=resources.buffer(label,size,usage);owned.push(b);return b;};
+ const draws=post.drawCalls;
+ try{
+  const src=tex('Tone audit HDR','rgba16float',GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST,8),dst=tex('Tone audit output',r.format,GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC,4);
+  const uniform=buffer('Tone audit uniform',192,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),staging=buffer('Tone audit readback',row*h,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
+  const pixels=new Uint16Array(w*h*4);for(let i=0;i<w*h;i++){for(let k=0;k<3;k++)pixels[i*4+k]=half(((i*17+k*37)%211)/19);pixels[i*4+3]=half(1);}
+  d.queue.writeTexture({texture:src},pixels,{bytesPerRow:w*8},[w,h]);
+  const group=makeGroup(d,post.basePipeline,0,[src.createView(),post.sampler,buf(uniform)]),data=new ArrayBuffer(192),u=new Uint32Array(data),f=new Float32Array(data);f[0]=1;u[2]=Number(!r.format.endsWith('-srgb'));
+  const run=async(mode,flags)=>{u[1]=mode;u[3]=flags;d.queue.writeBuffer(uniform,0,data);const enc=d.createCommandEncoder();post.pass(enc,'Tone parity',post.basePipeline,group,dst.createView());enc.copyTextureToBuffer({texture:dst},{buffer:staging,bytesPerRow:row},[w,h]);d.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);try{const raw=new Uint8Array(staging.getMappedRange()),out=new Uint8Array(w*h*4);for(let y=0;y<h;y++)out.set(raw.subarray(y*row,y*row+w*4),y*w*4);return out;}finally{staging.unmap();}};
+  const results=[];for(let mode=0;mode<5;mode++){const a=await run(mode,0),b=await run(mode,POST_EXACT_TEXEL);let channels=0,maxCodeDelta=0;for(let i=0;i<a.length;i++){const n=Math.abs(a[i]-b[i]);channels+=Number(n!==0);maxCodeDelta=Math.max(maxCodeDelta,n);}results.push({mode,channels,maxCodeDelta});}
+  check(results.every(x=>x.channels===0),'Exact texel tone parity',results);return {passed:true,width:w,height:h,results};
+ }finally{post.drawCalls=draws;await d.queue.onSubmittedWorkDone();for(const item of owned)resources.release(item);}
+}
 // Independent native pixel checks of the public left-handed axes.
 export function auditWorldAxes(engine,camera){return fixture(engine,camera,async({r,cam,actant,mesh,material,sample,center})=>{
  const c=cam.getComponent('camera');delete c.target;cam.transform.setPosition(0,10000,0).setRotation(0,0,0);
@@ -366,6 +460,7 @@ export async function auditOrderedVisibility(engine,camera){const result=await f
 
 function atlasBatchBytes(r){const buffers=new Set();for(const b of r.opaqueBatches)for(const handle of [b.instances,b.visible,b.args,b.atlasBuffer,b.material.buffer])if(handle)buffers.add(handle);return [...buffers].reduce((n,h)=>n+(r.resources.live.get(h)?.bytes??0),0);}
 function auditAtlasTexture(r,textures,b){const before=new Set(r.textureManager.handles),t=r.createLightmap(b.width,b.height,b.rgb);if(!before.has(t))textures.push(t);return t;}
+async function auditAtlasMaterial(r,materials,options,texture,instanced=false){const mat=await r.createLightmappedMaterial({...options,lightmap:{texture,instanced}});materials.push(mat);return mat;}
 // Two translations of the same mesh have independent illumination but use
 // one GPU mesh/material/atlas. Compare to independently baked textures.
 export function auditReceiverAtlas(engine,camera){return fixture(engine,camera,async f=>{
@@ -379,8 +474,7 @@ export function auditReceiverAtlas(engine,camera){return fixture(engine,camera,a
  for(let i=0;i<2;i++){const tile=page.items[i];for(let y=0;y<8;y++)for(let x=0;x<8;x++){const a=((tile.y+y)*page.width+tile.x+x)*3,b=(y*8+x)*3;check(page.bake.rgb.subarray(a,a+3).every((v,k)=>v===separate[i].rgb[b+k]),'Shared atlas texel mismatch',{i,x,y});}}
  const texture=b=>auditAtlasTexture(r,textures,b);
  const atlas=texture(page.bake),individual=separate.map(texture),options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),m=mesh(g);
- const make=async(t,instanced=false)=>{const mat=await r.createLightmappedMaterial({...options,lightmap:{texture:t,instanced}});materials.push(mat);return mat;};
- const referenceMaterials=[];for(const t of individual)referenceMaterials.push(await make(t));const shared=await make(atlas,true);
+ const referenceMaterials=[];for(const t of individual)referenceMaterials.push(await auditAtlasMaterial(r,materials,options,t));const shared=await auditAtlasMaterial(r,materials,options,atlas,true);
  actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
  const es=receivers.map((item,i)=>{const e=actant('Atlas receiver '+i);e.transform.setPosition(...item.translation);e.addComponent('render',{mesh:m,material:base,castShadows:false,lod:false,impostor:false});return e;});
  cam.transform.setPosition(0,10,8);cam.getComponent('camera').target=[0,0,0];
@@ -539,10 +633,9 @@ export function auditAffineReceiverAtlas(engine,camera){return fixture(engine,ca
  const page=bakeReceiverAtlas({receivers,geometry:boxBakeGeometry([]),tileWidth:8,padding:2,sun:{direction:[0,-1,0],color:[1,1,1],intensity:2},sky:()=>[0,0,0],samples:4,includeDirect:true});
  const expected=[2,4/Math.sqrt(5)],maxError=page.items.map((t,i)=>{let error=0;for(let y=0;y<t.height;y++)for(let x=0;x<t.width;x++)for(let k=0;k<3;k++)error=Math.max(error,Math.abs(page.bake.rgb[((t.y+y)*page.width+t.x+x)*3+k]-expected[i]));return error;});
  check(maxError.every(e=>e<1e-6)&&page.uniqueMeshes===1&&page.bake.coveredTexels===128,'Affine receiver CPU irradiance',{maxError,expected});
- const texture=(w,h,rgb)=>{const before=new Set(r.textureManager.handles),t=r.createLightmap(w,h,rgb);if(!before.has(t))textures.push(t);return t;};
+ const texture=(width,height,rgb)=>auditAtlasTexture(r,textures,{width,height,rgb});
  const atlas=texture(page.width,page.height,page.bake.rgb),individual=expected.map(v=>texture(8,8,new Float32Array(8*8*3).fill(v))),options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),m=mesh(g);
- const make=async(t,instanced=false)=>{const mat=await r.createLightmappedMaterial({...options,lightmap:{texture:t,instanced}});materials.push(mat);return mat;};
- const refs=[];for(const t of individual)refs.push(await make(t));const shared=await make(atlas,true);
+ const refs=[];for(const t of individual)refs.push(await auditAtlasMaterial(r,materials,options,t));const shared=await auditAtlasMaterial(r,materials,options,atlas,true);
  actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
  const es=page.items.map((t,i)=>{const e=actant('Affine atlas receiver '+i);if(t.matrix)e.transform.setLocalMatrix(t.matrix);else e.transform.setPosition(...t.translation);e.addComponent('render',{mesh:m,material:base,castShadows:false,lod:false,impostor:false});return e;});
  cam.transform.setPosition(0,16,12);cam.getComponent('camera').target=[0,0,0];

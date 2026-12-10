@@ -2,7 +2,6 @@ import {scriptBindings} from '../src/core/scripts.js';
 import { VirtualRows } from './virtual-rows.js';
 import { sceneModelRoot } from '../src/engine.js';
 import { t } from './i18n.js';
-import { componentLabel } from './inspector.js';
 function actantIcon(actant,cursor) {
     if(sceneModelRoot(actant)===actant)return 'mesh';
     if(actant===cursor)return 'cursor';
@@ -42,7 +41,7 @@ export function hierarchyMatcher(query,{fields=['name','tags','guid'],smart=true
         if(remaining.has('name'))values.push(e.name);
         if(remaining.has('guid'))values.push(e.guid);
         if(remaining.has('tags')&&e._tags)values.push(...e._tags.list());
-        if(remaining.has('component'))for(const type of e.components.keys()){const label=componentLabel(type);values.push(type,label,t(label));}
+        if(remaining.has('component'))values.push(...e.components.keys());
         if(remaining.has('script'))for(const binding of scriptBindings(e.getComponent('script'))){const name=scriptNames.get(binding.asset);if(name)values.push(name);}
         const text=values.map(normalize);
         return words.every(word=>text.some(value=>value.includes(word)));

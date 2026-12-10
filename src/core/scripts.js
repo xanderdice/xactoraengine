@@ -20,9 +20,14 @@ export function validateScriptBindings(value){
 // Packaged modules are imported only in the selected simulation context.
 export async function registerModuleScripts(registry, entries){
     for(const [id,url] of entries){
-        try{const {default:Type}=await import(url.href);registry.register(id,Type);}
-        catch(error){throw Error('Script '+url.pathname+': '+error.message,{cause:error});}
+        try{const {default:Type}=await import(url.href);registry.register(id,Type,url.href);}
+        catch(error){throw Error('Script '+url.href+' · import: '+String(error?.message??error),{cause:error});}
     }
+}
+// Only constructed on an error; the successful simulation path keeps its cadence.
+function scriptFailure(entry,actant,callback,error){
+    const file=entry.file??entry.asset??entry.type?.name??'anonymous script';
+    return Error(`Script ${file} · Actante ${actant.name} (${actant.guid}) · ${callback}: ${String(error?.message??error)}`,{cause:error});
 }
 // Scripts are explicit component entries; only script components are visited.
 export class Script {
@@ -37,15 +42,17 @@ export class ScriptSystem {
         this.engine = engine;
         this.records = new Map();
         this.types = new Map();
+        this.sources = new Map();
         this.disposed = false;
     }
-    register(asset, Type) {
+    register(asset, Type, file = null) {
         if (this.disposed || !assetIdValid(asset) || typeof Type !== 'function') throw Error('Invalid script registration');
         if (this.types.has(asset)) throw Error('Script asset already registered');
         this.types.set(asset, Type);
+        if(file!==null)this.sources.set(asset,file);
     }
-    unregister(asset) { return this.types.delete(asset); }
-    clearRegistrations() { this.types.clear(); }
+    unregister(asset) { this.sources.delete(asset);return this.types.delete(asset); }
+    clearRegistrations() { this.sources.clear();this.types.clear(); }
     // Explicit preparation before simulation. Never load project source in the ECS.
     prepare(root, {validateOnly=false}={}) {
         if (this.disposed || root.destroyed || root.world !== this.engine.world) throw Error('Invalid script root');
@@ -61,7 +68,10 @@ export class ScriptSystem {
                 plan.push([c.actant,Type,binding]);
             }
         }
-        if (!validateOnly) for (const [actant,Type,binding] of plan) this.add(actant,Type,binding.attributes,binding.enabled);
+        if (!validateOnly) for (const [actant,Type,binding] of plan) {
+            const entry=this.add(actant,Type,binding.attributes,binding.enabled);
+            entry.asset=binding.asset;entry.file=this.sources.get(binding.asset);
+        }
         return plan.length;
     }
     add(actant, Type, attributes = {}, enabled = true) {
@@ -89,12 +99,18 @@ export class ScriptSystem {
         if (!r.active) return;
         r.active = false;
         r.elapsed = r.phase = 0;
-        r.instance.onDisable?.();
+        try { r.instance.onDisable?.(); } catch(error) { throw scriptFailure(r.entry,r.actant,'onDisable',error); }
     }
     destroy(r) {
         this.records.delete(r.entry);
-        try { this.deactivate(r); }
-        finally { r.instance.onDestroy?.(); }
+        let disabledError;
+        try { this.deactivate(r); } catch(error){disabledError=error;}
+        try { r.instance.onDestroy?.(); } catch(error){
+            const failure=scriptFailure(r.entry,r.actant,'onDestroy',error);
+            if(disabledError)throw new AggregateError([disabledError,failure],disabledError.message+'\n'+failure.message);
+            throw failure;
+        }
+        if(disabledError)throw disabledError;
     }
     releaseDetached() {
         for (const r of this.records.values()) if (!this.attached(r)) this.destroy(r);
@@ -110,7 +126,9 @@ export class ScriptSystem {
                 }
                 if (!c.enabled || !c.actant.active || entry.enabled === false) continue;
                 if (typeof entry.type !== 'function') throw Error('Expected script class in script component');
-                const instance = new entry.type({ engine: this.engine, actant: c.actant, attributes: entry.attributes || {} });
+                let instance;
+                try { instance = new entry.type({ engine: this.engine, actant: c.actant, attributes: entry.attributes || {} }); }
+                catch(error){throw scriptFailure(entry,c.actant,'constructor',error);}
                 const updates = typeof instance.onUpdate === 'function';
                 if(['initialize','fixedUpdate','update','postUpdate','destroy'].some(name=>typeof instance[name]==='function'))throw Error('Legacy script callbacks unsupported; use onInitialize, onUpdate and onDestroy');
                 const hz = entry.type.updateHz;
@@ -129,12 +147,12 @@ export class ScriptSystem {
             if (!this.active(r)) { this.deactivate(r); continue; }
             if (!r.initialized) {
                 r.initialized = true;
-                r.instance.onInitialize?.();
+                try { r.instance.onInitialize?.(); } catch(error){throw scriptFailure(r.entry,r.actant,'onInitialize',error);}
             }
             if (!this.active(r)) { this.deactivate(r); continue; }
             if (!r.active) {
                 r.active = true;
-                r.instance.onEnable?.();
+                try { r.instance.onEnable?.(); } catch(error){throw scriptFailure(r.entry,r.actant,'onEnable',error);}
             }
             if (this.active(r)) {
                 if (r.updates) {
@@ -147,6 +165,7 @@ export class ScriptSystem {
                         const world=this.engine.world,previous=world.scriptDelta;
                         world.scriptDelta=r.dt;
                         try { r.instance.onUpdate(); }
+                        catch(error){throw scriptFailure(r.entry,r.actant,'onUpdate',error);}
                         finally { world.scriptDelta=previous; }
                     }
                 }
@@ -164,7 +183,7 @@ export class ScriptSystem {
         if (detach) for (const c of this.engine.world.components.get('script') || []) {
             if (c.scripts?.length) c.actant.updateComponent('script',{scripts:[]});
         }
-        if (errors.length) throw new AggregateError(errors, 'Script disposal failed');
+        if (errors.length) throw new AggregateError(errors, 'Script disposal failed: '+errors.map(error=>error.message).join('\n'));
     }
     dispose() {
         if (this.disposed) return;

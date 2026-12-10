@@ -6,8 +6,9 @@ export {dot,add3 as add} from '../core/math.js';
 export function sweepBox(p,half,delta,s,out=null){
     if(s.obb)return sweepBoxOBB(p,half,delta,s);
     let enter=-Infinity,exit=Infinity,axis=-1,sign=0;
+    const center=s.center,targetHalf=s.half;
     for(let i=0;i<3;i++){
-        const lo=s.center[i]-s.half[i]-half[i],hi=s.center[i]+s.half[i]+half[i],v=delta[i];
+        const lo=center[i]-targetHalf[i]-half[i],hi=center[i]+targetHalf[i]+half[i],v=delta[i];
         if(Math.abs(v)<EPS){if(p[i]<=lo+EPS||p[i]>=hi-EPS)return null;continue;}
         let a=(lo-p[i])/v,b=(hi-p[i])/v,n=-1;if(a>b){const swap=a;a=b;b=swap;n=1;}
         if(a>enter){enter=a;axis=i;sign=n;}exit=Math.min(exit,b);if(enter>exit)return null;
@@ -15,7 +16,7 @@ export function sweepBox(p,half,delta,s,out=null){
     // Contact tolerance is a distance in metres, not a fraction of this tick's
     // travel. Otherwise slow gravity steps can miss a float32-rounded contact.
     if(axis<0||enter>1||exit<0||enter<0&&-enter*Math.abs(delta[axis])>EPS)return null;
-    const normal=out?out.normal:[0,0,0];normal.fill(0);normal[axis]=sign;
+    const normal=out?out.normal:[0,0,0];normal[0]=axis===0?sign:0;normal[1]=axis===1?sign:0;normal[2]=axis===2?sign:0;
     const fraction=Math.max(0,enter);if(out){out.fraction=fraction;return out;}return {fraction,normal};
 }
 // Signed distance from an upright capsule to an AABB or sphere. The capsule's

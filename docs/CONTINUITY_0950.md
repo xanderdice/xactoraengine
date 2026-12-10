@@ -1,5 +1,0 @@
-# Xactora Engine 0.9.50 — Continuidad
-
-Base 0.9.49 real; auditoría nativa aprobada por operador, no repetir. 0.9.50 oculta menú/footer al maximizar, HUD compacto con X alineada, footer simplificado. Activa LOD para GLB rígidos authored y permite material prestado en ruta segura existente. Instancing y caché de sombras ya existían; no afirmar mejora de FPS ni que cada copia sea gratuita. Ver EDITOR_0950.md para límites, resultados y scenePerformance.
-
-Pruebas locales aprobadas: 813 Node, 253 sintaxis, DOM completo y assets/virtualización. GPU física pendiente: pedir auditoría con `scenePerformance` de proyecto real con varias copias visibles, idealmente misma cámara y escena antes/después o una y varias copias. Comprobar geometría, lotes, sombras cacheadas, Frame, GPU timing si disponible. No deducir causa del GLB concreto sin datos. Preservar puerto 8918, proyectos externos y ZIP sin validation/. No ejecutar JS externo sin autorización explícita. Prefabs y backlog previo pendientes; priorizar cualquier fallo nativo antes de seguir. Máxima calidad, mínima complejidad, cero redundancia injustificada.

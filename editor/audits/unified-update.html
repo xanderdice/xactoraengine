@@ -1,17 +1,17 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Xactora · Unified Update Lab</title><link rel="stylesheet" href="style.css"></head>
 <body><canvas id="view"></canvas><aside>
-<div class="eyebrow">XACTORA ENGINE 0.9.166</div><h1>Unified Update Lab</h1>
+<div class="eyebrow">XACTORA ENGINE 0.9.221</div><h1>Unified Update Lab</h1>
 <p>Pruebas de tiempo, sincronización y pipeline CPU/GPU en un solo lugar.</p>
-<div class="actions"><button id="runAllAudits" disabled>Ejecutar todas las pruebas</button><button id="downloadAuditReport" disabled>Descargar informe JSON</button></div>
+<div class="actions"><button id="runAllAudits" disabled>Ejecutar todas las pruebas</button><button id="runProductAudit" disabled>Solo producto</button><button id="downloadAuditReport" disabled>Descargar informe JSON</button></div>
 <label>GLB local opcional (texturas, perfil 4 GB)<input type="file" id="nativeTextureGLB" accept=".glb"></label>
-<p id="auditProgress" role="status" aria-live="polite">La prueba completa congela intencionalmente esta pestaña durante 10 segundos. Mantenela visible hasta terminar.</p>
+<p id="auditProgress" role="status" aria-live="polite">La prueba completa incluye la comparación física A/B automática con .184 y la suite de producto, tres ventanas de estabilidad de 100 segundos y congela intencionalmente esta pestaña durante 10 segundos. Mantenela visible hasta terminar.</p>
 <div id="auditSummary" aria-live="polite"></div>
-<p id="status">Inicializando WebGPU…</p>
+<p id="auditProfile" role="status"></p><p id="status">Inicializando WebGPU…</p>
 <details open><summary>Prueba visual interactiva</summary>
 <label>FPS de renderizado (límite)<select id="fps"><option value=".1">0,1</option><option>1</option><option>15</option><option>30</option><option selected>60</option><option>120</option></select></label>
 <label>Frecuencia del script (Hz)<select id="scriptHz" disabled><option>5</option><option>15</option><option>30</option><option selected>60</option></select></label>
 <div class="actions"><button id="pause" disabled>Pausa</button><button id="step" disabled>Paso</button><button id="audit">Solo CPU</button><button id="camera" disabled>Cambiar cámara</button></div>
 <small>Robot, espada, física a 60 Hz y cámara. Los controles de FPS y script son independientes.</small></details>
-<details><summary>Opciones avanzadas</summary><p><a href="async-pipeline.html">Vista interactiva del Worker (opcional)</a></p><small>La comparación GPU automática usa esta escena de laboratorio. Para medir una escena propia, el diagnóstico de rendimiento del editor conserva esa opción avanzada.</small><pre id="result" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
+<details><summary>Opciones avanzadas</summary><p>Perfil de auditoría: <a href="unified-update.html">Referencia 4 GB</a> · <a href="unified-update.html?profile=native">Nativo (recargar laboratorio)</a></p><p><a href="async-pipeline.html">Vista interactiva del Worker (opcional)</a></p><small>La comparación GPU automática usa esta escena de laboratorio. Para medir una escena propia, el diagnóstico de rendimiento del editor conserva esa opción avanzada.</small><pre id="result" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
 </aside><script type="module" src="unified-update-lab.js"></script></body></html>

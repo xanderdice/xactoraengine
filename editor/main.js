@@ -3,17 +3,18 @@ import { hudImage } from '../src/assets/project-resources.js';
 import { gameHUD, mountGameHUD, hudTypes, hudAnchors, hudActions } from '../src/core/game-ui.js';
 import { touchLayout } from '../src/core/input.js';
 import { ProjectResources, createBuiltinAssets, referencedAssets, assetBytes, readModelDescriptor } from './project-resources.js';
-import { renderMaterialFields, materialDocument, textureMime, isMaterialAsset, sameMaterialMaps } from './material.js';
-import { ProjectSession, openProjectKTXWriter, absoluteProjectInput, readProject, writeProject, clearProject, ASSET_LIMIT, JSON_LIMIT, SCENE_LIMIT } from './projects.js';
+import { renderMaterialFields } from './material.js';
+import { materialDocument, textureMime, isMaterialAsset, sameMaterialMaps } from '../src/assets/material-document.js';
+import { ProjectSession, openProjectKTXWriter, absoluteProjectInput, readProject, writeProject, clearProject, ASSET_LIMIT, JSON_LIMIT, SCENE_LIMIT, assetIdValid } from './projects.js';
 import { setLanguage, t } from './i18n.js';
 import { sceneModelRoot, sceneNodeDocument, captureSceneComponent, instantiateScene, xactoraengine, Gizmos } from '../src/engine.js';
-import { AssetBrowser, renderAssetInspector, renderAssetProperties, formatBytes, isPreview3D } from './assets.js';
+import { AssetBrowser, renderAssetInspector, renderAssetProperties, formatBytes, isPreview3D, thumbnailCanvas } from './assets.js';
 import { ContextMenu } from './context-menu.js';
 import { renderHierarchy, selectHierarchy, hierarchyRange, isHierarchyBranch, setHierarchyCollapsed, branchMarked } from './hierarchy.js';
 import { VirtualRows } from './virtual-rows.js';
 import { SceneSession } from './session.js';
 import { isPrefabAsset, prefabDocument, snapshotJSON } from './scenes.js';
-import { renderInspector, patchCommonComponent, componentDefaults, componentLabel, pasteCommonComponent, setScriptBindings } from './inspector.js';
+import { renderInspector, patchCommonComponent, componentDefaults, pasteCommonComponent, setScriptBindings } from './inspector.js';
 import { labelControl, selectControl } from './fields.js';
 import { memoryTrace } from './memory-trace.js';
 import { auditAudio } from './audits/audio-smoke.js';
@@ -286,6 +287,7 @@ async function adoptProject(result){
     try{
         const refreshedMaterials=await resources.prepare(document,session);
         switchScene(()=>{const root=session.replace(document,resources.assets);committed=true;project.adopt(result);scriptSearchSerial++;scriptNames=new Map((document.assets??[]).map(({id,path})=>[id,path]));projectResources=resources;return root;});
+        engine.bakingLights=(document.version===2?Object.values(document.entities):document.nodes).some(n=>n.model?.bakeSource)?'autobake':'off';
         loadViewport(document.editorViewport);
         if(refreshedMaterials)assetBrowser.invalidate3D();
     }catch(error){
@@ -358,8 +360,8 @@ function validateCameraTarget(actant,id){
     const target=engine.world.guids.get(id);if(!session.contains(target)||target===session.cursor||sceneModelRoot(target)&&sceneModelRoot(target)!==target)throw Error('Target unavailable');
     for(let p=target;p;p=p.parent)if(p===actant)throw Error('Camera cannot follow itself or its descendants');
 }
-async function pasteComponent(entities){
-    if(componentClipboard?.path!==project.current.path)return;
+async function pasteComponent(entities,expectedType=componentClipboard?.type){
+    if(componentClipboard?.path!==project.current.path||componentClipboard?.type!==expectedType)return;
     const {type,data}=structuredClone(componentClipboard),resources=projectResources;
     await withProject(async()=>{
         requireEditable(entities);for(const actant of entities)session.require(actant);
@@ -406,7 +408,7 @@ function openPrimitiveMenu(ev,creationOnly=false){
     const command=(id,label,icon,run,disabled=false,shortcut,danger=false)=>({id,label,icon,run,disabled,shortcut,danger});
     const group=(label,icon,children,disabled=false)=>({label,icon,children,disabled});
     const create=(kind,label,icon)=>command('create-'+kind,label,icon,action(()=>edit(()=>select(add(kind,e),false),false,[e],false)),!canChild);
-    const newComponent=type=>command('create-'+type,componentLabel(type),'group',action(()=>edit(()=>select(session.add(e,componentLabel(type),[component(type,componentDefaults(type,session.assets,engine.renderer))]),false),false,[e],false)),!canChild);
+    const newComponent=type=>command('create-'+type,type,'group',action(()=>edit(()=>select(session.add(e,type,[component(type,componentDefaults(type,session.assets,engine.renderer))]),false),false,[e],false)),!canChild);
     const creation=[create('group','Grupo vacío','group'),group('3D','box',[create('box','Cubo','box'),create('sphere','Esfera','sphere')],!canChild),group('Audio','group',[newComponent('audioSource'),newComponent('audioListener')],!canChild),create('camera','Cámara','camera'),group('Luz','sun',[create('directional','Luz direccional','sun'),create('point','Luz puntual','light'),create('spot','Luz spot','spot'),create('ambient','Luz ambiente','sun')],!canChild)];
     const roots=multi?selectedRoots():[];
     const canFold=!multi&&isHierarchyBranch(e)&&!$('filter').value.trim();
@@ -457,16 +459,21 @@ async function placePrefab(id){
         edit(()=>select(session.placePrefab(document),false),false,[session.root],false);committed=true;
     }finally{if(!committed)resources.releaseExcept(retained);}
 }
-async function placeAsset(id){
+async function placeAsset(id,bakeSource){
     if(!projectResources)throw Error('Open a project first');
+    if(!bakeSource&&/\.wglm$/i.test(assetBrowser.items.find(item=>item.assetId===id)?.id??'')){
+        const resources=projectResources;
+        return openAssetPicker(source=>{if(projectResources!==resources)throw Error('Project changed');return placeAsset(id,source);},null,'bakeSource');
+    }
     await withProject(async()=>{
         if(isPrefabAsset(assetBrowser.items.find(item=>item.assetId===id)?.id??'')){
             await placePrefab(id);status('Asset aplicado');return;
         }
-        const item=await projectResources.load(id,{forScene:true});
+        const item=await projectResources.load(id,{forScene:true,bakeSource});
         if(item.kind!=='model')throw Error('Expected a model asset');
         const position=session.spawnPosition();
         edit(()=>select(projectResources.place(item,session,position),false),false,[session.root],false);
+        if(bakeSource)engine.bakingLights='autobake';
         status('Asset aplicado');
     });
 }
@@ -513,6 +520,83 @@ async function reimportModel(id,assetName,source,insideImport=false){
     };
     return insideImport?replace():withProject(replace);
 }
+// Mounted Inspector consumers use the same bounded thumbnail cache and PreviewQueue.
+const visibleInspectorPreviews=new Set();
+const inspectorPreviewObserver=new IntersectionObserver(entries=>{
+    for(const entry of entries){if(entry.isIntersecting&&entry.target.isConnected)visibleInspectorPreviews.add(entry.target);else visibleInspectorPreviews.delete(entry.target);}
+    scheduleInspectorPreviews();
+},{root:$('inspector').parentElement});
+function resetInspectorPreviews(){inspectorPreviewObserver.disconnect();visibleInspectorPreviews.clear();}
+function observeInspectorPreviews(form){for(const row of form.querySelectorAll('[data-render-preview]'))inspectorPreviewObserver.observe(row);}
+function inspectorNeedsPreview(id){return [...visibleInspectorPreviews].some(row=>row.dataset.thumbnailId===id);}
+async function inspectorPreviewAsset(row,resources,path){
+    const {referenceId:id,renderPreview:kind}=row.dataset;
+    const nameFor=async key=>{
+        const listed=assetBrowser.items.find(asset=>asset.assetId===key);
+        return listed?.id??(await project.request('assetPaths',{project:path,ids:[key]}))[0]?.path;
+    };
+    let asset={assetId:id,id,residentKind:kind},name=id;
+    if(assetIdValid(id)){
+        name=await nameFor(id);
+        if(kind==='model'||kind==='material')asset={assetId:id,id:name};
+    }else if(id.includes(':')){
+        const source=id.split(':')[0],model=resources.loaded.get(source)?.model;
+        if(kind==='mesh'&&model){
+            const mesh=resources.assets.get(id),links=await project.request('modelLinks',{project:path,id:source});
+            for(const link of links){
+                const index=link.primitives.findIndex((_,i)=>model.getStaticMesh(link.index,i)===mesh);
+                if(index<0)continue;
+                name=link.name||`Mesh ${link.index}`;
+                if(link.primitives.length===1)asset={assetId:link.id,id:'.mesh.json'};
+                else name+=` · ${index+1}`;
+                break;
+            }
+        }
+        if(name===id)name=`${(await nameFor(source)).split('/').at(-1)} · ${kind} ${id.split(':').at(-1)}`;
+    }
+    return {asset,name};
+}
+function paintInspectorPreview(row,canvas){
+    const thumb=row.querySelector('.render-reference-thumb');
+    if(!thumb.querySelector('canvas'))thumb.append(thumbnailCanvas(canvas));
+    thumb.removeAttribute('title');
+}
+function scheduleInspectorPreviews(){
+    if(game||busy||actionDepth||layer!=='viewport'||!project.current||!projectResources||!assetBrowser)return;
+    const resources=projectResources,path=project.current.path;
+    for(const row of visibleInspectorPreviews){
+        if(!row.isConnected||row.dataset.previewPending||row.dataset.previewFailed||row.querySelector('canvas'))continue;
+        row.dataset.previewPending='1';const epoch=assetBrowser.previewEpoch;
+        const current=()=>row.isConnected&&projectResources===resources&&assetBrowser.previewEpoch===epoch;
+        (async()=>{
+            let asset;
+            try{
+                const result=await inspectorPreviewAsset(row,resources,path);asset=result.asset;
+                if(!current())return;
+                row.querySelector('.render-reference-name').textContent=result.name.split('/').at(-1);row.title=result.name;
+            }catch(error){
+                if(!current())return;
+                console.warn('Inspector asset metadata:',error.message);
+                const kind=row.dataset.renderPreview,id=row.dataset.referenceId;
+                if(kind==='model')throw error;
+                asset={assetId:id,id,residentKind:kind};
+            }
+            if(!current())return;
+            const id=asset.assetId;row.dataset.thumbnailId=id;
+            if(!visibleInspectorPreviews.has(row))return;
+            const cached=assetBrowser.previews.get(id);
+            if(cached){paintInspectorPreview(row,cached);return;}
+            if(busy||actionDepth||game||layer!=='viewport')return;
+            const result=await requestPreview(asset,1);
+            if(current()&&visibleInspectorPreviews.has(row))paintInspectorPreview(row,assetBrowser.previews.get(id)??result.canvas);
+        })().catch(error=>{
+            if(current()&&error.name!=='AbortError'){row.dataset.previewFailed='1';row.querySelector('.render-reference-thumb').title=t('Vista previa no disponible')+' · '+error.message;console.warn('Inspector preview:',error.message);}
+        }).finally(()=>{
+            delete row.dataset.previewPending;
+            if(row.isConnected&&visibleInspectorPreviews.has(row)&&!row.dataset.previewFailed&&!row.querySelector('canvas'))scheduleInspectorPreviews();
+        });
+    }
+}
 function previewKind(asset){return {mesh:/\.mesh\.json$/i.test(asset.id),clip:/\.animation\.json$/i.test(asset.id)};}
 function requestPreview(asset,priority=0){
     const id=asset.assetId,resources=projectResources,path=project.current.path;
@@ -520,7 +604,7 @@ function requestPreview(asset,priority=0){
         const begin=performance.now(),request=(op,data)=>project.request(op,{project:path,id,...data},signal);
         try{
             signal.throwIfAborted();
-            let cached;try{cached=await request('previewRead',{});}catch(error){signal.throwIfAborted();console.warn('Preview cache:',error.message);}
+            let cached;if(!asset.residentKind)try{cached=await request('previewRead',{});}catch(error){signal.throwIfAborted();console.warn('Preview cache:',error.message);}
             const cacheReadMs=performance.now()-begin;
             signal.throwIfAborted();let result;
             if(cached?.bytes||cached?.base64){
@@ -528,19 +612,19 @@ function requestPreview(asset,priority=0){
                 result={canvas:previewCanvas(new Uint8ClampedArray(bytes.buffer)),width:PREVIEW_SIZE,height:PREVIEW_SIZE,metrics:{cached:true,totalMs:performance.now()-begin,outputBytes:bytes.length}};
             }else{
                 // Resolve the scene root at execution, not when the job was queued.
-                result=await previewAsset3D(resources,id,session.root,gizmos,{signal,...previewKind(asset)});signal.throwIfAborted();
+                result=await previewAsset3D(resources,id,session.root,gizmos,{signal,...previewKind(asset),residentKind:asset.residentKind});signal.throwIfAborted();
                 const captureMs=result.metrics.totalMs,writeStart=performance.now();
                 let saved;if(cached?.key)try{saved=await request('previewWrite',{key:cached.key,file:new Blob([result.pixels])});}catch(error){signal.throwIfAborted();console.warn('Preview cache:',error.message);}
                 if(saved&&!saved.stored)throw Error('Asset changed during preview; select it again');
                 result.metrics.cached=false;result.metrics.captureMs=captureMs;result.metrics.cacheWriteMs=performance.now()-writeStart;result.metrics.totalMs=performance.now()-begin;
             }
             signal.throwIfAborted();if(projectResources!==resources)throw new DOMException('Project changed','AbortError');
-            previewDone.set(id,true);warmAssets.delete(id);
-            if(assetBrowser.items.some(item=>item.assetId===id))assetBrowser.cache3D(id,result.canvas);
+            if(!asset.residentKind){previewDone.set(id,true);warmAssets.delete(id);}
+            if(inspectorNeedsPreview(id)||assetBrowser.items.some(item=>item.assetId===id))assetBrowser.cache3D(id,result.canvas);
             console.info('Editor asset preview JSON '+JSON.stringify({id,...scheduling,cacheReadMs,...result.metrics}));
             return result;
         }catch(error){
-            if(!signal.aborted&&projectResources===resources){previewDone.set(id,false);warmAssets.delete(id);console.warn('Editor asset preview:',id,error.message);}
+            if(!signal.aborted&&projectResources===resources){if(!asset.residentKind){previewDone.set(id,false);warmAssets.delete(id);}console.warn('Editor asset preview:',id,error.message);}
             throw error;
         }
     },priority);
@@ -551,6 +635,7 @@ function scheduleFolderPreviews(refill=false){
         const folder=assetBrowser.items,ids=new Set(warmAssets.keys());
         for(const asset of folder)if(isPreview3D(asset))ids.add(asset.assetId);
         if(interactivePreviewKey)ids.add(interactivePreviewKey);
+        for(const row of visibleInspectorPreviews)if(row.dataset.thumbnailId)ids.add(row.dataset.thumbnailId);
         previewQueue.retain(ids);previewSources=[warmAssets.values(),folder.values()];
         // Invalidating a thumbnail does not cause a new intersection event for
         // its mounted row. Restore visible priority before speculative refill.
@@ -577,7 +662,7 @@ async function invalidateMaterialPreviews(id){
 }
 function resumePreviews(){
     if(game||busy||actionDepth||layer!=='viewport')return;
-    retryPreview?.();scheduleFolderPreviews();previewQueue.kick();
+    retryPreview?.();scheduleInspectorPreviews();scheduleFolderPreviews();previewQueue.kick();
 }
 function assetActions(asset){
     const form=$('inspector'),id=asset.assetId;if(!id)return;
@@ -591,7 +676,7 @@ function assetActions(asset){
     }
     const button=(label,icon,fn)=>{const b=document.createElement('button');b.type='button';b.dataset.icon=icon;b.textContent=t(label);b.onclick=action(fn);form.append(b);};
     if(/\.js$/i.test(asset.id))button('Editar script','code',()=>openProjectScript(id));
-    if(isPrefabAsset(asset.id)||/\.glb$/i.test(asset.id))button('Añadir a escena','add',()=>placeAsset(id));
+    if(isPrefabAsset(asset.id)||/\.(glb|wglm)$/i.test(asset.id))button('Añadir a escena','add',()=>placeAsset(id));
     if(/\.glb$/i.test(asset.id)){
         const picker=document.createElement('input');picker.type='file';picker.hidden=true;picker.accept='.glb';form.append(picker);
         button('Reimportar GLB','asset-import',()=>{picker.value='';picker.click();});
@@ -755,6 +840,7 @@ function openAssetContext(asset,ev,opener){
 function bindAssetPicker(){
     const dialog=$('materialDialog'),panel=$('materialChoices'),filter=$('materialFilter'),apply=$('applyMaterial'),rows=new VirtualRows(panel);
     const types={
+        bakeSource:{catalog:'modelAssets',title:'Elegir GLB original del bake…',icon:'mesh'},
         model:{catalog:'modelAssets',title:'Elegir modelo del proyecto…',icon:'mesh',component:'render'},
         mesh:{title:'Elegir malla…',icon:'mesh',component:'render'},
         texture:{catalog:'textureAssets',title:'Elegir textura…',icon:'image'},
@@ -831,7 +917,7 @@ function bindAssetPicker(){
     dialog.onclose=()=>{releaseStaged();items=[];targets=[];choice=null;rows.set([],{rowRem:2,render:()=>document.createElement('div')});};
     $('materialForm').onsubmit=ev=>{ev.preventDefault();return action(async()=>{
         const entities=targets,actant=entities.at(-1),id=choice,resources=projectResources;
-        if(kind==='texture'){const item=items.find(item=>item.id===id);if(!item||typeof actant!=='function')throw Error('Asset target unavailable');dialog.close();await actant(id,item.path);return;}
+        if(kind==='texture'||kind==='bakeSource'){const item=items.find(item=>item.id===id);if(!item||typeof actant!=='function')throw Error('Asset target unavailable');dialog.close();await actant(id,item.path);return;}
         if(!id||!session.contains(actant)||types[kind].component&&!validTargets())throw Error('Asset target unavailable');
         if(kind==='model'){
             await withProject(()=>loadMeshes(id,entities,()=>dialog.open&&targets===entities&&choice===id&&validTargets()));return;
@@ -892,6 +978,7 @@ function bindPropertyReset(wrap,input,run,blocked=()=>false){
     };
 }
 function refreshInspector(){
+    resetInspectorPreviews();
     retryPreview=null;interactivePreviewKey=null;
     refreshModeButtons();
     const selectedAsset=activeAsset(),blocked=!externalSelection()&&editBlocked(selection);
@@ -905,7 +992,8 @@ function refreshInspector(){
     if(selectedScene){transformInputs.length=0;const entry=selectedScene,form=$('inspector');renderAssetInspector(form,{id:entry.name,kind:'Escena',disk:!!project.current,bytes:entry.bytes??0,properties:{'Escena activa':entry.active?'✓':'—','Archivo de escena':project.current?'scenes/'+entry.name:undefined,'Modificado':entry.modified}});const button=document.createElement('button');button.type='button';button.dataset.icon='scene';button.textContent=t('Abrir escena');button.disabled=entry.active;button.onclick=action(()=>openSceneEntry(entry));form.append(button);return;}
     const form=$('inspector'),targets=selection;
     renderInspector(form,selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly,targets)),playback:action(fn=>{requireEditable(targets);fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,clipboard:componentClipboard?.path===project.current?.path?componentClipboard:null,copyComponent:action(copyComponent),pasteComponent:action(pasteComponent),resetProperty:(wrap,input,run)=>bindPropertyReset(wrap,input,run,()=>editBlocked(targets)),cursor:session.cursor,cursorVisible:preferences.cursorVisible,cursorVisibilityEnabled:preferences.icons,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id,index)=>openAssetPicker(e,id,'script',false,index):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{requireEditable([e]);if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});
-    if(blocked){const note=document.createElement('p');note.className='readonly';note.textContent=t('Edición bloqueada en la selección');form.prepend(note);for(const control of form.querySelectorAll('input,select,textarea,button'))control.disabled=true;}
+    if(blocked){const note=document.createElement('p');note.className='readonly';note.textContent=t('Edición bloqueada en la selección');form.prepend(note);for(const control of form.querySelectorAll('input,select,textarea,button')){control.disabled=true;control.title=note.textContent;}}
+    observeInspectorPreviews(form);
 }
 function refresh(){
     if(!session.contains(selected))select(session.root,false);
@@ -1268,6 +1356,8 @@ function toggleCpuProfile(){
     if(profile.enabled){const report=profile.report();profile.configure(false);renderCpuProfile(report);}
     else{profile.configure(true);$('profilerDialog').close();}
 }
+const availableBytes=n=>Number.isFinite(n)?formatBytes(n):'—';
+
 async function showProfiler(){
     if(layer!=='viewport')return;
     const wasOpen=$('profilerDialog').open;
@@ -1276,17 +1366,17 @@ async function showProfiler(){
         const r=engine.renderer,s={...r.stats},memory=engine.memoryReport(),frame=engine.frameTimeMs;
         const geometry=await r.measureGeometry?.()??r.geometryMetrics;
         const stat=$('profilerReport');stat.replaceChildren();
-        const bytes=n=>Number.isFinite(n)?formatBytes(n):'—',value=n=>Number.isFinite(n)?n:'—';
+        const value=n=>Number.isFinite(n)?n:'—';
         renderAssetProperties(stat,'Render',{'Frame · ms':value(frame),'CPU envío · ms':value(s.cpuSubmitMs),'GPU · última muestra · ms':value(s.gpuTiming?.gpuMs),'Draw calls':value(s.drawCalls),'Instancias registradas':value(geometry?.registeredInstances??s.instances),'Instancias visibles':value(geometry?.visibleInstances),'Triángulos enviados':value(geometry?.submittedTriangles),'Frustum rechazados':value(geometry?.frustumRejected),'Oclusión rechazados':value(geometry?.occlusionRejected),'Instancias por LOD':geometry?.lodInstances?.join(' / ')??'—','Impostores':value(geometry?.impostorInstances)});
         if(s.gpuTiming?.passes)renderAssetProperties(stat,'GPU · ms',s.gpuTiming.passes);
         const pipeline=engine.framePipelineReport();
         renderAssetProperties(stat,'Pipeline',{'Límite de envíos':pipeline.limit,'Envíos pendientes':pipeline.inFlight,'Presentaciones omitidas por cola':pipeline.skipped,'Omitidas por recuperación CPU':pipeline.cpuRecoverySkips,'Notificación GPU media · ms':value(pipeline.fenceMeanMs),'Callbacks del navegador':pipeline.rafCallbacks,'Presentaciones omitidas por límite FPS':pipeline.pacingSkips});
-        renderAssetProperties(stat,'Memoria',{'Heap JS':bytes(memory.heap?.usedBytes),'GPU contabilizada':bytes(memory.gpuTrackedBytes),'Pico GPU contabilizado':bytes(memory.gpuTrackedPeakBytes),'Fuentes CPU de textura':bytes(memory.textureSourceBytes),'Fuentes KTX2 en disco':bytes(memory.textureDiskSourceBytes),'Lectura KTX2 pendiente':bytes(memory.textureDiskPendingBytes),'Pico lectura KTX2':bytes(memory.textureDiskPeakPendingBytes),'Texturas GPU':bytes(memory.textureGPUBytes),'Fuentes de geometría':bytes(memory.staticGeometrySourceBytes),'Fuentes de terreno':bytes(memory.terrainSourceBytes),'Recursos residentes':projectResources?.loaded.size??0});
+        renderAssetProperties(stat,'Memoria',{'Heap JS':availableBytes(memory.heap?.usedBytes),'GPU contabilizada':availableBytes(memory.gpuTrackedBytes),'Pico GPU contabilizado':availableBytes(memory.gpuTrackedPeakBytes),'Fuentes CPU de textura':availableBytes(memory.textureSourceBytes),'Fuentes KTX2 en disco':availableBytes(memory.textureDiskSourceBytes),'Lectura KTX2 pendiente':availableBytes(memory.textureDiskPendingBytes),'Pico lectura KTX2':availableBytes(memory.textureDiskPeakPendingBytes),'Texturas GPU':availableBytes(memory.textureGPUBytes),'Fuentes de geometría':availableBytes(memory.staticGeometrySourceBytes),'Fuentes de terreno':availableBytes(memory.terrainSourceBytes),'Recursos residentes':projectResources?.loaded.size??0});
         const inventory=r.resources.inventory();console.info('Editor GPU inventory JSON '+JSON.stringify(inventory));
-        renderAssetProperties(stat,'GPU · inventario contabilizado',Object.fromEntries(Object.entries(inventory.categories).map(([key,n])=>[key,bytes(n)])));
-        renderAssetProperties(stat,'GPU · recursos',Object.fromEntries(inventory.byResource.map((g,i)=>[`${g.label} · ${i+1}`,bytes(g.bytes)])));
+        renderAssetProperties(stat,'GPU · inventario contabilizado',Object.fromEntries(Object.entries(inventory.categories).map(([key,n])=>[key,availableBytes(n)])));
+        renderAssetProperties(stat,'GPU · recursos',Object.fromEntries(inventory.byResource.map((g,i)=>[`${g.label} · ${i+1}`,availableBytes(g.bytes)])));
         const pages=engine.staticStreaming?.report(),chunks=engine.visualStreaming?.report();
-        if(pages&&chunks)renderAssetProperties(stat,'Streaming',{'Páginas residentes':pages.residentPages,'Chunks residentes':chunks.residentChunks,'Chunks pendientes':chunks.pendingChunks,'Geometría de páginas':bytes(pages.geometryBytes),'Geometría de chunks':bytes(chunks.geometryBytes)});
+        if(pages&&chunks)renderAssetProperties(stat,'Streaming',{'Páginas residentes':pages.residentPages,'Chunks residentes':chunks.residentChunks,'Chunks pendientes':chunks.pendingChunks,'Geometría de páginas':availableBytes(pages.geometryBytes),'Geometría de chunks':availableBytes(chunks.geometryBytes)});
         renderCpuProfile(r.cpuProfiler?.report());
         if(!wasOpen&&!$('profilerDialog').open)$('profilerDialog').show();
     }finally{busy=false;}
@@ -1442,7 +1532,9 @@ function bind(){
         if(!game||game.state==='stopping'||event.source!==game.frame.contentWindow||event.origin!==game.origin||event.data?.type!=='xe-preview-state')return;
         const state=event.data.state;
         if(!['playing','paused','error'].includes(state))return;
-        if(game.state!==state){game.state=state;gameUI();}status(gameStatus[state],state==='error');
+        if(game.state!==state){game.state=state;gameUI();}
+        const detail=state==='error'&&typeof event.data.error==='string'?event.data.error.slice(0,4096):'';
+        status(detail?gameStatus[state]+': '+detail:gameStatus[state],state==='error');
     });
     $('gamePlay').onclick=()=>{
         if(game||busy||actionDepth||!project.current||engine.disposed||engine.deviceLoss)return;
@@ -1500,7 +1592,7 @@ function bind(){
     const propertyDropKind=ev=>{
         if(game||busy||externalSelection())return null;
         const button=ev.target.closest('[data-material-id],[data-mesh-id],[data-audio-id],[data-script-id]');
-        if(!button)return null;
+        if(!button||button.disabled)return null;
         const kind=button.hasAttribute('data-mesh-id')?(ev.dataTransfer?.types.includes('application/x-webgpu-meshdescriptor')?'meshdescriptor':'model'):button.hasAttribute('data-material-id')?'material':button.hasAttribute('data-audio-id')?'audio':'script';
         return ev.dataTransfer?.types.includes('application/x-webgpu-'+kind)?kind:null;
     };
@@ -1527,7 +1619,10 @@ async function main(){
             const active=previewQueue.active;if(active){const update=()=>{if(!game&&activeAsset()&&!busy){editorView();selectHierarchy($('tree'),null);}};active.task.then(update,update);}else{editorView();selectHierarchy($('tree'),null);}refreshInspector();},(id,options)=>projectResources.previewTexture(id,options));
         assetBrowser.onOpenScript=action(openProjectScript);
         assetBrowser.beforeNavigate=()=>{retryPreview=null;interactivePreviewKey=null;};
-        assetBrowser.onPreviewInvalidated=ids=>{if(ids==null)previewDone.clear();else for(const id of ids)previewDone.delete(id);previewSources=[];};
+        assetBrowser.onPreviewInvalidated=ids=>{if(ids==null)previewDone.clear();else for(const id of ids)previewDone.delete(id);previewSources=[];
+            for(const row of $('inspector').querySelectorAll('[data-render-preview]'))if(ids==null||ids.has(row.dataset.thumbnailId)){row.querySelector('canvas')?.remove();delete row.dataset.previewFailed;}
+            queueMicrotask(scheduleInspectorPreviews);
+        };
         assetBrowser.onPreviewVisible=id=>{
             if(game||layer!=='viewport'||!project.current||previewDone.get(id)===false||previewQueue.active?.id===id||(previewQueue.pending.get(id)?.priority??0)>=1)return;
             const asset=assetBrowser.items.find(item=>item.assetId===id);
@@ -1543,9 +1638,8 @@ async function main(){
         };
         await withProject(initializeProjects);
         const statFields=['statFPS','statDraws','statGPU','statCPU','statFrame','statVRAM','statHeap'].map($);
-        const bytes=value=>Number.isFinite(value)?formatBytes(value):'—';
         const ms=value=>Number.isFinite(value)?value.toFixed(2)+' ms':'—';
-        let last=0;engine.frameSystems.add(()=>{const now=performance.now();if(!preferences.stats||layer!=='viewport'||now-last<250)return;last=now;const s=r.stats,frame=engine.frameTimeMs;const values=[frame>0?Math.round(1000/frame):'—',s.drawCalls??'—',ms(s.gpuTiming&&now-s.gpuTiming.timestamp<=2500?s.gpuMs:null),ms(s.cpuSubmitMs),ms(frame>0?frame:null),bytes(r.resources.bytes),bytes(globalThis.performance?.memory?.usedJSHeapSize)];for(let i=0;i<values.length;i++){const value=String(values[i]);if(statFields[i].textContent!==value)statFields[i].textContent=value;}});
+        let last=0;engine.frameSystems.add(()=>{const now=performance.now();if(!preferences.stats||layer!=='viewport'||now-last<250)return;last=now;const s=r.stats,frame=engine.frameTimeMs;const values=[frame>0?Math.round(1000/frame):'—',s.drawCalls??'—',ms(s.gpuTiming&&now-s.gpuTiming.timestamp<=2500?s.gpuMs:null),ms(s.cpuSubmitMs),ms(frame>0?frame:null),availableBytes(r.resources.bytes),availableBytes(globalThis.performance?.memory?.usedJSHeapSize)];for(let i=0;i<values.length;i++){const value=String(values[i]);if(statFields[i].textContent!==value)statFields[i].textContent=value;}});
         window.addEventListener('beforeunload',ev=>{if(!engine.deviceLoss&&!game&&project.current&&(fly||viewportTimer!==null||lastViewport===null))flushViewport();if(project.pendingWrites||project.unsaved||(!engine.deviceLoss&&!game&&project.current&&lastViewport===null)){ev.preventDefault();ev.returnValue='';}});
         window.addEventListener('pagehide',ev=>{if(!ev.persisted){const draining=previewQueue.cancel();Promise.resolve(draining).catch(()=>{}).then(()=>engine.dispose()).catch(console.error);}});
     }catch(error){await engine.dispose();throw error;}

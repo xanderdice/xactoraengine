@@ -295,6 +295,12 @@ test('dynamic render layout validates every asset and identity before creating m
    assert.throws(()=>projection.reconcileTopology({...state,targets}),/worker render asset kind/);
    assert.equal(world.actants.size,owners);assert.equal(world.revision,revision);
   }
+  const captured=await client.snapshot();
+  for(const offset of [0,1]){
+   const buffer=captured.buffer.slice(0),values=new Float32Array(buffer);values[0]=1;values[offset]=NaN;
+   assert.throws(()=>projection.reconcileTopology({...state,...captured,targets:state.targets,buffer}),/invalid worker topology matrix/);
+   assert.equal(world.actants.size,owners);assert.equal(world.revision,revision);
+  }
   projection.reconcileTopology(state);assert.equal(world.actants.size,owners+3);
   const first=world.guids.get('worker-visual-1');assert.equal(first.active,false);assert.equal(first.getComponent('render').mesh,mesh);
   const repeated=await client.exchange(undefined,{capture:false});assert.equal(repeated.targets,undefined);assert.equal(projection.reconcileTopology(repeated),0);
@@ -317,4 +323,35 @@ test('dynamic Worker rejects forged logical render handles without publishing a 
   await client.close();
  }finally{client.dispose();projection.dispose();}
  assert.equal(world.actants.size,1);
+});
+
+test('shared render resource validation is reused within publication but never across snapshots',async()=>{
+    const {createWorkerScenePresentation}=await import('../src/core/scene.js');
+    const {makeWorkerVisualScene}=await import('../editor/audits/worker-scene-fixture.js');
+    const scene=makeWorkerVisualScene(),world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
+    let checks=0;class CountedSet extends Set{has(value){checks++;return super.has(value);}}
+    const renderer={world,meshes:new CountedSet([mesh]),materials:new CountedSet([material])};
+    const projection=createWorkerScenePresentation(renderer,scene,{assets}),client=clientFor();
+    try{
+        const ready=await client.request('init',{scene:projection.simulationDocument,moduleURL:fixture,startPaused:true,options:projection.simulationOptions});Object.assign(client,ready);
+        projection.bindTargets(ready.targets);const snapshot=await client.snapshot();checks=0;projection.apply(snapshot);
+        assert.equal(checks,2);renderer.meshes.delete(mesh);
+        assert.throws(()=>projection.apply(snapshot),/resource released/);renderer.meshes.add(mesh);checks=0;projection.apply(snapshot);assert.equal(checks,2);
+    }finally{client.dispose();projection.dispose();}
+});
+
+test('soak retains all three 100 second windows and exact failure reason even after physics continuity failure',async()=>{
+    const {auditWorkerSoak}=await import('../editor/audits/worker-scene-audit.js');
+    const {assessCheckpoint}=await import('../editor/audits/unified-update-audit.js');
+    let width=752,height=336;
+    const inventory=()=>({trackedBytes:width*height*12,retiringBytes:0,resources:1,categories:{renderTargets:width*height*12},byResource:[{label:'HDR/depth fixture',kind:'texture',category:'renderTargets',width,height,count:1,bytes:width*height*12}]}),memoryReport=()=>({importSourcePendingBytes:0,importDecodedPendingBytes:0});
+    let resized=0;const engine={renderer:{resize(){resized++;width=1368;height=610;},resources:{inventory,waitForRetirements:async()=>{}}},memoryReport};
+    let calls=0;
+    const report=await auditWorkerSoak(engine,new Map(),undefined,{modelNodes:2,joints:1,morphWeights:0,clips:2},{compare:async(e,doc,a,m,o)=>{
+        assert.equal(o.windowMs,100000);assert.equal(o.warmupMs,1000);calls++;width=1368;height=610;
+        for(const ms of [0,100000])o.onWindowSample(ms,{report:()=>({deltaWorkerBytes:0,snapshotBytes:0,wireSnapshotBytes:0})});
+        return {status:'measured',seconds:100,droppedSimulationTime:calls===2?1.423:0,budget:{withinBudget:true},fixedSteps:calls===2?5914:6000,frames:3000};
+    }});
+    assert.equal(calls,3);assert.equal(resized,3);assert.equal(report.results[0].before.byResource[0].width,1368);assert.equal(report.results[0].released,true);assert.equal(report.seconds,300);assert.equal(report.passed,false);assert.deepEqual(report.results.map(x=>[x.variant,x.passed]),[['static',true],['physics',false],['animated',true]]);assert.equal(report.results[1].checks.continuity,false);assert.equal(report.results[1].checks.release,true);assert.match(report.error,/physics: continuity/);
+    assert.equal(assessCheckpoint({workerScene:{soak:{...report,validationError:null}}}).checks.sustainedStability,'fail');
 });

@@ -1,3 +1,0 @@
-# Continuidad 0.9.61
-
-Base 0.9.60 ZIP SHA-256 ae7c3612929098e66b2f68073b09b9076ca67123098cc7d368e9c9e49e150d2f. No se recibió auditoría nativa 0.9.60. 0.9.61 añade entrada multitouch opt-in a Input y reutiliza Camera Controller; el editor habilita sólo durante Play. Ver EDITOR_0961.md y README. 847 Node, 255 sintaxis, editor DOM/virtualización/assets/runtime-entry código 0, emulación Chromium de tres contactos aprobada. Gate sintético `touchControls` pendiente en auditoría nativa de la nueva versión; GPU y teléfono físico no certificados. No se modifican codec, renderer, solver, prefabs o scripts externos. Próximo locomoción y animación automática. START 8918, ZIP sin validation/.

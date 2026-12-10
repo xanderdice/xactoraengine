@@ -1,7 +1,0 @@
-# Continuidad 0.9.112
-
-Leer AGENTS.md (solo lectura), CODING_RULES.md, COORDINATES.md, EDITOR_09112.md, CONTINUITY_09111.md, ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md, README.md y CHANGELOG.md. AGENTS SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`.
-
-Operador autoriza pipeline asincrónico y experimento multihilo con máxima precaución. Mantener un reloj por simulación, Unified Update y tasas independientes. No ralentizar gameplay por render lento si CPU sostiene el trabajo; no saltar pasos de física con dt enorme ni prometer tiempo real ante CPU incapaz. Mantener armas y huesos coherentes tanto visual como físicamente. La fase fija compartida, animaciones de gameplay, interpolación de comandos temporales y límite de envíos normales a GPU están en núcleo; Worker headless de confianza sólo experimental, no backend general. Play/Stop/editor/export conservan arquitectura previa.
-
-Evidencia y límites en EDITOR_09112.md: 937 Node, 285 sintaxis, Chromium cuatro suites (DOM primera incidencia y repetición aprobada), Worker Node real 600 pasos durante bloqueo 10 s, no GPU física ni Worker HTTP verificado. Benchmark mixto; regresión densa 30 FPS abierta. Siguiente gate: probar laboratorio real y revisar perfil antes de extender ejecución multihilo a proyectos completos. Sin dependencias, sin validation/, START.bat puerto 8918. Decisiones previas sobre física externa/WASM, DDGI y demás pendientes permanecen.

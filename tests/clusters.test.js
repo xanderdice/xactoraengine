@@ -36,7 +36,7 @@ test('cluster cache reuses exact sphere assignment, invalidates on camera, order
     globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,COPY_SRC:8};
     let dispatches=0,writes=0;const r={width:1920,height:1080,view:new Float32Array(16),proj:new Float32Array(16),lightBuffer:{},lightData:new Float32Array(16*16),pipeline:{getBindGroupLayout(){return {}; }},resources:{buffer(label,size){return {size};},release(){}},device:{limits:{maxStorageBufferBindingSize:128*1024*1024,maxBufferSize:256*1024*1024},queue:{writeBuffer(){writes++;}},createBindGroup(d){return d;}}};
     const c=new ClusterManager(r);c.pipeline=r.pipeline;const encoder={beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){dispatches++;},end(){}};}};
-    const frame=()=>{c.prepare(8,.1,100);c.render(encoder);return c.dispatches;};
+    const frame=()=>{c.prepare(8,.1,100);c.render(encoder);c.submitted();return c.dispatches;};
     assert.equal(frame(),1);assert.equal(frame(),0);assert.equal(writes,1);
     r.lightData[4]=2;assert.equal(frame(),0); // radiance does not affect sphere membership
     r.lightData[3]=20;assert.equal(frame(),1);assert.equal(frame(),0);
@@ -45,4 +45,9 @@ test('cluster cache reuses exact sphere assignment, invalidates on camera, order
     c.enabled=false;assert.equal(frame(),0);c.enabled=true;assert.equal(frame(),1);
     c.cache=false;assert.equal(frame(),1);assert.equal(frame(),1);c.cache=true;assert.equal(frame(),1);assert.equal(frame(),0);
     assert.equal(dispatches,8);
+    // Encode changed sphere assignment but do not submit it. Identical retry
+    // must rebuild, then subsequent successful frames may reuse it again.
+    r.lightData[3]=21;c.prepare(8,.1,100);c.render(encoder);assert.equal(c.valid,false);
+    assert.equal(frame(),1);assert.equal(frame(),0);
+    assert.equal(dispatches,10);
 });

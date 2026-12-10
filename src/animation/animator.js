@@ -1,5 +1,5 @@
 import {blendSampleKey} from './motion-sample.js';
-import {skinWorldScale} from '../renderer/skin-lod-policy.js';
+import {matrixScaleBound} from '../core/math.js';
 import {clipTime,samplePose} from './pose.js';
 export const animationPresets=Object.freeze({performance:Object.freeze([30,15,5,3]),balanced:Object.freeze([60,20,10,5]),realistic:Object.freeze([60,30,15,10])});
 // Imported visual actors can use an extra temporal tier; zoom/scale counteract distance.
@@ -60,7 +60,7 @@ export class AnimationSystem {
     sampleState(s,c,frame,alreadyDeferred=false,resolvePose=false){
         const {actant}=c,{skeleton,clip,loop}=s,{camera,eye,stats,simulationHz,deferRenderPoses,preset}=frame;
         const tree=c._blendTree,motion=c._graphMotion;
-        const rates=animationPresets[c.preset??preset]??animationPresets.balanced;let rate=c.updateHz,d=0,m=null;if(eye&&(rate==null||this.skeletalLODEnabled&&c._skinJointPlan)){m=actant.transform.update();d=Math.hypot(m[12]-eye[12],m[13]-eye[13],m[14]-eye[14]);}if(rate==null){const compact=c._renderOnly===true&&!c.attachments?.some(Boolean);const scale=compact&&m?skinWorldScale(m):1;rate=temporalAnimationRate(rates,d,this.nearDistance,this.farDistance,compact,scale,camera?.getComponent('camera')?.fov??60);}if(!Number.isFinite(rate)||rate<=0)throw Error('Invalid animation updateHz');
+        const rates=animationPresets[c.preset??preset]??animationPresets.balanced;let rate=c.updateHz,d=0,m=null;if(eye&&(rate==null||this.skeletalLODEnabled&&c._skinJointPlan)){m=actant.transform.update();d=Math.hypot(m[12]-eye[12],m[13]-eye[13],m[14]-eye[14]);}if(rate==null){const compact=c._renderOnly===true&&!c.attachments?.some(Boolean);const scale=compact&&m?matrixScaleBound(m):1;rate=temporalAnimationRate(rates,d,this.nearDistance,this.farDistance,compact,scale,camera?.getComponent('camera')?.fov??60);}if(!Number.isFinite(rate)||rate<=0)throw Error('Invalid animation updateHz');
         // Attachments can be gameplay collision anchors: never quantize them below the simulation rate.
         if(simulationHz&&c.attachments?.some(Boolean))rate=Math.max(rate,simulationHz);
         const plan=this.skeletalLODEnabled&&eye&&d>=this.farDistance&&!c.attachments?.some(Boolean)&&c._skinJointPlan?.skeleton===skeleton?c._skinJointPlan:null;if(plan)stats.skeletalLODActors++;

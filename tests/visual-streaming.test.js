@@ -72,3 +72,7 @@ test('procedural TTL preserves the old hysteresis ring, bounds the extra ring an
   cam.transform.setPosition((10+radius+2)*64,0,640);now++;update();assert.ok(stream.report().cache.bytes);stream.configure({source,contains:()=>false});assert.equal(r.resources.bytes,0);assert.equal(stream.tiles.size,0);assert.equal(stream.report().cache.chunks,0);assert.ok(actor.getComponent('collider'));
  }finally{stream.disable();}assert.equal(r.resources.bytes,0);
 });
+
+test('single binary leaf validation counts full backing, not the view; shared buffers and over-budget reject',()=>{
+ const b=new ArrayBuffer(64),v=new Uint8Array(b,8,4);assert.deepEqual(chunkPayload(v,64),{bytes:64,transfer:[b]});assert.deepEqual(chunkPayload(b,64),{bytes:64,transfer:[b]});assert.throws(()=>chunkPayload(v,63),/byte budget/);assert.throws(()=>chunkPayload(new Uint8Array(new SharedArrayBuffer(4)),64),/Shared/);
+});

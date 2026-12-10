@@ -34,7 +34,7 @@ mock="import {TextureManager} from './gpu/textures.js';\nimport {Resources} from
 mock=mock.replace('alphaMode:"opaque"};this.materials.add(m);', 'alphaMode:o.alphaMode??"opaque",textures:[o.texture,o.normalMap,o.ormMap,o.aoMap,o.emissiveMap]};this.materials.add(m);')
 mock=mock.replace('this.materials.add(m);return m;}};}', '''this.materials.add(m);return m;}};
  globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};
- Object.assign(this.device,{features:new Set(),limits:{maxTextureDimension2D:4096},createTexture(d){return {width:d.size[0],height:d.size[1],createView(){return this;},destroy(){}};},queue:{writeTexture(){}}});
+ Object.assign(this.device,{features:new Set(),limits:{maxTextureDimension2D:4096},createTexture(d){return {width:d.size[0],height:d.size[1],createView(){return this;},destroy(){}};},queue:{writeTexture(){},async onSubmittedWorkDone(){}}});
  const r=this.renderer;r.setCanvasResolution=Renderer.prototype.setCanvasResolution;r.setRenderFilter=Renderer.prototype.setRenderFilter;r.profiler={supported:false,interval:0};r.cpuProfiler=new CPUFrameProfiler();r.resources=new Resources(this.device);r.resourcePolicy=new ResourcePolicy(r.resources);r.textureManager=new TextureManager(this.device,r.resources);
  }''')
 # Simulated GPU readback for 3D preview orchestration only; not a visual test.
@@ -99,6 +99,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 # Browser navigation to network origins is restricted in the test environment.
                 # Use the real DOM/dialogs and a test-only storage implementation on about:blank.
                 page.evaluate("""saved=>{const values={...saved};Object.defineProperty(window,'localStorage',{value:{getItem:k=>Object.hasOwn(values,k)?values[k]:null,setItem:(k,v)=>{values[k]=String(v)},removeItem:k=>{delete values[k]}}});window.__storageSnapshot=()=>({...values});window.fetch=async(url,options)=>{if(url!=='/__editor/project')throw Error('Unexpected fetch');const binary=options.body instanceof Blob;let body=options.body;if(binary){const bytes=new Uint8Array(await body.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=32768)raw+=String.fromCharCode(...bytes.subarray(i,i+32768));body=btoa(raw);}const result=await __rpc(body,options.headers,binary);return new Response(result.binary?Uint8Array.from(atob(result.body),c=>c.charCodeAt(0)):result.body,{status:result.status,headers:result.headers});};}""",saved or {})
+                # Data URLs cannot resolve relative Worker entry URLs; this DOM
+                # harness exercises the native main-thread fallback only.
+                page.evaluate("Object.defineProperty(window,'Worker',{configurable:true,value:undefined})")
                 page.evaluate('(entry)=>{import(entry).catch(e=>{document.getElementById("status").textContent=e.message;console.error(e)})}',entry);return page
             def restart(page,saved=None):
                 if saved is None:saved=page.evaluate('__storageSnapshot()')
@@ -120,6 +123,139 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            if os.environ.get('XE_COMPONENT_LAYOUT_ONLY')=='1':
+                scene_path=project/'scenes/Main.json'
+                page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
+                guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
+                add=page.locator('#inspector section[data-section="Añadir componente"]')
+                assert add.is_visible() and add.evaluate('el=>el.previousElementSibling.dataset.section==="Actante"&&el.tagName==="SECTION"')
+                assert add.locator('select').evaluate('el=>[...el.options].every(o=>o.textContent===o.value&&/^[a-z][a-zA-Z0-9]*$/.test(o.value))')
+                def section(kind):return page.locator(f'#inspector details[data-section="{kind}"]')
+                def persisted(kind):return json.loads(scene_path.read_text())['entities'][guid]['components'][kind]['enabled']
+                def actual(kind):return page.evaluate('([id,kind])=>{const w=__testEngine.world,a=w.guids.get(id),c=a.getComponent(kind);return [a.enabled,c.enabled,[...w.query(kind)].includes(c)]}',[guid,kind])
+                render=section('render')
+                for width in [180,220,320,460]:
+                    alignment=page.evaluate("width=>{const root=document.querySelector('#viewport');root.style.setProperty('--right',width+'px');const top=e=>e.getBoundingClientRect().top;const mesh=document.querySelector('#inspector [data-mesh-id]'),material=document.querySelector('#inspector [data-material-id]'),color=document.querySelector('#inspector .color-vector');return [Math.abs(top(mesh)-top(mesh.nextElementSibling)),Math.abs(top(material)-top(material.nextElementSibling)),Math.abs(top(color.firstElementChild)-top(color.querySelector('.vector')))];}",width)
+                    assert max(alignment)<1,alignment
+                    assert render.locator('summary > button').evaluate_all("buttons=>buttons.map(b=>b.dataset.icon)")==['copy','paste','trash']
+                    assert render.locator('summary [data-icon=paste]').is_disabled()
+                page.evaluate("()=>document.querySelector('#viewport').style.removeProperty('--right')")
+                check_inspector('render inline color')
+                color=render.locator('.color-vector .vector input').first
+                color.fill('0.4');color.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+                render.locator('summary [data-icon=copy]').click()
+                color.fill('0.7');color.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+                render.locator('summary').click(position={'x':12,'y':12})
+                render.locator('summary [data-icon=paste]').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                assert json.loads(scene_path.read_text())['entities'][guid]['components']['render']['color'][0]==.4
+                assert not render.evaluate('el=>el.open')
+                for kind in ['render','camera','cameraController','light','collider','rigidbody','character','npc','script','audioListener','audioSource']:
+                    if kind!='render':
+                        add.locator('select').select_option(kind);add.locator('button:not([data-paste-component])').click();page.locator('#savingIndicator').wait_for(state='hidden')
+                    panel=section(kind);toggle=panel.locator('summary input.component-enabled')
+                    assert panel.locator('summary').inner_text().strip()==kind and toggle.is_checked()
+                    assert panel.locator('summary > button').evaluate_all("buttons=>buttons.map(b=>b.dataset.icon)")==['copy','paste','trash']
+                    assert panel.locator('summary [data-icon=paste]').is_disabled()==(kind!='render')
+                    if panel.evaluate('el=>el.open'):panel.locator('summary').click(position={'x':12,'y':12})
+                    toggle.uncheck();page.locator('#savingIndicator').wait_for(state='hidden')
+                    assert persisted(kind) is False and actual(kind)==[True,False,False] and not panel.evaluate('el=>el.open')
+                    toggle.check();page.locator('#savingIndicator').wait_for(state='hidden')
+                    assert persisted(kind) is True and actual(kind)==[True,True,True] and not panel.evaluate('el=>el.open')
+                    # Leave rigidbody disabled before adding an independently enabled character.
+                    if kind=='rigidbody':toggle.uncheck();page.locator('#savingIndicator').wait_for(state='hidden')
+                assert add.is_visible() and add.locator('select').is_disabled() and add.locator('button:not([data-paste-component])').is_disabled()
+                # Undo and redo the last activation, without affecting any other component.
+                page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert persisted('audioSource') is False
+                page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert persisted('audioSource') is True
+                assert not errors,errors
+                print('Component layout DOM: canonical names, permanent add panel, top aligned references and inline color, all eleven authored component toggles, query and disk state, collapsed sections, Undo/Redo passed',flush=True)
+                browser.close();raise SystemExit(0)
+            if os.environ.get('XE_RENDER_REFERENCES_ONLY')=='1':
+                scene_path=project/'scenes/Main.json';render=page.locator('#inspector details[data-section="render"]')
+                cube=page.locator('#tree .tree-label').filter(has_text='Cube').first;camera=page.locator('#tree .tree-label').filter(has_text='Camera').first;sphere=page.locator('#tree .tree-label').filter(has_text='Sphere').first
+                def show(selector):
+                    ref=render.locator(selector);ref.scroll_into_view_if_needed();ref.locator('canvas').wait_for();assert ref.locator('canvas').evaluate('el=>el.width===64&&el.height===64');return ref
+                cube.click();guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid');before=scene_path.read_bytes()
+                assert render.locator('summary button[data-icon=trash]').get_attribute('aria-label')=='Quitar componente'
+                assert render.locator('.component-body button[data-icon=trash]').count()==0
+                assert render.locator('button[data-icon=open-project]').count()==2 and render.locator('[data-material-id] + button[data-icon=open-project]').count()==1
+                assert show('[data-mesh-id]').inner_text()=='box';assert show('[data-material-id]').inner_text()=='matte'
+                captures=page.evaluate('()=>__testEngine.__previewCaptures.length');camera.click();cube.click();show('[data-mesh-id]');show('[data-material-id]');assert page.evaluate('()=>__testEngine.__previewCaptures.length')==captures
+                # Closed section does not schedule captures; re-opening starts the missing sphere.
+                render.locator('summary').click(position={'x':20,'y':12});assert not render.evaluate('el=>el.open')
+                sphere.click();page.wait_for_timeout(250);assert not render.evaluate('el=>el.open');assert page.evaluate('()=>__testEngine.__previewCaptures.length')==captures
+                render.locator('summary').click(position={'x':20,'y':12});show('[data-mesh-id]');assert page.evaluate('()=>__testEngine.__previewCaptures.length')==captures+1
+                cube.click();check_inspector('Compact Render');render.locator('summary').click(position={'x':20,'y':12});render.locator('summary button[data-icon=trash]').click();page.locator('#savingIndicator').wait_for(state='hidden');assert 'render' not in json.loads(scene_path.read_text())['entities'][guid]['components']
+                page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.wait_for_function('()=>document.querySelector("#inspector details[data-section=render]")!==null');page.locator('#savingIndicator').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                if not render.evaluate('el=>el.open'):render.locator('summary').click(position={'x':20,'y':12})
+                # Import two actual material slots on a multi-primitive GLB.
+                binary=(root/'editor/audits/assets/lod-sample.glb').read_bytes();length=struct.unpack_from('<I',binary,12)[0];doc=json.loads(binary[20:20+length]);tail=binary[20+length:]
+                doc['meshes'][0]['name']='TwinMesh';doc['materials'][0]['name']='Copper';doc['materials'].append({'name':'Blue','pbrMetallicRoughness':{'baseColorFactor':[0,0,1,1]}});doc['meshes'][0]['primitives'].append({**doc['meshes'][0]['primitives'][0],'material':1})
+                raw=json.dumps(doc,separators=(',',':')).encode();raw+=b' '*(-len(raw)%4);fixture=struct.pack('<III',0x46546c67,2,20+len(raw)+len(tail))+struct.pack('<II',len(raw),0x4e4f534a)+raw+tail
+                with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
+                chooser.value.set_files({'name':'twin.glb','mimeType':'model/gltf-binary','buffer':fixture});page.wait_for_function("document.querySelector('#status').textContent==='Assets importados: 1/1'")
+                page.locator('#assets .asset-item').filter(has_text='twin').dblclick();glb=page.locator('#assets .asset-item').filter(has_text='twin.glb');glb.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent==='Asset aplicado'")
+                # Root overview shows both distinct actual material references; read-only as the primitive owns assignment.
+                refs=render.locator('[data-render-preview=material]');assert refs.count()==2
+                for i in range(2):refs.nth(i).scroll_into_view_if_needed();refs.nth(i).locator('canvas').wait_for()
+                names=refs.locator('.render-reference-name').all_text_contents();assert any('Copper' in n for n in names) and any('Blue' in n for n in names),names
+                for i in range(2):
+                    id=refs.nth(i).get_attribute('data-reference-id');cached=page.locator(f'#assets [data-asset-id="{id}"] canvas.asset-preview-thumb');cached.wait_for();assert cached.evaluate('el=>el.isConnected');assert refs.nth(i).locator('canvas').evaluate('el=>el.isConnected')
+                show('[data-render-preview=model]');check_inspector('Multiple materials')
+                scene=json.loads(scene_path.read_text());mesh_id=next(id for id,path in json.loads((project/'Test.xac').read_text())['assets'].items() if path=='twin/twin.glb')+':mesh:1'
+                node_id=next(id for id,node in scene['entities'].items() if node['components'].get('render',{}).get('mesh')==mesh_id)
+                page.locator('#filter').fill(node_id);page.locator(f'#tree .tree-row[data-guid="{node_id}"] .tree-label').click();page.locator('#filter').fill('')
+                primitive=show('[data-mesh-id]');assert primitive.get_attribute('data-mesh-id')==mesh_id and primitive.inner_text()=='TwinMesh · 2',primitive.inner_text()
+                assert show('[data-material-id]').get_attribute('data-reference-id') in [id for id,path in json.loads((project/'Test.xac').read_text())['assets'].items() if 'Blue' in path]
+                assert not errors,errors;print('Render references DOM: header trash, collapsed lazy capture, shared cache reuse, byte-exact Undo, two actual GLB materials and layout passed',flush=True);browser.close();raise SystemExit(0)
+            if os.environ.get('XE_INLINE_PROPERTIES_ONLY')=='1':
+                scene_path=project/'scenes/Main.json'
+                page.locator('#tree .tree-label').filter(has_text='Camera').first.click()
+                guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
+                def data(kind='camera'):return json.loads(scene_path.read_text())['entities'][guid]['components'][kind]
+                def settled():page.locator('#savingIndicator').wait_for(state='hidden')
+                def field(section,label,control='input'):
+                    return page.locator(f'#inspector details[data-section="{section}"] label').filter(has=page.locator('span').get_by_text(label,exact=True)).locator(control)
+                def clear(section,label):return page.locator(f'#inspector details[data-section="{section}"] button.property-clear[aria-label="Quitar valor fijado · {label}"]')
+                def border(control):return control.evaluate('el=>getComputedStyle(el).borderStyle')
+                def state(control):return control.get_attribute('data-property-state')
+                def menu(which):
+                    page.locator('#menubar summary').nth(1).click();page.locator('#'+which).click();settled()
+                fov=field('camera','fov');original=scene_path.read_bytes()
+                assert state(fov)=='pinned' and border(fov)=='solid' and clear('camera','fov').is_visible()
+                clear('camera','fov').click();settled();assert 'fov' not in data() and state(fov)=='unset' and border(fov)=='dashed' and not clear('camera','fov').is_visible()
+                absent=scene_path.read_bytes();fov.focus();assert scene_path.read_bytes()==absent
+                fov.fill('75');assert state(fov)=='pinned' and clear('camera','fov').is_visible() and scene_path.read_bytes()==absent
+                clear('camera','fov').click();assert fov.input_value()=='' and state(fov)=='unset' and scene_path.read_bytes()==absent
+                fov.fill('75');fov.press('Tab');settled();assert data()['fov']==75 and state(fov)=='pinned'
+                fov.fill('');fov.press('Tab');settled();assert 'fov' not in data() and state(fov)=='unset'
+                menu('undo');assert data()['fov']==75;menu('redo');assert 'fov' not in data()
+                menu('undo');menu('undo');menu('undo');assert scene_path.read_bytes()==original
+                # A real optional boolean remains distinct from a false authored value.
+                follow=field('camera','followPlayer');assert state(follow)=='unset' and follow.evaluate('el=>el.indeterminate');follow.check();settled();assert data()['followPlayer'] is True
+                follow.uncheck();settled();assert data()['followPlayer'] is False and state(follow)=='pinned'
+                clear('camera','followPlayer').click();settled();assert 'followPlayer' not in data()
+                # Preserve the complete vector when one axis is first authored; clear removes the entire property.
+                vector=page.locator('#inspector details[data-section="camera"] .vector[aria-label="target"] input')
+                if 'target' in data():clear('camera','target').click();settled()
+                assert vector.count()==3 and all(state(vector.nth(i))=='unset' for i in range(3))
+                vector.first.fill('2');vector.first.press('Tab');settled();assert data()['target']==[2,0,10]
+                clear('camera','target').click();settled();assert 'target' not in data()
+                # A mode-inapplicable property is visible, disabled and inert, not dashed.
+                add=page.locator('#inspector section[data-section="Añadir componente"]')
+                add.locator('select').select_option('cameraController');add.locator('button:not([data-paste-component])').click();settled()
+                mode=field('cameraController','mode','select');distance=field('cameraController','distance')
+                assert distance.is_visible() and distance.is_disabled() and border(distance)=='solid' and distance.evaluate('el=>getComputedStyle(el).opacity')=='0.35' and distance.get_attribute('title')
+                mode.select_option('thirdPerson');settled();assert not distance.is_disabled() and data('cameraController')['mode']=='thirdPerson'
+                clear('cameraController','mode').click();settled();assert 'mode' not in data('cameraController') and state(mode)=='unset' and distance.is_disabled()
+                mode.select_option('thirdPerson');settled();assert data('cameraController')['mode']=='thirdPerson'
+                check_inspector('inline-properties')
+                for theme in ['ice','matrix','graphite']:
+                    page.evaluate('theme=>document.documentElement.dataset.theme=theme',theme)
+                    assert border(mode)=='solid' and border(fov)=='solid' and distance.evaluate('el=>getComputedStyle(el).opacity')=='1'
+                assert not errors,errors
+                print('Inline editing: native number, bool, vector, enum, disabled, draft reset, blur, disk absence, Undo/Redo, layout and themes passed',flush=True)
+                browser.close();raise SystemExit(0)
             if os.environ.get('XE_PROJECT_DIALOG_ONLY')=='1':
                 page.locator('#openProject').evaluate('el=>el.click()');page.locator('#projectDialog').wait_for(state='visible')
                 page.locator('#projectForm [name=path]').fill('Test');page.locator('#projectConfirm').click()
@@ -270,8 +406,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 badge_asset=page.locator('#assets [data-asset-path="Badge.js"]');badge_asset.wait_for();badge_id=badge_asset.get_attribute('data-asset-id')
                 assert badge_asset.locator('.asset-linked').count()==0
                 page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
-                section=page.locator('#inspector details[data-section="Añadir componente"]')
-                if not section.evaluate('el=>el.open'):section.locator('summary').click()
+                section=page.locator('#inspector section[data-section="Añadir componente"]')
+
                 section.locator('select').select_option('script');section.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 page.locator('#inspector [data-script-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{badge_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
                 badge_asset.locator('.asset-linked').wait_for();assert 'Script asignado' in badge_asset.get_attribute('title')
@@ -387,7 +523,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert page.locator('#viewport').get_attribute('data-game')=='paused'
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'invalid'}}))}")
                 assert page.locator('#viewport').get_attribute('data-game')=='paused'
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'error'}}))}")
+                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'error',error:'Fixture runtime error'}}))}")
+                assert page.locator('#status').inner_text().endswith('Fixture runtime error')
                 assert page.locator('#viewport').get_attribute('data-game')=='error'
                 assert page.locator('#gameResume').is_disabled() and page.locator('#gamePause').is_disabled() and page.locator('#gameStep').is_disabled() and page.locator('#gameInspect').is_disabled() and page.locator('#gameStop').is_enabled()
                 page.locator('#expandGameView').click();page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert (project/'scenes/Main.json').read_bytes()==authored
@@ -409,7 +546,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.locator('#tree .tree-label').filter(has_text='Cube').first.click();source=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
                 page.locator('#inspector [data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{material_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
                 page.evaluate('id=>{window.__copiedMaterial=__testEngine.world.guids.get(id).getComponent("render").material;}',source)
-                page.locator('#inspector [data-copy-component="render"]').click();page.locator('#inspector [data-paste-component="render"]').wait_for()
+                page.locator('#inspector [data-copy-component="render"]').click();paste=page.locator('#inspector details[data-section=render] summary [data-paste-component="render"]');assert paste.is_enabled();paste.click();page.locator('#savingIndicator').wait_for(state='hidden')
                 original=(project/'scenes/Main.json').read_bytes()
                 page.evaluate("window.prompt=()=> 'ClipboardScene'");page.locator('[data-tree-tab=scenes]').click();page.locator('#addScene').click();page.wait_for_function("document.querySelector('#status').textContent.includes('ClipboardScene')");page.locator('[data-tree-tab=hierarchy]').click()
                 page.wait_for_function('()=>!__testEngine.renderer.materials.has(window.__copiedMaterial)')
@@ -437,8 +574,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     target.dispatch_event('dragover',{'dataTransfer':transfer})
                     target.dispatch_event('drop',{'dataTransfer':transfer});transfer.dispose()
                 def add_component(type):
-                    panel=page.locator('#inspector details[data-section="Añadir componente"]')
-                    if not panel.evaluate('el=>el.open'):panel.locator('summary').click()
+                    panel=page.locator('#inspector section[data-section="Añadir componente"]')
+
                     panel.locator('select').select_option(type);panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 def values(ids,type,key):return [json.loads(scene_path.read_text())['entities'][id]['components'][type].get(key) for id in ids]
                 def undo_to(before):
@@ -466,7 +603,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
                 chooser.value.set_files(str(root/'editor/audits/assets/lod-sample.glb'));page.locator('#assets .asset-item').filter(has_text='lod-sample').wait_for();assert (project/'assets/lod-sample/lod-sample.glb').is_file()
                 page.wait_for_function("document.querySelector('#status').textContent==='Assets importados: 1/1'")
-                before=scene_path.read_bytes();picker=page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto')
+                before=scene_path.read_bytes();picker=page.locator('#inspector button[data-icon=open-project][aria-label="Elegir modelo del proyecto…"]')
                 model=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='lod-sample/lod-sample.glb')
                 page.locator('#assets .asset-item').filter(has_text='lod-sample').dblclick()
                 select_pair(*ids)
@@ -519,13 +656,13 @@ with tempfile.TemporaryDirectory() as tmp:
                     choose(selector,ref);assert values(ids,type,key)==[ref,ref];undo_to(before)
                 assert page.evaluate('()=>!window.__sharedScriptExecuted&&__testEngine.audio.context===null')
                 first=guid('Camera');root_id=json.loads(scene_path.read_text())['root'];row(root_id).click();page.locator('#primitiveMenu').click();page.locator('#create-camera').click();page.locator('#savingIndicator').wait_for(state='hidden');second=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert first!=second
-                select_pair(first,second);add_component('cameraController');page.locator('#inspector details[data-section="Camera Controller"] label').filter(has_text='mode').locator('select').select_option('thirdPerson');page.locator('#savingIndicator').wait_for(state='hidden');before=scene_path.read_bytes()
+                select_pair(first,second);add_component('cameraController');page.locator('#inspector details[data-section="cameraController"] label').filter(has_text='mode').locator('select').select_option('thirdPerson');page.locator('#savingIndicator').wait_for(state='hidden');before=scene_path.read_bytes()
                 page.locator('#inspector [data-target-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert not page.locator(f'#materialChoices button[data-id="{first}"]').count() and not page.locator(f'#materialChoices button[data-id="{second}"]').count();page.locator(f'#materialChoices button[data-id="{cube}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden');assert values([first,second],'cameraController','target')==[cube,cube];undo_to(before)
                 def reset(field):
                     field.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();page.locator('#savingIndicator').wait_for(state='hidden')
                 def set_number(field,n):
                     field.fill(str(n));field.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
-                def fov():return page.locator('#inspector details[data-section="Camera"] label').filter(has_text='fov').locator('input')
+                def fov():return page.locator('#inspector details[data-section="camera"] label').filter(has_text='fov').locator('input')
                 row(first).click();set_number(fov(),75);row(second).click();set_number(fov(),90);select_pair(first,second)
                 before=scene_path.read_bytes();reset(fov());assert values([first,second],'camera','fov')==[60,60];undo_to(before)
                 def pos(axis):return page.locator('#inspector details[data-section="Transform"] .vector').first.locator('input').nth(axis)
@@ -622,7 +759,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate('()=>!__testEngine.renderer.gizmos.selected')
             sphere=page.locator('#tree .tree-label').filter(has_text='Sphere').first
             sphere.click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
-            assert page.locator('#inspector [aria-label="Posición · m"] input').first.is_disabled()
+            assert page.locator('#inspector [aria-label="position"] input').first.is_disabled()
             sphere.click();assert page.locator('#inspector [data-actant-name]').is_enabled() and page.locator('#remove').is_enabled()
             sphere_id=sphere.locator('..').get_attribute('data-guid')
             original_parent=page.evaluate('id=>__testEngine.world.guids.get(id).parent.guid',sphere_id)
@@ -647,7 +784,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#tree .tree-label').filter(has_text='Floor').first.click(button='right');page.locator('#contextDuplicate').click()
             page.locator('#savingIndicator').wait_for(state='hidden');guid=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
             tags=page.locator('#inspector label').filter(has_text='Tags').locator('input');tags.fill('enemy, patrol');tags.press('Tab')
-            page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click();panel=page.locator('#inspector details[data-section="Añadir componente"]');panel.locator('summary').click() if not panel.evaluate('el=>el.open') else None;panel.locator('select').select_option('npc');panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click();panel=page.locator('#inspector section[data-section="Añadir componente"]');panel.locator('select').select_option('npc');panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
             saved=json.loads((project/'scenes/Main.json').read_text());assert saved['entities'][guid]['tags']==['enemy','patrol'] and saved['entities'][guid]['components']['npc']['enabled']
             page.locator('#filter').fill('patrol');page.wait_for_function("document.querySelectorAll('#tree .tree-row').length===2");page.locator('#filter').fill('')
             # Toolbar and context creation use the same menu leaves. Filter changes are UI only.
@@ -694,16 +831,16 @@ with tempfile.TemporaryDirectory() as tmp:
             for _ in range(2):
                 root_row.click(button='right');menu.get_by_role('menuitem',name='Nuevo actante',exact=True).hover();menu.get_by_role('menuitem',name='Grupo vacío',exact=True).click();page.locator('#savingIndicator').wait_for(state='hidden');ids.append(page.locator('#tree .tree-row.selected').get_attribute('data-guid'))
             def row(id):return page.locator(f'#tree .tree-row[data-guid="{id}"] .tree-label')
-            row(ids[0]).click();pos=page.locator('#inspector [aria-label="Posición · m"] input');pos.nth(0).fill('2');pos.nth(0).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            row(ids[0]).click();pos=page.locator('#inspector [aria-label="position"] input');pos.nth(0).fill('2');pos.nth(0).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             before_multi=(project/'scenes/Main.json').read_bytes()
             row(ids[1]).click(modifiers=['Control']);assert page.locator('#tree .tree-row.selected').count()==2
             assert pos.nth(0).input_value()=='' and page.locator('[data-mode="translate"]').is_enabled()
             assert (project/'scenes/Main.json').read_bytes()==before_multi
             # Common components use the same controls and one history transaction.
-            add_common=page.locator('#inspector details[data-section="Añadir componente"]')
-            if not add_common.evaluate('el=>el.open'):add_common.locator('summary').click()
+            add_common=page.locator('#inspector section[data-section="Añadir componente"]')
+
             add_common.locator('select').select_option('audioSource');add_common.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
-            def common_audio():return page.locator('#inspector details[data-section="AudioSource"]')
+            def common_audio():return page.locator('#inspector details[data-section="audioSource"]')
             def audio_values():return [json.loads((project/'scenes/Main.json').read_text())['entities'][id]['components'].get('audioSource') for id in ids]
             assert all(c and c['volume']==1 for c in audio_values())
             row(ids[0]).click();volume=common_audio().locator('label').filter(has_text='volume').locator('input');volume.fill('0.25');volume.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
@@ -719,7 +856,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert [c['volume'] for c in audio_values()]==[.5,.5]
             page.keyboard.press('Control+z');page.locator('#savingIndicator').wait_for(state='hidden');assert (project/'scenes/Main.json').read_bytes()==before_common
             assert page.locator('#tree .tree-row.selected').count()==2
-            common_audio().locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            common_audio().locator('summary button[data-icon=trash]').click();page.locator('#savingIndicator').wait_for(state='hidden')
             assert audio_values()==[None,None] and (project/'scenes/Main.json').read_bytes()==before_multi
             print('Common component DOM: add, mixed scalar/boolean, one Undo, remove, byte-identical scene passed',flush=True)
             # Clipboard survives removal and Undo without retaining live component instances.
@@ -905,7 +1042,7 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Autosave DOM: two ordered commits, disk scene and save indicator passed; GUID matches real actant and scene',flush=True)
             # Incremental TRS: two axes in the same form, live vectors and stable DOM.
             page.evaluate("()=>{window.__trsInput=document.querySelector('#inspector input[type=number]');window.__trsTree=document.querySelector('#tree .tree-row');window.__trsScene=document.querySelector('#sceneList [data-scene-node]');}")
-            pos=page.locator('#inspector [role=group][aria-label="Posición · m"] input');pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');pos.nth(2).fill('4');pos.nth(2).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
+            pos=page.locator('#inspector [role=group][aria-label="position"] input');pos.nth(1).fill('3');pos.nth(1).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');pos.nth(2).fill('4');pos.nth(2).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             assert page.evaluate("id=>Array.from(__testEngine.world.guids.get(id).transform.position).join(',')==='2,3,4' && __trsInput===document.querySelector('#inspector input[type=number]') && __trsTree===document.querySelector('#tree .tree-row') && __trsScene===document.querySelector('#sceneList [data-scene-node]')",guid)
             for axis in [1,2]:pos.nth(axis).fill('0');pos.nth(axis).press('Tab');page.locator('#savingIndicator').wait_for(state='hidden')
             assert json.loads((project/'scenes/Main.json').read_text())['entities'][guid]['position']==[2,0,0]
@@ -939,12 +1076,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert scene_path.read_bytes()==before;print('Packaged Play/Stop stress JSON '+json.dumps({'cycles':100,'counts':expected,'ms':(__import__('time').monotonic()-start)*1000}),flush=True)
             # Component authoring, actual HTTP/disk persistence. Worker gameplay is covered separately.
             def add_gameplay(kind):
-                panel=page.locator('#inspector details[data-section="Añadir componente"]');
-                if not panel.evaluate('el=>el.open'):panel.locator('summary').click()
+                panel=page.locator('#inspector section[data-section="Añadir componente"]');
+
                 panel.locator('select').select_option(kind);panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
             def saved_component(kind):return json.loads(scene_path.read_text())['entities'][guid]['components'].get(kind)
             add_gameplay('rigidbody');assert saved_component('rigidbody')['type']=='dynamic'
-            rb=page.locator('#inspector details[data-section="Rigidbody"]');mass=rb.locator('label').filter(has_text='mass').locator('input');mass.fill('2');mass.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody')['mass']==2
+            rb=page.locator('#inspector details[data-section="rigidbody"]');mass=rb.locator('label').filter(has_text='mass').locator('input');mass.fill('2');mass.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody')['mass']==2
             page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody')['mass']==1
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody')['mass']==2
             assert page.evaluate("id=>__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
@@ -952,16 +1089,16 @@ with tempfile.TemporaryDirectory() as tmp:
             page.wait_for_timeout(100);assert page.evaluate('id=>__testEngine.world.guids.get(id).transform.position[1]',guid)==y
             page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
             assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[1]===0&&__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
-            rb.locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody') is None
-            add_gameplay('character');assert saved_component('character')['height']==1.8;cc=page.locator('#inspector details[data-section="Character Controller"]');speed=cc.locator('label').filter(has_text='speed').filter(has_not_text='jump').locator('input');speed.fill('3');speed.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['speed']==3
-            cc.locator('label').filter(has_text='Control del jugador').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['playerInput'] is True
-            cc.locator('label').filter(has_text='Movimiento relativo a cámara').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['cameraRelative'] is True
+            rb.locator('summary button[data-icon=trash]').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody') is None
+            add_gameplay('character');assert saved_component('character')['height']==1.8;cc=page.locator('#inspector details[data-section="character"]');speed=cc.locator('label').filter(has_text='speed').filter(has_not_text='jump').locator('input');speed.fill('3');speed.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['speed']==3
+            cc.locator('label').filter(has_text='playerInput').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['playerInput'] is True
+            cc.locator('label').filter(has_text='cameraRelative').locator('input').check();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['cameraRelative'] is True
             page.locator(f'#tree .tree-row[data-guid="{camera_guid}"] .tree-label').click()
-            add=page.locator('#inspector details[data-section="Añadir componente"]');add.locator('summary').click() if not add.evaluate('(e)=>e.open') else None
-            add.locator('select').select_option('cameraController');add.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
-            follow=page.locator('#inspector details[data-section="Camera Controller"]')
+            add=page.locator('#inspector section[data-section="Añadir componente"]')
+            add.locator('select').select_option('cameraController');add.locator('button:not([data-paste-component])').click();page.locator('#savingIndicator').wait_for(state='hidden')
+            follow=page.locator('#inspector details[data-section="cameraController"]')
             follow.locator('label').filter(has_text='mode').locator('select').select_option('thirdPerson');page.locator('#savingIndicator').wait_for(state='hidden')
-            follow.locator('label').filter(has_text='Target').locator('button').click();page.locator('#materialDialog').wait_for(state='visible')
+            follow.locator('label').filter(has_text='target').locator('button').click();page.locator('#materialDialog').wait_for(state='visible')
             page.locator('#materialFilter').fill(guid);page.locator(f'#materialChoices button[data-id="{guid}"]').click();page.locator('#applyMaterial').click();page.locator('#savingIndicator').wait_for(state='hidden')
             authored=scene_path.read_bytes();config=json.loads(authored)['entities'][camera_guid];assert config['components']['cameraController']['target']==guid and config['components']['cameraController']['mode']=='thirdPerson'
             page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
@@ -970,7 +1107,7 @@ with tempfile.TemporaryDirectory() as tmp:
             follow.locator('label').filter(has_text='mode').locator('select').select_option('fixed');page.locator('#savingIndicator').wait_for(state='hidden')
             print('Camera Controller: virtual target selection, authored modes and packaged Play, disk unchanged',flush=True)
             page.locator(f'#tree .tree-row[data-guid="{guid}"] .tree-label').click()
-            cc.locator('button').filter(has_text='Quitar componente').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character') is None
+            cc.locator('summary button[data-icon=trash]').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character') is None
             print('Gameplay components: inspector, autosave, undo/redo, isolated Play, Stop byte-identical',flush=True)
 
 
@@ -1103,7 +1240,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
             # Stress model catalogue before any GLB is loaded; filtering and cancel never import it.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='modelAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Model '+String(i).padStart(5,'0')+'.glb'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
-            model_picker=page.locator('#inspector button').filter(has_text='Elegir modelo del proyecto');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())==10000
+            model_picker=page.locator('#inspector button[data-icon=open-project][aria-label="Elegir modelo del proyecto…"]');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())==10000
             model_rows=[]
             for fraction in [0,.25,.5,.75,1]:
                 page.locator('#materialChoices').evaluate('(el,f)=>el.scrollTop=f*el.scrollHeight',fraction);page.wait_for_timeout(80);model_rows.append(page.locator('#materialChoices button').count())
@@ -1122,9 +1259,9 @@ with tempfile.TemporaryDirectory() as tmp:
             model_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v.endswith('/lod-sample.glb'));page.evaluate("async data=>{const r=await fetch('/__editor/project',{method:'POST',headers:{'Content-Type':'application/json','X-WebGPU-Editor':'1'},body:JSON.stringify({op:'assetMove',data})});if(!r.ok)throw Error(await r.text());}",{'project':str(project),'id':model_id,'folder':'','name':'renamed.glb'});assert not (project/'assets/lod-sample/lod-sample.glb').exists();assert (project/'assets/renamed.glb').exists()
             # Reopen the same persistent project via the UI (fresh page state).
             page=restart(page);page.locator('#assets .asset-item').filter(has_text='renamed.glb').wait_for();assert 'lod-sample.glb' in page.locator('#tree').inner_text()
-            page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.locator('#inspector canvas.asset-preview').evaluate('el=>{const p=el.getContext("2d").getImageData(0,0,1,1).data,id=p[0]+256*p[1]+65536*p[2];return __testEngine.__previewCaptures[id-1]?.subjects.join()==="Asset preview"}');page.locator('#inspector fieldset').wait_for();page.locator('#assets .asset-item').filter(has_text='renamed.glb').locator('canvas.asset-preview-thumb').wait_for();page.evaluate("()=>{window.__independentThumb=[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')}");page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').fill('.8');page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();assert page.evaluate("()=>window.__independentThumb.isConnected&&[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')===window.__independentThumb");check_inspector('Material');print('Material 3D preview UI and selective thumbnail invalidation passed (simulated GPU)',flush=True)
+            page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Blue');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden');page.locator('#tree .tree-label').filter(has_text='Cube').first.click();page.locator('#assets .asset-item').filter(has_text='Blue.mat').click();page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').count()==1;assert page.locator('#inspector canvas.asset-preview').evaluate('el=>{const p=el.getContext("2d").getImageData(0,0,1,1).data,id=p[0]+256*p[1]+65536*p[2];return __testEngine.__previewCaptures[id-1]?.subjects.join()==="Asset preview"}');page.locator('#inspector fieldset').wait_for();page.locator('#assets .asset-item').filter(has_text='renamed.glb').locator('canvas.asset-preview-thumb').wait_for();page.evaluate("()=>{window.__independentThumb=[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')}");page.locator('#inspector fieldset label').filter(has_text='metallic').locator('input').fill('.8');page.locator('#inspector fieldset label').filter(has_text='metallic').locator('input').press('Tab');page.wait_for_function("document.querySelector('#status').textContent.includes('Material guardado')");assert json.loads((project/'assets/Blue.mat').read_text())['metallic']==.8;page.locator('#assets .asset-item').filter(has_text='Blue.mat').locator('canvas.asset-preview-thumb').wait_for();assert page.evaluate("()=>window.__independentThumb.isConnected&&[...document.querySelectorAll('#assets .asset-item')].find(b=>b.textContent.includes('renamed.glb')).querySelector('canvas')===window.__independentThumb");check_inspector('Material');print('Material 3D preview UI and selective thumbnail invalidation passed (simulated GPU)',flush=True)
             # Reset a material field through the same actual contextual menu used for TRS.
-            metal=page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input')
+            metal=page.locator('#inspector fieldset label').filter(has_text='metallic').locator('input')
             before_material=json.loads((project/'assets/Blue.mat').read_text());metal.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')")
             after_material=json.loads((project/'assets/Blue.mat').read_text());assert after_material=={**before_material,'metallic':0},(before_material,after_material)
             before_bytes=(project/'assets/Blue.mat').read_bytes();before_mtime=(project/'assets/Blue.mat').stat().st_mtime_ns
@@ -1321,7 +1458,7 @@ with tempfile.TemporaryDirectory() as tmp:
             glb.click();page.locator('#inspector button').filter(has_text='Añadir a escena').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Asset aplicado')")
             mat.click();page.locator('#inspector fieldset').wait_for()
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o.body==='string'&&JSON.parse(o.body).op==='materialSave')await new Promise(r=>window.__releaseMaterialSave=r);return original(u,o);};window.__restoreMaterialSave=()=>window.fetch=original;}""")
-            page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').fill('.37');page.locator('#inspector fieldset label').filter(has_text='Metallic').locator('input').press('Tab');page.wait_for_function("typeof window.__releaseMaterialSave==='function'");assert page.locator('#savingIndicator').is_visible()
+            page.locator('#inspector fieldset label').filter(has_text='metallic').locator('input').fill('.37');page.locator('#inspector fieldset label').filter(has_text='metallic').locator('input').press('Tab');page.wait_for_function("typeof window.__releaseMaterialSave==='function'");assert page.locator('#savingIndicator').is_visible()
             page.evaluate('()=>window.__releaseMaterialSave()');page.wait_for_function("!document.querySelector('#inspector fieldset').disabled && document.querySelector('#status').textContent.includes('Material guardado')");page.evaluate('()=>window.__restoreMaterialSave()')
             assert abs(json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text())['metallic']-.37)<1e-5
             page.locator('#savingIndicator').wait_for(state='hidden');saved=json.loads((project/'scenes/Main.json').read_text());matdoc=json.loads(next((project/'assets/nested/material-emissive').glob('material_0*.mat')).read_text());material_entry=next(a for a in saved['assets'] if a['path'].startswith('nested/material-emissive/material_0'));assert material_entry['document']=={k:v for k,v in matdoc.items() if k!='gltf'};assert matdoc['guid']==original_mat['guid'] and matdoc['gltf']==original_mat['gltf'];assert set(matdoc.get('maps',{}).values())<=set(a['id'] for a in saved['assets']);assert not any(a['path']=='pending.txt' for a in saved['assets']);print('Material save: scene manifest synchronized without manual save',flush=True)
@@ -1394,7 +1531,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files({'name':'sound.wav','mimeType':'audio/wav','buffer':wav});page.locator('#assets .asset-item').filter(has_text='sound.wav').wait_for()
             page.locator('#tree .tree-label').filter(has_text='Audio').first.click()
-            add=page.locator('#inspector details[data-section="Añadir componente"]');add.locator('summary').click();add.locator('select').select_option('audioSource');add.locator('button').click()
+            add=page.locator('#inspector section[data-section="Añadir componente"]');add.locator('select').select_option('audioSource');add.locator('button:not([data-paste-component])').click()
             page.locator('#inspector button[data-audio-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('sound.wav');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
             id=page.locator('#inspector button[data-audio-id]').get_attribute('data-audio-id');saved=json.loads((project/'scenes/Audio.json').read_text());assert saved['entities'][saved['root']]['components']['audioSource']['clip']==id and saved['assets']==[{'id':id,'path':'sound.wav'}]
             assert page.evaluate('()=>__testEngine.audio.context===null');page.locator('#inspector button').filter(has_text='Reproducir audio').click();page.wait_for_function('()=>__testEngine.audio.active.size===1');assert page.evaluate('()=>{const audio=__testEngine.audio,b=[...audio.active.values()][0].source.buffer;return b.length>0&&audio.activePCMBytes===b.length*b.numberOfChannels*4;}');page.locator('#inspector button').filter(has_text='Detener audio').click();page.wait_for_function('()=>__testEngine.audio.active.size===0&&__testEngine.audio.activePCMBytes===0')
@@ -1405,8 +1542,8 @@ with tempfile.TemporaryDirectory() as tmp:
             with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
             chooser.value.set_files({'name':'Movement.js','mimeType':'text/javascript','buffer':b'globalThis.__assetExecuted=true; throw Error("unexpected asset execution")'});page.locator('#assets .asset-item').filter(has_text='Movement.js').wait_for()
             page.locator('#tree .tree-label').filter(has_text='Audio').first.click()
-            panel=page.locator('#inspector details[data-section="Añadir componente"]')
-            if not panel.evaluate('el=>el.open'):panel.locator('summary').click()
+            panel=page.locator('#inspector section[data-section="Añadir componente"]')
+
             panel.locator('select').select_option('script');panel.locator('button').click();page.locator('#savingIndicator').wait_for(state='hidden')
             page.locator('#inspector button[data-script-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('Movement.js');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
             script_id=page.locator('#inspector button[data-script-id]').get_attribute('data-script-id');script_path=project/'scenes/Audio.json';saved=json.loads(script_path.read_text());root_id=saved['root'];assert saved['entities'][root_id]['components']['script']=={'enabled':True,'asset':script_id};assert {'id':script_id,'path':'Movement.js'} in saved['assets']
@@ -1426,6 +1563,12 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.locator('#savingIndicator').wait_for(state='hidden');assert json.loads(script_path.read_text())['entities'][root_id]['components']['script']['asset']==script_id
             page=restart(page);page.locator('#inspector button[data-script-id]').wait_for();assert page.locator('#inspector button[data-script-id]').get_attribute('data-script-id')==script_id
             authored=script_path.read_bytes();assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0')
+            # A bound entry without a default export is now rejected before preview publication.
+            page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Script export preflight')")
+            assert page.locator('#gamePreviewFrame').count()==0 and page.evaluate('()=>__testEngine.running&&!window.__assetExecuted')
+            assert script_path.read_bytes()==authored
+            # The top-level throw is intentional: preflight must link but never evaluate.
+            (project/'assets/Movement.js').write_text('globalThis.__assetExecuted=true; throw Error("unexpected asset execution"); export default class Movement {}')
             page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
             assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0&&!__testEngine.running')
             with urllib.request.urlopen(urljoin(frame.get_attribute('src'),'game.json'),timeout=10) as response: manifest=json.load(response)

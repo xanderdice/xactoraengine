@@ -1,7 +1,0 @@
-# Continuidad Xactora 0.9.65
-
-Base de continuación: ZIP 0.9.65. Leer AGENTS, README, CHANGELOG, ROADMAP_1_0, CODING_RULES, COORDINATES y EDITOR_0965. Última solicitud del operador: filtros de búsqueda flotantes sin desplazar árbol; todos los checkbox con forma de interruptor; expandir/contraer ramas por menú contextual; revisión minuciosa de redundancias y simplicidad. Cambios de autoría y limpieza puntual de diagnósticos/tests. Núcleo y herramientas idénticos. No se recibió auditoría nativa desde 0.9.62; no confundir regresiones simuladas con GPU física.
-
-Mantener el panel flotante, orden +/texto/lupa, catálogo único de creación, menú contextual sin añadir componente ni prefab, autoguardado del proyecto y disquete. Checkbox nativo con hoja compartida editor/switch.css, no repetir estilos de switches. Expandir/contraer es temporal, sólo ramas authored y sin escritura. Mantener validación y capacidad de creación centralizada. El test de versión protege los mirrors de package.json para editor y diagnósticos.
-
-No retomar animaciones automáticas, Root Motion, IK, navegación/avoidance, prefabs vinculados/overrides ni ejecución de scripts authored. BUILD monofichero minificado pendiente de autorización explícita de herramienta de compilación; no asumir autorización. README de producto, historial en CHANGELOG; puerto START 8918; sin validation/ ni dependencias instaladas. Priorizar instrucciones del operador.

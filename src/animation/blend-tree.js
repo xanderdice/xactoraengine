@@ -16,11 +16,20 @@ export class BlendTreeController{
  }
  set(name,value){if(this.tree.dimension===2){const i=this.tree.parameters.indexOf(name);if(i<0||!finite(value))throw Error('Invalid blend tree parameter');this.values[i]=value;return this;}if(name!==this.tree.parameter||!finite(value))throw Error('Invalid blend tree parameter');this.value=value;return this;}
  get(name){if(this.tree.dimension===2){const i=this.tree.parameters.indexOf(name);if(i<0)throw Error('Unknown blend tree parameter');return this.values[i];}if(name!==this.tree.parameter)throw Error('Unknown blend tree parameter');return this.value;}
- update(dt){if(!finite(dt)||dt<0||!finite(this.speed)||this.speed<0)throw Error('Invalid blend tree delta/speed');if(this.tree.dimension===2){if(!this.selection||this.lastX!==this.values[0]||this.lastY!==this.values[1]){this.selection=blendSpaceWeights(this.tree,...this.values);this.selectionDuration=this.selection.reduce((n,q)=>n+q.weight*this.durations[this.tree.points.indexOf(q.point)],0);[this.lastX,this.lastY]=this.values;}const samples=this.selection,duration=this.selectionDuration;if(this.playing){const advance=dt*this.speed/duration;if(!finite(advance))throw Error('Invalid blend tree phase');this.phase=(this.phase+advance)%1;}const sample=this.sample??(this.sample={});sample.samples=samples;sample.duration=duration;sample.phase=this.phase;this.apply(sample);return false;}const p=this.tree.points,n=p.length;let lo=0,hi=n-1;
-  if(this.value<=p[0].value)hi=0;else if(this.value>=p[n-1].value)lo=n-1;else{while(hi-lo>1){const mid=(lo+hi)>>1;if(this.value>=p[mid].value)lo=mid;else hi=mid;}if(this.value===p[lo].value)hi=lo;}
-  const weight=lo===hi?0:(this.value-p[lo].value)/(p[hi].value-p[lo].value),duration=this.durations[lo]*(1-weight)+this.durations[hi]*weight;
+ update(dt){
+  if(!finite(dt)||dt<0||!finite(this.speed)||this.speed<0)throw Error('Invalid blend tree delta/speed');
+  const p=this.tree.points,spatial=this.tree.dimension===2;let duration,lo=0,hi=p.length-1,weight=0;
+  if(spatial){
+   if(!this.selection||this.lastX!==this.values[0]||this.lastY!==this.values[1]){this.selection=blendSpaceWeights(this.tree,...this.values);this.selectionDuration=this.selection.reduce((n,q)=>n+q.weight*this.durations[p.indexOf(q.point)],0);[this.lastX,this.lastY]=this.values;}
+   duration=this.selectionDuration;
+  }else{
+   if(this.value<=p[0].value)hi=0;else if(this.value>=p[hi].value)lo=hi;else{while(hi-lo>1){const mid=(lo+hi)>>1;if(this.value>=p[mid].value)lo=mid;else hi=mid;}if(this.value===p[lo].value)hi=lo;}
+   weight=lo===hi?0:(this.value-p[lo].value)/(p[hi].value-p[lo].value);duration=this.durations[lo]*(1-weight)+this.durations[hi]*weight;
+  }
   if(this.playing){const advance=dt*this.speed/duration;if(!finite(advance))throw Error('Invalid blend tree phase');this.phase=(this.phase+advance)%1;}
-  const sample=this.sample??(this.sample={});sample.lower=p[lo];sample.upper=p[hi];sample.weight=weight;sample.duration=duration;sample.phase=this.phase;this.apply(sample);return false;
+  const sample=this.sample??(this.sample={});
+  if(spatial)sample.samples=this.selection;else{sample.lower=p[lo];sample.upper=p[hi];sample.weight=weight;}
+  sample.duration=duration;sample.phase=this.phase;this.apply(sample);return false;
  }
  report(){if(this.tree.dimension===2)return {parameters:Object.fromEntries(this.tree.parameters.map(n=>[n,this.get(n)])),phase:this.phase,samples:this.sample?.samples.map(q=>({clip:q.point.clip,weight:q.weight}))??[]};return {parameter:this.tree.parameter,value:this.value,phase:this.phase,weight:this.sample?.weight??0,lower:this.sample?.lower.clip??null,upper:this.sample?.upper.clip??null};}
 }

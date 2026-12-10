@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { orthographic, frustumPlanes, sphereVisible, lookAt, perspective } from '../src/core/math.js';
-import { shadowViews, pointFace, ShadowManager, directionalCascades, directionalSoftShadow, shadowBatchBounds, shadowBatchOutside } from '../src/renderer/shadows.js';
+import { shadowViews, pointFace, ShadowManager, directionalCascades, directionalSoftShadow, shadowBatchBounds, shadowBatchOutside, shadowBatchRelation } from '../src/renderer/shadows.js';
 import { Resources } from '../src/gpu/resources.js';
 import { Renderer } from '../src/renderer/renderer.js';
 import { World } from '../src/core/world.js';
@@ -37,7 +37,12 @@ test('shadow manager allocates on demand, caches, invalidates and releases maps;
     const sun={actant:{id:1},type:'directional',castShadows:true};const point={actant:{id:2},type:'point',range:8,castShadows:true};const spot={actant:{id:3},type:'spot',range:10,castShadows:true};
     function plan(rev){sh.begin([0,0,0],100);assert.equal(sh.register(sun,[0,0,0],[0,-1,0]),1);assert.equal(sh.register(point,[0,2,0],[0,-1,0]),2);assert.equal(sh.register(spot,[0,5,0],[0,-1,0]),8);assert.equal(sh.register(spot,[0,5,0],[0,-1,0]),0);sh.prepare(rev);}
     plan(1);assert.equal(sh.views.length,8);assert.equal(sh.stats().shadowMapBytes,8*512*512*4);assert.equal(sh.dropped,1);assert.equal(sh.cached,0);
-    const enc={beginRenderPass:()=>({setPipeline(){},end(){}})};sh.render(enc);plan(1);assert.equal(sh.cached,8);plan(2);assert.equal(sh.cached,0);
+    const enc={beginRenderPass:()=>({setPipeline(){},end(){}})};
+    // A completed command buffer can be discarded before queue.submit.
+    sh.render(enc);assert.ok(sh.views.every(v=>!v.valid));plan(1);assert.equal(sh.cached,0);
+    sh.render(enc);sh.submitted();plan(1);assert.equal(sh.cached,8);plan(2);assert.equal(sh.cached,0);
+    // The same failure after a previously valid frame must invalidate the new revision.
+    sh.render(enc);plan(2);assert.equal(sh.cached,0);sh.render(enc);sh.submitted();plan(2);assert.equal(sh.cached,8);
     const old=sh.texture;sh.enabled=false;sh.begin([0,0,0],100);assert.equal(sh.register(sun,[0,0,0],[0,-1,0]),0);sh.prepare(2);assert.equal(sh.views.length,0);assert.equal(sh.stats().shadowMapBytes,4);assert.ok(old.dead);r.resources.dispose();assert.equal(r.resources.bytes,0);
 });
 
@@ -51,7 +56,7 @@ test('Opaque shadow groups reuse live impostor policy and rebind to rigid fallba
  const sh=new ShadowManager(r),light={actant:{id:1},type:'directional',castShadows:true};
  const pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){},dispatchWorkgroups(){},end(){}};
  const encoder={clearBuffer(){},beginComputePass:()=>pass,beginRenderPass:()=>pass};
- const frame=rev=>{sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0]);sh.prepare(rev);sh.render(encoder);};
+ const frame=rev=>{sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0]);sh.prepare(rev);sh.render(encoder);sh.submitted();};
  frame(1);const v=sh.views[0],first=b.shadow.groups.get(v);assert.equal(first.depth.entries[3].resource.buffer,params);assert.deepEqual(Array.from(new Float32Array(v.data).slice(44,48)),[cameraF[3],0,-1,7]);
  delete b.lod;frame(2);const second=b.shadow.groups.get(v);assert.notEqual(second,first);assert.equal(second.depth.entries[3].resource.buffer,sh.noLOD);r.resources.dispose();assert.equal(r.resources.bytes,0);
 });
@@ -120,7 +125,7 @@ test('PCSS parameter changes preserve cached depth maps and existing split offse
  const light={actant:{id:1},type:'directional',castShadows:true,shadowCascades:2,shadowDistance:60,shadowFilter:'pcf'},spot={actant:{id:2},type:'spot',castShadows:true,range:8,shadowFilter:'pcss'};
  const camera={eye:[0,0,0],view:lookAt([0,0,0],[0,0,-1]),proj:perspective(Math.PI/3,1,.1,100),near:.1,far:100};
  const enc={beginRenderPass:()=>({setPipeline(){},end(){}})};
- function frame(){sh.begin([0,0,-10],100,camera);sh.register(light,[0,0,0],[0,-1,0]);sh.register(spot,[0,3,0],[0,-1,0]);sh.prepare(1);sh.render(enc);}
+ function frame(){sh.begin([0,0,-10],100,camera);sh.register(light,[0,0,0],[0,-1,0]);sh.register(spot,[0,3,0],[0,-1,0]);sh.prepare(1);sh.render(enc);sh.submitted();}
  frame();assert.equal(sh.data.byteLength,784);assert.equal(sh.stats().shadowPCSSViews,0);const tex=sh.texture,bytes=r.resources.bytes,split=Array.from(sh.data.slice(160,164));
  light.shadowFilter='pcss';light.shadowAngularRadius=3;frame();assert.equal(sh.texture,tex);assert.equal(r.resources.bytes,bytes);assert.equal(sh.cached,3);assert.equal(sh.stats().shadowPCSSViews,2);assert.deepEqual(Array.from(sh.data.slice(160,164)),split);assert.ok(sh.data[164]>sh.data[168]);assert.equal(sh.data[165],12);assert.equal(sh.data[172],0);
  light.shadowAngularRadius=6;const oldScale=sh.data[164];frame();assert.equal(sh.cached,3);assert.ok(sh.data[164]>oldScale);
@@ -148,10 +153,10 @@ test('coarse shadow rejection skips allocations, compute and draw; moved caster 
  const world=new World(),mesh={radius:1,indexCount:12,vertex:{},index:{},indexFormat:'uint16'},material={alphaMode:'opaque'};
  const make=x=>{const e=world.createActant();e.transform.setPosition(x,0,0);const c=e.addComponent('render',{mesh,material});return {castShadows:true,mesh,material,items:[c],capacity:1,data:new Float32Array(28),versions:new Float64Array([-1]),instances:{}};};
  const a=make(0),b=make(100),r={device,resources:new Resources(device),batches:new Map([[1,a],[2,b]]),pipeline,shadowPipeline:pipeline,compute:pipeline,instanceStride:112,casterRevision:0,occluderRevision:0,stats:{}};
- const sh=new ShadowManager(r),light={actant:{id:1},type:'directional',castShadows:true,shadowDistance:10};r.shadows=sh;
+ const sh=new ShadowManager(r),light={actant:{id:1},type:'directional',castShadows:true,shadowDistance:10};r.shadows=sh;sh.directSingletons=false;
  const pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){},dispatchWorkgroups(){},end(){}};
  const encoder={clearBuffer(){},beginComputePass:()=>pass,beginRenderPass:()=>pass};
- const frame=(local=false)=>{Renderer.prototype.updateInstances.call(r);sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0]);if(local)sh.register({actant:{id:2},type:'spot',range:20,castShadows:true},[100,5,0],[0,-1,0]);sh.prepare(r.casterRevision);sh.render(encoder);};
+ const frame=(local=false)=>{Renderer.prototype.updateInstances.call(r);sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0]);if(local)sh.register({actant:{id:2},type:'spot',range:20,castShadows:true},[100,5,0],[0,-1,0]);sh.prepare(r.casterRevision);sh.render(encoder);sh.submitted();};
  frame();assert.equal(sh.stats().shadowCoarseRejectedBatches,1);assert.equal(sh.drawCalls,1);assert.equal(sh.dispatches,1);assert.equal(b.shadow,undefined);const bounds=b.shadowBounds;frame();assert.equal(sh.cached,1);assert.equal(b.shadowBounds,bounds);
  b.items[0].actant.transform.setPosition(110,0,0);frame();assert.equal(sh.cached,1);assert.equal(sh.spatiallyCached,1);assert.equal(sh.drawCalls,0);assert.equal(sh.dispatches,0);
  // A non-transform revision alongside the movement must invalidate the view.
@@ -175,10 +180,57 @@ test('mixed mask shadow view excludes static-only batches and never reuses a dep
  const sh=new ShadowManager(r),light={actant:{id:1},type:'directional',castShadows:true,shadowDistance:10},mask={};sh.coarseCulling=false;
  const pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){},dispatchWorkgroups(){},end(){}};
  const encoder={clearBuffer(){},beginComputePass:()=>pass,beginRenderPass:()=>pass};
- const frame=mode=>{sh.staticCasters=mode?new Set(a.items):null;sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0],mode);sh.prepare(1);sh.render(encoder);};
+ const frame=mode=>{sh.staticCasters=mode?new Set(a.items):null;sh.begin([0,0,0],100);sh.register(light,[0,0,0],[0,-1,0],mode);sh.prepare(1);sh.render(encoder);sh.submitted();};
  frame(mask);assert.equal(sh.drawCalls,1);assert.equal(sh.dispatches,1);assert.equal(a.shadow,undefined);const texture=sh.texture,bytes=sh.stats().shadowMapBytes;
  frame(mask);assert.equal(sh.cached,1);assert.equal(sh.drawCalls,0);
  frame(null);assert.equal(sh.cached,0);assert.equal(sh.drawCalls,2);assert.equal(sh.texture,texture);assert.equal(sh.stats().shadowMapBytes,bytes);
  frame(mask);assert.equal(sh.cached,0);assert.equal(sh.drawCalls,1);assert.equal(sh.texture,texture);
  r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+test('singleton shadow classification keeps uncertain planes on GPU and agrees with the packed-sphere oracle',()=>{
+ const planes=frustumPlanes(orthographic(-10,10,-10,10,.1,100));
+ const data=new Float32Array(28);let direct=0,rejected=0;
+ for(let x=-15;x<=15;x+=.25){data.set([x,0,-5,1],20);const b=shadowBatchBounds(data,1,28),relation=shadowBatchRelation(b,planes,true),visible=sphereVisible(planes,data.subarray(20,23),data[23]);if(relation===1){direct++;assert.equal(visible,true);}if(relation===-1){rejected++;assert.equal(visible,false);}}
+ assert.ok(direct>0&&rejected>0);
+ const edge=new Float32Array(24);for(let i=0;i<24;i+=4)edge.set([1,0,0,0],i);
+ data.set([-1,0,0,1],20);assert.equal(shadowBatchRelation(shadowBatchBounds(data,1,28),edge,true),0);
+ data[20]=NaN;assert.equal(shadowBatchRelation(shadowBatchBounds(data,1,28),edge,true),0);
+ data.set([0,0,0,1],20);edge[0]=NaN;assert.equal(shadowBatchRelation(shadowBatchBounds(data,1,28),edge,true),0);
+});
+
+test('direct singleton shadow draws reuse one zero index, preserve masks and fallback, and release on disable',()=>{
+ globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,INDIRECT:8};globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2};
+ const resource=()=>({destroy(){this.dead=true;},createView(){return {};}}),pipeline={getBindGroupLayout(){return {}}};
+ const device={limits:{maxTextureDimension2D:4096,maxTextureArrayLayers:256},createBuffer:resource,createTexture:resource,createSampler:()=>({}),createBindGroup:g=>g,queue:{writeBuffer(b,o,data){if(data instanceof Uint32Array)b.initial=[...data];}}};
+ const make=(x,count=1,masked=false)=>{const data=new Float32Array(28*count);for(let i=0;i<count;i++)data.set([x,0,-5,1],i*28+20);return {castShadows:true,mesh:{indexCount:12,vertex:{},index:{},indexFormat:'uint16'},material:{alphaMode:masked?'mask':'opaque',shadowGroup:{}},items:Array.from({length:count},()=>({})),capacity:count,data,instances:{}};};
+ const a=make(0),b=make(1,1,true),multi=make(0,2),outside=make(100);
+ const r={device,resources:new Resources(device),batches:new Map([[1,a],[2,b],[3,multi],[4,outside]]),pipeline,shadowPipeline:pipeline,maskedShadowPipeline:pipeline,compute:pipeline,instanceStride:112};
+ const sh=new ShadowManager(r),light={actant:{id:1},type:'directional',castShadows:true,shadowDistance:10};
+ let calls=[];const pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexed(n,k){calls.push(['direct',n,k]);},drawIndexedIndirect(){calls.push(['indirect']);},dispatchWorkgroups(){calls.push(['dispatch']);},end(){}};
+ const encoder={clearBuffer(){calls.push(['clear']);},beginComputePass:()=>pass,beginRenderPass:()=>pass};
+ const frame=(revision=1)=>{calls=[];sh.begin([0,0,-5],100);sh.register(light,[0,0,0],[0,-1,0]);sh.prepare(revision);sh.render(encoder);sh.submitted();return sh.stats();};
+ const first=frame();assert.equal(first.shadowDirectDraws,2);assert.equal(first.shadowDispatches,1);assert.equal(first.shadowDrawCalls,3);assert.equal(first.shadowCoarseRejectedBatches,1);assert.deepEqual(sh.singletonIndex.initial,[0]);
+ assert.equal(a.shadow.visible,undefined);assert.equal(b.shadow.args,undefined);assert.equal(a.shadow.groups.get(sh.views[0]).depth.entries[2].resource.buffer,sh.singletonIndex);assert.equal(b.shadow.groups.get(sh.views[0]).depth.entries[2].resource.buffer,sh.singletonIndex);
+ assert.deepEqual(calls.filter(c=>c[0]==='direct'),[['direct',12,1],['direct',12,1]]);const optimizedBytes=r.resources.bytes;
+ assert.equal(frame().shadowCachedViews,1);assert.equal(calls.length,0);
+ sh.directSingletons=false;const baseline=frame(2);assert.equal(baseline.shadowDispatches,3);assert.equal(baseline.shadowDirectDraws,0);assert.equal(baseline.shadowDrawCalls,3);assert.equal(r.resources.bytes-optimizedBytes,56);
+ // Existing batches can switch between direct/indirect, no stale visible binding.
+ sh.directSingletons=true;assert.equal(frame(3).shadowDirectDraws,2);assert.equal(a.shadow.groups.get(sh.views[0]).depth.entries[2].resource.buffer,sh.singletonIndex);
+ const index=sh.singletonIndex;sh.enabled=false;frame(4);assert.equal(sh.singletonIndex,null);assert.equal(index.dead,true);assert.equal(a.shadow,undefined);assert.equal(multi.shadow,undefined);
+ r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+test('shadow sampling uploads are bit exact, skip unchanged frames and retry failed writes',()=>{
+    globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,INDIRECT:8};globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2};
+    const resource=()=>({destroy(){},createView(){return {};}}),writes=[];let fail=false,sh;
+    const device={limits:{maxTextureDimension2D:4096,maxTextureArrayLayers:256},createBuffer:resource,createTexture:resource,createSampler:()=>({}),createBindGroup:()=>({}),queue:{writeBuffer(buffer,offset,data){if(buffer===sh?.uniform){if(fail)throw Error('write failed');writes.push(new Uint32Array(data.buffer,data.byteOffset,data.byteLength/4).slice());}}}};
+    const r={device,resources:new Resources(device),batches:new Map(),pipeline:{getBindGroupLayout:()=>({})}};sh=new ShadowManager(r);
+    const sun={actant:{id:1},type:'directional',castShadows:true},plan=()=>{sh.begin([0,0,0],100);sh.register(sun,[0,0,0],[0,-1,0]);sh.prepare(1);};
+    plan();assert.equal(sh.uniformUploads,1);assert.deepEqual(writes[0],sh.dataWords);
+    for(let i=1;i<120;i++){plan();assert.equal(sh.uniformUploads,0);}
+    assert.equal(writes.length,1);assert.equal(sh.data.byteLength,784);
+    sun.shadowStrength=.5;fail=true;assert.throws(plan,/write failed/);fail=false;plan();assert.equal(writes.length,2);assert.deepEqual(writes[1],sh.dataWords);
+    sh.enabled=false;plan();assert.equal(sh.uniformUploads,0);sh.enabled=true;plan();assert.equal(sh.uniformUploads,0);assert.equal(writes.length,2);
+    r.resources.dispose();assert.equal(r.resources.bytes,0);
 });

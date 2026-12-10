@@ -1,6 +1,14 @@
 // CPU-only worker payloads. Count unique backing buffers (not views), and
 // transfer ownership once even when several descriptors share a geometry.
 export function chunkPayload(data,maxBytes){
+ // Raster bands, digests and packed vertices are single binary leaves.
+ // The generic walk is only needed for structured payloads.
+ if(ArrayBuffer.isView(data)||data instanceof ArrayBuffer){
+  const buffer=ArrayBuffer.isView(data)?data.buffer:data;
+  if(!(buffer instanceof ArrayBuffer))throw Error('Shared visual worker buffers are not supported');
+  const bytes=buffer.byteLength;if(bytes>maxBytes)throw Error('Visual worker payload exceeds byte budget');
+  return {bytes,transfer:[buffer]};
+ }
  const seen=new Set(),buffers=new Set();let bytes=0,nodes=0;
  function visit(v,depth){
   if(++nodes>65536||depth>32)throw Error('Visual worker payload too complex');

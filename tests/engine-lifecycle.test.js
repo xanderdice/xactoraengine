@@ -267,6 +267,26 @@ test('opt-in Engine worker scene automatically pumps controls, independent of GP
   const workload=makeWorkerScalabilityScene(1000,'static');
   const measured=await auditRuntimeComparison(e,workload.document,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{scalability:true,windowMs:180,warmupMs:80});
   assert.equal(measured.status,'measured');assert.equal(measured.workerTargets,1000);assert.equal(measured.snapshotPayloadMeanKiB,68000/1024);assert.ok(measured.cpuSubmitMs.samples>0);assert.equal(measured.budget.withinBudget,true);assert.equal(e.world.actants.size,1);
+  // Load both actual module closures and verify the historical worker is selected.
+  const {auditConcurrentPhysicsAB}=await import('../editor/audits/worker-scene-audit.js');
+  const {SimulationWorker}=await import('../src/core/simulation-worker.js');
+  const {readFile}=await import('node:fs/promises');
+  const candidateWorker=globalThis.Worker,nativeFetch=globalThis.fetch,openBefore=SimulationWorker.openScene,oldRender=renderer.render;
+  e.device.limits={maxTextureDimension2D:8192};renderer.width=320;renderer.height=240;
+  renderer.render=()=>{oldRender();Object.assign(renderer.stats,{instances:50,instanceChecks:0,instanceUpdates:0,instanceUploadBytes:0});};
+  let historicalWorkers=0;
+  globalThis.Worker=class{constructor(url,options){
+   if(!String(url).includes('/reference-physics-09184/'))return new candidateWorker(url,options);
+   historicalWorkers++;const bridge=openTestWorker(new URL('./simulation-worker-runtime.js',url).href);threads.push(bridge.worker);return bridge.client.worker;
+  }};
+  globalThis.fetch=async (url,options)=>new URL(url).protocol==='file:'?new Response(await readFile(new URL(url))):nativeFetch(url,options);
+  try{
+   const ab=await auditConcurrentPhysicsAB(e,assets,undefined,{counts:[50],windowMs:180,warmupMs:80});
+   assert.equal(ab.passed,true,ab.error);assert.equal(historicalWorkers,2);assert.deepEqual(ab.versions.map(v=>v.version),['0.9.184',JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version]);
+   assert.deepEqual(ab.results[0].runs.map(v=>v.order),[['reference','candidate'],['candidate','reference']]);
+   assert.ok(ab.results[0].runs.every(v=>v.results.every(x=>x.status==='measured'&&x.workerTargets===50&&x.budget.withinBudget)));
+   assert.equal(e.world.actants.size,1);assert.equal(e._workerScene,null);assert.equal(SimulationWorker.openScene,openBefore);
+  }finally{globalThis.Worker=candidateWorker;globalThis.fetch=nativeFetch;renderer.render=oldRender;}
   const over=resources.track({destroy(){}},renderer.resourcePolicy.plan.trackedTarget+4,'audit budget fixture');
   const limited=await auditRuntimeComparison(e,workload.document,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{scalability:true,windowMs:180,warmupMs:80});
   assert.equal(limited.status,'budget-exceeded');assert.equal(limited.budget.withinBudget,false);resources.release(over);assert.equal(e.world.actants.size,1);assert.deepEqual(errors,[]);
@@ -420,4 +440,35 @@ test('audit uses matched authoritative simulation boundaries rather than a main 
  const {auditSimulationWindow}=await import('../editor/audits/worker-scene-audit.js');const before={unscaledTime:5,fixedFrame:300,physicsDebt:0,droppedSimulationTime:0},after={unscaledTime:5+146/60,fixedFrame:446,physicsDebt:0,droppedSimulationTime:0};
  const report=auditSimulationWindow(before,after,2);assert.equal(report.fixedSteps,146);assert.ok(Math.abs(report.fixedStepsPerSecond-60)<1e-9);assert.ok(Math.abs(report.simulationWindowSkewMs-433.3333333333)<1e-6);assert.equal(report.droppedSimulationTime,0);assert.equal(report.physicsDebtStartSeconds,0);assert.equal(report.physicsDebtEndSeconds,0);
  const debt=auditSimulationWindow({...before,physicsDebt:1},{...after,physicsDebt:.5},2);assert.equal(debt.physicsDebtStartSeconds,1);assert.equal(debt.physicsDebtEndSeconds,.5);assert.equal(auditSimulationWindow(before,before,2).fixedStepsPerSecond,null);
+});
+
+test('explicit audit memory hint reaches the existing resource policy without changing default quality or Clock',async()=>{
+ for(const [memoryHint,tier,target] of [[4,'medium',256],[8,'large',512]]){
+  const {e}=construct(fakeDevice(),{memoryHint});try{
+   const p=e.renderer.resourcePolicy.report();assert.equal(p.memoryHint,memoryHint);assert.equal(p.tier,tier);assert.equal(p.trackedTarget,target*1048576);assert.equal(p.textureBudget,target*3/8*1048576);assert.equal(p.lodBudget,target/8*1048576);assert.equal(e.clock.step,1/60);
+  }finally{await e.dispose();}
+ }
+});
+
+import {World} from '../src/core/world.js';
+import {compose,multiply} from '../src/core/math.js';
+test('translation-only matrix updates preserve full composition and invalidate for ancestor and local changes',()=>{
+ const w=new World(),p=w.createActant(),c=w.createActant();p.addChild(c);p.transform.setRotation(.2,.4,.1).setScale(2,3,4);c.transform.setRotation(.1,.5,.2).setScale(2,1,3);
+ const verify=()=>assert.deepEqual(c.transform.updateSimulation(),multiply(compose(p.transform.position,p.transform.rotation,p.transform.scale),compose(c.transform.position,c.transform.rotation,c.transform.scale)));
+ verify();for(let i=0;i<20;i++){c.transform.setPosition(i*.1,i*.2,-i*.3);verify();}c.transform.setPosition(2,3,4);p.transform.setRotation(1,2,3);verify();c.transform.setPosition(1,2,3).setScale(1,2,3);verify();
+});
+
+test('device loss cancels pending resource jobs, keeps authoring and rejects new LOD jobs before copying',async()=>{
+ const {e,device}=construct(),oldWorker=globalThis.Worker,errors=[],closed=[];let terminated=0;
+ globalThis.Worker=class {postMessage(){}terminate(){terminated++;}};
+ e.onError=error=>errors.push(error);const actor=e.createActant('Authoring');actor.transform.setPosition(1,2,3);
+ const cancelLoad=e.scenes.cancelLoad.bind(e.scenes),failure=Error('fixture cleanup failure');e.scenes.cancelLoad=()=>{throw failure;};
+ const lod=e.renderer.lodJobs,pending=lod.generate({vertices:new Float32Array(8),indices:new Uint32Array(3),radius:1});const rejected=assert.rejects(pending,error=>error===e.deviceLoss);
+ const controller=new AbortController();e.visualStreaming.pending.set('test',{controller});
+ e.renderer.assetJobs={close(){closed.push('asset');}};e.staticStreaming.jobs={close(){closed.push('static');}};e.visualStreaming.jobs={close(){closed.push('visual');}};
+ try{device.lose({reason:'unknown',message:'mock lost'});await device.lost;await rejected;
+  assert.equal(errors.length,1);assert.deepEqual(e.deviceLoss.cleanupErrors,[failure]);assert.equal(terminated,1);assert.equal(lod.pending.size,0);assert.equal(lod.worker,null);assert.equal(lod.terminalError,e.deviceLoss);assert.deepEqual(closed,['asset','static','visual']);assert.equal(controller.signal.aborted,true);assert.equal(e.visualStreaming.pending.size,0);assert.equal(actor.destroyed,false);assert.deepEqual([...actor.transform.position],[1,2,3]);
+  await assert.rejects(lod.generate(null),error=>error===e.deviceLoss);await assert.rejects(lod.generateSkin(null),error=>error===e.deviceLoss);
+ }finally{e.scenes.cancelLoad=cancelLoad;globalThis.Worker=oldWorker;await e.dispose();}
+ assert.equal(e.renderer.resources.bytes,0);
 });

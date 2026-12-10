@@ -1,6 +1,6 @@
 import { screenFlags, SCREEN_FLAGS, SCREEN_AA, SCREEN_SHARP, screenWGSL } from './screen-filter.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
-import { aoWGSL, brightWGSL, blurWGSL, visibilityWGSL, composeWGSL, basePostWGSL, adaptWGSL } from './postprocessing-shaders.js';
+import { aoWGSL, brightWGSL, blurWGSL, visibilityWGSL, composeWGSL, basePostWGSL, adaptWGSL, POST_EXACT_TEXEL } from './postprocessing-shaders.js';
 import { ColorLUT, uploadLUT, parseCube } from './color-lut.js';
 import { half } from './environment.js';
 import { lutWGSL, postCommon } from './postprocessing-shaders.js';
@@ -67,7 +67,7 @@ export class PostProcessing {
    const bias=Math.min(len*.5,clamp(light.flareRadius,0,10,0));candidate(pos.map((x,i)=>x+toward[i]*bias/len),false,color,strength);
   }return best;
  }
- prepare(camera,timing=null){
+ prepare(camera,timing=null,target=null){
   const r=this.r,d=this.device,c=camera.getComponent('camera'),active=this.available&&this.enabled&&!r.lod?.debug;
   const ao=active&&this.ao.enabled&&this.ao.strength>0,bloom=active&&this.bloom.enabled&&this.bloom.intensity>0,streak=active&&this.streak.enabled&&this.streak.intensity>0;
   const source=active&&this.flare.enabled&&this.flare.intensity>0?this.chooseFlare(camera):null;
@@ -90,7 +90,9 @@ export class PostProcessing {
    for(const [name,t] of this.targets)if(!wanted.has(name)){this.resources.release(t.texture);this.targets.delete(name);this.dirty=true;}
    this.postBytes=[...this.targets.values()].reduce((n,t)=>n+t.bytes,0);
   }
-  this.f[0]=clamp(r.exposure,.001,100,1)*(adapt?2**clamp(this.autoExposure.compensation,-4,4,0):1);this.u[1]=modes[r.tonemap]??3;this.u[2]=Number(!r.format.endsWith('-srgb'));this.u[3]=this.flags;
+  this.f[0]=clamp(r.exposure,.001,100,1)*(adapt?2**clamp(this.autoExposure.compensation,-4,4,0):1);this.u[1]=modes[r.tonemap]??3;this.u[2]=Number(!r.format.endsWith('-srgb'));const sameSize=!!(this.flags&SCREEN_FLAGS)||(target?target.width===r.width&&target.height===r.height:r.canvas?.width===r.width&&r.canvas?.height===r.height);
+  this.exactTexelActive=this.exactTexel!==false&&sameSize&&!(this.flags&255);
+  this.u[3]=this.flags|(this.exactTexelActive?POST_EXACT_TEXEL:0);
   this.f.set([c.near??.1,c.far??1000,r.proj[0],r.proj[5]],4);
   this.f.set([clamp(this.ao.radius,.01,100,1),clamp(this.ao.strength,0,1,.65),clamp(this.bloom.threshold,.001,100,1),clamp(this.bloom.intensity,0,2,.18)],8);
   this.f.set([clamp(this.streak.intensity,0,2,.16),streakStride(this.streak.length),clamp(this.vignette.intensity,0,1,.2),Number(bloom&&this.bloom.mode==='physical')],12);
@@ -134,7 +136,7 @@ export class PostProcessing {
   if(screen)this.pass(encoder,'Spatial AA + sharpening',this.screenPipeline,this.groups.screen,output);
   this.r.gizmos?.encode(encoder,output);
  }
- stats(){return {postFlags:this.flags,aoMode:this.flags&1?(this.ao.mode==='horizon'?'horizon':'ssao'):null,aaActive:!!(this.flags&SCREEN_AA),sharpenActive:!!(this.flags&SCREEN_SHARP),screenBytes:this.targets.get('screen')?.bytes??0,screenSupported:!!this.screenSupported,screenError:this.screenError??null,postDrawCalls:this.drawCalls,postDispatches:this.dispatches??0,autoExposureActive:!!(this.flags&32),postBytes:this.postBytes+this.lut.bytes,lutActive:!!(this.flags&128),lutBytes:this.lut.bytes,lutSize:this.lut.active?.size??0,postTargets:this.targets.size,postSupported:this.available,postError:this.error??null};}
+ stats(){return {postFlags:this.flags,postExactTexel:this.exactTexelActive??false,aoMode:this.flags&1?(this.ao.mode==='horizon'?'horizon':'ssao'):null,aaActive:!!(this.flags&SCREEN_AA),sharpenActive:!!(this.flags&SCREEN_SHARP),screenBytes:this.targets.get('screen')?.bytes??0,screenSupported:!!this.screenSupported,screenError:this.screenError??null,postDrawCalls:this.drawCalls,postDispatches:this.dispatches??0,autoExposureActive:!!(this.flags&32),postBytes:this.postBytes+this.lut.bytes,lutActive:!!(this.flags&128),lutBytes:this.lut.bytes,lutSize:this.lut.active?.size??0,postTargets:this.targets.size,postSupported:this.available,postError:this.error??null};}
  async readExposure(){if(!this.eye)return null;const staging=this.resources.buffer('exposure audit staging',16,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);try{const enc=this.device.createCommandEncoder();enc.copyBufferToBuffer(this.eye,0,staging,0,16);this.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);const [value,target,luminance]=new Float32Array(staging.getMappedRange());staging.unmap();return {value,target,luminance};}finally{this.resources.release(staging);}}
  // Synthetic screen-space audit, independent of the live camera and uniforms.
  async auditScreen(){

@@ -1,6 +1,7 @@
+import {sceneModelAsset} from '../src/core/scene.js';
 import {scriptBindings,validateScriptBindings} from '../src/core/scripts.js';
 import { t as translate } from './i18n.js';
-import { labelControl, selectControl, componentSection } from './fields.js';
+import { labelControl, selectControl, componentSection, inlineProperty } from './fields.js';
 import { defaultFollowOffset, cameraControllerDefaults } from '../src/core/camera.js';
 import { physicsComponentError } from '../src/physics/physics.js';
 import { toLinear, toSRGB } from '../src/gpu/textures.js';
@@ -26,7 +27,6 @@ const cameraFields={
     firstPerson:['target','height','sensitivity'],orbit:['target','distance','lookHeight','sensitivity','collision','collisionRadius'],
     topDown:['target','height','distance','lookHeight'],lookAt:['target','lookHeight']
 };
-const cameraModeLabels={fixed:'Fixed',freeFly:'Free Fly',wasdFly:'WASD Fly',thirdPerson:'Third Person',firstPerson:'First Person',orbit:'Orbit',topDown:'Top Down',lookAt:'Look At'};
 const isVector=v=>(Array.isArray(v)||ArrayBuffer.isView(v))&&v.length>=2&&v.length<=4&&Array.from(v).every(Number.isFinite);
 function infer(value,kind){if(kind==='asset'||kind==='actant')return kind;if(isVector(value))return value.length;if(['number','string','boolean'].includes(typeof value))return typeof value;return 'readonly';}
 export function describeComponent(type,data){
@@ -34,8 +34,8 @@ export function describeComponent(type,data){
     return [...keys].map(key=>{
         const present=Object.hasOwn(data,key)&&data[key]!==undefined,kind=key==='enabled'?'boolean':schema[key],value=data[key];
         const inferred=present?infer(value,kind):kind??'readonly';
-        // Hints do not override changed field types. Unknown fields are visible but
-        // readonly until a serializable authoring contract exists.
+        // Hints do not override changed field types. Unknown fields are diagnostic only, not editable
+        // until a serializable authoring contract exists.
         const hint=suggestions[type]?.[key],options=inferred==='string'?sceneComponentOptions[type]?.[key]:undefined;
         const fallback=typeof inferred==='number'?Array(inferred).fill(0):inferred==='boolean'?false:inferred==='number'?0:'';
         const defaultValue=hint!==undefined&&infer(hint,kind)===inferred?hint:fallback;
@@ -59,12 +59,19 @@ export function patchCommonComponent(entities,type,key,value,context,axis=null){
     if(key!=='enabled'&&!Object.hasOwn(sceneComponentSchemas[type]??{},key))throw Error('Campo no editable');
     const documents=entities.map(actant=>{
         const c=actant.getComponent(type);if(!c)throw Error('Componente inexistente');
-        let next=value;
-        if(axis!==null){next=Array.from(c[key]);next[axis]=value;}
-        return {...c,[key]:next};
+        const document={...c};
+        if(value===undefined)delete document[key];
+        else if(axis!==null){const next=Array.from(c[key]??describeComponent(type,c).find(p=>p.key===key).defaultValue);next[axis]=value;document[key]=next;}
+        else document[key]=value;
+        return document;
     });
     const checked=checkedComponents(entities,type,documents,context);
-    entities.forEach((actant,i)=>actant.updateComponent(type,{[key]:checked[i][key]}));
+    entities.forEach((actant,i)=>{
+        // The scene codec represents an inherited value by an absent key, not undefined.
+        if(value===undefined){const component=actant.getComponent(type);if(Object.hasOwn(component,key)){delete component[key];actant.updateComponent(type,{});}}
+        else if(key==='enabled')actant.setComponentEnabled(type,checked[i][key]);
+        else actant.updateComponent(type,{[key]:checked[i][key]});
+    });
 }
 function checkedComponents(entities,type,documents,context){
     const checked=validateSceneComponents(type,documents,context);
@@ -83,8 +90,10 @@ export function pasteCommonComponent(entities,type,data,context){
     });
 }
 function componentRecipe(type,assets,renderer){
-    const data={enabled:true,...(['audioSource','rigidbody','character','script','cameraController'].includes(type)?suggestions[type]:{})};
+    const data={enabled:true};
+    const defaults=['audioSource','rigidbody','character','script','cameraController'].includes(type)?suggestions[type]:{};
     for(const [key,kind] of Object.entries(sceneComponentSchemas[type]??{})){
+        if(Object.hasOwn(defaults??{},key)&&infer(defaults[key],kind)===kind)data[key]=defaults[key];
         if(kind==='asset'){
             const owner=key==='mesh'?renderer.meshes:renderer.materials;
             const found=[...assets.values()].find(a=>owner.has(a));if(!found)throw Error('Falta un asset para '+key);data[key]=found;
@@ -95,42 +104,99 @@ function componentRecipe(type,assets,renderer){
 export function componentDefaults(type,assets,renderer){
     return validateSceneComponent(type,componentRecipe(type,assets,renderer),{assets,renderer});
 }
-export const componentLabel=type=>type==='npc'?'NPC':type==='character'?'Character Controller':type==='cameraController'?'Camera Controller':type[0].toUpperCase()+type.slice(1);
 export const availableComponents=(e,entities=[e])=>Object.keys(sceneComponentSchemas).filter(type=>entities.every(node=>!node.components.has(type)&&(type!=='cameraController'||node.components.has('camera'))));
-const labelFor=key=>key==='playerInput'?translate('Control del jugador'):key==='cameraRelative'?translate('Movimiento relativo a cámara'):key==='followPlayer'?translate('Seguir al jugador'):key==='followOffset'?translate('Desplazamiento de seguimiento · m'):key.replace(/([a-z])([A-Z])/g,'$1 $2');
+// Reference rows share the asset picker and identify the resource for the existing thumbnail queue.
+function renderReference(parent,kind,id,{choose,open,disabled=false,mixed=false}={}){
+    const row=document.createElement('div'),control=document.createElement(choose?'button':'div'),name=document.createElement('span');
+    row.className='render-reference';control.className='render-reference-value';name.className='render-reference-name';
+    name.textContent=mixed?translate('Valores distintos'):id??'—';control.title=name.textContent;
+    if(choose){control.type='button';control.dataset[kind+'Id']=id??'';control.disabled=disabled;control.onclick=choose;}
+    if(id){const thumb=document.createElement('span');thumb.className='render-reference-thumb';thumb.dataset.icon=kind==='model'?'mesh':kind;thumb.setAttribute('aria-hidden','true');control.dataset.renderPreview=kind;control.dataset.referenceId=id;control.append(thumb);}
+    control.append(name);
+    row.append(control);
+    if(open||choose){const button=document.createElement('button');button.type='button';button.className='icon-button';button.dataset.icon='open-project';button.title=translate(kind==='material'?'Elegir material…':open?'Elegir modelo del proyecto…':'Elegir malla…');button.setAttribute('aria-label',button.title);button.disabled=disabled;button.onclick=open||choose;row.append(button);}
+    parent.append(row);
+}
+function importedRenderSummary(e,assets){
+    // A GLB with several primitives is represented by separate Render components.
+    // Show their actual materials at the model/group root without making generated children editable.
+    const native=sceneModelAsset(e),stack=[...e.children],materials=new Set(),keys=new Map([...assets].map(([id,value])=>[value,id]));let source=native;
+    while(stack.length){const node=stack.pop(),render=node.getComponent('render');if(render){
+        if(!native){const id=keys.get(render.mesh),model=id?.split(':mesh:')[0];if(!id?.includes(':mesh:')||source&&model!==source)return null;source=model;}
+        const material=keys.get(render.material);if(material)materials.add(material);
+    }for(const child of node.children)stack.push(child);}
+    return source?{source,materials}:null;
+}
 export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,cursorVisibilityEnabled=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change,clipboard=null,copyComponent=null,pasteComponent=null,resetProperty=null}){
     const openStates=new Map([...form.querySelectorAll('details[data-section]')].map(el=>[el.dataset.section,el.open]));
     form.replaceChildren();transformInputs.length=0;
-    const labelled=(parent,label,control)=>labelControl(parent,translate(label),control);
-    const field=(parent,label,value,kind,setter,options,commit=change,reset=undefined)=>{
+    const labelled=(parent,label,control)=>labelControl(parent,label,control);
+    const field=(parent,label,value,kind,setter,options,commit=change,reset=undefined,property=null)=>{
+        const unset=property?.unset??false;
         let input;
-        if(options)input=selectControl(parent.ownerDocument,options,value??'');
-        else{input=document.createElement('input');input.type=kind==='boolean'?'checkbox':kind==='number'?'number':'text';if(kind==='boolean')input.checked=value;else input.value=value??'';if(kind==='number'){input.step='any';input.defaultValue=input.value;}}
+        if(options){
+            if(unset)options=[['',translate('Sin definir')],...options];
+            input=selectControl(parent.ownerDocument,options,unset?'':value??'');
+        }else{
+            input=document.createElement('input');input.type=kind==='boolean'?'checkbox':kind==='number'?'number':'text';
+            if(kind==='boolean'){input.checked=Boolean(value);input.indeterminate=unset;}
+            else input.value=unset?'':value??'';
+            if(kind==='number'){input.step='any';input.defaultValue=input.value;}
+            if(unset&&kind!=='boolean')input.placeholder=property.group?'—':translate('Sin definir');
+        }
         const wrap=labelled(parent,label,input);
+        if(property&&!property.group){
+            inlineProperty(wrap,[input],{...property,label,clearLabel:translate('Quitar valor fijado'),unsetLabel:translate('Sin definir')});
+        }
         if(reset!==undefined)resetProperty?.(wrap,input,()=>commit(()=>setter(reset)));
-        input.onchange=()=>{const next=kind==='boolean'?input.checked:kind==='number'?input.valueAsNumber:input.value;if(kind==='number'&&!Number.isFinite(Math.fround(next))){input.value=input.defaultValue;return;}commit(()=>setter(next));};return input;
+        input.onchange=()=>{
+            if(input.matches(':disabled'))return;
+            if(property?.clear&&kind!=='boolean'&&input.value===''&&!input.validity.badInput){if(!unset)property.clear();return;}
+            const next=kind==='boolean'?input.checked:kind==='number'?input.valueAsNumber:input.value;
+            if(kind==='number'&&!Number.isFinite(Math.fround(next))){input.value=input.defaultValue;if(property){input.dataset.propertyState=unset?'unset':'pinned';input.dispatchEvent(new Event('input'));}return;}
+            commit(()=>setter(next));
+        };return input;
     };
-    const section=(title,open=true)=>{const body=componentSection(form,translate(title),openStates.get(title)??open);body.parentElement.dataset.section=title;return body;};
-    const vector=(parent,label,values,setter,tracked,reset)=>{
-        const name=document.createElement('span'),row=document.createElement('div');name.className='property-label';name.textContent=translate(label);row.className='vector';row.setAttribute('role','group');row.setAttribute('aria-label',translate(label));row.style.gridTemplateColumns=`repeat(${values.length},minmax(0,1fr))`;parent.append(name,row);
-        Array.from(values).forEach((value,i)=>{const input=field(row,['X','Y','Z','W'][i],value,'number',v=>{const next=tracked?Array.from(values,(_,j)=>tracked(j)):Array.from(values);next[i]=v;setter(next,i);},undefined,tracked?fn=>change(fn,true):change,reset?.[i]);if(tracked)transformInputs.push({input,read:()=>tracked(i)});});
+    const section=(title,{collapsible=true,canonical=false}={})=>{const body=componentSection(form,canonical?title:translate(title),openStates.get(title)??true,collapsible);body.parentElement.dataset.section=title;return body;};
+    const vector=(parent,label,values,setter,tracked,reset,property=null,colorPicker=null)=>{
+        const group=document.createElement('div'),name=document.createElement('span'),row=document.createElement('div');group.className='property-row vector-property';name.className='property-label';name.textContent=label;row.className='vector';row.setAttribute('role','group');row.setAttribute('aria-label',name.textContent);row.style.gridTemplateColumns=`repeat(${values.length},minmax(0,1fr))`;group.append(name,row);parent.append(group);
+        const inputs=Array.from(values,(value,i)=>{
+            const input=field(row,['X','Y','Z','W'][i],value,'number',v=>{const next=tracked?Array.from(values,(_,j)=>tracked(j)):Array.from(values);next[i]=v;setter(next,i);},undefined,tracked?fn=>change(fn,true):change,reset?.[i],property?{...property,group:true}:null);
+            if(tracked)transformInputs.push({input,read:()=>tracked(i)});return input;
+        });
+        if(property)inlineProperty(row,inputs,{...property,label,clearLabel:translate('Quitar valor fijado'),unsetLabel:translate('Sin definir')});
+        if(colorPicker){const controls=group.lastElementChild,combined=document.createElement('div');combined.className='color-vector';controls.replaceWith(combined);combined.append(colorPicker,controls);}
     };
-    const info=section('Actante'),entities=selection?.size>1?[...selection]:[e],multi=entities.length>1;
+    const info=section('Actante',{collapsible:false}),entities=selection?.size>1?[...selection]:[e],multi=entities.length>1;
     if(multi){
         const count=document.createElement('div');count.className='readonly';count.textContent=entities.length+' '+translate('actantes seleccionados');info.append(count);
     }else{
-        const name=field(info,'Nombre',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';name.disabled=e===cursor;
+        const name=field(info,'name',e.name,'string',v=>{e.name=v;});name.dataset.actantName='';name.disabled=e===cursor;if(name.disabled)name.title=translate('Nombre del cursor reservado');
     }
-    if(e===cursor){if(onCursorVisibility)field(info,'Mostrar cursor en viewport',cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn()).disabled=!cursorVisibilityEnabled;}
+    if(e===cursor){if(onCursorVisibility){const input=field(info,translate('Mostrar cursor en viewport'),cursorVisible,'boolean',onCursorVisibility,undefined,fn=>fn());input.disabled=!cursorVisibilityEnabled;if(input.disabled)input.title=translate('Iconos de escena deshabilitados');}}
     else{
-        const enabled=entities.every(node=>node.enabled),active=field(info,'Activa',enabled,'boolean',v=>{onCameraChange();for(const node of entities)node.setEnabled(v);});active.indeterminate=!enabled&&entities.some(node=>node.enabled);
-        if(!multi){const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'Tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}
+        const enabled=entities.every(node=>node.enabled),active=field(info,'enabled',enabled,'boolean',v=>{onCameraChange();for(const node of entities)node.setEnabled(v);});active.indeterminate=!enabled&&entities.some(node=>node.enabled);
+        if(!multi){const guid=document.createElement('div');guid.className='readonly';guid.textContent='GUID: '+e.guid;info.append(guid);field(info,'tags',e.tags.list().join(', '),'string',v=>e.tags.set([...new Set(v.split(',').map(s=>s.trim()).filter(Boolean))]));}
+    }
+    const iconButton=(icon,title,run,disabled=false)=>{const b=document.createElement('button');b.type='button';b.className='icon-button';b.dataset.icon=icon;b.title=title;b.setAttribute('aria-label',title);b.disabled=disabled;b.onclick=event=>{event.preventDefault();event.stopPropagation();run();};return b;};
+    if(e!==cursor&&!entities.some(node=>sceneModelRoot(node))){
+        const available=availableComponents(e,entities),body=section('Añadir componente',{collapsible:false});
+        const select=selectControl(body.ownerDocument,available.length?available.map(type=>[type,type]):[['',translate('No hay componentes disponibles')]]),button=document.createElement('button');
+        body.classList.add('component-add');select.setAttribute('aria-label',translate('Añadir componente'));
+        select.disabled=button.disabled=!available.length;
+        button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>{
+            const type=select.value,recipe=componentRecipe(type,assets,renderer),checked=checkedComponents(entities,type,Array(entities.length).fill(recipe),{assets,renderer});
+            entities.forEach((node,i)=>node.addComponent(type,checked[i]));
+        });body.append(select,button);
+        if(clipboard&&pasteComponent&&!entities.every(node=>node.components.has(clipboard.type))){
+            const paste=iconButton('paste',translate('Pegar componente')+' · '+clipboard.type,()=>pasteComponent(entities,clipboard.type),clipboard.type==='cameraController'&&!entities.every(node=>node.components.has('camera')));paste.dataset.pasteComponent=clipboard.type;body.append(paste);
+        }
     }
     const trans=section('Transform');
     if(entities.some(node=>node.transform.matrixOverride)){
         const note=document.createElement('p');note.textContent=translate(multi?'La selección contiene matrices locales; TRS bloqueado.':'Matriz local authored · TRS y gizmos bloqueados para conservar la matriz.');trans.append(note);
     }else{
-        for(const [key,label,setter] of [['position','Posición · m','setPosition'],['rotation','Rotación · °','setRotation'],['scale','Escala','setScale']]){
+        for(const [key,label,setter] of [['position','position','setPosition'],['rotation','rotation','setRotation'],['scale','scale','setScale']]){
             if(e===cursor&&key!=='position')break;
             const common=i=>{const v=e.transform[key][i];return multi&&!entities.every(node=>node.transform[key][i]===v)?null:key==='rotation'?v*180/Math.PI:v;};
             vector(trans,label,[0,1,2].map(common),(next,i)=>{
@@ -140,11 +206,15 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         }
     }
     if(e===cursor||multi&&entities.some(node=>sceneModelRoot(node)))return;
+    if(!multi&&e.parent&&!e.getComponent('render')&&e.children.size){
+        const summary=importedRenderSummary(e,assets);
+        if(summary){const body=section('render',{canonical:true});const mesh=document.createElement('span');mesh.className='property-label';mesh.textContent='mesh';body.append(mesh);renderReference(body,'model',summary.source);const label=document.createElement('span');label.className='property-label';label.textContent='material';body.append(label);for(const id of summary.materials)renderReference(body,'material',id);}
+    }
     if(sceneModelRoot(e)===e){
         const state=sceneModelAnimation(e,renderer.animation);
         if(state.clips.length){
             const body=section('Animación');
-            field(body,'Clip',String(state.clip),'string',v=>setSceneModelClip(e,Number(v)),state.clips.map(c=>[String(c.sourceIndex),`${c.name} · ${Number(c.duration.toFixed(3))} s`]));
+            field(body,'clip',String(state.clip),'string',v=>setSceneModelClip(e,Number(v)),state.clips.map(c=>[String(c.sourceIndex),`${c.name} · ${Number(c.duration.toFixed(3))} s`]));
             const timeLabel=document.createElement('label'),caption=document.createElement('span'),slider=document.createElement('input'),value=document.createElement('output');
             caption.textContent=translate('Ir a tiempo · s');slider.type='range';slider.min=0;slider.max=state.duration;slider.step='any';slider.value=state.time??0;
             const show=()=>{value.textContent=`${Number(slider.value).toFixed(3)} / ${Number(state.duration.toFixed(3))} s`;};
@@ -158,82 +228,88 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         }
         return;
     }
-    if(clipboard&&pasteComponent){
-        const button=document.createElement('button');button.type='button';button.textContent=translate('Pegar componente')+' · '+componentLabel(clipboard.type);button.dataset.pasteComponent=clipboard.type;button.onclick=()=>pasteComponent(entities);info.append(button);
-    }
     for(const [type,c] of e.components){
         if(multi&&(!Object.hasOwn(sceneComponentSchemas,type)||!entities.every(node=>node.components.has(type))))continue;
-        const body=section(componentLabel(type)),schema=sceneComponentSchemas[type],components=multi?entities.map(node=>node.getComponent(type)):null;
+        const body=section(type,{canonical:true}),schema=sceneComponentSchemas[type],components=multi?entities.map(node=>node.getComponent(type)):null;
         if(type==='camera'&&c.target||type==='light'&&c.direction){const note=document.createElement('p');note.textContent=translate('Objetivo/dirección explícita de mundo: tiene prioridad sobre la rotación del Transform.');body.append(note);}
         if(type==='camera'&&c.followPlayer!==undefined){const note=document.createElement('p');note.textContent=translate('Seguimiento en Play: un único personaje con Control del jugador. Desplazamiento mundial desde el centro de su cápsula.');body.append(note);}
-        if(type==='cameraController'){const note=document.createElement('p');note.textContent=translate('La cámara controla su propia vista en Play. Target: actante independiente, no necesita Character Controller.');body.append(note);}
+        if(type==='cameraController'){const note=document.createElement('p');note.textContent=translate('La cámara controla su propia vista en Play. Target: actante independiente, no necesita character.');body.append(note);}
         if(type==='character'){const note=document.createElement('p');note.textContent=translate('Control del jugador: WASD/flechas, Espacio para saltar, stick izquierdo y botón principal del gamepad; gestos táctiles en Play. Movimiento relativo a cámara opcional.');body.append(note);}
         if(type==='rigidbody'||type==='character'){const note=document.createElement('p');note.textContent=translate('Simulación en Play. Los actantes móviles requieren padres con transformación identidad; el controlador usa una cápsula propia.');body.append(note);}
         const update=(key,value,axis=null)=>{if(type==='camera'||type==='cameraController')onCameraChange();if(multi)patchCommonComponent(entities,type,key,value,{assets,renderer},axis);else componentPatch(e,type,key,value,{assets,renderer});};
+        if(schema){
+            const toggle=document.createElement('input'),heading=body.previousElementSibling;
+            toggle.type='checkbox';toggle.className='component-enabled';toggle.checked=multi?components.every(other=>other.enabled):c.enabled;
+            toggle.indeterminate=multi&&!toggle.checked&&components.some(other=>other.enabled);
+            toggle.title=translate('Activar/desactivar componente')+' · '+type;toggle.setAttribute('aria-label',toggle.title);
+            toggle.onclick=event=>event.stopPropagation();toggle.onchange=()=>change(()=>update('enabled',toggle.checked));
+            const copy=iconButton('copy',translate('Copiar componente')+' · '+type,()=>copyComponent(e,type),multi||!copyComponent);copy.dataset.copyComponent=type;
+            const paste=iconButton('paste',translate('Pegar componente')+' · '+type,()=>pasteComponent(entities,type),!pasteComponent||clipboard?.type!==type);paste.dataset.pasteComponent=type;
+            heading.append(toggle,copy,paste);
+        }
         if(type==='script'){const note=document.createElement('p');note.textContent=translate('Play ejecuta los scripts del proyecto en un Worker de simulación aislado del editor.');body.append(note);}
         for(const p of describeComponent(type,c)){
+            if(schema&&(p.key==='enabled'||!Object.hasOwn(schema,p.key)))continue;
             if(type==='script'&&(p.key==='scripts'||p.key==='bindings'||p.key==='asset'&&c.bindings!==undefined))continue;
-            if(type==='camera'&&['followPlayer','followOffset'].includes(p.key)&&!p.present)continue;
-            if(type==='cameraController'){
-                const fields=cameraFields[c.mode??'fixed']??[];
-                if(!['enabled','mode'].includes(p.key)&&!fields.includes(p.key))continue;
-                if(p.key==='collisionRadius'&&!c.collision)continue;
-            }
-            const label=type==='camera'&&p.key==='target'?translate('Punto de mira · m'):labelFor(p.key);
-            let values=null;
-            if(multi){
-                if(!p.editable||p.kind==='readonly')continue;
-                if(type==='cameraController'&&p.key!=='enabled'&&p.key!=='mode'&&!components.every(other=>(cameraFields[other.mode??'fixed']??[]).includes(p.key)&&(p.key!=='collisionRadius'||other.collision)))continue;
-                values=components.map(other=>other[p.key]);
-                if(!p.present||values.some(value=>value===undefined||infer(value,schema?.[p.key])!==p.kind))continue;
-            }
-            const mixed=multi&&!values.every(value=>value===p.value),currentValue=mixed?undefined:p.value;
+            const label=p.key;
+            const modeDependent=Object.values(cameraFields).some(keys=>keys.includes(p.key));
+            const applies=other=>type!=='cameraController'||!modeDependent||((cameraFields[other.mode??'fixed']??[]).includes(p.key)&&(p.key!=='collisionRadius'||other.collision));
+            const disabled=!p.editable||!(multi?components.every(applies):applies(c));
+            const reason=disabled?translate(p.editable?'Propiedad no disponible en el modo actual':'Sin contrato de autoría: no se puede guardar este componente todavía.'):'';
+            const values=multi?components.map(other=>other[p.key]):[p.value];
+            if(multi&&(!p.editable||values.some(value=>value!==undefined&&infer(value,schema?.[p.key])!==p.kind)))continue;
+            const unset=values.every(value=>value===undefined),mixed=!unset&&values.some(value=>isVector(p.value)&&isVector(value)?value.some((v,i)=>v!==p.value[i]):value!==p.value),currentValue=mixed?undefined:p.value;
+            const required=p.key==='enabled'||p.kind==='asset'||p.key==='type'&&['light','rigidbody'].includes(type);
+            const reference=p.kind==='actant'||type==='script'&&p.key==='asset'||type==='audioSource'&&p.key==='clip';
+            const clear=required?null:()=>change(()=>update(p.key,reference?'':undefined));
+            const property={unset:reference?values.every(value=>!value):unset,disabled,reason,clear};
             if(p.kind==='actant'&&chooseActant){
-                const target=e.world.guids.get(currentValue),button=document.createElement('button');button.type='button';button.textContent=mixed?translate('Valores distintos'):target?.name??translate(currentValue?'Objetivo no disponible':'Elegir actante…');button.dataset.targetId=currentValue??'';button.title=currentValue??'';button.onclick=()=>chooseActant(e,currentValue);labelled(body,'Target',button);
-                if(mixed||currentValue){const clear=document.createElement('button');clear.type='button';clear.textContent=translate('Quitar objetivo');clear.onclick=()=>change(()=>update(p.key,''));body.append(clear);}continue;
+                const target=e.world.guids.get(currentValue),button=document.createElement('button');button.type='button';button.textContent=mixed?translate('Valores distintos'):target?.name??translate(currentValue?'Objetivo no disponible':'Elegir actante…');button.dataset.targetId=currentValue??'';button.title=currentValue??'';button.onclick=()=>chooseActant(e,currentValue);
+                inlineProperty(labelled(body,label,button),[button],{...property,label,clearLabel:translate('Quitar valor fijado'),unsetLabel:translate('Sin definir')});continue;
             }
             const scriptPicker=type==='script'&&p.key==='asset'&&chooseScript;
             const audioPicker=type==='audioSource'&&p.key==='clip'&&chooseAudio;
             if(scriptPicker||audioPicker){
                 const b=document.createElement('button');b.type='button';
                 b.dataset[scriptPicker?'scriptId':'audioId']=currentValue??'';
-                b.textContent=translate(scriptPicker?'Elegir script…':'Elegir audio…');
-                b.onclick=()=>(scriptPicker||audioPicker)(e,currentValue);labelled(body,label,b);
-                const value=document.createElement('div');value.className='readonly';value.textContent=mixed?translate('Valores distintos'):currentValue||'—';body.append(value);
-                if(mixed||currentValue){const clear=document.createElement('button');clear.type='button';clear.textContent=translate(scriptPicker?'Quitar script':'Quitar clip');clear.onclick=()=>change(()=>update(p.key,''));body.append(clear);}
-                continue;
+                b.textContent=mixed?translate('Valores distintos'):currentValue||translate(scriptPicker?'Elegir script…':'Elegir audio…');b.title=b.textContent;
+                b.onclick=()=>(scriptPicker||audioPicker)(e,currentValue);
+                inlineProperty(labelled(body,label,b),[b],{...property,label,clearLabel:translate('Quitar valor fijado'),unsetLabel:translate('Sin definir')});continue;
             }
-            if(!p.editable){const note=document.createElement('div');note.className='readonly';note.textContent=`${label}: ${p.value==null?String(p.value):typeof p.value==='object'?'[referencia / datos internos]':String(p.value)}`;body.append(note);continue;}
+            if(!p.editable){const note=document.createElement('div');note.className='readonly disabled-property';note.title=reason;note.textContent=`${label}: ${p.value==null?String(p.value):typeof p.value==='object'?'[referencia / datos internos]':String(p.value)}`;body.append(note);continue;}
             if(p.kind==='asset'){
                 const current=mixed?undefined:[...assets].find(([,a])=>a===currentValue)?.[0];
-                if(type==='render'&&p.key==='material'&&chooseMaterial){
-                    const b=document.createElement('button');b.type='button';b.dataset.icon='material';b.dataset.materialId=current??'';b.textContent=translate('Elegir material…');b.title=current??'';b.onclick=()=>chooseMaterial(e,current);labelled(body,label,b);
-                    const value=document.createElement('div');value.className='readonly';value.textContent=mixed?translate('Valores distintos'):current??'—';body.append(value);continue;
-                }
-                if(p.key==='mesh'&&chooseMesh){
-                    const b=document.createElement('button');b.type='button';b.dataset.meshId=current??'';b.textContent=mixed?translate('Valores distintos'):current??translate('Elegir malla…');b.title=b.textContent;b.onclick=()=>chooseMesh(e,current);labelled(body,label,b);
+                if(type==='render'&&(p.key==='mesh'&&chooseMesh||p.key==='material'&&chooseMaterial)){
+                    const group=document.createElement('div'),heading=document.createElement('span'),references=document.createElement('div');group.className='property-row';heading.className='property-label';heading.textContent=label;references.className='render-reference-list';group.append(heading,references);body.append(group);
+                    const choose=p.key==='mesh'?()=>chooseMesh(e,current):()=>chooseMaterial(e,current);
+                    renderReference(references,p.key,current,{choose,open:p.key==='mesh'&&chooseModel?()=>chooseModel(e):null,disabled,mixed});
+                    if(mixed){
+                        const distinct=new Set(values);
+                        for(const [id,value] of assets)if(distinct.delete(value))renderReference(references,p.key,id);
+                    }
                 }else{
                     const owner=p.key==='mesh'?renderer.meshes:renderer.materials,opts=[...assets].filter(([,a])=>owner.has(a)).map(([id])=>[id,id]);
                     if(mixed)opts.unshift(['',translate('Valores distintos')]);
                     const input=field(body,label,current??'','string',v=>update(p.key,assets.get(v)),opts);if(mixed)input.options[0].disabled=true;
                 }
-                if(type==='render'&&p.key==='mesh'&&chooseModel){const b=document.createElement('button');b.type='button';b.dataset.icon='mesh';b.textContent=translate('Elegir modelo del proyecto…');b.onclick=()=>chooseModel(e);body.append(b);}
                 continue;
             }
-            if(!p.present){const button=document.createElement('button');button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>update(p.key,Array.isArray(p.defaultValue)?p.defaultValue.slice():p.defaultValue));labelled(body,label,button).className='optional';continue;}
             const hint=p.key==='enabled'?true:suggestions[type]?.[p.key],reset=infer(hint,schema?.[p.key])===p.kind?hint:undefined;
-            if(typeof p.kind==='number'&&isVector(p.value)){
+            if(typeof p.kind==='number'){
+                const base=p.value??p.defaultValue;
+                let colorPicker=null;
                 if(!multi&&p.key==='color'&&(p.kind===3||p.kind===4)){
-                    const hex='#'+Array.from(p.value).slice(0,3).map(n=>Math.round(Math.max(0,Math.min(1,toSRGB(Math.max(0,n))))*255).toString(16).padStart(2,'0')).join('');
-                    const input=field(body,'Color (sRGB)',hex,'string',v=>{const next=[1,3,5].map(i=>toLinear(parseInt(v.slice(i,i+2),16)/255));if(p.kind===4)next.push(p.value[3]);update(p.key,next);});input.type='color';input.value=hex;
+                    const hex='#'+Array.from(base).slice(0,3).map(n=>Math.round(Math.max(0,Math.min(1,toSRGB(Math.max(0,n))))*255).toString(16).padStart(2,'0')).join('');
+                    colorPicker=document.createElement('input');colorPicker.type='color';colorPicker.value=hex;colorPicker.setAttribute('aria-label',label+' (sRGB)');colorPicker.disabled=disabled;colorPicker.dataset.propertyState=unset?'unset':'pinned';if(disabled)colorPicker.title=reason;
+                    colorPicker.onchange=()=>{const v=colorPicker.value,next=[1,3,5].map(i=>toLinear(parseInt(v.slice(i,i+2),16)/255));if(p.kind===4)next.push(base[3]);change(()=>update(p.key,next));};
                 }
-                const common=multi?Array.from(p.value,(v,i)=>values.every(other=>other[i]===v)?v:null):p.value;
-                vector(body,label,common,(next,i)=>multi?update(p.key,next[i],i):update(p.key,next),null,reset);continue;
+                const common=multi?Array.from(base,(v,i)=>values.every(other=>other?.[i]===v)?v:null):base;
+                vector(body,label,common,(next,i)=>multi?update(p.key,next[i],i):update(p.key,next),null,reset,property,colorPicker);continue;
             }
-            if(['string','boolean','number'].includes(p.kind)){
-                const opts=p.options?.map(v=>[v,type==='cameraController'&&p.key==='mode'?cameraModeLabels[v]:v]);if(opts&&!opts.some(([v])=>v===p.value))opts.push([p.value,p.value]);
+            if(['string','boolean','number','actant'].includes(p.kind)){
+                const opts=p.options?.map(v=>[v,v]);if(opts&&p.present&&!opts.some(([v])=>v===p.value))opts.push([p.value,p.value]);
                 if(opts&&mixed)opts.unshift(['',translate('Valores distintos')]);
-                const input=field(body,label,mixed?null:p.value,p.kind,v=>update(p.key,v),opts,change,reset);
+                const input=field(body,label,mixed?null:p.value,p.kind,v=>update(p.key,v),opts,change,reset,property);
                 if(mixed){if(p.kind==='boolean')input.indeterminate=true;else if(opts)input.options[0].disabled=true;else input.placeholder=translate('Valores distintos');}
                 continue;
             }
@@ -245,9 +321,9 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                 const bindings=scriptBindings(c);
                 const modify=(index,fn)=>change(()=>{const next=scriptBindings(e.getComponent('script'));fn(next,index);setScriptBindings(e,next);});
                 for(const [index,binding] of bindings.entries()){
-                    const heading=document.createElement('strong');heading.textContent=`Script ${index+1}`;body.append(heading);
-                    const pick=button(binding.asset,()=>chooseScript(e,binding.asset,index));pick.title=binding.asset;
-                    field(body,'Enabled',binding.enabled,'boolean',v=>{const next=scriptBindings(e.getComponent('script'));next[index].enabled=v;setScriptBindings(e,next);});
+                    const heading=document.createElement('strong');heading.textContent=`bindings[${index}]`;body.append(heading);
+                    const pick=button(binding.asset,()=>chooseScript(e,binding.asset,index));pick.title=binding.asset;labelled(body,'asset',pick);
+                    field(body,'enabled',binding.enabled,'boolean',v=>{const next=scriptBindings(e.getComponent('script'));next[index].enabled=v;setScriptBindings(e,next);});
                     for(const [key,value] of Object.entries(binding.attributes)){
                         field(body,key,value,typeof value,v=>{const next=scriptBindings(e.getComponent('script'));next[index].attributes[key]=v;setScriptBindings(e,next);});
                         button('− '+key,()=>modify(index,(next,i)=>delete next[i].attributes[key]));
@@ -264,13 +340,11 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         if(!multi&&type==='audioSource'&&c.clip&&audioPlayback){
             for(const [command,label] of [['play','Reproducir audio'],['stop','Detener audio']]){const b=document.createElement('button');b.type='button';b.textContent=translate(label);b.onclick=()=>audioPlayback(e,command);body.append(b);}
         }
-        if(schema&&!multi&&copyComponent){const button=document.createElement('button');button.type='button';button.textContent=translate('Copiar componente');button.dataset.copyComponent=type;button.onclick=()=>copyComponent(e,type);body.append(button);}
-        if(schema){const remove=document.createElement('button');remove.type='button';remove.className='danger';remove.textContent=translate('Quitar componente');remove.onclick=()=>change(()=>{if(type==='camera'||type==='cameraController')onCameraChange();for(const node of entities)node.removeComponent(type);});body.append(remove);}
+        if(schema){
+            const remove=iconButton('trash',translate('Quitar componente'),()=>change(()=>{if(type==='camera'||type==='cameraController')onCameraChange();for(const node of entities)node.removeComponent(type);}));remove.classList.add('danger','component-remove');
+            body.previousElementSibling.append(remove);
+        }
         else {const note=document.createElement('p');note.textContent=translate('Sin contrato de autoría: no se puede guardar este componente todavía.');body.append(note);}
     }
-    const available=availableComponents(e,entities);
-    if(available.length){const body=section('Añadir componente',false),select=selectControl(body.ownerDocument,available.map(type=>[type,['character','cameraController','npc'].includes(type)?componentLabel(type):type])),button=document.createElement('button');button.type='button';button.textContent=translate('Añadir');button.onclick=()=>change(()=>{
-        const type=select.value,recipe=componentRecipe(type,assets,renderer),checked=checkedComponents(entities,type,Array(entities.length).fill(recipe),{assets,renderer});
-        entities.forEach((node,i)=>node.addComponent(type,checked[i]));
-    });body.append(select,button);}
+
 }

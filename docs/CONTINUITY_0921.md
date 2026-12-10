@@ -1,5 +1,0 @@
-# Xactora Engine 0.9.21 — Continuidad
-
-Base 0.9.20. Leer AGENTS.md, docs/EDITOR_0920.md, docs/EDITOR_0921.md y ROADMAP_1_0.md. Operador confirmó importación grande. Corregido dimensionamiento del mosaico (filas intrínsecas, iconos constantes, scroll vertical sin horizontal), detalle con columnas ajustables y scroll ambos ejes. Miniaturas raster visibles bajo demanda, 64 px, una tarea concurrente, caché FIFO de 64, invalidación por navegación/refresh/reemplazo/recarga y proyecto; reutilizar previewTexture y presupuesto existente. Conserva indicadores de vínculo. 747 Node, 250 checks, Chromium de layout y flujo real por puente HTTP. Núcleo intacto, sin dependencias. Ver métricas y limitaciones en EDITOR_0921.md.
-
-Proyecto obligatorio, LocalStorage xe, START 8918, logo WebP único, ZIP sin validation/. Pendientes: previews 3D de modelos/materiales (no segundo renderer), GLB animado, reimportación, audio, caché/desalojo de recursos completos, Play/Pause/Stop, gameplay F, gates GPU nativa (reemplazo), estabilidad y móvil. No tocar Path Tracing Baker. No declarar 1.0 por versión.

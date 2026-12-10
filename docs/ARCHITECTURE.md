@@ -1,3 +1,7 @@
+# Contratos vigentes de producto (0.9.185)
+
+El núcleo .184 permanece congelado. Editor y herramientas consumen los codecs y registros existentes; una sesión Worker autoritativa, Main propietario de WebGPU y Clock global. Las escrituras capturan su destino al encolarse. El servicio local exporta el runtime intacto y comprueba el grafo estático de scripts antes de publicar. Unified Update integra regresiones de producto fuera de las ventanas de medición de núcleo. Los resultados de Node (fixtures/dobles GPU) no certifican autoría visual o ejecución física autónoma. El bake authored necesita un contrato explícito de enlace escena/asset/atlas, invalidación y ownership compatible con WGLM; no hay un formato paralelo introducido.
+
 > Desde 0.9.4, `editor/` consume World y `core/scene.js` directamente; autoría fuera del runtime, sin segundo ECS, renderer o registro de assets del núcleo. Ver `EDITOR_094.md`.
 
 ## Entrada pública vigente

@@ -4,7 +4,7 @@ export { referencedAssets } from './scenes.js';
 import { decodeGLBImage, rasterDimensions, loadRasterTexture } from '../src/assets/glb.js';
 import { releaseGLBResources } from '../src/assets/glb-instances.js';
 import { instantiateScene, sceneLimits, sceneActantCount } from '../src/engine.js';
-import { mergeMaterialDocument, textureMime } from './material.js';
+import { mergeMaterialDocument, textureMime } from '../src/assets/material-document.js';
 import { CooperativeWork } from '../src/core/cooperative-work.js';
 import { parseKTX2 } from '../src/gpu/textures.js';
 import { JSON_LIMIT } from './projects.js';
@@ -39,7 +39,7 @@ export class ProjectResources extends RuntimeProjectResources {
         if(item.nativeInstance){
             if(this.assets.get(item.id)!==item.model)throw Error('Animated GLB requires a native model instance registered for scene authoring');
             const clip=item.model.animations[0]?.sourceIndex;
-            return session.add(session.root,item.model.root.name,[],{position},{asset:item.id,...(clip===undefined?{}:{clip})});
+            return session.add(session.root,item.model.root.name,[],{position:item.bakeSource?[0,0,0]:position},{asset:item.id,...(item.bakeSource?{bakeSource:item.bakeSource}:{}),...(clip===undefined?{}:{clip})});
         }
         const maxActants=sceneLimits.maxActants-sceneActantCount(session.root,session.cursor);
         if(item.document.nodes.length>maxActants)throw Error('Scene node limit');

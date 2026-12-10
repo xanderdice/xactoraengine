@@ -56,9 +56,9 @@ test('moving receivers, invalid charts and disabled autobake remain uncovered',(
 test('specular AA uses final normal derivatives before divergent alpha discard and shared roughness',()=>{
  for(const code of [renderWGSL,pbrShader(true),pbrShader(true,true)]){
   const fs=code.slice(code.lastIndexOf('@fragment fn fs(v:VOut)'));
-  assert.ok(fs.indexOf('dpdx(n)')>fs.indexOf('surfaceNormal(v.normal,v.pos,v.uv)'));
+  assert.ok(fs.indexOf('dpdx(n)')>fs.indexOf('surfaceNormalUnit(meshNormal,v.pos,v.uv)'));
   assert.ok(fs.indexOf('dpdx(n)')<fs.indexOf('{discard;}'));
-  assert.match(fs,/if\(material\.surface\.w==0\.25\|\|material\.surface\.w==0\.375\)/);assert.ok(fs.indexOf("fwidth(a)")>fs.indexOf("surfaceNormal(v.normal,v.pos,v.uv)")&&fs.indexOf("fwidth(a)")<fs.indexOf("dpdx(n)"));assert.match(fs,/if\(material\.surface\.w==0\.125\|\|material\.surface\.w==0\.375\)/);assert.match(fs,/rough=sqrt\(sqrt\(min\(1\.0,a\*a\+variance\)\)\)/);
+  assert.match(fs,/if\(material\.surface\.w==0\.25\|\|material\.surface\.w==0\.375\)/);assert.ok(fs.indexOf("fwidth(a)")>fs.indexOf("surfaceNormalUnit(meshNormal,v.pos,v.uv)")&&fs.indexOf("fwidth(a)")<fs.indexOf("dpdx(n)"));assert.match(fs,/if\(material\.surface\.w==0\.125\|\|material\.surface\.w==0\.375\)/);assert.match(fs,/rough=sqrt\(sqrt\(min\(1\.0,a\*a\+variance\)\)\)/);
   assert.match(fs,/environmentLight\(n,eye,base,metal,rough/);assert.match(fs,/directLighting\(n,eye,l,base,metal,rough/);
  }
 });

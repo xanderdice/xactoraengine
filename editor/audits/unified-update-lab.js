@@ -1,3 +1,9 @@
+import {auditDeviceLifecycle} from './frame-timing-audit.js';
+import { projectRequest } from '../projects.js';
+import {auditPhysicsAB} from './physics-ab-audit.js';
+import {auditPhysicsIslands,auditAdaptivePhysics} from './physics-islands-audit.js';
+import {auditRenderWork} from './baked-lighting-audit.js';
+import {resourcePlan} from '../../src/gpu/resource-policy.js';
 import {auditVertexPacking} from './vertex-packing-audit.js';
 import {memoryTrace} from '../memory-trace.js';
 import {auditNativeTextures,auditNativeTextureGLB} from './texture-audit.js';
@@ -6,16 +12,27 @@ import {getGLBSimulationDefinition} from '../../src/assets/glb-instances.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../src/assets/glb-identity.js';
 import {xactoraengine, Script, boxGeometry, createWorkerScenePresentation} from '../../src/engine.js';
 import {addRobot,robotWalk,robotIdle} from './animation-rig.js';
-import {auditUnifiedUpdate} from './unified-update-audit.js';
+import {auditUnifiedUpdate,assessCheckpoint,assessLowEndEvidence,completeAuditPassed,recordAudit} from './unified-update-audit.js';
 import {compareGpuQueue} from './frame-queue-audit.js';
 import {auditWorkerStress} from './worker-stress-audit.js';
 import {makeWorkerVisualScene,makeWorkerAuthoredGLBScene,makeWorkerInputScene,makeWorkerMorphScene,makeWorkerSessionScene,makeWorkerAnimatedSessionScene,makeWorkerAudioScene,makeWorkerAudioCommandScene,makeWorkerDynamicAudioScene,makeWorkerDynamicViewScene,makeWorkerReparentScene,makeWorkerTopologyScene,makeWorkerVisualTopologyScene,makeWorkerPrefabScene,makeWorkerMixedPrefabScene,makeWorkerNativeRetirementScene,makeWorkerNativeSpawnScene,makeWorkerNativePrefabCatalog,makeWorkerComparisonScene,makeWorkerStreamingScene} from './worker-scene-fixture.js';
-import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerInspection,auditWorkerCombinedMotion,auditWorkerAudioCommands,auditWorkerDynamicAudio,auditWorkerDynamicView,auditWorkerTopology,auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn,auditRuntimeComparison,auditWorkerStreaming,auditWorkerScalability} from './worker-scene-audit.js';
+import {auditWorkerScene,auditWorkerAnimation,auditWorkerGLBIdentities,auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation,auditWorkerInput,auditWorkerPoseInterpolation,auditWorkerSession,auditWorkerInspection,auditWorkerCombinedMotion,auditWorkerAudioCommands,auditWorkerDynamicAudio,auditWorkerDynamicView,auditWorkerTopology,auditWorkerVisualTopology,auditWorkerPrefabTopology,auditWorkerNativeRetirement,auditWorkerNativeSpawn,auditRuntimeComparison,auditWorkerStreaming,auditWorkerScalability,auditSnapshotTransport,auditWorkerSoak,auditConcurrentPhysicsAB,auditBestEffortRuntime} from './worker-scene-audit.js';
 import {loadGLBAnimationClips} from '../../src/assets/glb-data.js';
 import {getAnimationRigDefinition} from '../../src/animation/pose.js';
 import {expectedRobot,maxVertexError} from './animated-glb-audit.js';
 import {expectedMorphRobot} from './morph-audit.js';
 import {SimulationWorker} from '../../src/core/simulation-worker.js';
+// Audit policy only: no hardware emulation or production setting changes.
+const restricted=new URLSearchParams(location.search).get('profile')!=='native';
+const referenceSize=[1368,610],referencePlan=resourcePlan('auto',4);
+function matchesReference(e){
+    const p=e.renderer.resourcePolicy.plan,r=e.renderer;
+    return ['memoryHint','trackedTarget','textureBudget','lodBudget'].every(k=>p[k]===referencePlan[k])&&r.textureManager.budgetBytes===referencePlan.textureBudget&&r.canvas.width===referenceSize[0]&&r.canvas.height===referenceSize[1]&&r.width===referenceSize[0]&&r.height===referenceSize[1]&&r.resolutionScale===1&&!e.quality.enabled;
+}
+function auditEnvironment(engine){
+    const r=engine.renderer,p=r.resourcePolicy.report(),info=engine.adapter?.info;
+    return {mode:restricted?'reference-4gb':'native',hardwareEmulated:false,deviceMemoryHint:navigator.deviceMemory??null,logicalProcessors:navigator.hardwareConcurrency??null,userAgent:navigator.userAgent,adapter:info?{vendor:info.vendor,architecture:info.architecture,device:info.device,description:info.description,isFallbackAdapter:info.isFallbackAdapter??null}:null,features:[...engine.device.features].sort(),policy:p,canvas:[r.canvas.width,r.canvas.height],render:[r.width,r.height],resolutionScale:r.resolutionScale,quality:engine.quality.report()};
+}
 const $=id=>document.getElementById(id),status=$('status');
 function fail(error){status.className='error';status.textContent=String(error.message??error);console.error(error);}
 let engine,report=null,runningAudit=false,worker=null;
@@ -26,49 +43,68 @@ const paint=()=>new Promise(resolve=>{
     const frame=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
 });
 function summarize(r){
-    return {version:r.version,mode:r.mode,passed:r.passed,error:r.error,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null};
+    return {version:r.version,mode:r.mode,passed:r.passed,product:r.product??null,productCertification:r.productCertification??null,checkpoint:r.checkpoint??null,lowEndEvidence:r.lowEndEvidence??null,hostMemory:r.hostMemory??null,deviceLifecycle:r.deviceLifecycle??null,error:r.error,restoreError:r.restoreError,auditEnvironment:r.auditEnvironment??null,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,renderWork:r.renderWork??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null,physicsAB:r.physicsAB??null,physicsIslands:r.physicsIslands??null,adaptivePhysics:r.adaptivePhysics??null};
 }
 function showReport(r){
     report=r;$('result').textContent=JSON.stringify(r,null,2);$('downloadAuditReport').disabled=false;
-    const rows=[['Scripts, físicas, animaciones y cámaras',r.cpu?.passed?`Aprobado · ${r.cpu.camera?.results.length??0} escenarios de cámara`:'No aprobado'],['Comparación GPU y tiempos de frame',r.gpu?.status==='completed'?'Medición completa':r.gpu?.reason??'No completada'],['Worker durante bloqueo de 10 s',r.worker?.passed?'Aprobado':r.worker?.error??'No aprobado'],['Worker con escena serializada y recursos gráficos',r.workerScene?.passed?`Aprobado · ${r.workerScene.comparedSnapshots} capturas`:r.workerScene?.error??'No aprobado']];
+    const rows=r.mode==='product-only'?[]:[['Scripts, físicas, animaciones y cámaras',r.cpu?.passed?`Aprobado · ${r.cpu.camera?.results.length??0} escenarios de cámara`:'No aprobado'],['Comparación GPU y tiempos de frame',r.gpu?.status==='completed'?'Medición completa':r.gpu?.reason??'No completada'],['Worker durante bloqueo de 10 s',r.worker?.passed?'Aprobado':r.worker?.error??'No aprobado'],['Worker con escena serializada y recursos gráficos',r.workerScene?.passed?`Aprobado · ${r.workerScene.comparedSnapshots} capturas`:r.workerScene?.error??'No aprobado']];
+    if(r.renderWork)rows.push(['LOD, sombras, frustum y tone mapping · paridad',r.renderWork.passed?'Aprobado':r.renderWork.error??'No aprobado']);
     if(r.nativeVertexPacking)rows.push(['Vértices compactos',r.nativeVertexPacking.passed?'Aprobado':r.nativeVertexPacking.error??'No aprobado']);
     if(r.nativeTextures)rows.push(['Texturas nativas WGSL',r.nativeTextures.passed?'Aprobado':r.nativeTextures.error??'No aprobado']);
     if(r.localTextureGLB)rows.push(['GLB local',r.localTextureGLB.status==='not-selected'?'No seleccionado':r.localTextureGLB.passed?'Aprobado':r.localTextureGLB.error??'No aprobado']);
-    if(r.workerScene?.scalability){const s=r.workerScene.scalability;rows.push(['Escalabilidad Worker',`${s.measured??s.results.filter(x=>x.status==='measured').length}/9 medidos · ${s.passed?(s.complete?'Completa':'Limitada'):'Interrumpida'}`]);}
+    if(r.workerScene?.scalability){const s=r.workerScene.scalability;rows.push(['Escalabilidad Worker',`${s.measured??(s.results??[]).filter(x=>x.status==='measured').length}/9 medidos · ${s.passed?(s.complete?'Completa':'Limitada'):'Interrumpida'}`]);}
+    if(r.workerScene?.bestEffort){const b=r.workerScene.bestEffort;rows.push(['Avance libre (Best-Effort)',`${b.status??'incomplete'} · ${(b.results??[]).map(x=>`${x.optimized?'sleep':'activos'}: ${x.submissionsPerSecond?.toFixed(1)??'—'} envíos/s`).join(' · ')}`]);}
+    if(r.workerScene?.snapshotTransport){const t=r.workerScene.snapshotTransport;rows.push(['Snapshots delta',t.passed?`${t.reductionPercent.toFixed(2)}% menos bytes · paridad exacta`:'No aprobado']);}
+    if(r.workerScene?.soak){const s=r.workerScene.soak;rows.push(['Estabilidad sostenida',s.passed?`${s.seconds.toFixed(1)} s · liberación exacta`:s.error??s.reason??'No aprobado']);}
+    if(r.workerScene?.concurrentPhysicsAB){const a=r.workerScene.concurrentPhysicsAB;rows.push(['Comparación concurrente A/B',a.passed?'Completada · mismo Main y GPU · ambos órdenes':a.error??a.reason??'No aprobada']);}
+    if(r.physicsAB)rows.push(['Comparación física A/B',r.physicsAB.passed?'Aprobada · ambos órdenes · paridad exacta':r.physicsAB.error??'No aprobada']);
+    if(r.deviceLifecycle)rows.push(['Pérdida y recreación WebGPU',r.deviceLifecycle.passed?'Aprobada · dispositivo aislado':r.deviceLifecycle.error??'No aprobada']);
+    if(r.hostMemory)rows.push(['RAM del sistema (no atribución GPU)',`${r.hostMemory.samples.filter(x=>x.status==='measured').length}/${r.hostMemory.samples.length} muestras`]);
+    if(r.product)rows.push(['Producto · pruebas de regresión',r.product.passed?`${r.product.successful}/${r.product.tests} aprobadas`:`${r.product.successful??0}/${r.product.tests??'?'} · ${r.product.failures?.map(f=>f.name).join('; ')||r.product.error||'No aprobadas'}`]);
+    if(r.productCertification)rows.push(['Certificación integral del producto','Pendiente · bake de escenas arbitrarias y ejecución física autónoma']);
+    if(r.checkpoint){rows.push(['Checkpoint de referencia',`${r.checkpoint.status==='passed'?'Aprobado':r.checkpoint.status==='failed'?'No aprobado':'Evidencia incompleta'} · ${r.checkpoint.simulationPolicy}`]);rows.push(['Continuidad estricta (diagnóstico)',r.checkpoint.strictSimulationContinuity]);}
+    if(r.lowEndEvidence)rows.push(['Certificación física Low-End',r.lowEndEvidence.hardwareClass==='reference-hints'?'Pendiente · verificar equipo real y dos ejecuciones consecutivas':'No establecida · perfil presupuestario no emula hardware']);
     $('auditSummary').replaceChildren(...(r.mode==='cpu-only'?rows.slice(0,1):rows).map(([name,value])=>{const p=document.createElement('p');p.textContent=`${name}: ${value}`;return p;}));
-    progress(r.passed?'Pruebas completadas. Descargá el informe JSON.':'Pruebas no aprobadas o incompletas. Descargá el informe JSON.');
+    progress(r.deviceLifecycle?.passed===false?'Auditoría de recuperación GPU no aprobada. Descargá el informe JSON.':r.passed?(r.checkpoint&&r.checkpoint.status!=='passed'?'Pruebas funcionales aprobadas; checkpoint no aprobado. Descargá el informe JSON.':'Pruebas completadas. Descargá el informe JSON.'):'Pruebas no aprobadas o incompletas. Descargá el informe JSON.');
     console.info('Unified Update Report JSON',JSON.stringify(summarize(r)));
 }
 $('downloadAuditReport').onclick=()=>{
     if(!report)return;
     const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
-    const a=document.createElement('a');a.href=url;a.download=`xactora-unified-update-${report.version}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    const a=document.createElement('a');a.href=url;a.download=`xactora-unified-update-${report.version}${report.mode==='product-only'?'-product':''}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
 async function runAll(){
     if(runningAudit||!engine||engine.disposed)return;
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
-    const controls=['runAllAudits','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
+    const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.166',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.221',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    r.hostMemory={scope:'System-wide OS memory snapshots, outside timed windows; not browser/Worker/GPU attribution, not peak',samples:[]};
+    const markHost=async phase=>{
+        try{const sample=await projectRequest('auditHostMemory',{},AbortSignal.timeout(2000));if(![sample.totalBytes,sample.freeBytes,sample.usedBytes,sample.timestamp].every(Number.isSafeInteger)||sample.totalBytes<=0||sample.freeBytes<0||sample.freeBytes>sample.totalBytes||sample.usedBytes!==sample.totalBytes-sample.freeBytes)throw Error('Invalid host memory sample');r.hostMemory.samples.push({phase,status:'measured',...sample});}
+        catch(error){r.hostMemory.samples.push({phase,status:'unavailable',error:String(error.message??error)});}
+    };
     try{
-        progress('1/4 · Scripts, animaciones, cámaras y estrés temporal…');await paint();
+        r.auditEnvironment=auditEnvironment(engine);await markHost('start');
+        if(restricted&&!matchesReference(engine))throw Error('El perfil de auditoría de referencia no está aplicado');
+        progress('1/5 · Scripts, animaciones, cámaras y estrés temporal…');await paint();
         try{r.cpu=auditUnifiedUpdate();}catch(error){r.cpu={passed:false,error:String(error.message??error)};}
         engine.setFPS(60);if(!engine.running)startReferenceLoop.call(engine);
-        try{r.gpu=await compareGpuQueue(engine,{captureIntervals:true,onProgress:(limit,index)=>progress(`2/4 · Comparación GPU ${index}/4 (cola ${limit})…`)});}catch(error){r.gpu={status:'error',reason:String(error.message??error),results:[]};}
+        try{r.gpu=await compareGpuQueue(engine,{captureIntervals:true,onProgress:(limit,index)=>progress(`2/5 · Comparación GPU ${index}/4 (cola ${limit})…`)});}catch(error){r.gpu={status:'error',reason:String(error.message??error),results:[]};}
         if(r.gpu.status==='cancelled'||document.hidden){r.worker={passed:false,error:'Prueba interrumpida; mantené la pestaña visible y repetí.'};return;}
-        progress('3/4 · Preparando Worker; esta pestaña se congelará 10 segundos…');await paint();
+        progress('3/5 · Preparando Worker; esta pestaña se congelará 10 segundos…');await paint();
         try{
             worker=await SimulationWorker.open(new URL('./async-simulation-fixture.js',import.meta.url),{startPaused:true});
             if(document.hidden)throw Error('Pestaña oculta');
-            progress('3/4 · Bloqueo gráfico de 10 segundos. Es intencional.');await paint();
+            progress('3/5 · Bloqueo gráfico de 10 segundos. Es intencional.');await paint();
             if(document.hidden)throw Error('Pestaña oculta');
             r.worker=await auditWorkerStress(worker);
             if(document.hidden){r.worker.passed=false;r.worker.error='Pestaña oculta durante la prueba';}
         }catch(error){r.worker={passed:false,error:String(error.message??error)};}
         worker?.dispose();worker=null;
         if(document.hidden){r.workerScene={passed:false,error:'Pestaña oculta'};return;}
-        progress('4/4 · Paridad Worker y proyección gráfica…');await paint();
-        let projection,originals,animatedModel,identityClone,skinCamera;
+        progress('4/5 · Paridad Worker y proyección gráfica…');await paint();
+        let projection,originals,animatedModel,identityClone,skinCamera,gpuFixturesRestored=true;
         const renderer=engine.renderer;
         try{
             if(document.hidden)throw Error('Pestaña oculta');
@@ -96,9 +132,9 @@ async function runAll(){
             if(renderer.renderSerial!==serial+1||registered!==3||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Worker visual render or ownership mismatch');
             r.workerScene.presentation.render={passed:true,registeredInstances:registered,drawCalls:renderer.stats.drawCalls,sharedAssets:true,validationError:null};
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
-            progress('4/4 · Paridad de esqueleto GLB, animación y collider…');await paint();
+            progress('4/5 · Paridad de esqueleto GLB, animación y collider…');await paint();
             await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
-            progress('4/4 · Reparentado authored, audio y continuidad de matrices…');await paint();
+            progress('4/5 · Reparentado authored, audio y continuidad de matrices…');await paint();
             projection=createWorkerScenePresentation(renderer,makeWorkerReparentScene(),{assets,interpolatePhysics:true,remoteAudio:true});
             worker=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true,simulation:projection.simulationOptions});
             r.workerScene.reparent=await auditWorkerScene(worker,projection.simulationDocument,{presentation:projection,renderer,assets,reparent:true});
@@ -112,52 +148,52 @@ async function runAll(){
             if(reparentValidation||renderer.renderSerial!==reparentSerial+1||reparentRegistered!==4||renderer.meshes.size!==meshCount||renderer.materials.size!==materialCount)throw Error('Worker reparent render or ownership mismatch: '+(reparentValidation?.message??reparentRegistered));
             r.workerScene.reparent.presentation.render={passed:true,registeredInstances:reparentRegistered,drawCalls:renderer.stats.drawCalls,sharedAssets:true,validationError:null};
             await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
-            progress('4/4 · Input remoto e interpolación visual rígida…');await paint();
+            progress('4/5 · Input remoto e interpolación visual rígida…');await paint();
             const inputScene=makeWorkerInputScene();
             worker=await SimulationWorker.openScene(inputScene,{moduleURL:new URL('./worker-scene-fixture.js',import.meta.url),startPaused:true,simulation:{remoteInput:true,interpolatePhysics:true}});
             r.workerScene.controls=await auditWorkerInput(worker,inputScene);
             await worker.close();worker=null;
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
-            progress('4/4 · Ejecución autónoma del motor, input y ciclo de vida…');await paint();
+            progress('4/5 · Ejecución autónoma del motor, input y ciclo de vida…');await paint();
             renderer.device.pushErrorScope('validation');let runtimeValidation;
             try{r.workerScene.runtime=await auditWorkerSession(engine,makeWorkerSessionScene(),assets);await renderer.device.queue.onSubmittedWorkDone();}
             finally{runtimeValidation=await renderer.device.popErrorScope();}
             if(runtimeValidation)throw Error(runtimeValidation.message);
             r.workerScene.runtime.validationError=null;
-            progress('4/4 · Edición autoritativa de Actantes en pausa…');await paint();
+            progress('4/5 · Edición autoritativa de Actantes en pausa…');await paint();
             const inspectionScene=makeWorkerSessionScene();inspectionScene.entities['worker-marker'].components.render={enabled:true,mesh:'box',material:'mat'};
             r.workerScene.inspectorEdit=await auditWorkerInspection(engine,inspectionScene,assets);
-            progress('4/4 · Audio Worker sin admisión gráfica…');await paint();
+            progress('4/5 · Audio Worker sin admisión gráfica…');await paint();
             r.workerScene.audioRuntime=await auditWorkerSession(engine,makeWorkerAudioScene(),assets,null,{interpolatePhysics:true,remoteAudio:true});
-            progress('4/4 · Órdenes authored de audio, pausa e invalidación…');await paint();
+            progress('4/5 · Órdenes authored de audio, pausa e invalidación…');await paint();
             r.workerScene.audioCommands=await auditWorkerAudioCommands(engine,makeWorkerAudioCommandScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));
-            progress('4/4 · Altas, reemplazos y bajas de audio dinámico…');await paint();
+            progress('4/5 · Altas, reemplazos y bajas de audio dinámico…');await paint();
             r.workerScene.dynamicAudio=await auditWorkerDynamicAudio(engine,makeWorkerDynamicAudioScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));
-            progress('4/4 · Altas y bajas de luces y cámaras…');await paint();
+            progress('4/5 · Altas y bajas de luces y cámaras…');await paint();
             renderer.device.pushErrorScope('validation');let dynamicViewValidation;
             try{r.workerScene.dynamicView=await auditWorkerDynamicView(engine,makeWorkerDynamicViewScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
             finally{dynamicViewValidation=await renderer.device.popErrorScope();}
             if(dynamicViewValidation)throw Error(dynamicViewValidation.message);
             r.workerScene.dynamicView.validationError=null;
-            progress('4/4 · Identidades dinámicas y retirada GPU segura…');await paint();
+            progress('4/5 · Identidades dinámicas y retirada GPU segura…');await paint();
             renderer.device.pushErrorScope('validation');let topologyValidation;
             try{r.workerScene.topology=await auditWorkerTopology(engine,makeWorkerTopologyScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
             finally{topologyValidation=await renderer.device.popErrorScope();}
             if(topologyValidation)throw Error(topologyValidation.message);
             r.workerScene.topology.validationError=null;
-            progress('4/4 · Altas visuales residentes y crecimiento seguro de lotes…');await paint();
+            progress('4/5 · Altas visuales residentes y crecimiento seguro de lotes…');await paint();
             renderer.device.pushErrorScope('validation');let visualTopologyValidation;
             try{r.workerScene.visualTopology=await auditWorkerVisualTopology(engine,makeWorkerVisualTopologyScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
             finally{visualTopologyValidation=await renderer.device.popErrorScope();}
             if(visualTopologyValidation)throw Error(visualTopologyValidation.message);
             r.workerScene.visualTopology.validationError=null;
-            progress('4/4 · Prefabs rígidos residentes e identidades nuevas…');await paint();
+            progress('4/5 · Prefabs rígidos residentes e identidades nuevas…');await paint();
             renderer.device.pushErrorScope('validation');let prefabValidation;
             try{r.workerScene.prefabTopology=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(),assets,new URL('./worker-scene-fixture.js',import.meta.url));await renderer.device.queue.onSubmittedWorkDone();}
             finally{prefabValidation=await renderer.device.popErrorScope();}
             if(prefabValidation)throw Error(prefabValidation.message);
             r.workerScene.prefabTopology.validationError=null;
-            progress('4/4 · Catálogo de prefabs por GUID y recursos exclusivos…');await paint();
+            progress('4/5 · Catálogo de prefabs por GUID y recursos exclusivos…');await paint();
             renderer.device.pushErrorScope('validation');let catalogValidation;
             try{r.workerScene.prefabCatalog=await auditWorkerPrefabTopology(engine,makeWorkerPrefabScene(true),assets,new URL('./worker-scene-fixture.js',import.meta.url),{catalog:true});await renderer.device.queue.onSubmittedWorkDone();}
             finally{catalogValidation=await renderer.device.popErrorScope();}
@@ -207,7 +243,7 @@ async function runAll(){
             r.workerScene.animationAssets.authored=await auditWorkerAuthoredGLB(worker,renderer,animatedModel,authoredScene,referenceFrames);
             await worker.close();worker=null;
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
-            progress('4/4 · Presentación GLB authored y deformación remota…');await paint();
+            progress('4/5 · Presentación GLB authored y deformación remota…');await paint();
             projection=createWorkerScenePresentation(renderer,authoredScene,{assets:new Map([['robot',animatedModel]])});
             worker=await SimulationWorker.openScene(projection.simulationDocument,{startPaused:true,simulation:projection.simulationOptions});
             skinCamera.transform.setPosition(3,1,-6);skinCamera.getComponent('camera').target=[3,1,3];
@@ -230,7 +266,7 @@ async function runAll(){
             await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             animatedModel.destroy();animatedModel=null;
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
-            progress('4/4 · Morph Targets authored y deformación remota…');await paint();
+            progress('4/5 · Morph Targets authored y deformación remota…');await paint();
             animatedModel=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{autoLOD:false});
             animatedModel.root.setEnabled(false);
             const morphScene=makeWorkerMorphScene(),morphFrames=[];
@@ -256,7 +292,7 @@ async function runAll(){
             if(morphValidation||morphVertexError>1e-5||morphSamples!==10)throw Error('Authored remote morph deformation: '+(morphValidation?.message??morphVertexError));
             r.workerScene.morph.presentation.render={passed:true,samples:morphSamples,maxVertexError:morphVertexError,validationError:null};
             await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
-            progress('4/4 · Interpolación de poses y morph en consumidor…');await paint();
+            progress('4/5 · Interpolación de poses y morph en consumidor…');await paint();
             projection=createWorkerScenePresentation(renderer,morphScene,{assets:new Map([['robot',animatedModel]]),morph:true,interpolatePoses:true});
             worker=await SimulationWorker.openScene(projection.simulationDocument,{startPaused:true,simulation:projection.simulationOptions});
             let interpolatedSamples=0,interpolatedVertexError=0,interpolatedValidation;
@@ -276,7 +312,7 @@ async function runAll(){
             r.workerScene.poseInterpolation.render={passed:true,samples:interpolatedSamples,maxVertexError:interpolatedVertexError,validationError:null};
             await worker.close();worker=null;await renderer.device.queue.onSubmittedWorkDone();projection.dispose({gpuIdle:true});projection=null;
             skinCamera.destroy();skinCamera=null;
-            progress('4/4 · Personajes en movimiento, interpolación conjunta y sesión autónoma…');await paint();
+            progress('4/5 · Personajes en movimiento, interpolación conjunta y sesión autónoma…');await paint();
             const animatedScene=makeWorkerAnimatedSessionScene(),animatedAssets=new Map([...assets,['robot',animatedModel]]);
             let combinedSamples=0,combinedVertexError=0,combinedValidation;
             renderer.device.pushErrorScope('validation');
@@ -296,7 +332,7 @@ async function runAll(){
             if(combinedValidation||combinedVertexError>1e-5||combinedSamples!==8)throw Error('Combined moving GLB deformation: '+(combinedValidation?.message??combinedVertexError));
             r.workerScene.combinedMotion.render={passed:true,samples:combinedSamples,maxVertexError:combinedVertexError,validationError:null};
             r.workerScene.animatedRuntime.validationError=null;
-            progress('4/4 · Prefabs y personajes GLB en la misma sesión…');await paint();
+            progress('4/5 · Prefabs y personajes GLB en la misma sesión…');await paint();
             let mixedValidation,mixedVertexError=0,mixedVertexSamples=0;
             renderer.device.pushErrorScope('validation');
             try{
@@ -353,43 +389,150 @@ async function runAll(){
             finally{streamingValidation=await renderer.device.popErrorScope();}
             if(streamingValidation)throw Error('Spatial streaming validation: '+streamingValidation.message);
             r.workerScene.spatialStreaming.validationError=null;
-            progress('Escalabilidad Worker · preparando fixture GLB…');await paint();
-            renderer.device.pushErrorScope('validation');let scaleValidation;const scaleTrace=memoryTrace(engine,'worker-scale');
-            try{animatedModel=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{autoLOD:false});animatedModel.root.setEnabled(false);
-                r.workerScene.scalability=await auditWorkerScalability(engine,new Map([...assets,['robot',animatedModel]]),new URL('./worker-scene-fixture.js',import.meta.url),{onProgress:(variant,count,i)=>{scaleTrace.mark(`${count}-${variant}`);progress(`Escalabilidad ${i}/9 · ${count} · ${variant}…`);}});await renderer.device.queue.onSubmittedWorkDone();}
-            finally{r.runtimeMemory=scaleTrace.finish();scaleValidation=await renderer.device.popErrorScope();}
-            if(scaleValidation)throw Error('Scalability validation: '+scaleValidation.message);
-            r.workerScene.scalability.validationError=null;
-            animatedModel.destroy();animatedModel=null;await renderer.resources.waitForRetirements();
-            if(skin.assets.size!==assetCount||skin.meshes.size!==skinCount)throw Error('Scalability skin resources not released');
-            if(!r.workerScene.scalability.passed)throw Error(r.workerScene.scalability.error);
             if(document.hidden){r.workerScene.passed=false;r.workerScene.error='Pestaña oculta durante la prueba';}
-        }catch(error){r.workerScene={...r.workerScene,passed:false,error:String(error.message??error)};}
-        finally{if(!engine.deviceLoss&&!engine.disposed)await renderer.device.queue.onSubmittedWorkDone();projection?.dispose({gpuIdle:true,terminal:!!(engine.deviceLoss||engine.disposed)});identityClone?.destroy();animatedModel?.destroy();skinCamera?.destroy();for(const [a,enabled] of originals??[])if(!a.destroyed)a.setEnabled(enabled);if(originals&&!engine.disposed&&!engine.deviceLoss)renderer.rebuild();}
-        if(r.workerScene?.passed&&!document.hidden){
-            progress('Texturas nativas · mipmaps WGSL y GLB local opcional…');await paint();
-            engine.stop();await renderer.device.queue.onSubmittedWorkDone();
-            try{r.nativeVertexPacking=await auditVertexPacking(engine);}catch(error){r.nativeVertexPacking={passed:false,error:String(error.message??error)};}
-            try{r.nativeTextures=await auditNativeTextures(engine);}catch(error){r.nativeTextures={passed:false,error:String(error.message??error)};}
-            try{r.localTextureGLB=await auditNativeTextureGLB(engine,$('nativeTextureGLB').files[0]);}catch(error){r.localTextureGLB={passed:false,status:'error',error:String(error.message??error)};}
+        }catch(error){r.workerScene={...r.workerScene,passed:false,error:String(error.message??error),stack:error.stack??null};}
+        finally{
+            worker?.dispose();worker=null;
+            try{if(!engine.deviceLoss&&!engine.disposed)await renderer.device.queue.onSubmittedWorkDone();projection?.dispose({gpuIdle:true,terminal:!!(engine.deviceLoss||engine.disposed)});identityClone?.destroy();animatedModel?.destroy();skinCamera?.destroy();}
+            catch(error){gpuFixturesRestored=false;r.workerScene={...r.workerScene,passed:false,cleanupError:String(error.message??error),cleanupStack:error.stack??null};}
+            finally{try{for(const [a,enabled] of originals??[])if(!a.destroyed)a.setEnabled(enabled);if(originals&&!engine.disposed&&!engine.deviceLoss)renderer.rebuild();}catch(error){gpuFixturesRestored=false;r.workerScene={...r.workerScene,passed:false,restoreError:String(error.message??error),restoreStack:error.stack??null};}}
         }
-        r.passed=!!(r.cpu?.passed&&r.gpu?.status==='completed'&&r.worker?.passed&&r.workerScene?.passed&&r.nativeVertexPacking?.passed&&r.nativeTextures?.passed&&(r.localTextureGLB?.passed||r.localTextureGLB?.status==='not-selected'));
-    }catch(error){r.error=String(error.message??error);}
+        // Independent simulation transport, scaling, soak and rendering must
+        // still run after a failed authored-scene subtest. Restore fixtures
+        // before switching groups. Only cancellation or an unusable device
+        // can prevent GPU measurements; a numerical/continuity FAIL cannot.
+        const healthy=()=>gpuFixturesRestored&&!document.hidden&&!engine.disposed&&!engine.deviceLoss;
+        const sceneReport=r.workerScene??(r.workerScene={passed:false,error:'Worker scene evidence missing'});
+        const markFailure=(key,result)=>{if(result.passed===false){sceneReport.passed=false;sceneReport.error??=key+': '+(result.error??'failed');}};
+        if(!document.hidden){
+            progress('Snapshots delta · paridad bit a bit con dos Workers…');await paint();
+            markFailure('snapshotTransport',await recordAudit(sceneReport,'snapshotTransport',()=>auditSnapshotTransport(new URL('./worker-scene-fixture.js',import.meta.url))));
+        }
+        if(healthy()){
+            const saved=[...engine.world.root.children].map(a=>[a,a.enabled]);
+            let model=null;
+            const validated=async(key,run)=>{
+                renderer.device.pushErrorScope('validation');let result,validation;
+                try{result=await run();await renderer.device.queue.onSubmittedWorkDone();}
+                finally{validation=await renderer.device.popErrorScope();}
+                if(validation)return {...result,passed:false,validationError:validation.message,error:key+' validation: '+validation.message};
+                return {...result,validationError:null};
+            };
+            try{
+                engine.stop();await renderer.device.queue.onSubmittedWorkDone();
+                const render=engine.world.query('render').next().value;
+                const assets=new Map([['box',render.mesh],['mat',render.material]]);
+                for(const [a] of saved)a.setEnabled(false);
+                const moduleURL=new URL('./worker-scene-fixture.js',import.meta.url);
+                progress('Escalabilidad Worker · preparando fixture GLB…');await paint();
+                const scaleTrace=memoryTrace(engine,'worker-scale');
+                try{
+                    markFailure('scalability',await recordAudit(sceneReport,'scalability',()=>validated('Scalability',async()=>{
+                        model=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{autoLOD:false});model.root.setEnabled(false);
+                        return auditWorkerScalability(engine,new Map([...assets,['robot',model]]),moduleURL,{onProgress:(variant,count,i)=>{scaleTrace.mark(`${count}-${variant}`);progress(`Escalabilidad ${i}/9 · ${count} · ${variant}…`);}});
+                    })));
+                }finally{try{r.runtimeMemory=scaleTrace.finish();}catch(error){sceneReport.passed=false;r.runtimeMemory={passed:false,error:String(error.message??error),stack:error.stack??null};}}
+                if(healthy()){
+                    const bestEffort=await recordAudit(sceneReport,'bestEffort',()=>validated('Best Effort',()=>auditBestEffortRuntime(engine,assets,moduleURL,{onProgress:variant=>progress(`Avance libre · 5000 · ${variant}…`)})));
+                    if(bestEffort.validationError||bestEffort.error){bestEffort.status='error';markFailure('bestEffort',bestEffort);}
+                }else sceneReport.bestEffort={passed:false,status:'incomplete',reason:'Device or viewport unavailable'};
+                if(healthy()&&model&&sceneReport.scalability?.layout){
+                    progress('Estabilidad sostenida · 3 ventanas de 100 s…');await paint();
+                    markFailure('soak',await recordAudit(sceneReport,'soak',()=>validated('Soak',()=>auditWorkerSoak(engine,new Map([...assets,['robot',model]]),moduleURL,sceneReport.scalability.layout,{onProgress:(variant,ms,total)=>progress(`Estabilidad · ${variant} · ${Math.floor(ms/1000)}/${total/1000} s…`)}))));
+                }else{sceneReport.soak={status:'incomplete',reason:'Fixture GLB, layout or device unavailable'};sceneReport.passed=false;}
+                if(healthy()){
+                    progress('Comparación concurrente A/B · mismo renderer y escena…');await paint();
+                    markFailure('concurrentPhysicsAB',await recordAudit(sceneReport,'concurrentPhysicsAB',()=>validated('Concurrent A/B',()=>auditConcurrentPhysicsAB(engine,assets,undefined,{onProgress:(count,version,order)=>progress(`Comparación concurrente · ${count} · ${version} · orden ${order}/2`)}))));
+                }
+            }catch(error){sceneReport.passed=false;sceneReport.independentError=String(error.message??error);sceneReport.independentStack=error.stack??null;}
+            finally{
+                try{model?.destroy();if(healthy())await renderer.resources.waitForRetirements();}
+                catch(error){gpuFixturesRestored=false;sceneReport.passed=false;sceneReport.releaseError=String(error.message??error);}
+                finally{try{for(const [a,enabled] of saved)if(!a.destroyed)a.setEnabled(enabled);if(healthy())renderer.rebuild();}catch(error){gpuFixturesRestored=false;sceneReport.passed=false;sceneReport.restoreError=String(error.message??error);sceneReport.restoreStack=error.stack??null;}}
+            }
+        }
+        if(healthy()){
+            engine.stop();
+            for(const [key,label,run] of [
+                ['renderWork','LOD y sombras · paridad HDR y comparación A/B',()=>auditRenderWork(engine,engine.camera)],
+                ['nativeVertexPacking','Vértices compactos',()=>auditVertexPacking(engine)],
+                ['nativeTextures','Texturas nativas · mipmaps WGSL',()=>auditNativeTextures(engine)],
+                ['localTextureGLB','GLB local · importación BC7 y recargas',()=>auditNativeTextureGLB(engine,$('nativeTextureGLB').files[0])]
+            ]){
+                if(!healthy())break;
+                progress(label+'…');await paint();
+                await recordAudit(r,key,async()=>{await renderer.device.queue.onSubmittedWorkDone();return run();});
+            }
+        }
+        await markHost('after-native-and-import');
+        // Run last: do not contaminate GPU, soak or import-memory samples with reference fixtures.
+        if(!document.hidden){
+            worker?.dispose();worker=null;engine.stop();
+            progress('5/5 · Comparación física A/B · iniciando Worker aislado…');await paint();
+            await recordAudit(r,'physicsAB',()=>auditPhysicsAB(message=>progress('5/5 · Comparación física A/B · '+message)));
+            // Feasibility only, outside all checkpoint timing windows. Keep the
+            // existing reference and gates; publish the additional evidence.
+            const islandAbort=new AbortController(),interrupt=()=>{if(document.hidden)islandAbort.abort();},leave=()=>islandAbort.abort();
+            document.addEventListener('visibilitychange',interrupt);window.addEventListener('pagehide',leave,{once:true});
+            try{
+                interrupt();const policy=renderer.resourcePolicy;
+                await recordAudit(r,'physicsIslands',()=>auditPhysicsIslands({cores:navigator.hardwareConcurrency,memoryHint:navigator.deviceMemory,resourceWorkers:renderer.assetJobs?.active??0,availableBytes:Math.min(4*1048576,policy.streamingSourceBudget(policy.pendingImportBytes)),signal:islandAbort.signal,onProgress:order=>progress('Física por islas · '+order)}));
+                await recordAudit(r,'adaptivePhysics',()=>auditAdaptivePhysics({cores:navigator.hardwareConcurrency,memoryHint:navigator.deviceMemory,resourceWorkers:(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0),availableBytes:Math.min(4*1048576,policy.streamingSourceBudget(policy.pendingImportBytes)),signal:islandAbort.signal,onProgress:message=>progress('Física adaptativa · '+message)}));
+            }finally{document.removeEventListener('visibilitychange',interrupt);window.removeEventListener('pagehide',leave);}
+        }
+        progress('Producto · proyectos, scripts, exportación, API y autoría…');await paint();
+        engine.stop();
+        await runProduct(r);
+        if(!document.hidden){
+            progress('WebGPU · pérdida y recreación de dispositivo aislado…');await paint();
+            await recordAudit(r,'deviceLifecycle',()=>auditDeviceLifecycle(()=>xactoraengine.create(document.createElement('canvas'),{quality:'manual',memoryHint:4})));
+        }
+        if(!r.deviceLifecycle)r.deviceLifecycle={passed:false,status:'not-run',error:'Native device audit skipped (hidden tab)'};
+        await markHost('end');
+        if(restricted){r.auditEnvironment.referencePassed=matchesReference(engine);if(!r.auditEnvironment.referencePassed)throw Error('El perfil de referencia cambió durante la auditoría');}
+
+    }catch(error){r.error=String(error.message??error);r.stack=error.stack??null;
+        if(!r.product&&!document.hidden){try{engine.stop();}catch{}await runProduct(r);}
+    }
     finally{
         worker?.dispose();worker=null;
-        try{if(!engine.disposed){engine.setFPS(initialFPS);if(!wasRunning)engine.stop();else if(!engine.running)startReferenceLoop.call(engine);}}finally{
-            controls.forEach((id,i)=>$(id).disabled=previous[i]);runningAudit=false;showReport(r);
+        try{if(engine.disposed||engine.deviceLoss)throw Error('Main audit device unavailable at restoration');engine.setFPS(initialFPS);if(!wasRunning)engine.stop();else if(!engine.running)startReferenceLoop.call(engine);}
+        catch(error){r.restoreError=String(error.message??error);r.restoreStack=error.stack??null;}
+        finally{
+            controls.forEach((id,i)=>$(id).disabled=previous[i]);runningAudit=false;r.passed=completeAuditPassed(r);r.checkpoint=assessCheckpoint(r);r.lowEndEvidence=assessLowEndEvidence(r);showReport(r);
         }
     }
 }
+async function runProduct(r){
+    try{r.product=await projectRequest('productAudit');}catch(error){r.product={passed:false,error:String(error.message??error)};}
+    r.productCertification={status:'pending',scope:'Node regression evidence including static GLB/WGLM persistence and export; arbitrary authored-scene baking, real editor interaction and standalone physical WebGPU not certified'};
+}
+$('runProductAudit').onclick=async()=>{
+    if(runningAudit)return;
+    runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
+    const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
+    controls.forEach(id=>$(id).disabled=true);
+    const wasRunning=engine?.running,r={version:'0.9.221',mode:'product-only',passed:false};
+    try{
+        if(wasRunning)engine.stop();
+        progress('Producto · ejecutando pruebas de proyectos, scripts, exportación y API…');
+        await runProduct(r);r.passed=r.product.passed===true;
+    }finally{
+        try{if(wasRunning&&!engine.disposed)startReferenceLoop.call(engine);}catch(error){r.passed=false;r.error='Reference loop restore: '+String(error.message??error);}finally{
+            controls.forEach((id,i)=>$(id).disabled=previous[i]);runningAudit=false;showReport(r);
+        }
+    }
+};
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.166',mode:'cpu-only',passed:false};
+    const r={version:'0.9.221',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };
 try{
-    engine=await xactoraengine.create($('view'),{fps:60,fixedHz:60,interpolatePhysics:true,bakingLights:'off'});
+    engine=await xactoraengine.create($('view'),{fps:60,fixedHz:60,runtimePolicy:'continuity',interpolatePhysics:true,bakingLights:'off',...(restricted?{memoryHint:referencePlan.memoryHint}:{})});
+    if(restricted){engine.quality.configure({enabled:false});engine.renderer.setCanvasResolution(...referenceSize);engine.renderer.resize();}
+    $('auditProfile').textContent=restricted?'Referencia 4 GB · 1368 × 610 · calidad fija · no emula hardware':'Nativo · política y resolución del equipo';
     prepareReferenceLoop(engine,{interpolatePhysics:true});
     engine.onError=fail;
     const r=engine.renderer,mesh=r.createMesh(boxGeometry()),material=r.createMaterial({roughness:.65}),blade=r.createMaterial({color:[.85,.9,1,1],metallic:.7,roughness:.3});
@@ -446,4 +589,4 @@ try{
     $('camera').onclick=()=>{const mode=camera.getComponent('cameraController').mode;camera.updateComponent('cameraController',{mode:mode==='thirdPerson'?'lookAt':'thirdPerson',target:mode==='thirdPerson'?hand.guid:player.guid});};
     for(const id of ['pause','step','camera'])$(id).disabled=false;
     window.addEventListener('pagehide',()=>{worker?.dispose();void engine.dispose();},{once:true});startReferenceLoop.call(engine);$('runAllAudits').disabled=false;status.textContent='WebGPU · física 60 Hz · midiendo cadencias…';
-}catch(e){if(engine)await engine.dispose();fail(e);}
+}catch(e){if(engine)await engine.dispose();fail(e);}finally{$('runProductAudit').disabled=false;}

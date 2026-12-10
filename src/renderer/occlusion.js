@@ -78,6 +78,7 @@ export class OcclusionManager {
             this.generation++;
         }
         this.dirty=!this.cache||!this.valid||this.cachedRevision!==r.occluderRevision||!this.cachedVP.every((v,i)=>v===r.vp[i]);
+        if(this.dirty)this.valid=false;
         this.u.set([r.width,r.height,this.layout.levels.length]);this.f[3]=Number.isFinite(this.bias)?Math.max(0,this.bias):.0002;
         this.device.queue.writeBuffer(this.uniform,0,this.data);
     }
@@ -105,7 +106,8 @@ export class OcclusionManager {
             const [w,h]=this.layout.levels[i],pass=encoder.beginComputePass({label:`Hi-Z mip ${i}`});
             pass.setPipeline(i?this.reduce:this.base);pass.setBindGroup(0,this.groups[i]);pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();this.dispatches++;
         }
-        this.cachedVP.set(this.r.vp);this.cachedRevision=this.r.occluderRevision;this.valid=true;
+        this.cachedVP.set(this.r.vp);this.cachedRevision=this.r.occluderRevision;
     }
+    submitted(){if(this.active&&this.dirty)this.valid=true;}
     stats(){return {occlusionCached:this.active&&!this.dirty,occlusionActive:this.active,occluders:this.occluderCount,occlusionDrawCalls:this.drawCalls,occlusionDispatches:this.dispatches,hiZMips:this.layout?.levels.length??0,hiZBytes:this.layout?.bytes??0};}
 }

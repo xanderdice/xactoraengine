@@ -5,27 +5,29 @@ import {validGuid} from './world.js';
 // Gameplay execution of a compatible scene. The Worker is the only simulation
 // owner; rAF schedules input/presentation, never advances a simulation Clock.
 export class WorkerSceneSession {
-    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null}={}){
-        let projection,client,session;
+    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,runtimePolicy=engine.clock.runtimePolicy??'continuity'}={}){
+        let projection,client,session,physicsAdmission;
         try{
             if(deferredPrefabs.length&&typeof preparePrefab!=='function')throw Error('Deferred prefab loader required');
             projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses,remoteAudio,prefabs,deferredPrefabs});
-            const clock=engine.clock;
-            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale},simulation:projection.simulationOptions});
+            const clock=engine.clock,renderer=engine.renderer;
+            physicsAdmission=renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0));
+            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:physicsAdmission?{...projection.simulationOptions,parallelContactAdmission:physicsAdmission}:projection.simulationOptions});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
-            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);
+            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             return session;
         }catch(error){
+            engine.renderer.resourcePolicy?.closePhysicsAdmission?.(physicsAdmission);
             if(session){session.abort();await session.close();}else{try{if(client)await client.close();}finally{projection?.dispose({terminal:!!(engine.deviceLoss||engine.disposed),onError:error=>engine.onError(error)});}}
             throw error;
         }
     }
     constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
-        this.engine=engine;this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
+        this.engine=engine;this.runtimePolicy=engine.clock.runtimePolicy??'continuity';this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
         this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
-        this.timing=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
+        this.timing=null;this.observedDebtMax=0;this.recoveryLevel=0;this.lastCaptureAt=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.wireSnapshotBytes=0;this.deltaSnapshots=0;this.fullSnapshots=0;this.deltaWorkerBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.combinedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
         this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
@@ -77,6 +79,7 @@ export class WorkerSceneSession {
     async capture(live,force=false,opportunity=performance.now()){
         if(this.prefabLoad?.done)await this.flushPrefabLoad();
         const engine=this.engine,fps=engine.clock.fps,interval=fps?1000/fps:0;
+        if(this.physicsAdmission)engine.renderer.resourcePolicy.refreshPhysicsAdmission((engine.renderer.assetJobs?.active??0)+(engine.renderer.lodJobs?.active??0));
         const input=live&&this.client.remoteInput?engine.input:null;
         // Admission precedes packing. A skipped image needs only an input/timing
         // exchange; leave the reusable transfer buffer on this side.
@@ -84,17 +87,38 @@ export class WorkerSceneSession {
         // completion of transport or encoding. Keep early-refresh credit as
         // Clock does, but never advance the authoritative simulation here.
         if(this.pacingFPS!==fps||this.nextCaptureAt===null||force){this.pacingFPS=fps;this.nextCaptureAt=opportunity;}
-        const tolerance=Math.min(2,interval*.15);
+        const bestEffort=this.runtimePolicy==='best-effort';
+        const tolerance=bestEffort?1e-6:Math.min(2,interval*.15);
         const pacing=!force&&interval>0&&opportunity+tolerance<this.nextCaptureAt;
         if(!pacing&&interval>0)this.nextCaptureAt+=(Math.floor((opportunity+tolerance-this.nextCaptureAt)/interval)+1)*interval;
-        const admit=!globalThis.document?.hidden&&!pacing&&engine.canSubmitFrame();
+        // A lagging simulation owns the CPU budget. Preserve normal input/audio
+        // polling, but temporarily reduce expensive visual transfers.
+        const recoveryInterval=this.recoveryLevel?1000/(this.recoveryLevel===2?15:30):0;
+        const recovering=!bestEffort&&!!this.recoveryLevel&&live&&!force&&!pacing&&this.lastCaptureAt!==null&&opportunity+tolerance<this.lastCaptureAt+recoveryInterval;
+        const admit=!globalThis.document?.hidden&&!pacing&&!recovering&&engine.canSubmitFrame();
+        if(recovering)engine._cpuRecoverySkips=(engine._cpuRecoverySkips??0)+1;
         if(!force&&pacing)this.pacingSkips++;else if(!force&&!admit)this.presentationSkips++;
         const capture=force||admit;
+        if(capture&&live)this.lastCaptureAt=opportunity;
         const requestedAt=performance.now();
-        const state=await this.client.exchange(this.buffer,{input,capture,visual:capture&&live&&this.client.interpolatePhysics});
+        const state=await this.client.exchange(this.buffer,{input,capture,visual:capture&&live&&this.client.interpolatePhysics,delta:true});
         const receivedAt=performance.now();
         if(this.closed||this.closing)return;
-        this.timing=state.timing;if(input)this.inputSamples++;
+        const previousTiming=this.timing;
+        this.timing=state.timing;
+        if(Number.isFinite(state.timing.physicsDebt))this.observedDebtMax=Math.max(this.observedDebtMax,state.timing.physicsDebt);
+        if(bestEffort)this.recoveryLevel=0;
+        if(live&&!bestEffort){
+            const {physicsDebt:debt,fixedHz:hz,budgetLimitedTicks:limited}=state.timing;
+            if(Number.isFinite(debt)&&Number.isFinite(hz)&&hz>0){
+                const steps=debt*hz;
+                if(steps<=1)this.recoveryLevel=0;
+                else if(steps>=8)this.recoveryLevel=2;
+                else if(this.recoveryLevel===2&&steps<=2)this.recoveryLevel=1;
+                else if(steps>=2&&(this.recoveryLevel||limited>(previousTiming?.budgetLimitedTicks??0)))this.recoveryLevel=Math.max(1,this.recoveryLevel);
+            }
+        }
+        this.physicsParallel=state.physicsParallel??null;if(input)this.inputSamples++;
         if(state.prefabRequest!==undefined)this.beginPrefabLoad(state.prefabRequest);
         this.retiredMirrors+=this.projection.reconcileTopology(state,{onRemove:a=>{engine.audio.cancelPendingClip(a);engine.audio.stop(a);},onError:error=>this.fault(error)});
         this.topologyRevisions=state.topologyRevision;
@@ -111,14 +135,14 @@ export class WorkerSceneSession {
         this.snapshotRoundTripTotalMs+=receivedAt-requestedAt;
         this.snapshotPackTotalMs+=state.packMs;
         this.snapshotReceiveAgeTotalMs+=Math.max(0,performance.timeOrigin+receivedAt-state.capturedAt);
-        this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;
+        this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;this.wireSnapshotBytes+=state.wireBytes??state.buffer.byteLength;if(state.snapshotEncoding==='delta')this.deltaSnapshots++;else this.fullSnapshots++;this.deltaWorkerBytes=state.deltaWorkerBytes??0;
         if(!force&&(!this.running||globalThis.document?.hidden))return;
-        this.camera=this.projection.apply(state);this.published++;
-        if(live&&this.projection.sample){
+        if(live&&this.projection.applyAndSample){
             const alpha=state.visual?state.alpha:Math.min(1,Math.max(0,state.timing.physicsDebt*this.client.fixedHz));
-            const sample=this.projection.sample(alpha);this.camera=sample.camera;
+            const sample=this.projection.applyAndSample(state,alpha);this.camera=sample.camera;this.combinedSamples++;
             if(sample.interpolatedRigs){this.interpolatedRigs+=sample.interpolatedRigs;this.interpolatedSamples++;}
-        }
+        }else this.camera=this.projection.apply(state);
+        this.published++;
         const now=performance.now();this.snapshotApplyTotalMs+=now-receivedAt;
         if(!this.camera||!admit||globalThis.document?.hidden)return;
         const serial=engine.renderer.renderSerial;
@@ -192,7 +216,7 @@ export class WorkerSceneSession {
         if(this.closed||this.closing)return;
         if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
         if(this.projection.applyAudio)this.audioAbort=new AbortController();
-        this.lastSubmit=null;this.nextCaptureAt=null;this.engine.quality.resetSampling();this.running=true;this.schedule();
+        this.lastSubmit=null;this.nextCaptureAt=null;this.lastCaptureAt=null;this.recoveryLevel=0;this.observedDebtMax=0;this.engine.quality.resetSampling();this.running=true;this.schedule();
     });}
     async suspendAudio(){
         if(this.projection.applyAudio&&this.engine.audio.context?.state==='running')await this.engine.audio.context.suspend();
@@ -237,7 +261,7 @@ export class WorkerSceneSession {
     }
     abort({gpuIdle=false}={}){
         if(this.closed)return;
-        this.closed=true;this.prefabLoad?.controller.abort();
+        this.closed=true;this.engine.renderer.resourcePolicy?.closePhysicsAdmission?.(this.physicsAdmission);this.physicsAdmission=null;this.prefabLoad?.controller.abort();
         if(this.prefabLoad){
             this.prefabCleanup=Promise.allSettled([this.busy,this.inFlight]).then(()=>this.cancelPrefabLoad());
             this.prefabCleanup.catch(error=>{if(!this.engine.deviceLoss&&!this.engine.disposed)this.engine.onError(error);});
@@ -260,9 +284,9 @@ export class WorkerSceneSession {
                         }
                     }finally{this.projection.dispose({gpuIdle,terminal:!!(engine.deviceLoss||engine.disposed),onError:error=>{if(!engine.deviceLoss&&!engine.disposed)engine.onError(error);}});}
                 }
-            }finally{this.buffer=null;this.camera=null;if(this.engine._workerScene===this)this.engine._workerScene=null;}
+            }finally{this.buffer=null;this.deltaWorkerBytes=0;this.camera=null;if(this.engine._workerScene===this)this.engine._workerScene=null;}
         }
     }
     fault(error){if(this.closed||this.closing)return;try{this.abort();}finally{this.engine.onError(error);}}
-    report(){return {running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,busyCallbacks:this.busyCallbacks,snapshotRoundTripTotalMs:this.snapshotRoundTripTotalMs,pollRoundTripTotalMs:this.pollRoundTripTotalMs,snapshotPackTotalMs:this.snapshotPackTotalMs,snapshotReceiveAgeTotalMs:this.snapshotReceiveAgeTotalMs,snapshotApplyTotalMs:this.snapshotApplyTotalMs,snapshotSubmitAgeTotalMs:this.snapshotSubmitAgeTotalMs,submitted:this.submitted,timing:this.timing};}
+    report(){return {runtimePolicy:this.runtimePolicy,observedDebtMax:this.observedDebtMax,running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,wireSnapshotBytes:this.wireSnapshotBytes,deltaSnapshots:this.deltaSnapshots,fullSnapshots:this.fullSnapshots,deltaWorkerBytes:this.deltaWorkerBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,combinedSamples:this.combinedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,busyCallbacks:this.busyCallbacks,recoveryLevel:this.recoveryLevel,snapshotRoundTripTotalMs:this.snapshotRoundTripTotalMs,pollRoundTripTotalMs:this.pollRoundTripTotalMs,snapshotPackTotalMs:this.snapshotPackTotalMs,snapshotReceiveAgeTotalMs:this.snapshotReceiveAgeTotalMs,snapshotApplyTotalMs:this.snapshotApplyTotalMs,snapshotSubmitAgeTotalMs:this.snapshotSubmitAgeTotalMs,submitted:this.submitted,timing:this.timing,physicsParallel:this.physicsParallel??null};}
 }

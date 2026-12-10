@@ -1,9 +1,11 @@
+import {deltaEligible,encodeSnapshotDelta} from './snapshot-delta.js';
 import {createHeadlessGLBTemplate,getHeadlessGLBMorphs,headlessGLBMembers} from '../assets/glb-instance-nodes.js';
 import {getGLBSourceIdentity} from '../assets/glb-identity.js';
 import {World,validGuid} from './world.js';
 import {Clock} from './clock.js';
 import {ScriptSystem} from './scripts.js';
 import {Physics} from '../physics/physics.js';
+import {ParallelContacts} from '../physics/parallel-contacts.js';
 import {AnimationSystem} from '../animation/animator.js';
 import {continuousPoseClip,validLocalPose} from '../animation/pose.js';
 import {stepSimulation} from './simulation-step.js';
@@ -13,13 +15,33 @@ import {PhysicsPresentation} from './physics-presentation.js';
 import {AudioClipCommands} from '../audio/audio.js';
 import {sceneModelAsset,captureWorkerAudioComponents,workerAudioTypes,sceneLimits,captureSceneComponent,captureWorkerRender,captureWorkerLight,validateWorkerControlComponent,workerDynamicComponentTypes,sceneComponentSchemas,runtimePrefabSelection} from './scene.js';
 
+const WORKER_STEP_BUDGET_RATIO=.75;
+const STEP_TIMING_WINDOW=120;
+const STEP_P95_REFRESH_STEPS=15;
+const STEP_P95_QUANTILE=.95;
 const dynamicComponentTypes=new Set(workerDynamicComponentTypes);
+function usesLocalMatrix(a){
+    const source=getGLBSourceIdentity(a);
+    return !!source&&source.key!=='root';
+}
 
 // The Worker owns authoritative data. The consumer pulls complete matrices
 // for a declared layout; authored scenes publish a new revision when their layout changes.
 // No GPU objects, DOM or editor privileges cross it.
-export function createSimulationEndpoint(post) {
+export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     let engine,targets,metrics,poseTargets=[],morphTargets=[],snapshotFloats=0,sceneShape,sceneRevision,sceneDataRevision,localMatrices,timer=null,paused=true,closed=false,initializing=false,fault=null,interpolatePoses=false,combinedInterpolation=false,poseEpoch=0,visualMatrixOffset=0,audioActors=[],audioByActor=new Map(),audioSequence=0,sceneRoot,topologyRevision=0,topologyDirty=false,prefabRequest=null,workerRenderCount=0,workerModelNodes=0;
+    let recoveryChannel=null;
+    // Fixed-size rolling timing window; no per-step allocations or sorts.
+    const stepSamples=new Float64Array(STEP_TIMING_WINDOW),stepScratch=new Float64Array(STEP_TIMING_WINDOW);
+    let stepCount=0,stepSum=0,stepP95=null,stepP95At=0;
+    function timingReport(){
+        if(stepCount&&(!stepP95At||stepCount-stepP95At>=STEP_P95_REFRESH_STEPS)){
+            const n=Math.min(stepCount,stepSamples.length),sample=stepScratch.subarray(0,n);
+            sample.set(stepSamples.subarray(0,n));sample.sort();stepP95=sample[Math.ceil(n*STEP_P95_QUANTILE)-1];stepP95At=stepCount;
+        }
+        return {...engine.clock.report(),workerStepMeanMs:stepCount?stepSum/Math.min(stepCount,stepSamples.length):null,workerStepP95Ms:stepP95,workerStepSamples:Math.min(stepCount,stepSamples.length),workerSleepingBodies:engine.physics.stats.sleepingBodies??0,workerDynamicBodies:engine.physics.stats.dynamicBodies??0};
+    }
+    let deltaBase=null,deltaScratch=null,deltaId=null,deltaTopology=-1,deltaCooldown=0;
     // Shared admission for initial definitions and subsequently prepared assets.
     // A failed prefab registration never publishes a partial logical registry.
     function stageAssets(assets,renders,models){
@@ -47,13 +69,23 @@ export function createSimulationEndpoint(post) {
     function takePrefabRequest(){if(prefabRequest===null)return {};const id=prefabRequest;prefabRequest=null;return {prefabRequest:id};}
     function describeTargets(){return targets.map((a,i)=>{
         const source=getGLBSourceIdentity(a),shape=sceneShape?.get(a);
-        return {guid:a.guid,name:a.name,...(source?{source,...(sceneShape&&source.key==='root'?{modelAsset:sceneModelAsset(a)}:{})}:{}),...(localMatrices?.[i]?{localMatrix:true}:{}),...(shape?.render?{render:shape.render}:{}),...(shape?.light?{light:shape.light,lightOrder:shape.lightOrder}:{}),...(shape?.camera?{camera:true}:{})};
+        return {
+                guid:a.guid,
+                name:a.name,
+                ...(source?{source,...(sceneShape&&source.key==='root'?{modelAsset:sceneModelAsset(a)}:{})}:{}),
+                ...(localMatrices?.[i]?{localMatrix:true}:{}),
+                ...(shape?.render?{render:shape.render}:{}),
+                ...(shape?.light?{light:shape.light,lightOrder:shape.lightOrder}:{}),
+                ...(shape?.camera?{camera:true}:{})
+            };
     });}
     const describePoses=()=>poseTargets.length?{poses:poseTargets.map(({guid,offset,joints,localOffset})=>({guid,offset,joints,...(interpolatePoses?{localOffset}:{})}))}:{};
     const describeMorphs=()=>morphTargets.length?{morphs:morphTargets.map(({rootGuid,key,actor,offset,count})=>({rootGuid,key,actorGuid:actor.guid,offset,count}))}:{};
     function topologyState(){
         if(!sceneShape)return {};
-        const state={topologyRevision,...(topologyDirty?{targets:describeTargets(),poses:[],morphs:[],...describePoses(),...describeMorphs()}: {})};topologyDirty=false;return state;
+        const state={topologyRevision,...(topologyDirty?{targets:describeTargets(),poses:[],morphs:[],...describePoses(),...describeMorphs()}: {})};
+        topologyDirty=false;
+        return state;
     }
     function validateDynamicTopology(){
         const {world}=engine;
@@ -132,11 +164,11 @@ export function createSimulationEndpoint(post) {
             // Repack the deformation suffix for the live roster only.
             const oldPoses=new Map(poseTargets.map(p=>[p.a,p]));
             buildDeformationLayout(targets.filter(a=>a.getComponent('animator')),true,oldPoses);
-            if(localMatrices)localMatrices=targets.map(a=>{const source=getGLBSourceIdentity(a);return !!source&&source.key!=='root';});
+            if(localMatrices)localMatrices=targets.map(usesLocalMatrix);
             changed=true;
         }else if(changed)engine.physics.validateGameplay(sceneRoot);
         if(engine.remoteAudio&&(rosterChanged||audioChanged))refreshAudioActors();
-        if(rosterChanged||visualChanged){topologyRevision++;topologyDirty=true;}
+        if(rosterChanged||visualChanged){topologyRevision++;topologyDirty=true;deltaBase=deltaScratch=null;deltaId=null;deltaTopology=-1;deltaCooldown=0;}
         if(changed){engine.physicsPresentation?.reset();if(interpolatePoses)poseEpoch++;}
         sceneShape=next;sceneRevision=world.revision;sceneDataRevision=world.componentDataRevision;
     }
@@ -165,7 +197,10 @@ export function createSimulationEndpoint(post) {
         }
         if(combinedInterpolation){visualMatrixOffset=snapshotFloats;snapshotFloats+=targets.length*17;}
     }
-    function cancel(){if(timer!==null)clearTimeout(timer);timer=null;}
+    function cancel(){
+        if(timer!==null)clearTimeout(timer);timer=null;
+        if(recoveryChannel){recoveryChannel.port1.onmessage=null;recoveryChannel.port1.close();recoveryChannel.port2.close();recoveryChannel=null;}
+    }
     function validateSceneTopology(){
         if(!sceneShape)return;
         const {world}=engine;
@@ -230,21 +265,51 @@ export function createSimulationEndpoint(post) {
         const commands=engine.audio?.drain();
         return commands?{audioCommands:{sequence:++audioSequence,commands}}:{};
     }
-    function step(dt,timing){stepSimulation(engine,dt,timing);validateSceneTopology();if(audioActors.length)trackAudio();}
+    function step(dt,timing){
+        const start=performance.now();stepSimulation(engine,dt,timing);validateSceneTopology();if(audioActors.length)trackAudio();
+        const slot=stepCount++%stepSamples.length,ms=performance.now()-start;stepSum+=ms-stepSamples[slot];stepSamples[slot]=ms;
+    }
     function tick(){
+        timer=null;
         if(paused||closed||fault)return;
         try{
             const start=performance.now(),clock=engine.clock;
             clock.tick(start,step,()=>{},
-                {canPresent:()=>false,canStep:()=>performance.now()-start<clock.step*1000*.75});
+                {canPresent:()=>false,canStep:()=>performance.now()-start<clock.step*1000*WORKER_STEP_BUDGET_RATIO});
             // Wake near the next fixed deadline instead of polling four times per step.
             // Subtract work already performed; bounded catch-up still yields to messages.
             const untilStep=clock.timeScale>0?Math.max(0,clock.step-clock.acc)/clock.timeScale*1000:clock.step*1000;
-            timer=setTimeout(tick,Math.max(1,Math.ceil(Math.min(clock.step*1000,untilStep)-(performance.now()-start))));
+            const elapsed=performance.now()-start;
+            if(clock.timeScale>0&&(clock.bestEffort?elapsed>=untilStep:clock.acc>=clock.step&&elapsed>=clock.step*1000*WORKER_STEP_BUDGET_RATIO)&&typeof MessageChannel==='function'){
+                // Yield one task rather than a nested, clamped timer while
+                // recovering debt. Keep the existing fixed-step budget.
+                if(!recoveryChannel){
+                    const channel=recoveryChannel=new MessageChannel();
+                    channel.port1.onmessage=()=>{if(recoveryChannel===channel)tick();};
+                }
+                recoveryChannel.port2.postMessage(null);
+            }else timer=setTimeout(tick,Math.max(1,Math.ceil(Math.min(clock.step*1000,untilStep)-elapsed)));
         }catch(error){fault=String(error.message??error);paused=true;cancel();}
     }
-    function resume(){if(!paused)return;paused=false;if(interpolatePoses)poseEpoch++;if(engine.input instanceof SimulationInput)engine.input.clear();if(engine.physicsPresentation instanceof PhysicsPresentation)engine.physicsPresentation.reset();engine.clock.rebase();tick();}
-    function pause(){paused=true;if(interpolatePoses)poseEpoch++;cancel();if(engine?.input instanceof SimulationInput)engine.input.clear();if(engine?.physicsPresentation instanceof PhysicsPresentation)engine.physicsPresentation.reset();engine?.clock.rebase();}
+    function resume(){
+        if(!paused)return;
+        paused=false;
+        if(interpolatePoses)poseEpoch++;
+        if(engine.input instanceof SimulationInput)engine.input.clear();
+        if(engine.physicsPresentation instanceof PhysicsPresentation)engine.physicsPresentation.reset();
+        engine.clock.rebase();
+        stepCount=stepSum=stepP95At=0;stepP95=null;stepSamples.fill(0);
+        tick();
+    }
+    function pause(){
+        paused=true;
+        engine?.physics.parallelContacts?.close();
+        if(interpolatePoses)poseEpoch++;
+        cancel();
+        if(engine?.input instanceof SimulationInput)engine.input.clear();
+        if(engine?.physicsPresentation instanceof PhysicsPresentation)engine.physicsPresentation.reset();
+        engine?.clock.rebase();
+    }
     // A flag relates this sample to the previous captured fixed step, not to
     // a second clock. Cuts, wraparound, skipped steps and unsupported motion
     // types deliberately snap. No extra animation sampling during simulation.
@@ -280,9 +345,28 @@ export function createSimulationEndpoint(post) {
                 if(!authored&&typeof module?.configureSimulation!=='function')throw Error('Expected trusted configureSimulation export');
                 if(authored&&module&&typeof module.registerSimulationScripts!=='function')throw Error('Expected trusted registerSimulationScripts export');
                 const world=new World({retireGuids:true}),clock=new Clock({...message.clock,fps:0});
-                engine={world,root:world.root,clock,physics:new Physics(world),animation:new AnimationSystem(world),camera:null,fixedSystems:new Set(),createActant:name=>world.createActant(name),get time(){return clock.current;}};
+                engine={
+                    world,
+                    root:world.root,
+                    clock,
+                    physics:new Physics(world,{autoSleep:clock.bestEffort}),
+                    animation:new AnimationSystem(world),
+                    camera:null,
+                    fixedSystems:new Set(),
+                    createActant:name=>world.createActant(name),
+                    get time(){
+                        return clock.current;
+                    }
+                };
+                if(createContactWorker&&message.options?.parallelContactAdmission){
+                    engine.physics.parallelContacts=new ParallelContacts(message.options.parallelContactAdmission,createContactWorker);
+                }
                 engine.scripts=new ScriptSystem(engine);
-                if(message.options?.remoteAudio===true){if(!authored)throw Error('Remote audio requires authored scene');engine.remoteAudio=true;engine.audio=new AudioClipCommands(world,a=>trackAudioEntry(audioEntry(a)));}
+                if(message.options?.remoteAudio===true){
+                    if(!authored)throw Error('Remote audio requires authored scene');
+                    engine.remoteAudio=true;
+                    engine.audio=new AudioClipCommands(world,a=>trackAudioEntry(audioEntry(a)));
+                }
                 if(interpolatePoses)engine.animation.retainLocalTRS=true;
                 if(message.options?.remoteInput===true){
                     if(!authored)throw Error('Remote input requires authored scene');
@@ -305,7 +389,10 @@ export function createSimulationEndpoint(post) {
                     installAssets(assets,stageAssets(assets,message.options?.renderAssets??[],models));
                     const deferred=runtimePrefabSelection(message.options?.deferredPrefabs);
                     if(message.options?.prefabs?.length||deferred.length){
-                        engine.scenes.setPrefabCatalog(message.options?.prefabs??[],assets,{deferred,request:id=>{if(prefabRequest!==null)throw Error('Worker prefab request already pending');prefabRequest=id;}});
+                        engine.scenes.setPrefabCatalog(message.options?.prefabs??[],assets,{deferred,request:id=>{
+                            if(prefabRequest!==null)throw Error('Worker prefab request already pending');
+                            prefabRequest=id;
+                        }});
                     }
                     engine.scenes.load(message.scene,{assets,prepareScripts:true,validateGameplay:true});
                     targets=[...world.actants.values()].filter(a=>a!==world.root);
@@ -320,7 +407,15 @@ export function createSimulationEndpoint(post) {
                         const render=!getGLBSourceIdentity(a)&&a.getComponent('render')?captureWorkerRender(a.getComponent('render'),engine.workerRenderAssets):undefined;
                         const source=getGLBSourceIdentity(a);
                         const light=!source?a.getComponent('light'):undefined;
-                        return [a,{parent:a.parent,native:!!source,nativeRoot:source?world.guids.get(source.rootGuid):null,components:[...a.components],...(render?{render}:{}),...(light?{light:captureWorkerLight(light),lightOrder:lightOrders.get(light)}:{}),camera:!source&&!!a.getComponent('camera')}];
+                        return [a,{
+                            parent:a.parent,
+                            native:!!source,
+                            nativeRoot:source?world.guids.get(source.rootGuid):null,
+                            components:[...a.components],
+                            ...(render?{render}:{}),
+                            ...(light?{light:captureWorkerLight(light),lightOrder:lightOrders.get(light)}:{}),
+                            camera:!source&&!!a.getComponent('camera')
+                        }];
                     }));
                     sceneRoot=engine.scenes.current;sceneRevision=world.revision;sceneDataRevision=world.componentDataRevision;
                 }else{
@@ -336,13 +431,23 @@ export function createSimulationEndpoint(post) {
                 // Native descendants keep their original hierarchy on the visual side.
                 // Local matrices avoid an inverse (and work with zero scale).
                 localMatrices=authored
-                    ?targets.map(a=>{const source=getGLBSourceIdentity(a);return !!source&&source.key!=='root';}):null;
+                    ?targets.map(usesLocalMatrix):null;
                 if(engine.physicsPresentation&&poseActors.length&&!combinedInterpolation)throw Error('Visual interpolation of skinned scenes requires consumer poses');
                 buildDeformationLayout(poseActors,authored);
                 engine.animation.update(0,engine.camera,{simulationHz:1/clock.step,deferRenderPoses:authored});
                 if(authored&&engine.camera?.getComponent('cameraController')?.target)updateCameraController(engine.camera,null,0,engine.physics);
                 if(!message.startPaused)resume();
-                post({id,ok:true,targets:describeTargets(),...(authored?{topologyRevision}:{}),fixedHz:1/clock.step,...(engine.input instanceof SimulationInput?{remoteInput:true}:{}),...(engine.physicsPresentation?{interpolatePhysics:true}:{}),...describePoses(),...describeMorphs()});
+                post({
+                    id,
+                    ok:true,
+                    targets:describeTargets(),
+                    ...(authored?{topologyRevision}:{}),
+                    fixedHz:1/clock.step,
+                    ...(engine.input instanceof SimulationInput?{remoteInput:true}:{}),
+                    ...(engine.physicsPresentation?{interpolatePhysics:true}:{}),
+                    ...describePoses(),
+                    ...describeMorphs()
+                });
             }else{
                 if(!targets)throw Error('Simulation not initialized');
                 if(fault&&type!=='close')throw Error(fault);
@@ -384,7 +489,7 @@ export function createSimulationEndpoint(post) {
                 }else if(type==='poll'){
                     validateSceneTopology();
                     if(message.sample!==undefined)acceptInput(message.sample);
-                    post({id,ok:true,timing:engine.clock.report(),paused,...topologyState(),...audioState(),...takeAudioCommands(),...takePrefabRequest()});
+                    post({id,ok:true,timing:timingReport(),paused,...(engine.physics.parallelContacts?{physicsParallel:engine.physics.parallelContacts.report()}:{}),...topologyState(),...audioState(),...takeAudioCommands(),...takePrefabRequest()});
                 }else if(type==='snapshot'){
                     const packStart=performance.now();
                     validateSceneTopology();
@@ -398,22 +503,33 @@ export function createSimulationEndpoint(post) {
                     const sampleVisual=visual&&(message.alpha!==undefined||!paused);
                     const audio=audioState();
                     try{
-                        const beginVisual=()=>{presentation.begin(alpha,clock.fixedFrame);if(engine.world.presentationEpoch)updateCameraController(engine.camera,null,0,engine.physics,presentation);};
+                        const beginVisual=()=>{
+                            presentation.begin(alpha,clock.fixedFrame);
+                            if(engine.world.presentationEpoch)updateCameraController(engine.camera,null,0,engine.physics,presentation);
+                        };
                         if(sampleVisual&&!combinedInterpolation)beginVisual();
 
                         const bytes=snapshotFloats*4;
-                        const buffer=message.buffer instanceof ArrayBuffer&&message.buffer.byteLength===bytes?message.buffer:new ArrayBuffer(bytes);
-                        const values=new Float32Array(buffer);
+                        const deltaRequested=Object.hasOwn(message,'deltaBase');
+                        if(deltaRequested&&message.deltaBase!==null&&(!Number.isSafeInteger(message.deltaBase)||message.deltaBase<=0))throw Error('Invalid snapshot base acknowledgement');
+                        const eligible=deltaRequested&&deltaEligible(bytes)&&deltaCooldown===0;
+                        const buffer=eligible&&deltaScratch?.byteLength===bytes?deltaScratch:message.buffer instanceof ArrayBuffer&&message.buffer.byteLength===bytes?message.buffer:new ArrayBuffer(bytes);
+                        deltaScratch=null;
+                        const values=new Float32Array(buffer),validatedPoses=poseTargets.length>1?new Map():null;
                         // Resolve any lazy pose before copying the matching world matrices.
                         for(const entry of poseTargets){
                             const {a,animator,skeleton,offset,joints,localOffset}=entry;
                             if(a.getComponent('animator')!==animator||!animator.enabled||animator.skeleton!==skeleton||!a.active&&!sceneShape)throw Error('Worker pose target changed');
                             if(!a.active){values.fill(0,offset,interpolatePoses?localOffset+joints*10+1:offset+joints*16);if(interpolatePoses)entry.previousSample=null;continue;}
                             const pose=engine.animation.getPose(a);
-                            if(!pose||pose.palette.length!==joints*16||!pose.palette.every(Number.isFinite))throw Error('Invalid worker pose');
+                            if(!pose||pose.palette.length!==joints*16)throw Error('Invalid worker pose');
+                            if(validatedPoses?.get(pose)!==skeleton){
+                                for(let i=0;i<pose.palette.length;i++)if(!Number.isFinite(pose.palette[i]))throw Error('Invalid worker pose');
+                                if(interpolatePoses&&!validLocalPose(skeleton,pose.localTRS))throw Error('Invalid worker local pose');
+                                validatedPoses?.set(pose,skeleton);
+                            }
                             values.set(pose.palette,offset);
                             if(interpolatePoses){
-                                if(!validLocalPose(skeleton,pose.localTRS))throw Error('Invalid worker local pose');
                                 values.set(pose.localTRS,localOffset);values[localOffset+joints*10]=Number(poseContinuous(entry));
                             }
                         }
@@ -425,13 +541,34 @@ export function createSimulationEndpoint(post) {
                             values.set(weights,offset);
                         }
                         const packMatrices=(offset,visual)=>{
-                            for(let i=0;i<targets.length;i++){
-                                const a=targets[i],o=offset+i*17,active=a.active;values[o]=active?1:0;
-                                if(active){const t=a.transform,matrix=visual?t.update():t.updateSimulation();values.set(localMatrices?.[i]?(visual&&t.presenting?t.presentationLocal??t.local:t.local):matrix,o+1);}
-                                else if(sceneShape)values.fill(0,o+1,o+17);
+                            // With no presentation epoch the combined visual block equals the exact block.
+                            if(combinedInterpolation&&visual&&!engine.world.presentationEpoch)values.copyWithin(offset,0,targets.length*17);
+                            else {
+                                // No gameplay callbacks run during this synchronous pack.
+                                // Consecutive siblings share the parent's activation chain.
+                                let parent, parentActive=true;
+                                for(let i=0,o=offset;i<targets.length;i++,o+=17){
+                                    const a=targets[i];
+                                    if(a.parent!==parent){parent=a.parent;parentActive=parent===null||parent.active;}
+                                    const active=!a.destroyed&&a.enabled&&parentActive;values[o]=active?1:0;
+                                    if(active){
+                                        const t=a.transform,presenting=visual&&t.presenting;
+                                        if(localMatrices?.[i]){
+                                            // Native descendants publish local TRS. Their world
+                                            // presentation matrix is only needed by a world consumer.
+                                            if(t.dirty)t.updateSimulation();
+                                            values.set(presenting?t.presentationLocal??t.local:t.local,o+1);
+                                        }else values.set(presenting?t.update():t.dirty?t.updateSimulation():t.world,o+1);
+                                    }
+                                    else if(sceneShape)values.fill(0,o+1,o+17);
+                                }
                             }
                             const c=sceneShape&&engine.camera?.active&&engine.camera.getComponent('camera');
-                            return c?.enabled?{guid:engine.camera.guid,target:cameraViewTarget(engine.camera,visual?engine.camera.transform.update():engine.camera.transform.updateSimulation(),!visual),projection:{near:c.near??.1,far:c.far??1000,fov:c.fov??60}}:null;
+                            return c?.enabled?{
+                                guid:engine.camera.guid,
+                                target:cameraViewTarget(engine.camera,visual?engine.camera.transform.update():engine.camera.transform.updateSimulation(),!visual),
+                                projection:{near:c.near??.1,far:c.far??1000,fov:c.fov??60}
+                            }:null;
                         };
                         const camera=packMatrices(0,sampleVisual&&!combinedInterpolation);
                         // Keep exact matrices and palettes together. A second, optional
@@ -442,15 +579,60 @@ export function createSimulationEndpoint(post) {
                             if(sampleVisual){beginVisual();visualCamera=packMatrices(visualMatrixOffset,true);}
                             else values.fill(0,visualMatrixOffset);
                         }
+                        let wire=buffer,encoding='full';
+                        const baseId=deltaId;
+                        if(eligible){
+                            const compatible=deltaBase?.byteLength===bytes&&message.deltaBase===deltaId&&deltaTopology===topologyRevision;
+                            const delta=compatible?encodeSnapshotDelta(deltaBase,buffer):null;
+                            if(delta){wire=delta;encoding='delta';deltaScratch=deltaBase;deltaBase=buffer;}
+                            else if(compatible){
+                                // Dense changes: return to recycled complete transfers
+                                // for eight captures before trying another keyframe.
+                                deltaBase=null;deltaCooldown=8;
+                            }else{
+                                if(deltaBase?.byteLength!==bytes)deltaBase=new ArrayBuffer(bytes);
+                                new Uint32Array(deltaBase).set(new Uint32Array(buffer));
+                            }
+                            deltaId=deltaBase?id:null;deltaTopology=deltaBase?topologyRevision:-1;
+                        }else{
+                            deltaBase=null;deltaId=null;deltaTopology=-1;
+                            deltaCooldown=deltaRequested&&deltaEligible(bytes)?Math.max(0,deltaCooldown-1):0;
+                        }
+                        const transport=deltaRequested?{
+                            snapshotEncoding:encoding,
+                            snapshotLength:bytes,
+                            snapshotBaseReady:deltaBase!==null,
+                            deltaWorkerBytes:(deltaBase?.byteLength??0)+(deltaScratch?.byteLength??0),
+                            ...(encoding==='delta'?{snapshotBase:baseId}:{})
+                        }:{};
                         const packedAt=performance.now();
-                        post({id,ok:true,buffer,timing:engine.clock.report(),metrics:metrics?.()??null,...(sceneShape?{camera}:{}),paused,...(visual?{visual:true,alpha}:{}),...(visualCamera!==undefined?{visualCamera}:{}),...(interpolatePoses?{poseEpoch}:{}),capturedAt:performance.timeOrigin+packedAt,packMs:packedAt-packStart,...topologyState(),...audio,...takeAudioCommands(),...takePrefabRequest()},[buffer]);
+                        post({
+                            id,
+                            ok:true,
+                            buffer:wire,
+                            ...transport,
+                            timing:timingReport(),
+                            metrics:metrics?.()??null,
+                            ...(engine.physics.parallelContacts?{physicsParallel:engine.physics.parallelContacts.report()}:{}),
+                            ...(sceneShape?{camera}:{}),
+                            paused,
+                            ...(visual?{visual:true,alpha}:{}),
+                            ...(visualCamera!==undefined?{visualCamera}:{}),
+                            ...(interpolatePoses?{poseEpoch}:{}),
+                            capturedAt:performance.timeOrigin+packedAt,
+                            packMs:packedAt-packStart,
+                            ...topologyState(),
+                            ...audio,
+                            ...takeAudioCommands(),
+                            ...takePrefabRequest()
+                        },[wire]);
                     }finally{if(sampleVisual)presentation.end();}
                 }else if(type==='step'){
                     if(!paused)throw Error('Pause simulation before stepping');
                     engine.clock.rebase();
                     try{engine.clock.tick(performance.now(),step,()=>{},{manualFrame:true,canStep:engine.clock.timeScale===1?()=>false:undefined});}
                     catch(error){fault=String(error.message??error);throw error;}
-                    post({id,ok:true,paused,timing:engine.clock.report()});
+                    post({id,ok:true,paused,timing:timingReport()});
                 }else if(type==='pause'||type==='resume'){
                     if(type==='pause')pause();else resume();
                     post({id,ok:true,paused});
@@ -461,9 +643,22 @@ export function createSimulationEndpoint(post) {
         }catch(error){post({id,ok:false,error:String(error.message??error)});}
     }
     function dispose(){
-        if(closed)return;closed=true;pause();
-        try{engine?.scenes?.dispose();}finally{
-            try{engine?.scripts.dispose();}finally{engine=null;targets=null;metrics=null;poseTargets=[];morphTargets=[];audioActors=[];audioByActor.clear();sceneShape=null;sceneRoot=null;localMatrices=null;}
+        if(closed)return;closed=true;pause();deltaBase=deltaScratch=null;deltaId=null;
+        try{engine?.physics.parallelContacts?.close();engine?.scenes?.dispose();}finally{
+            try{
+                engine?.scripts.dispose();
+            }finally{
+                engine=null;
+                targets=null;
+                metrics=null;
+                poseTargets=[];
+                morphTargets=[];
+                audioActors=[];
+                audioByActor.clear();
+                sceneShape=null;
+                sceneRoot=null;
+                localMatrices=null;
+            }
         }
     }
     return {receive,dispose};

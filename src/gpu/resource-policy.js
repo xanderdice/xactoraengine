@@ -1,5 +1,16 @@
 // Advisory budgets for tracked allocations, not a measurement of physical VRAM.
 const MiB=1048576;
+const CONSTRAINED_MEMORY_GB=4;
+const CONSTRAINED_LOGICAL_CORES=4;
+const MIN_PARALLEL_CORES=6;
+const MIN_PARALLEL_MEMORY_GB=4;
+
+// Uploads use either constraint; the initial light quality profile requires both.
+export function isConstrainedHardware(memoryHint,cores,match='either') {
+ const limitedMemory=memoryHint>0&&memoryHint<=CONSTRAINED_MEMORY_GB;
+ const limitedCPU=cores>0&&cores<=CONSTRAINED_LOGICAL_CORES;
+ return match==='both' ? limitedMemory&&limitedCPU : limitedMemory||limitedCPU;
+}
 const profiles=['auto','performance','balanced','realistic','manual'];
 export function resourcePlan(profile='auto',memoryHint=globalThis.navigator?.deviceMemory){
  if(!profiles.includes(profile))throw Error('Perfil de calidad inválido');
@@ -23,7 +34,28 @@ export class ResourcePolicy {
   if(!Number.isSafeInteger(next)||next<0)throw Error('Invalid import reservation');
   if(delta>0&&next>(decoded?this.decodedImportBudget():this.streamingSourceBudget()))throw Error(decoded?'GLB aggregate decoded budget exceeded':'GLB aggregate input budget exceeded');
   this[key]=next;
+  this.refreshPhysicsAdmission();
  }
+ // One admission signal for the authoritative scene Worker. No new hardware
+ // requirement: lack of isolation or memory hints keeps the serial solver.
+ openPhysicsAdmission(cores,resourceWorkers=0){
+  if(globalThis.crossOriginIsolated!==true||typeof SharedArrayBuffer!=='function'||this.physicsControl)return null;
+  if(physicsWorkerPlan({cores,memoryHint:this.memoryHint,availableBytes:4*MiB,requiredBytes:1}).lanes!==2)return null;
+  const control=new Int32Array(new SharedArrayBuffer(4));
+  this.physicsControl=control;this.physicsCores=cores;this.physicsAdmissionInputs=null;this.refreshPhysicsAdmission(resourceWorkers);
+  return control;
+ }
+ refreshPhysicsAdmission(resourceWorkers=this.physicsResourceWorkers??0){
+  if(!this.physicsControl)return;
+  this.physicsResourceWorkers=resourceWorkers;
+  const availableBytes=Math.max(0,Math.min(4*MiB,this.streamingSourceBudget(this.pendingImportBytes),this.decodedImportBudget()-this.pendingDecodedBytes));
+  const competing=resourceWorkers+Number(this.pendingImportBytes>0||this.pendingDecodedBytes>0),previous=this.physicsAdmissionInputs;
+  if(previous&&previous.cores===this.physicsCores&&previous.memoryHint===this.memoryHint&&previous.competing===competing&&previous.availableBytes===availableBytes)return;
+  const plan=physicsWorkerPlan({cores:this.physicsCores,memoryHint:this.memoryHint,resourceWorkers:competing,availableBytes,requiredBytes:1});
+  this.physicsAdmissionInputs={cores:this.physicsCores,memoryHint:this.memoryHint,competing,availableBytes};
+  const admitted=plan.lanes===2?availableBytes:0;if(Atomics.load(this.physicsControl,0)!==admitted)Atomics.store(this.physicsControl,0,admitted);
+ }
+ closePhysicsAdmission(control){if(control&&this.physicsControl===control){Atomics.store(control,0,0);this.physicsControl=null;this.physicsAdmissionInputs=null;}}
  // A short revisit window (ten existing 100 ms visibility refresh intervals).
  // Cold pages consume the existing streaming allowance, never an extra budget.
  streamingCacheTTL(){return 1000;}
@@ -35,3 +67,14 @@ export class ResourcePolicy {
 }
 export const alignedBytes=n=>Math.ceil(n/4)*4;
 export const staticLODBytes=g=>alignedBytes(g.vertices.byteLength)+alignedBytes(g.indices.byteLength)+(g.uv2?alignedBytes(g.uv2.byteLength):0);
+// A lane includes the simulation coordinator;
+// leave CPU capacity for Main/browser and avoid competing resource workers.
+// Explicit transfer/trace bytes are not a measurement of worker heap/RAM.
+export function physicsWorkerPlan({cores,memoryHint,resourceWorkers=0,availableBytes,requiredBytes}){
+ if(!Number.isSafeInteger(resourceWorkers)||resourceWorkers<0||!Number.isSafeInteger(availableBytes)||availableBytes<0||!Number.isSafeInteger(requiredBytes)||requiredBytes<1)throw Error('Invalid physics worker budget');
+ let reason='admitted';
+ if(availableBytes<requiredBytes)reason='explicit-byte-budget';
+ else if(!Number.isFinite(cores)||cores<MIN_PARALLEL_CORES||!Number.isFinite(memoryHint)||memoryHint<MIN_PARALLEL_MEMORY_GB)reason='hardware-hint';
+ else if(resourceWorkers>0||cores-resourceWorkers<MIN_PARALLEL_CORES)reason='resource-contention';
+ return {lanes:reason==='admitted'?2:1,reason,cores:cores??null,memoryHint:memoryHint??null,resourceWorkers,availableBytes,requiredBytes};
+}

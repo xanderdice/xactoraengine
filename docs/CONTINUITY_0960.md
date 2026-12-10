@@ -1,3 +1,0 @@
-# Continuidad 0.9.60
-
-Base 0.9.59 ZIP SHA-256 e11db7ab7db2c78ddcaf9338ddecad2d56de73e2692e825a3071fc892062e2c1, 450 entradas. Auditoría nativa de 0.9.59 aprobada dos veces. 0.9.60 cambia únicamente la API pública y documentación, no el comportamiento de render/gameplay. Ver EDITOR_0960.md y README. Clase `xactoraengine`, alias `Engine`, init asíncrono compartido, entrada clásica opcional. 844 Node y 255 sintaxis aprobados. Chromium puente de módulos y logo aprobados; pruebas DOM hasta final sin errores reportados. Auditoría WebGPU nativa de 0.9.60 pendiente. Próximo touch y locomoción, sin retomar prefabs vinculados ni ejecutar JS authored. START 8918, ZIP sin validation/.

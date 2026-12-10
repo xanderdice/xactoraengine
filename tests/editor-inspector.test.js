@@ -91,3 +91,45 @@ test('component clipboard rejects an incompatible target before publishing any c
     const camera=captureSceneComponent('cameraController',a.getComponent('cameraController'),context.assets);
     assert.throws(()=>pasteCommonComponent([b,c],'cameraController',camera,context),/no compatible/);assert.equal(b.getComponent('cameraController'),undefined);
 });
+
+test('optional property clear removes authored keys, preserves identity and validates before publishing',()=>{
+    const world=new World(),a=world.createActant(),b=world.createActant(),context={assets:new Map()};
+    const first=a.addComponent('camera',{fov:75,near:.1}),second=b.addComponent('camera',{fov:90,near:.2});
+    patchCommonComponent([a,b],'camera','fov',undefined,context);
+    assert.equal(a.getComponent('camera'),first);assert.equal(b.getComponent('camera'),second);
+    assert.equal(Object.hasOwn(first,'fov'),false);assert.equal(Object.hasOwn(second,'fov'),false);
+    assert.equal(Object.hasOwn(captureSceneComponent('camera',first,context.assets),'fov'),false);
+    const revision=world.revision;assert.throws(()=>patchCommonComponent([a,b],'camera','enabled',undefined,context),/enabled/);assert.equal(world.revision,revision);
+    assert.equal(first.enabled,true);assert.equal(second.enabled,true);
+    // Absent axes use the existing inspector suggestions, while authored axes survive.
+    b.updateComponent('camera',{target:[4,5,6]});
+    patchCommonComponent([a,b],'camera','target',2,context,0);
+    assert.deepEqual(first.target,[2,0,10]);assert.deepEqual(second.target,[2,5,6]);
+    patchCommonComponent([a,b],'camera','target',undefined,context);
+    assert.equal(Object.hasOwn(first,'target'),false);assert.equal(Object.hasOwn(second,'target'),false);
+    a.addComponent('light',{type:'point',castShadows:false,intensity:0});
+    const light=a.getComponent('light');assert.equal(describeComponent('light',light).find(p=>p.key==='castShadows').present,true);
+    assert.equal(describeComponent('light',light).find(p=>p.key==='intensity').present,true);
+    assert.throws(()=>componentPatch(a,'light','type',undefined,context),/light type/);assert.equal(light.type,'point');
+});
+
+
+test('every authored component uses the same enabled contract and retains its identity and data',()=>{
+    const world=new World(),mesh={},material={},assets=new Map([['mesh',mesh],['mat',material]]),renderer={meshes:new Set([mesh]),materials:new Set([material])},context={assets,renderer};
+    for(const type of Object.keys(sceneComponentSchemas)){
+        assert.match(type,/^[a-z][a-zA-Z0-9]*$/);
+        const a=world.createActant(type),b=world.createActant(type);
+        const first=a.addComponent(type,componentDefaults(type,assets,renderer)),second=b.addComponent(type,componentDefaults(type,assets,renderer));
+        const recipe=captureSceneComponent(type,first,assets);
+        patchCommonComponent([a,b],type,'enabled',false,context);
+        assert.equal(a.getComponent(type),first);assert.equal(b.getComponent(type),second);
+        assert.equal(a.enabled,true);assert.equal(b.enabled,true);
+        assert.ok(![...world.query(type)].includes(first));assert.ok(![...world.query(type)].includes(second));
+        assert.deepEqual(captureSceneComponent(type,first,assets),{...recipe,enabled:false});
+        patchCommonComponent([a,b],type,'enabled',true,context);
+        assert.ok([...world.query(type)].includes(first));assert.ok([...world.query(type)].includes(second));
+        assert.deepEqual(captureSceneComponent(type,first,assets),recipe);
+    }
+    const a=world.createActant(),rb=a.addComponent('rigidbody',{type:'dynamic',enabled:false});a.addComponent('character',componentDefaults('character',assets,renderer));
+    assert.throws(()=>componentPatch(a,'rigidbody','enabled',true,context),/cannot both be enabled/);assert.equal(rb.enabled,false);
+});

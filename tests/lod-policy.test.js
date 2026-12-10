@@ -44,7 +44,7 @@ test('LOD GPU parameters update only when policy or projection changes; debug bi
  const pipeline={getBindGroupLayout(){return {};}};
  const r={batches:new Map([[1,batch]]),height:720,proj:new Float32Array(16),instanceStride:112,lightBuffer:{},cameraBuffer:{},pipeline,resources:{buffer:makeBuffer,release(){}},device:{limits:{minStorageBufferOffsetAlignment:256,maxStorageBufferBindingSize:100000,maxBufferSize:100000},createBindGroup(g){return g;},queue:{writeBuffer(b,o,data){writes.push({label:b.label,data:data.slice(0)});}}}};r.proj[5]=1.73;
  const lod=new LODManager(r);lod.pipeline=pipeline;lod.debugBuffers=LOD_COLORS.map((_,i)=>({id:i}));lod.prepare();assert.equal(writes.length,1);assert.equal(batch.lod.groups[3].entries[4].resource.buffer.id,4);assert.equal(batch.lod.groups[2].entries[4].resource.buffer.id,2);assert.equal(new Uint32Array(writes[0].data)[7],1);
- lod.prepare();assert.equal(writes.length,1);lod.configure({profile:'performance'});lod.prepare();assert.equal(writes.length,2);r.height=1080;lod.prepare();assert.equal(writes.length,3);
+ batch.lod.cacheFrame=5;lod.prepare();assert.equal(writes.length,1);assert.equal(batch.lod.cacheFrame,5);lod.configure({profile:'performance'});lod.prepare();assert.equal(writes.length,2);assert.equal(batch.lod.cacheFrame,-1);batch.lod.cacheFrame=6;r.height=1080;lod.prepare();assert.equal(writes.length,3);assert.equal(batch.lod.cacheFrame,-1);
 });
 
 test('LOD shader passes named booleans to select, avoiding WGSL template-list ambiguity',async()=>{
@@ -67,4 +67,20 @@ test('ordered LOD is a separate lazy pipeline with compatible layout and five bu
  const lod=new LODManager(r),compile=async(source,label)=>{sources.push({source,label});return {};};await lod.init(compile);assert.equal(descriptors.length,1);assert.doesNotMatch(sources[0].source,/orderedCounts/);
  lod.orderedPipeline=await lod.prepareOrdered(compile);assert.equal(descriptors[1].layout,descriptors[0].layout);assert.equal(descriptors[1].compute.entryPoint,'orderedMain');assert.match(sources[1].source,/array<u32,5>/);assert.match(sources[1].source,/at\[level\]/);assert.match(sources[1].source,/packed:array<u32,4>/);assert.match(sources[1].source,/orderedOffsets\(lane,counts,params.levels\)/);
  const calls=[],b={items:Array(129).fill({}),lod:{args:{},spec:{meshes:[{},{},{},{},{}]}}};r.batches=new Map([[0,b]]);const encoder={clearBuffer(){},beginComputePass:()=>({setPipeline(p){calls.push(p.compute.entryPoint);},setBindGroup(){},dispatchWorkgroups(n){calls.push(n);},end(){}})};r.stableVisibility=false;lod.render(encoder);r.stableVisibility=true;lod.render(encoder);assert.deepEqual(calls,['main',3,'orderedMain',1]);calls.length=0;r.batches.set(1,{...b,items:[{}]});lod.render(encoder);assert.deepEqual(calls,['orderedMain',1,'main',1]);
+});
+
+test('LOD reuses submitted frustum buckets only while camera, instance data and policy match',()=>{
+ const r={batches:new Map(),cameraF:new Float32Array(44),occlusion:{active:false},culling:true,stableVisibility:false,renderSerial:0};
+ const lod=new LODManager(r),mesh={indexCount:12},make=()=>({items:[{}],lod:{args:{},spec:{meshes:[mesh,mesh]},groups:[{},{}]}}),a=make(),b=make();r.batches.set(1,a);r.batches.set(2,b);lod.pipeline={};
+ let clears=0,dispatches=0,passes=0,draws=0;const pass={setPipeline(){},setBindGroup(){},dispatchWorkgroups(){dispatches++;},setVertexBuffer(){},setIndexBuffer(){},drawIndexedIndirect(){draws++;},end(){}};
+ const enc={clearBuffer(){clears++;},beginComputePass(){passes++;return pass;}};
+ function frame(submit=true){r.renderSerial++;clears=dispatches=passes=draws=lod.dispatches=lod.cachedBatches=lod.drawCalls=lod.drawnBatches=0;lod.render(enc);for(const batch of r.batches.values())lod.draw(pass,batch);if(submit)lod.submitted();return [dispatches,clears,passes,lod.cachedBatches,lod.drawnBatches,draws];}
+ assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(),[0,0,0,2,2,4]);assert.deepEqual(frame(),[0,0,0,2,2,4]);
+ a.lod.cacheFrame=-1;assert.deepEqual(frame(),[1,2,1,1,2,4]);
+ r.cameraF[3]=1;assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(),[0,0,0,2,2,4]);
+ r.culling=false;assert.deepEqual(frame(),[2,4,1,0,2,4]);
+ r.occlusion.active=true;assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(),[2,4,1,0,2,4]);r.occlusion.active=false;
+ assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(false),[0,0,0,2,2,4]);assert.deepEqual(frame(),[2,4,1,0,2,4]);
+ r.cameraF[0]=NaN;assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(),[2,4,1,0,2,4]);r.cameraF[0]=0;
+ assert.deepEqual(frame(),[2,4,1,0,2,4]);lod.cache=false;assert.deepEqual(frame(),[2,4,1,0,2,4]);
 });

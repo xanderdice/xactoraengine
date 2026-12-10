@@ -1,3 +1,0 @@
-# Continuidad 0.9.88
-
-Leer AGENTS.md (solo lectura), CODING_RULES.md, COORDINATES.md, EDITOR_0988.md, ROADMAP_1_0.md, PROJECT_DECISIONS_HISTORY.md, README y CHANGELOG. Base 0.9.87 aprobada físicamente. 0.9.88 consolida empaquetado de instancias, predicado de oclusión y clasificación de batches, sin alterar buffers ni rangos de subida. Benchmark y límites en EDITOR_0988.md. Pendiente GPU física 0.9.88 (START.bat 8918, Ayuda → Auditar editor). ZIP sin validation/, AGENTS.md byte por byte. Backlog general abierto: consolidación semántica/UI, residencia/streaming CPU/GPU, gameplay/API, integración de juego y gates móviles. No iniciar cambios sujetos a autorización específica sin cumplir AGENTS.md.

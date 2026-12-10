@@ -99,3 +99,29 @@ test('scene diagnostic waits for exact timestamp, preserves settings and disting
   assert.equal(p.interval,600);assert.equal(p.last,20);assert.equal(popped,1);
  }
 });
+
+test('pure frustum cache reuses submitted ordered output and invalidates camera, instance, sampling and queue gaps',()=>{
+ const batch={items:[{},{}],args:{},material:{alphaMode:'opaque'},visibilityFrame:-1},r=Object.create(Renderer.prototype),calls=[];
+ Object.assign(r,{batches:new Map([[1,batch]]),opaqueBatches:[batch],cameraF:new Float32Array(44),occlusion:{active:false},culling:true,orderedTransparency:false,stableVisibility:true,orderedCompute:{},compute:{},renderSerial:1,dispatchVisibility(_e,_p,_g,include){const n=[...this.batches.values()].filter(include).length;calls.push(n);return n;}});
+ const frame=()=>{r.cull({});r.visibilitySubmittedFrame=r.renderSerial++;};
+ frame();frame();assert.deepEqual(calls,[1,0]);assert.equal(r.visibilityCachedBatches,1);batch.visibilityFrame=-1;frame();r.cameraF[20]=1;frame();r.sampleThisFrame=true;frame();r.sampleThisFrame=false;frame();r.renderSerial++;frame();assert.deepEqual(calls,[1,0,1,1,1,0,1]);
+});
+
+
+test('local light uploads reuse only an exact successfully uploaded prefix and retry on invalidation',()=>{
+    globalThis.GPUBufferUsage={STORAGE:1,COPY_DST:2};
+    const world=new World(),camera=world.createActant('cam');camera.addComponent('camera',{target:[0,0,1],far:100});
+    const add=()=>{const e=world.createActant('light');e.transform.setPosition(0,0,4);e.addComponent('light',{type:'point',color:[.25,.5,.75],intensity:2,range:4});return e;};
+    const first=add(),second=add(),data=new ArrayBuffer(288),writes=[];let fail=false,slot=1;
+    const r=Object.assign(Object.create(Renderer.prototype),{clearColor:[0,0,0,1],environment:{enabled:false,background:false,prepare(){}},fog:{enabled:false},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32),cameraBuffer:{},lightBuffer:{},shadows:{begin(){},register(){return slot;}},stats:{},lightCulling:false,culling:true,batches:new Map(),resources:{buffer(){return {};},release(){}},device:{queue:{writeBuffer(buffer,_offset,payload,start,length){if(buffer!==r.lightBuffer)return;if(fail)throw Error('upload failed');writes.push(new Uint32Array(payload.buffer,payload.byteOffset+start*4,length).slice());}}}});
+    const frame=()=>{r.updateCamera(camera);return r.localLightUploadBytes;};
+    assert.equal(frame(),128);assert.equal(frame(),0);assert.equal(writes.length,1);
+    camera.transform.setPosition(1,0,0);assert.equal(frame(),0);
+    const light=first.getComponent('light');light.color[0]=-.0;assert.equal(frame(),128);light.color[0]=0;assert.equal(frame(),128);assert.equal(frame(),0);
+    slot=2;assert.equal(frame(),128);assert.equal(writes.at(-1)[14],0x40000000);assert.equal(frame(),0);
+    second.setComponentEnabled('light',false);assert.equal(frame(),0);second.setComponentEnabled('light',true);assert.equal(frame(),128);
+    add();assert.equal(frame(),192);assert.equal(frame(),0);assert.equal(r.lightData.length,64);
+    light.intensity=3;fail=true;assert.throws(frame,/upload failed/);fail=false;assert.equal(frame(),192);assert.equal(frame(),0);
+    assert.deepEqual(writes.at(-1),new Uint32Array(r.lightData.buffer,0,48));
+    first.setComponentEnabled('light',false);assert.equal(frame(),128);assert.equal(frame(),0);
+});

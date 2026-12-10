@@ -1,4 +1,4 @@
-import {multiply,composeQuatTRS as matrix,slerpQuat} from '../core/math.js';
+import {multiply,composeQuatTRS as matrix,slerpQuat,matrixScaleBound} from '../core/math.js';
 
 // Asset data is copied once and held privately. Poses are model-space, not world-space.
 const rigs=new WeakMap(), clips=new WeakMap(), plans=new WeakMap();
@@ -11,11 +11,11 @@ function inverseAffine(m,out){const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=
     if(!out.every(Number.isFinite))throw Error('Invalid inverse bind matrix');
 }
 function modelMatrices(r,trs,out=new Float32Array(r.count*16),local=new Float32Array(16)){
-    for(let j=0;j<r.count;j++){const k=j*10,dst=out.subarray(j*16,j*16+16);matrix(trs,k,local);const parent=r.parents[j];if(parent<0)dst.set(local);else multiply(out.subarray(parent*16,parent*16+16),local,dst);}return out;
+    for(let j=0;j<r.count;j++){const k=j*10,a=j*16,parent=r.parents[j];matrix(trs,k,local);if(parent<0)out.set(local,a);else multiply(out,local,out,parent*16,0,a);}return out;
 }
 export function createSkeleton(joints,{inverseBindMatrices}={}){if(!Array.isArray(joints)||!joints.length||joints.length>256)throw Error('Skeleton needs 1–256 joints');const count=joints.length,parents=new Int16Array(count),rest=new Float32Array(count*10),names=new Set();
     for(let j=0;j<count;j++){const b=joints[j],parent=b.parent??-1,name=b.name??`joint${j}`;if(!Number.isInteger(parent)||parent< -1||parent>=j||typeof name!=='string'||!name||names.has(name))throw Error('Invalid skeleton hierarchy/name');names.add(name);parents[j]=parent;rest.set(vector(b.translation??[0,0,0],3,'translation'),j*10);rest.set(unit(vector(b.rotation??[0,0,0,1],4,'rotation')),j*10+3);rest.set(vector(b.scale??[1,1,1],3,'scale'),j*10+7);}
-    const r={count,parents,rest},bind=modelMatrices(r,rest),inverse=new Float32Array(count*16);for(let j=0;j<count;j++)inverseAffine(bind.subarray(j*16,j*16+16),inverse.subarray(j*16,j*16+16));if(inverseBindMatrices!==undefined){if(inverseBindMatrices.length!==count*16||!Array.from(inverseBindMatrices).every(x=>Number.isFinite(x)&&Number.isFinite(Math.fround(x))))throw Error('Invalid inverse bind matrices');inverse.set(inverseBindMatrices);}r.inverse=inverse;r.bind=bind;r.bindPalette=new Float32Array(bind.length);for(let j=0;j<count;j++){const k=j*16;multiply(bind.subarray(k,k+16),inverse.subarray(k,k+16),r.bindPalette.subarray(k,k+16));}
+    const r={count,parents,rest},bind=modelMatrices(r,rest),inverse=new Float32Array(count*16);for(let j=0;j<count;j++)inverseAffine(bind.subarray(j*16,j*16+16),inverse.subarray(j*16,j*16+16));if(inverseBindMatrices!==undefined){if(inverseBindMatrices.length!==count*16||!Array.from(inverseBindMatrices).every(x=>Number.isFinite(x)&&Number.isFinite(Math.fround(x))))throw Error('Invalid inverse bind matrices');inverse.set(inverseBindMatrices);}r.inverse=inverse;r.bind=bind;r.bindPalette=new Float32Array(bind.length);for(let j=0;j<count;j++){const k=j*16;multiply(bind,inverse,r.bindPalette,k,k,k);}
     const asset=Object.freeze({jointCount:count,names:Object.freeze([...names]),byteLength:parents.byteLength+rest.byteLength+inverse.byteLength+bind.byteLength+r.bindPalette.byteLength});rigs.set(asset,r);return asset;
 }
 const channels={translation:[0,3],rotation:[3,4],scale:[7,3]};
@@ -55,8 +55,8 @@ function sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend,depth=0){
  return {trs,moving,tracksEvaluated};
 }
 export function samplePose(skeleton,clip=null,time=0,{loop=true,jointPlan=null,blend=null,retainLocalTRS=false}={}){const r=rigs.get(skeleton);if(!r||clip&&(!clips.has(clip)||clip.skeleton!==skeleton)||jointPlan&&(!plans.has(jointPlan)||jointPlan.skeleton!==skeleton))throw Error('Incompatible skeleton/clip/plan');
-    const {trs,moving,tracksEvaluated}=sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend),model=r.bind.slice(),palette=r.bindPalette.slice(),local=new Float32Array(16);let bonesEvaluated=0;
-    for(const j of moving??[]){const k=j*10,a=j*16,dst=model.subarray(a,a+16),parent=r.parents[j];matrix(trs,k,local);if(parent<0)dst.set(local);else multiply(model.subarray(parent*16,parent*16+16),local,dst);multiply(dst,r.inverse.subarray(a,a+16),palette.subarray(a,a+16));bonesEvaluated++;}
+    const {trs,moving,tracksEvaluated}=sampleLocal(r,skeleton,clip,time,loop,jointPlan,blend),allMoving=moving?.length===r.count,model=allMoving?new Float32Array(r.bind.length):r.bind.slice(),palette=allMoving?new Float32Array(r.bindPalette.length):r.bindPalette.slice(),local=new Float32Array(16);let bonesEvaluated=0;
+    for(const j of moving??[]){const k=j*10,a=j*16,parent=r.parents[j];matrix(trs,k,local);if(parent<0)model.set(local,a);else multiply(model,local,model,parent*16,0,a);multiply(model,r.inverse,palette,a,a,a);bonesEvaluated++;}
     const pose={model,palette,byteLength:model.byteLength+palette.byteLength,bonesEvaluated,tracksEvaluated};
     if(retainLocalTRS){pose.localTRS=trs;pose.byteLength+=trs.byteLength;}
     return Object.freeze(pose);}
@@ -64,10 +64,14 @@ export function samplePose(skeleton,clip=null,time=0,{loop=true,jointPlan=null,b
 // Interpolate sampled local TRS, never already-composed skin matrices. The
 // consumer needs the existing skeleton and bind data, but no Animator or clip.
 export function continuousPoseClip(clip){return clips.get(clip)?.continuous===true;}
-export function validLocalPose(skeleton,trs){
+export function validLocalPose(skeleton,trs,start=0,end=trs?.length){
     const r=rigs.get(skeleton);
-    if(!r||!(trs instanceof Float32Array)||trs.length!==r.count*10||!trs.every(Number.isFinite))return false;
-    for(let k=0;k<trs.length;k+=10)if(Math.abs(Math.hypot(trs[k+3],trs[k+4],trs[k+5],trs[k+6])-1)>1e-4)return false;
+    if(!r||!(trs instanceof Float32Array)||!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>trs.length||end-start!==r.count*10)return false;
+    for(let k=start;k<end;k++)if(!Number.isFinite(trs[k]))return false;
+    for(let k=start;k<end;k+=10){const x=trs[k+3],y=trs[k+4],z=trs[k+5],w=trs[k+6];
+        if(x===0&&y===0&&z===0&&(w===1||w===-1))continue;
+        if(Math.abs(Math.hypot(x,y,z,w)-1)>1e-4)return false;
+    }
     return true;
 }
 // Workspace belongs to the visual binding and is reused. Sign changes in
@@ -80,8 +84,8 @@ export function interpolatePosePalette(skeleton,before,after,alpha,palette,work)
     trs.set(after);
     for(let k=0;k<trs.length;k+=10)blendJoint(trs,before,k,alpha);
     modelMatrices(r,trs,model,local);
-    for(let j=0;j<r.count;j++){const k=j*16;multiply(model.subarray(k,k+16),r.inverse.subarray(k,k+16),palette.subarray(k,k+16));}
-    if(!palette.every(Number.isFinite))throw Error('Invalid interpolated skin palette');
+    for(let j=0;j<r.count;j++){const k=j*16;multiply(model,r.inverse,palette,k,k,k);}
+    for(let i=0;i<palette.length;i++)if(!Number.isFinite(palette[i]))throw Error('Invalid interpolated skin palette');
     return true;
 }
 
@@ -89,13 +93,12 @@ export function interpolatePosePalette(skeleton,before,after,alpha,palette,work)
 // and scale bounds use the convex hull of Hermite/Bezier control points; unit
 // quaternion rotations preserve length. No sampling gaps or frame-history use.
 function trackAbsBounds(t){const {times,values,width,interpolation}=t,cubic=interpolation==='CUBICSPLINE',out=new Float64Array(width);for(let k=0;k<times.length;k++)for(let i=0;i<width;i++){const at=(k*(cubic?3:1)+(cubic?1:0))*width+i,v=values[at];out[i]=Math.max(out[i],Math.abs(v));if(cubic){if(k+1<times.length)out[i]=Math.max(out[i],Math.abs(v+(times[k+1]-times[k])*values[at+width]/3));if(k>0)out[i]=Math.max(out[i],Math.abs(v-(times[k]-times[k-1])*values[at-width]/3));}}return out;}
-function linearNorm(m){const a=m[0]**2+m[1]**2+m[2]**2,b=m[4]**2+m[5]**2+m[6]**2,c=m[8]**2+m[9]**2+m[10]**2,ab=Math.abs(m[0]*m[4]+m[1]*m[5]+m[2]*m[6]),ac=Math.abs(m[0]*m[8]+m[1]*m[9]+m[2]*m[10]),bc=Math.abs(m[4]*m[8]+m[5]*m[9]+m[6]*m[10]);return Math.sqrt(Math.max(a+ab+ac,b+ab+bc,c+ac+bc));}
 function clipLocalBounds(r,c){const abs=Float64Array.from(r.rest,Math.abs);for(const t of c.data){const b=trackAbsBounds(t);if(b.some(v=>!Number.isFinite(v)||v>1e20))return null;if(!t.rotation)abs.set(b,t.offset);}return abs;}
 export function clipSkinEnvelope(skeleton,clip,used,fromClip=null,extraClips=null){const r=rigs.get(skeleton),c=clips.get(clip);if(!r||!c||clip.skeleton!==skeleton||fromClip&&(!clips.has(fromClip)||fromClip.skeleton!==skeleton))return null;
  const pairs=fromClip&&!extraClips?(c.blendEnvelopes??=new WeakMap()):null;let envelope=extraClips?null:pairs?pairs.get(fromClip):c.envelope;
  if(!envelope){let abs=clipLocalBounds(r,c);const other=fromClip?clipLocalBounds(r,clips.get(fromClip)):null;let valid=!!abs&&(!fromClip||!!other);if(valid&&other)abs=abs.map((v,i)=>Math.max(v,other[i]));if(extraClips)for(const extra of extraClips){const x=clips.get(extra);if(!x||extra.skeleton!==skeleton){valid=false;break;}const bounds=clipLocalBounds(r,x);if(!bounds||!abs){valid=false;break;}for(let i=0;i<abs.length;i++)abs[i]=Math.max(abs[i],bounds[i]);}
   const translations=new Float64Array(r.count),scales=new Float64Array(r.count);for(let j=0;j<r.count&&valid;j++){const k=j*10,a=j*16,p=r.parents[j],m=r.inverse.subarray(a,a+16);if(m[3]!==0||m[7]!==0||m[11]!==0||m[15]!==1){valid=false;break;}const localT=Math.hypot(abs[k],abs[k+1],abs[k+2]),localS=Math.max(abs[k+7],abs[k+8],abs[k+9]);const pt=p<0?0:translations[p],ps=p<0?1:scales[p];translations[j]=(pt+ps*localT+1e-7)*(1+1e-5);scales[j]=(ps*localS+1e-7)*(1+1e-5);if(!Number.isFinite(translations[j]+scales[j])||translations[j]+scales[j]>1e20)valid=false;}
-  if(valid){const offsets=new Float64Array(r.count),factors=new Float64Array(r.count);for(let j=0;j<r.count;j++){const m=r.inverse.subarray(j*16,j*16+16);offsets[j]=(translations[j]+scales[j]*Math.hypot(m[12],m[13],m[14]))*(1+1e-5)+1e-6;factors[j]=scales[j]*linearNorm(m)*(1+1e-5)+1e-6;}envelope={offsets,factors};}else envelope={invalid:true};
+  if(valid){const offsets=new Float64Array(r.count),factors=new Float64Array(r.count);for(let j=0;j<r.count;j++){const m=r.inverse.subarray(j*16,j*16+16);offsets[j]=(translations[j]+scales[j]*Math.hypot(m[12],m[13],m[14]))*(1+1e-5)+1e-6;factors[j]=scales[j]*matrixScaleBound(m)*(1+1e-5)+1e-6;}envelope={offsets,factors};}else envelope={invalid:true};
   if(!extraClips){if(pairs)pairs.set(fromClip,envelope);else c.envelope=envelope;}
  }
  if(envelope.invalid)return null;let offset=0,scale=0;for(const j of used){offset=Math.max(offset,envelope.offsets[j]);scale=Math.max(scale,envelope.factors[j]);}return Number.isFinite(offset+scale)&&offset+scale<1e20?{offset,scale}:null;

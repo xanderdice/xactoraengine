@@ -76,3 +76,139 @@ test('scaled sphere and rotated box preserve public query dimensions',()=>{
     const box=w.createActant();box.transform.setPosition(10,3,0);box.transform.setScale(2,1,1);box.transform.setRotation(0,Math.PI/2,0);box.addComponent('collider',{type:'box',halfExtents:[1,.5,.5]});
     const hits=p.raycastAll([0,3,0],[1,0,0],{maxDistance:20});assert.deepEqual(hits.map(h=>h.actant),[sphere,box]);near(hits[0].distance,2.5);near(hits[1].distance,9.5);
 });
+
+test('empty and large-only grid queries preserve scratch, fallback and refill semantics',()=>{
+    const grid=new SpatialGrid(4,16),scratch=new Set(['stale']);
+    const local={bounds:bounds([0,0,0],[1,1,1])},large={bounds:bounds([0,0,0],[100,100,100])};
+    assert.equal(grid.query(local.bounds,scratch),scratch);assert.equal(scratch.size,0);
+    assert.ok(grid.query(local.bounds) instanceof Set);assert.deepEqual(grid.query(large.bounds),[]);
+    grid.insert(large);assert.equal(grid.cells.size,0);
+    assert.deepEqual([...grid.query(local.bounds,scratch)],[large]);
+    assert.deepEqual([...grid.query(bounds([200,0,0],[1,1,1]),scratch)],[]);
+    grid.insert(local);assert.deepEqual([...grid.query(local.bounds,scratch)],[large,local]);
+    assert.deepEqual([...grid.query(large.bounds,scratch)],[large,local]);
+    grid.clear(true);assert.equal(grid.query(local.bounds,scratch),scratch);assert.equal(scratch.size,0);
+    grid.insert(local);assert.deepEqual([...grid.query(local.bounds,scratch)],[local]);
+});
+
+test('packed grid keys do not alias at either boundary, and preserve query order',()=>{
+    const grid=new SpatialGrid(1,16),positions=[[-65536,65535,-65536],[65535,-65536,65535],[65536,-65536,65535],[-65537,65535,-65536],[0,0,0],[131072,0,0]];
+    const entries=positions.map(p=>({bounds:bounds(p,[0,0,0])}));for(const e of entries)grid.insert(e);
+    for(const e of entries)assert.deepEqual([...grid.query(e.bounds)],[e]);
+    assert.deepEqual([...grid.query(bounds([0,0,0],[200000,200000,200000]))],entries);
+    grid.clear(true);for(const e of entries.slice().reverse())grid.insert(e);assert.deepEqual([...grid.query(bounds([0,0,0],[200000,200000,200000]))],entries.slice().reverse());
+});
+test('nearest ray matches ordered hit ties and dynamic query records survive nested refresh',()=>{
+    const {w,p}=setup();const a=w.createActant(),b=w.createActant();for(const e of [a,b]){e.transform.setPosition(2,2,0);e.addComponent('collider',{type:'box'});e.addComponent('rigidbody',{type:'dynamic'});}
+    const opts={maxDistance:5},ray=()=>p.raycast([0,2,0],[1,0,0],opts);assert.equal(ray().actant,a);assert.equal(p.raycastAll([0,2,0],[1,0,0],opts)[1].actant,b);
+    const it=p.queryShapes(bounds([2,2,0],[1,1,1]));const first=it.next().value;assert.equal(first.c.actant,a);b.transform.setPosition(4,2,0);assert.equal(ray().actant,a);assert.deepEqual(first.s.center,[2,2,0]);it.return();
+    a.setEnabled(false);assert.equal(ray().actant,b);b.setEnabled(false);assert.equal(ray(),null);
+});
+
+test('bounded dynamic ray index observes motion, edits, ties and destruction',()=>{
+ const {w,p,box}=setup(),parent=w.createActant();const a=box([2,3,0],[.5,.5,.5]),b=box([2,3,0],[.5,.5,.5]);
+ for(const e of [a,b])e.addComponent('rigidbody',{type:'dynamic'});parent.addChild(a);
+ const ray=()=>p.raycast([0,3,0],[1,0,0],{maxDistance:5});
+ assert.equal(ray().actant,a);assert.equal(ray().actant,a);
+ parent.transform.setPosition(20,0,0);assert.equal(ray().actant,b);
+ b.getComponent('collider').halfExtents[0]=1;near(ray().distance,1);
+ b.destroy();assert.equal(ray(),null);parent.transform.setPosition(0,0,0);assert.equal(ray().actant,a);
+ a.destroy();assert.equal(ray(),null);assert.equal(p.rayRoster.length,0);
+});
+
+test('ordered grid updates and large fallback match fresh insertion order',()=>{
+ const grid=new SpatialGrid(4,16),entries=[0,1,2,3].map((index)=>({index,bounds:bounds([index*2,1,0],[.5,.5,.5])}));
+ const compare=()=>{const fresh=new SpatialGrid(4,16);for(const e of entries)fresh.insert(e);for(const q of [bounds([0,0,0],[20,20,20]),bounds([4,1,0],[4,2,2]),bounds([2,1,0],[1,1,1])])assert.deepEqual([...grid.query(q)].map(e=>e.index),[...fresh.query(q)].map(e=>e.index));};
+ assert.equal(grid.syncOrdered(entries),4);compare();assert.equal(grid.syncOrdered(entries),0);
+ entries[1].bounds=bounds([6,1,0],[.5,.5,.5]);assert.equal(grid.syncOrdered(entries),1);compare();
+ entries[2]={index:2,bounds:bounds([0,0,0],[100,100,100])};assert.equal(grid.syncOrdered(entries),1);compare();
+ entries[2].bounds=bounds([3,1,0],[.5,.5,.5]);assert.equal(grid.syncOrdered(entries),1);compare();
+ entries.reverse().forEach((e,i)=>e.index=i);grid.syncOrdered(entries);compare();assert.equal(grid.orderedRanges.byteLength,4*7*8);
+});
+test('bounded ray index replaces only edited records across simulation steps',()=>{
+ const {w,p,box}=setup(),a=box([2,3,0],[.5,.5,.5]),b=box([8,3,0],[.5,.5,.5]);for(const e of [a,b])e.addComponent('rigidbody',{type:'dynamic',gravityScale:0});
+ const ray=()=>p.raycast([0,3,0],[1,0,0],{maxDistance:20});assert.equal(ray().actant,a);
+ const first=p.rayRoster[0].parts[0],second=p.rayRoster[1].parts[0],storage=p.rayGrid.orderedRanges;
+ a.transform.setPosition(12,3,0);p.step(1/60);assert.equal(ray().actant,b);assert.equal(p.rayRoster[1].parts[0],second);assert.equal(p.rayGrid.orderedRanges,storage);assert.deepEqual(first.s.center,[2,3,0]);
+ a.destroy();b.destroy();p.releaseDestroyed();assert.equal(p.rayGrid.entries.length,0);assert.equal(p.rayGrid.orderedRanges,null);
+});
+
+test('single primitive static sweep matches multi-candidate path and respects masks, triggers and typed velocity',()=>{
+    const fixture=extra=>{
+        const {w,p,box}=setup(),floor=w.query('collider').next().value;
+        if(extra)box([1000,1000,1000],[1,1,1]);
+        const a=w.createActant();a.transform.setPosition(0,2,0);a.addComponent('collider',{type:'box',layer:2});
+        const rb=a.addComponent('rigidbody',{type:'dynamic',velocity:new Float32Array([.7,-2,.3]),restitution:.2,allowSleep:false});
+        return {p,a,rb,floor};
+    };
+    const a=fixture(false),b=fixture(true);
+    for(let i=0;i<180;i++){
+        for(const f of [a,b]){
+            if(i===60)f.floor.trigger=true;if(i===70)f.floor.trigger=false;
+            if(i===90)f.floor.mask=1;if(i===100)f.floor.mask=0xffffffff;
+            if(i===120)f.a.transform.setPosition(0,2,0);
+            f.p.step(1/60);
+        }
+        assert.deepEqual(a.a.transform.position,b.a.transform.position);
+        assert.deepEqual(a.rb.velocity,b.rb.velocity);
+        assert.equal(a.p.stats.narrowTests,b.p.stats.narrowTests);
+        assert.deepEqual(a.p.triggerEvents.map(e=>e.type),b.p.triggerEvents.map(e=>e.type));
+    }
+});
+
+// A nearer later candidate must replace the scratch hit, while a subsequent
+// farther or equal-distance hit must not overwrite it.
+test('unified static sweep retains the closest scratch hit and original tie order',()=>{
+ const {w,p,box}=setup();box([5,3,0],[.5,1,1]);box([2,3,0],[.5,1,1]);box([7,3,0],[.5,1,1]);box([2,3,0],[.5,1,1]);
+ const e=w.createActant();e.transform.setPosition(0,3,0);e.addComponent('collider',{type:'box'});e.addComponent('rigidbody',{type:'dynamic',gravityScale:0,velocity:[600,0,0]});
+ p.step(1/60);near(e.transform.position[0],1);
+});
+
+test('resident singleton borrowing preserves query result contract and scratch ownership',()=>{
+    const grid=new SpatialGrid(),scratch=new Set(),entry={index:0,bounds:bounds([0,0,0],[1,1,1])};
+    grid.insert(entry);
+    assert.equal(grid.query(entry.bounds,scratch,-1,true),grid.entries);
+    assert.equal(scratch.size,0);
+    assert.equal(grid.query(entry.bounds,scratch),scratch);
+    assert.deepEqual([...scratch],[entry]);
+    assert.equal(grid.query(entry.bounds,scratch,0,true),scratch);
+    assert.equal(scratch.size,0);
+    assert.equal(grid.query(bounds([4,4,4],[.5,.5,.5]),scratch,-1,true),scratch);
+    assert.equal(grid.entries.length,1);
+});
+
+test('refresh preserves the unchanged dynamic roster and replaces it for mutable membership edits',()=>{
+    const {p,box}=setup(),actors=[1,2,3,4].map(x=>box([x,3,0],[.25,.25,.25]));
+    const rbs=actors.map(a=>a.addComponent('rigidbody',{type:'dynamic',gravityScale:0}));
+    const colliders=actors.map(a=>a.getComponent('collider'));
+    p.refreshIndex();const roster=p.dynamicQueryColliders;assert.deepEqual(roster,colliders);
+    p.refreshIndex();assert.equal(p.dynamicQueryColliders,roster);
+    rbs[2].type='static';p.refreshIndex();assert.deepEqual(p.dynamicQueryColliders,[colliders[0],colliders[1],colliders[3]]);assert.deepEqual(roster,colliders);
+    rbs[2].type='dynamic';p.refreshIndex();assert.deepEqual(p.dynamicQueryColliders,colliders);
+    colliders[3].enabled=false;p.refreshIndex();assert.deepEqual(p.dynamicQueryColliders,colliders.slice(0,3));
+    colliders[3].enabled=true;p.refreshIndex();assert.deepEqual(p.dynamicQueryColliders,colliders);
+});
+
+
+test('synchronized broad phase reuses ordered ranges without changing candidate order',()=>{
+    const grid=new SpatialGrid(4,16),scratch=new Set();
+    const entries=[0,1,2,3].map(index=>({index,bounds:bounds([index,0,0],[.75,.75,.75])}));
+    for(let step=0;step<5;step++){
+        entries[1].bounds=bounds([step*3,0,0],[.75,.75,.75]);
+        entries[2].bounds=bounds([0,0,0],[step===2?100:.75,.75,.75]);
+        grid.syncOrdered(entries);
+        for(const a of entries){
+            const expected=[...grid.query(a.bounds,scratch,a.index)];
+            assert.deepEqual([...grid.query(a.bounds,scratch,a.index,false,true)],expected);
+        }
+    }
+    assert.throws(()=>grid.query(bounds([0,0,0],[1,1,1]),scratch,0,false,true),/synchronized/);
+});
+
+test('best-effort implicit sleeping respects opt-out and wakes when support or body geometry changes',()=>{
+ const {w}=setup(),p=new Physics(w,{autoSleep:true});
+ const make=(x,allowSleep)=>{const e=w.createActant();e.transform.setPosition(x,.5,0);e.addComponent('collider',{type:'box'});const rb=e.addComponent('rigidbody',{type:'dynamic',...(allowSleep===undefined?{}:{allowSleep})});return {e,rb};};
+ const a=make(-2),b=make(2,false);run(p,90);assert.equal(a.rb.sleeping,true);assert.notEqual(b.rb.sleeping,true);assert.equal(p.stats.sleepingBodies,1);
+ a.e.transform.setScale(1.1,1,1);p.step(1/60);assert.equal(a.rb.sleeping,false);run(p,90);assert.equal(a.rb.sleeping,true);
+ const floor=w.query('collider').next().value.actant;floor.transform.setPosition(0,-2,0);p.step(1/60);assert.equal(a.rb.sleeping,false);assert.ok(a.e.transform.position[1]<.5);
+});

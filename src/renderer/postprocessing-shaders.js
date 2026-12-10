@@ -189,12 +189,13 @@ fn lookupLUT(lutTexture:texture_3d<f32>,lutSampler:sampler,c:vec3f,domainMin:vec
  return clamp(mix(c,result,intensity),vec3f(0),vec3f(1));
 }
 `;
+export const POST_EXACT_TEXEL=2048;
 export const basePostWGSL=postCommon+/* wgsl */`
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var smp:sampler;
 @group(0) @binding(2) var<uniform> post:Post;
 ${toneWGSL}
-@fragment fn fs(v:Out)->@location(0) vec4f {let c=toneLinear(textureSampleLevel(hdr,smp,v.uv,0).rgb,post.exposure);if(post.gamma!=0u){return vec4f(srgb(c),1);}return vec4f(c,1);}
+@fragment fn fs(v:Out)->@location(0) vec4f {var source:vec3f;if((post.flags&${POST_EXACT_TEXEL}u)!=0u){source=textureLoad(hdr,vec2i(v.pos.xy),0).rgb;}else{source=textureSampleLevel(hdr,smp,v.uv,0).rgb;}let c=toneLinear(source,post.exposure);if(post.gamma!=0u){return vec4f(srgb(c),1);}return vec4f(c,1);}
 `;
 export const composeWGSL=postCommon+exposureWGSL+/* wgsl */`
 @group(0) @binding(0) var hdr:texture_2d<f32>;

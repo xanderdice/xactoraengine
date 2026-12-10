@@ -65,6 +65,109 @@ test('banded BC7 output is ordered by global mip/block coordinates and scratch i
  const r=new Resources(d),policy=new ResourcePolicy(r,4),engine={renderer:{resourcePolicy:policy,resources:r},clock:{fps:60}},manager={device:d,resources:r,bc7Pipeline:async()=>pipeline},texture={format:'rgba8unorm',createView:o=>o};
  const work=new CooperativeWork(engine,{yieldTask:async()=>{}}),out=new Uint8Array(size);out.set(header);let offset=header.length,calls=0;
  const result=await compressBC7(manager,texture,levels,work,async(i,local,data)=>{assert.equal(offset,offsets[i]+local);assert.ok(data.byteLength<=BC7_BAND_BYTES);out.set(data,offset);offset+=data.byteLength;calls++;});
- assert.equal(result,null);assert.equal(offset,size);assert.deepEqual(out,writeBC7KTX2(expected));assert.ok(calls>levels.length);assert.equal(maxAllocation,BC7_BAND_BYTES);assert.equal(work.peakDecodedReserved,BC7_BAND_BYTES);assert.equal(r.bytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(maps,unmaps);
+ assert.equal(result,null);assert.equal(offset,size);assert.deepEqual(out,writeBC7KTX2(expected));const bc7=work.report().textureTransfers.bc7;assert.equal(bc7.bands,calls);assert.equal(bc7.bytes,size-header.length);assert.equal(bc7.maxBandBytes,BC7_BAND_BYTES-BC7_BAND_BYTES%(Math.ceil(levels[0].width/4)*16));assert.equal(bc7.worstMap.bytes,bc7.worstMap.blockRows*Math.ceil(bc7.worstMap.width/4)*16);assert.equal(bc7.mapWaitMs,work.waits.textureBC7MapWait.totalMs);assert.ok(calls>levels.length);assert.equal(maxAllocation,BC7_BAND_BYTES);assert.equal(work.peakDecodedReserved,BC7_BAND_BYTES);assert.equal(r.bytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(maps,unmaps);
  const cancelled=new CooperativeWork(engine,{yieldTask:async()=>{}});await assert.rejects(compressBC7(manager,texture,levels,cancelled,async()=>{cancelled.abort(Error('cancel compressed band'));cancelled.check();}),/cancel compressed band/);assert.equal(r.bytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(maps,unmaps);
+ // Exercise the real cold importer with the same non-uniform block oracle.
+ globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,COPY_SRC:4,RENDER_ATTACHMENT:8};
+ Object.assign(d,{features:new Set(['texture-compression-bc']),pushErrorScope(){},async popErrorScope(){return null;},createTexture(desc){return {...desc,width:desc.size[0],height:desc.size[1],createView:o=>o,destroy(){}};}});d.limits.maxTextureDimension2D=4096;
+ let gpuBytes=0;d.queue.writeTexture=(target,data,layout,dimensions)=>{if(!target.texture.format.startsWith('bc7-'))return;
+    const l=expected.levels[target.mipLevel],offset=target.origin[1]/4*layout.bytesPerRow;
+    assert.equal(dimensions[0],Math.ceil(l.width/4)*4);assert.equal(dimensions[1]/4*layout.bytesPerRow,data.length);
+    assert.deepEqual(data,l.data.subarray(offset,offset+data.length));gpuBytes+=data.length;
+ };
+ const tm=new TextureManager(d,r);tm.bc7Pipeline=async()=>pipeline;tm.generateBC7Mips=async()=>{};
+ const canonical=writeBC7KTX2(expected),raw=levels.reduce((n,l)=>n+l.width*l.height*4,0),results=[];
+ for(const mode of ['direct','budget-fallback','write-failure','cancel','commit-failure']){
+    const pressure=mode==='budget-fallback'?r.track({destroy(){}},policy.plan.trackedTarget-raw-2*BC7_BAND_BYTES-16,'test pressure'):null,baseline=r.bytes;
+    const w=new CooperativeWork(engine,{yieldTask:async()=>{},normalYieldTask:async()=>{}});let file=null,offset=0,reads=0,aborts=0,commits=0,maxWrite=0;gpuBytes=0;r.peak=r.bytes;
+    const cache={async readRange(key,signal,range){signal.throwIfAborted();if(!file)return null;if(range.version)reads++;return {bytes:file.subarray(range.offset,range.offset+range.length),totalBytes:file.length,version:'v1'};},
+       async openWriter(key,signal,size){const pending=new Uint8Array(size);return {async write(bytes){signal.throwIfAborted();maxWrite=Math.max(maxWrite,bytes.length);assert.ok(bytes.length<=131072);assert.equal(tm.handles.size,0);if(offset&&mode==='write-failure')throw Error('disk write failure');pending.set(bytes,offset);offset+=bytes.length;if(gpuBytes&&mode==='cancel')w.abort(Error('cancel cold band'));},async commit(){assert.equal(offset,size);if(mode==='commit-failure')throw Error('disk commit failure');file=pending;commits++;return {stored:true,bytes:size};},async abort(){aborts++;}};}};
+    const decode=async()=>{w.reserveDecoded(512*516*4);return {width:512,height:516,data:new Uint8Array(512*516*4)};},load=()=>tm.compressedRasterAsync(512,516,Uint8Array.of(1),'image/png',decode,{colorSpace:'linear',cache},w);
+    if(['direct','budget-fallback'].includes(mode)){
+        const h=await load();assert.deepEqual(file,canonical);assert.equal(gpuBytes,h.bytes);assert.equal(commits,1);assert.equal(aborts,0);assert.equal(!!h.source.disk,true);assert.ok(h.source.levels.every(l=>!l.data));assert.equal(h.compressionCacheHit,false);
+        assert.equal(reads===0,mode==='direct');assert.equal(w.waits.textureDiskFence?.calls??0,reads);assert.equal(w.textureTransfers.bc7ResidentBytes??0,mode==='direct'?h.bytes:0);assert.equal(r.bytes,baseline+h.bytes);assert.ok(r.peak<=policy.plan.trackedTarget);assert.equal(tm.release(h),true);
+        results.push({mode,payloadBytes:gpuBytes,reads,rangeFences:w.waits.textureDiskFence?.calls??0,maxWrite,peakGPUBytes:r.peak-baseline,ktxWrites:w.textureTransfers.ktxWrites});
+    }else{await assert.rejects(load(),/disk write failure|cancel cold band|disk commit failure/);assert.ok(gpuBytes>0);assert.equal(commits,0);assert.equal(aborts,1);assert.equal(file,null);}
+    assert.equal(r.bytes,baseline);assert.equal(tm.handles.size,0);assert.equal(w.decodedReserved,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(maps,unmaps);if(pressure)r.release(pressure);
+ }
+ console.log('Cold BC7 direct path JSON '+JSON.stringify(results));
+});
+
+test('periodic memory trace uses ledger totals without reading texture descriptors or grouping',async()=>{
+ const {memoryTrace}=await import('../editor/memory-trace.js');
+ let reads=0,finishFence;const r=new Resources({queue:{onSubmittedWorkDone:()=>new Promise(resolve=>{finishFence=resolve;})}});
+ const texture={format:'bc7-rgba-unorm',get width(){reads++;return 16;},height:16,depthOrArrayLayers:1,mipLevelCount:1,sampleCount:1,destroy(){}};
+ const staging={destroy(){}};r.track(texture,256,'material texture bc7-rgba-unorm');r.track(staging,64,'BC7 band');
+ r.deferReleases(()=>r.release(staging),error=>{throw error;});
+ const full=r.inventory(),{byResource,...summary}=full;assert.equal(reads,1);assert.deepEqual(r.inventory(false),summary);assert.equal(reads,1);assert.equal(summary.retiringBytes,64);assert.equal(summary.categories.compressionTemporary,64);
+ const trace=memoryTrace({renderer:{resources:r},memoryReport(){return {gpuTrackedBytes:r.bytes,gpuTrackedRetiringBytes:r.retiringBytes};}},'before');
+ finishFence();await r.waitForRetirements();trace.mark('released');const report=trace.finish();
+ assert.equal(reads,1);assert.equal(report.peaks.compressionTemporaryBytes,64);assert.equal(report.phaseStarts.released.compressionTemporaryBytes,0);assert.equal(report.samplingCost.count,3);assert.equal(trace.latest.gpuTrackedBytes,256);assert.ok(report.samplingCost.maxMs>=0);r.dispose();assert.equal(r.bytes,0);
+});
+
+// Native queue timing is simulated, never represented as hardware performance.
+test('persistent BC7 native upload backs off in block rows while preserving range ownership and cancellation',async()=>{
+    const source=chain(2048,1024),file=writeBC7KTX2(source),header=parseKTX2(file),size=file.byteLength;
+    for(const [i,l] of header.levels.entries())for(let j=0;j<l.data.length;j++)l.data[j]=(i*19+j*31)%251;
+    globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,COPY_SRC:4};
+    let now=0,writes=[],fences=0,queued=0,maxQueued=0,reads=0,cancel=false,work;
+    const device={features:new Set(['texture-compression-bc']),limits:{maxTextureDimension2D:4096},createTexture(d){return {...d,width:d.size[0],height:d.size[1],destroy(){}};},pushErrorScope(){},async popErrorScope(){return null;},queue:{
+        writeTexture(target,bytes,layout,dimensions){
+            const l=header.levels[target.mipLevel],offset=target.origin[1]/4*layout.bytesPerRow;
+            assert.equal(dimensions[1]/4*layout.bytesPerRow,bytes.byteLength);
+            assert.deepEqual(bytes,l.data.subarray(offset,offset+bytes.byteLength));
+            queued+=bytes.length;maxQueued=Math.max(maxQueued,queued);writes.push({size:bytes.length,buffer:bytes.buffer});now+=writes.length===1?12:.1;
+        },async onSubmittedWorkDone(){queued=0;fences++;}
+    }};
+    const resources=new Resources(device),tm=new TextureManager(device,resources),owner={};
+    const cache={readRange:async(_key,signal,range)=>{signal.throwIfAborted();if(range.version)reads++;return {bytes:file.subarray(range.offset,range.offset+range.length),totalBytes:size,version:'v1'};}};
+    const load=()=>tm.compressedRasterAsync(2048,1024,Uint8Array.of(2),'image/jpeg',()=>{throw Error('unexpected decode');},{owner,colorSpace:'linear',cache},work);
+    const makeWork=()=>new CooperativeWork({clock:{fps:60}},{now:()=>now,yieldTask:async()=>{if(cancel)work.abort(Error('cancel native band'));}});
+    work=makeWork();const h=await load();assert.equal(writes[0].size,524288);assert.equal(writes[1].size,262144);assert.equal(writes[0].buffer,writes[1].buffer);
+    assert.ok(maxQueued<=1048576);assert.equal(fences,reads);assert.equal(writes.reduce((n,w)=>n+w.size,0),h.bytes);assert.equal(work.textureTransfers.diskReductions,1);assert.equal(work.textureTransfers.diskWrites,writes.length);assert.equal(work.decodedReserved,0);
+    tm.releaseOwner(owner);assert.equal(resources.bytes,0);
+    writes=[];cancel=true;work=makeWork();await assert.rejects(load(),/cancel native band/);assert.equal(writes.length,1);assert.equal(resources.bytes,0);assert.equal(work.decodedReserved,0);assert.equal(tm.handles.size,0);assert.equal(queued,0);
+});
+
+test('BC7 cache lookup through resource worker uses the original SHA-256 recipe and no decoder',async()=>{
+    const {loadRasterTexture}=await import('../src/assets/glb.js');
+    const {BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
+    const original=globalThis.Worker;globalThis.Worker=BrowserWorkerAdapter;
+    globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,COPY_SRC:4,RENDER_ATTACHMENT:8};
+    const device={features:new Set(['texture-compression-bc']),limits:{maxTextureDimension2D:4096},createRenderPipeline(){},createShaderModule(){},createComputePipelineAsync(){throw Error('unexpected encoder');},createTexture(d){return {...d,width:d.size[0],height:d.size[1],destroy(){}};},pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(){},async onSubmittedWorkDone(){}}};
+    const resources=new Resources(device),renderer={resourcePolicy:new ResourcePolicy(resources,4)},tm=renderer.textureManager=new TextureManager(device,resources),work=new CooperativeWork({renderer,clock:{fps:60}});
+    const bytes=Uint8Array.of(255,216,255,192,0,8,8,0,4,0,4,1),digest=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+    const owner={},expected='bc7m6-v1-srgb-0-1-'+digest,data=writeBC7KTX2(chain(4,4,true));let reads=0;
+    try{
+        const h=await loadRasterTexture(renderer,bytes,'image/jpeg',{owner,cache:{read:async key=>{reads++;assert.equal(key,expected);return data;}}},work);
+        assert.equal(h.compressionRecipe,expected);assert.equal(h.compressionCacheHit,true);assert.equal(h.width,4);assert.equal(h.height,4);assert.equal(reads,1);
+        assert.equal(work.texturePreparation.hashWorkerJobs,1);assert.equal(work.inputReserved,0);assert.equal(work.decodedReserved,0);assert.equal(renderer.resourcePolicy.pendingImportBytes,0);assert.equal(renderer.assetJobs,null);
+    }finally{tm.releaseOwner(owner);renderer.assetJobs?.close();globalThis.Worker=original;}
+    assert.equal(resources.bytes,0);
+});
+
+test('geometry writes adapt to measured latency with exact bytes and aligned padded tail',async()=>{
+    let now=0;const writes=[];const d={createBuffer:({size,label})=>({size,label,data:new Uint8Array(size),destroy(){}}),queue:{writeBuffer(b,offset,data,start=0,size=data.length-start){assert.equal(offset%4,0);assert.equal(size%4,0);writes.push(size);b.data.set(data.subarray(start,start+size),offset);now+=size/32768;}}};
+    const r=new Resources(d),w=new CooperativeWork({renderer:{resources:r},clock:{fps:60}},{now:()=>now,yieldTask:async()=>{}}),data=Uint8Array.from({length:800002},(_,i)=>i%251);
+    const b=await r.bufferAsync('mesh vertices',data,1,w,'meshUpload');assert.deepEqual(writes.slice(0,3),[262144,131072,65536]);assert.deepEqual(b.data.subarray(0,data.length),data);assert.deepEqual([...b.data.subarray(data.length)],[0,0]);assert.equal(w.geometryPreparation.uploadReductions,2);assert.equal(w.geometryPreparation.uploadMaxWriteMs,8);assert.equal(w.geometryPreparation.uploadWrites,writes.length);r.release(b);assert.equal(r.bytes,0);
+});
+
+test('geometry write feedback survives buffer boundaries within one import',async()=>{
+    let now=0;const writes=[];const d={createBuffer:({size})=>({data:new Uint8Array(size),destroy(){}}),queue:{writeBuffer(b,offset,data,start=0,size=data.length-start){writes.push(size);b.data.set(data.subarray(start,start+size),offset);now+=size/32768;}}};
+    const r=new Resources(d),w=new CooperativeWork({renderer:{resources:r},clock:{fps:60}},{now:()=>now,yieldTask:async()=>{}}),data=Uint8Array.from({length:262144},(_,i)=>i%251);
+    const a=await r.bufferAsync('vertices',data,1,w),b=await r.bufferAsync('indices',data,1,w);
+    assert.deepEqual(writes,[262144,131072,65536,65536]);assert.deepEqual(a.data,data);assert.deepEqual(b.data,data);r.release(a);r.release(b);assert.equal(r.bytes,0);
+});
+
+// Phase boundaries are still sampled, only the periodic cold timer changes.
+test('memory trace uses 250 ms only during cold import and stops every timer',async()=>{
+    const {memoryTrace}=await import('../editor/memory-trace.js');
+    const oldSet=globalThis.setInterval,oldClear=globalThis.clearInterval,active=new Map(),delays=[];let id=0,reads=0;
+    globalThis.setInterval=(fn,ms)=>{delays.push(ms);active.set(++id,fn);return id;};globalThis.clearInterval=key=>active.delete(key);
+    try{
+        const trace=memoryTrace({renderer:{resources:{}},memoryReport(){reads++;return {gpuTrackedBytes:reads};}},'prepare');
+        trace.mark('cold-import');assert.equal(active.size,1);assert.deepEqual(delays,[100,250]);active.values().next().value();
+        trace.mark('cold-resident');assert.equal(active.size,1);assert.deepEqual(delays,[100,250,100]);trace.mark('warm-reload');assert.equal(delays.length,3);
+        const report=trace.finish();assert.equal(active.size,0);assert.equal(reads,6);assert.equal(report.peaks.gpuTrackedBytes,6);assert.equal(report.phasePeaks['cold-import'].gpuTrackedBytes,3);assert.deepEqual(report.samplingIntervalsMs,{'cold-import':250,other:100});assert.equal(trace.finish().samplingCost.count,6);
+    }finally{globalThis.setInterval=oldSet;globalThis.clearInterval=oldClear;}
 });

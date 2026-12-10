@@ -102,3 +102,22 @@ test('authored ordered bindings retain independent attributes and disabled insta
     system.register(id,Logic);actant.addComponent('script',{bindings:[{asset:id,enabled:true,attributes:{speed:2}},{asset:id,enabled:false,attributes:{speed:3}},{asset:id,enabled:true,attributes:{speed:4}}]});
     assert.equal(system.prepare(actant),3);system.step(1/60);assert.deepEqual(seen,[2,4]);system.dispose();
 });
+
+test('authored script failures preserve file, Actant GUID, callback and cause without changing lifecycle',async()=>{
+    const {registerModuleScripts}=await import('../src/core/scripts.js');
+    const id='asset-00000000-0000-4000-8000-000000000012';
+    for(const callback of ['constructor','onInitialize','onEnable','onUpdate','onDisable','onDestroy']){
+        const {system,actant,engine}=setup();actant.name='Diagnostic Player';
+        const body=callback==='constructor'?`constructor(args){super(args);throw Error('original error');}`:`${callback}(){throw Error('original error');}`;
+        const url=new URL('data:text/javascript,'+encodeURIComponent(`export default class Logic {${body.replace('super(args);','')}}`));
+        await registerModuleScripts(system,[[id,url]]);
+        actant.addComponent('script',{asset:id});system.prepare(actant);
+        const check=error=>{
+            assert.ok(error.message.includes(url.href));assert.ok(error.message.includes(actant.name));assert.ok(error.message.includes(actant.guid));assert.ok(error.message.includes(callback));assert.match(error.message,/original error/);
+            if(error instanceof AggregateError)error=error.errors[0];assert.equal(error.cause.message,'original error');return true;
+        };
+        if(callback==='onDisable'||callback==='onDestroy'){system.step(1);assert.throws(()=>system.clear({detach:true}),check);assert.equal(system.records.size,0);}
+        else {assert.throws(()=>system.step(1),check);assert.equal(engine.world.scriptDelta,undefined);}
+        system.dispose();assert.equal(system.sources.size,0);
+    }
+});

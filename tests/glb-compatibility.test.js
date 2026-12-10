@@ -30,3 +30,50 @@ test('authored tangent fallback is reported once per shared primitive',async()=>
 });
 
 test('original animation indices survive omitted incompatible clips',()=>{const a=mixed();const unsupported=structuredClone(a.json.animations[0]);unsupported.channels=unsupported.channels.slice(0,1);unsupported.channels[0].target.node=8;a.json.animations.unshift(unsupported);const result=prepareGLBSkins(a,a.json.scenes[0]);assert.equal(result.compatibility.omittedClips,1);assert.deepEqual(result.animations.map(x=>x.sourceIndex),[1,2,3]);});
+
+test('geometry starts the bounded resource worker before copying and preserves output',async()=>{
+    const {BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
+    const previous=globalThis.Worker,input=encode(mixed()),direct=mock(),candidate=mock();
+    const baseline=await loadGLB(direct.engine,input);
+    const observed=[];
+    class TracedWorker extends BrowserWorkerAdapter{
+        constructor(url){super(url);observed.push('create');}
+        postMessage(message,transfer){observed.push(message.input.kind);super.postMessage(message,transfer);}
+        terminate(){observed.push('terminate');super.terminate();}
+    }
+    globalThis.Worker=TracedWorker;
+    try{
+        const model=await loadGLB(candidate.engine,input);
+        try{
+            assert.deepEqual(model.meshes[0].vertices,baseline.meshes[0].vertices);
+            assert.deepEqual(model.meshes[0].indices,baseline.meshes[0].indices);
+            const report=model.importPerformance,stages=Object.keys(report.stages);
+            assert.ok(stages.includes('geometryWorkerPrepare'));
+            assert.ok(stages.indexOf('geometryWorkerPrepare')<stages.indexOf('geometrySourceAllocate'));
+            assert.ok(stages.indexOf('geometrySourceCopy')<stages.indexOf('geometryWorkerStart'));
+            assert.ok(report.texturePreparation.workerLifetimeCreateMaxMs>=0);
+            assert.equal(observed[0],'create');assert.equal(observed.filter(x=>x==='create').length,1);
+            assert.ok(observed.includes('geometry'));assert.equal(observed.at(-1),'terminate');
+            assert.equal(candidate.engine.renderer.assetJobs,null);
+        }finally{model.destroy();}
+    }finally{baseline.destroy();if(previous===undefined)delete globalThis.Worker;else globalThis.Worker=previous;}
+});
+
+test('geometry cancellation during worker construction rolls back the leased idle worker',async()=>{
+    const {BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
+    const previous=globalThis.Worker,controller=new AbortController(),{engine}=mock();
+    let created=0,terminated=0,posted=0;
+    class CancellingWorker extends BrowserWorkerAdapter{
+        constructor(url){super(url);created++;controller.abort(Error('cancel geometry startup'));}
+        postMessage(...args){posted++;super.postMessage(...args);}
+        terminate(){terminated++;super.terminate();}
+    }
+    globalThis.Worker=CancellingWorker;
+    try{
+        await assert.rejects(loadGLB(engine,encode(mixed()),{signal:controller.signal}),/cancel geometry startup/);
+        assert.equal(created,1);assert.equal(posted,0);assert.equal(terminated,1);
+        assert.equal(engine.renderer.assetJobs,null);assert.equal(engine.renderer.assetTask,null);
+        assert.equal(engine.lastGLBImport.success,false);
+        assert.ok(engine.lastGLBImport.stages.geometryWorkerPrepare);
+    }finally{if(previous===undefined)delete globalThis.Worker;else globalThis.Worker=previous;}
+});

@@ -1,3 +1,0 @@
-# Continuidad 0.9.159
-
-Leer AGENTS.md (solo lectura), CODING_RULES.md, ARCHITECTURE.md, ROADMAP_1_0.md, README y CHANGELOG antes de cambios. Ver TEXTURES_09159.md para contrato, evidencia y aceptación pendiente. Base .158 física aprobada; escalabilidad limitada por reconciliación de snapshots, animación y física. La fase 1 de texturas fue autorizada explícitamente. No introducir compresor en carga en vivo, dependencias ni segunda arquitectura. El objetivo siguiente es validar con JSON físico .159 y luego definir fuentes paginadas persistentes y virtual texturing, no cambiar presupuestos para hacer pasar Krampus. Preservar AGENTS.md y Clock byte por byte. No empaquetar validation/ ni Krampus.

@@ -1,3 +1,4 @@
+import {adaptTransferBand} from "../core/cooperative-work.js";
 export class Resources {
     #retirementBatch;
     #retirements=new Set();
@@ -30,20 +31,28 @@ export class Resources {
         } } catch(error) { this.release(b); throw error; }
         return b;
     }
+    async writeBufferAsync(buffer,baseOffset,data,work,stage='bufferUpload',band=(work.geometryUploadBand??={bytes:256*1024,fast:0})) {
+        const bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),stats=work.geometryPreparation;
+        const initial=work.checkpoint(work.sliceMs>=work.budgetMs);if(initial)await initial;
+        for(let offset=0;offset<bytes.length;){
+            const length=Math.min(band.bytes,bytes.length-offset),written=Math.ceil(length/4)*4;
+            work.run(stage,()=>{
+                if(length%4){const tail=new Uint8Array(written);tail.set(bytes.subarray(offset,offset+length));this.device.queue.writeBuffer(buffer,baseOffset+offset,tail);}
+                else this.device.queue.writeBuffer(buffer,baseOffset+offset,bytes,offset,length);
+            });
+            const ms=work.lastOperation.ms;stats.uploadWrites++;stats.uploadMaxWriteBytes=Math.max(stats.uploadMaxWriteBytes,written);stats.uploadMinWriteBytes=Math.min(stats.uploadMinWriteBytes||written,written);stats.uploadMaxWriteMs=Math.max(stats.uploadMaxWriteMs,ms);
+            const change=adaptTransferBand(band,ms,work.budgetMs,16*1024,256*1024);
+            if(change<0)stats.uploadReductions++;else if(change>0)stats.uploadGrowths++;
+            offset+=length;
+            // Native calls cannot be preempted. Back off future writes and yield between bursts.
+            const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
+        }
+        work.check();
+    }
     async bufferAsync(label, data, usage, work, stage='bufferUpload') {
-        const bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),chunkBytes=256*1024;
-        const buffer=work.run(stage,()=>this.buffer(label,bytes.byteLength,usage));
+        const buffer=work.run(stage,()=>this.buffer(label,data.byteLength,usage));
         try{
-            for(let offset=0;offset<bytes.length;offset+=chunkBytes){
-                work.run(stage,()=>{
-                    const length=Math.min(chunkBytes,bytes.length-offset);
-                    if(length%4){const tail=new Uint8Array(Math.ceil(length/4)*4);tail.set(bytes.subarray(offset,offset+length));this.device.queue.writeBuffer(buffer,offset,tail);}
-                    else this.device.queue.writeBuffer(buffer,offset,bytes,offset,length);
-                });
-                // Limit both individual writes and uninterrupted bursts, even during a stopped editor import.
-                const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
-            }
-            work.check();return buffer;
+            await this.writeBufferAsync(buffer,0,data,work,stage);return buffer;
         }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{this.release(buffer);}throw error;}
     }
     texture(label, descriptor, estimatedBytes) {
@@ -95,18 +104,21 @@ export class Resources {
         else this.deferReleases(()=>this.release(resource),onError);
     }
     async waitForRetirements(){await Promise.all(this.#retirements);}
-    inventory(){
-        const groups=new Map(),categories={compressedTextures:0,otherMaterialTextures:0,geometry:0,renderTargets:0,compressionTemporary:0,other:0};let bytes=0,retiringBytes=0;
+    inventory(grouped=true){
+        const groups=grouped?new Map():null,categories={compressedTextures:0,otherMaterialTextures:0,geometry:0,renderTargets:0,compressionTemporary:0,other:0};let bytes=0,retiringBytes=0;
         for(const [resource,info] of this.live){
             const texture=typeof resource.format==='string',label=info.label;
-            const descriptor=texture?{format:resource.format,width:resource.width,height:resource.height,layers:resource.depthOrArrayLayers,mips:resource.mipLevelCount,samples:resource.sampleCount}:{};
             const category=/^BC7 (native mip staging|blocks|readback|band)$|^material mip staging /.test(label)?'compressionTemporary':label.startsWith('material texture ')?(/^(bc|etc2|eac|astc)/.test(resource.format??label.slice(17))?'compressedTextures':'otherMaterialTextures'):/^mesh (vertices|indices|UV2)$|^skin (bind vertices|deformed vertices|shared indices|influences)$/.test(label)?'geometry':texture&&/^HDR color$|^depth$|^Hi-Z |^shadow depth array$|^post (?!fallback$)|^impostor bake /i.test(label)?'renderTargets':'other';
-            const key=JSON.stringify([label,texture?'texture':'buffer',descriptor,!!info.retiring]);
-            let group=groups.get(key);if(!group){group={label,kind:texture?'texture':'buffer',category,...descriptor,retiring:!!info.retiring,count:0,bytes:0};groups.set(key,group);}
-            group.count++;group.bytes+=info.bytes;bytes+=info.bytes;categories[category]+=info.bytes;if(info.retiring)retiringBytes+=info.bytes;
+            bytes+=info.bytes;categories[category]+=info.bytes;if(info.retiring)retiringBytes+=info.bytes;
+            if(grouped){
+                const descriptor=texture?{format:resource.format,width:resource.width,height:resource.height,layers:resource.depthOrArrayLayers,mips:resource.mipLevelCount,samples:resource.sampleCount}:{};
+                const key=JSON.stringify([label,texture?'texture':'buffer',descriptor,!!info.retiring]);
+                let group=groups.get(key);if(!group){group={label,kind:texture?'texture':'buffer',category,...descriptor,retiring:!!info.retiring,count:0,bytes:0};groups.set(key,group);}
+                group.count++;group.bytes+=info.bytes;
+            }
         }
         if(bytes!==this.bytes||retiringBytes!==this.retiringBytes)throw Error('GPU inventory disagrees with Resources ledger');
-        return {trackedBytes:bytes,retiringBytes,resources:this.live.size,categories,byResource:[...groups.values()].sort((a,b)=>a.label.localeCompare(b.label)||a.bytes-b.bytes)};
+        return {trackedBytes:bytes,retiringBytes,resources:this.live.size,categories,...(grouped?{byResource:[...groups.values()].sort((a,b)=>a.label.localeCompare(b.label)||a.bytes-b.bytes)}:{})};
     }
     report() {
         return { retiringBytes:this.retiringBytes,allocatedBytes: this.bytes, peakBytes: this.peak, resources: this.live.size, byLabel: [...this.live.values()] };

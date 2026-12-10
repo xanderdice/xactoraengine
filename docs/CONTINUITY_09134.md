@@ -1,3 +1,0 @@
-# Continuidad 0.9.134 — candidata
-
-Base 0.9.133 aprobada por operador en informe Unified Update completo físico. Leer AGENTS.md sin modificar, traspaso integral 0.9.132 y EDITOR_09134.md. Contrato authored play/stop/bus autorizado e integrado en paquetes main/Worker. Nuevo `workerScene.audioCommands` en la acción única del laboratorio. Pendiente comprobar sonido audible, topología dinámica (guard intacto), streaming, paridad general API/imports, Inspector remoto, rendimiento A/B real y selección adaptativa/móvil. No volver a probar por separado .133 ni declarar estabilidad universal. Mantener main y no reactivar ramas aplazadas. AGENTS.md y Clock intactos.

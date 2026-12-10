@@ -104,7 +104,10 @@ with sync_playwright() as p:
         const [{xactoraengine},{World},{Clock},{ScriptSystem},{Physics}]=await Promise.all(refs.slice(0,5).map(x=>import(x)));
         xactoraengine.create=async(canvas,options)=>{
             const e=new xactoraengine();e.world=new World();e.clock=new Clock(options);e.scripts=new ScriptSystem(e);e.physics=new Physics(e.world);e.frameSystems=new Set();
-            e.renderer={canvas,createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
+            const {ResourcePolicy}=await import('@project/src/gpu/resource-policy.js');
+            const resources={bytes:0,optionalLODBytes:0};
+            e.device={features:new Set()};e.quality={configure(o){Object.assign(this,o);},report(){return {enabled:this.enabled};}};
+            e.renderer={canvas,resourcePolicy:new ResourcePolicy(resources,options.memoryHint),textureManager:{budgetBytes:96*1048576},resolutionScale:1,setCanvasResolution(w,h){this.canvasResolution=[w,h];},resize(){[canvas.width,canvas.height]=this.canvasResolution;this.width=canvas.width;this.height=canvas.height;},createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
             e.stop=()=>{e.running=false;};e.dispose=()=>{e.scripts.dispose();return Promise.resolve()};
             window.labEngine=e;return e;
         };
@@ -113,6 +116,9 @@ with sync_playwright() as p:
         window.labRates=()=>({fps:labEngine.clock.fps,scriptHz:[...labEngine.world.query('script')][0].scripts[0].type.updateHz,fixedHz:1/labEngine.clock.step});
     }''',[entry,world,clock,scripts,physics,lab])
     assert page.locator('#scriptHz').is_enabled(),page.locator('#status').inner_text()
+    assert page.evaluate('labEngine.renderer.resourcePolicy.plan.memoryHint')==4
+    assert page.evaluate('labEngine.renderer.canvasResolution')==[1368,610]
+    assert page.evaluate('labEngine.quality.enabled')==False
     page.select_option('#scriptHz','15')
     assert page.evaluate('labRates()')=={'fps':60,'scriptHz':15,'fixedHz':60}
     page.evaluate('advanceLab(0,120)')
@@ -136,7 +142,9 @@ with sync_playwright() as p:
     assert page.locator('#fps').is_disabled() and page.locator('#runAllAudits').is_disabled()
     page.evaluate('''()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));}''')
     page.wait_for_function("!document.querySelector('#downloadAuditReport').disabled")
-    report=json.loads(page.locator('#result').text_content());assert report['cpu']['passed'] and report['gpu']['status']=='cancelled' and not report['passed'],report
+    report=json.loads(page.locator('#result').text_content());assert report['auditEnvironment']['policy']['trackedTarget']==256*1048576 and report['auditEnvironment']['render']==[1368,610] and not report['auditEnvironment']['hardwareEmulated'],report
+    assert report['cpu']['passed'] and report['gpu']['status']=='cancelled' and not report['passed'],report
+    assert report['checkpoint']['status']=='failed' and report['checkpoint']['checks']['functional']=='fail',report
     assert page.evaluate('labEngine.framePipelineReport().limit')==3 and page.evaluate('labRates().fps')==30
     assert page.locator('#fps').is_enabled() and page.locator('#runAllAudits').is_enabled()
     with page.expect_download() as event: page.click('#downloadAuditReport')

@@ -43,3 +43,16 @@ test('packed joint TRS preserves independent roots, joint subsets and detached p
     assert.deepEqual(pose.palette,saved);
     assert.deepEqual(samplePose(skeleton,clip,1,{loop:false}).palette,saved);
 });
+
+test('packed matrix multiplication is exact and writes only the requested destination',async()=>{
+    const {multiply}=await import('../src/core/math.js');
+    const a=Float32Array.from({length:48},(_,i)=>Math.sin(i)*3);
+    const b=Float32Array.from({length:48},(_,i)=>Math.cos(i)*2);
+    const expected=multiply(a.subarray(16,32),b.subarray(32,48));
+    const dst=new Float32Array(48).fill(123);
+    assert.equal(multiply(a,b,dst,16,32,16),dst);
+    assert.deepEqual(dst.subarray(16,32),expected);
+    assert.ok(dst.subarray(0,16).every(x=>x===123)&&dst.subarray(32).every(x=>x===123));
+    const parent=a.subarray(0,16).slice(),child=multiply(parent,b.subarray(0,16));
+    multiply(a,b,a,0,0,16);assert.deepEqual(a.subarray(0,16),parent);assert.deepEqual(a.subarray(16,32),child);
+});

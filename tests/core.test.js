@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../src/core/world.js';
 import { Clock } from '../src/core/clock.js';
-import { compose, perspective, lookAt, multiply, frustumPlanes, sphereVisible, cross3, cross, finite3, dot, add3, sub3, multiplyQuat } from '../src/core/math.js';
+import { compose, perspective, lookAt, multiply, frustumPlanes, sphereVisible, cross3, cross, finite3, dot, add3, sub3, multiplyQuat, vectorLength, lengthExceeds } from '../src/core/math.js';
 import { RenderGraph } from '../src/renderer/graph.js';
 import { Resources, releaseStaticMesh } from '../src/gpu/resources.js';
 import { boxGeometry, sphereGeometry } from '../src/renderer/geometry.js';
@@ -199,4 +199,27 @@ test('failed GPU retirement reports the error and retains resources until termin
     const a=r.track({destroy(){destroys++;}},16,'instance');r.deferReleases(()=>r.release(a),e=>errors.push(e));
     const failure=Error('device lost');const waiting=assert.rejects(r.waitForRetirements(),/device lost/);reject(failure);await waiting;
     assert.deepEqual(errors,[failure]);assert.equal(r.bytes,16);assert.equal(r.retiringBytes,16);assert.equal(destroys,0);r.dispose();assert.equal(destroys,1);assert.equal(r.bytes,0);assert.equal(r.retiringBytes,0);
+});
+
+// The fast threshold test must not change collision decisions near the tolerance.
+test('vector length threshold preserves exact comparison including ambiguous and non-finite inputs',()=>{
+    const values=[0,-0,1e-9,5e-9,6e-9,1e-8,1.0000000000000002e-8,-1.1e-8,Number.MIN_VALUE,1e308,Infinity,NaN];
+    for(const x of values)for(const y of values)for(const z of values){
+        const v=[x,y,z];
+        for(const limit of [1e-8,Number.MIN_VALUE,3*Number.MIN_VALUE,1e308,0,Infinity,NaN])assert.equal(lengthExceeds(v,limit),vectorLength(v)>limit);
+        const f32=new Float32Array(v);assert.equal(lengthExceeds(f32,1e-8),vectorLength(f32)>1e-8);
+    }
+    assert.equal(lengthExceeds([1,1],1.3),true);
+});
+
+test('packed snapshot matrix updates reuse owned storage without retaining the source',()=>{
+    const w=new World(),a=w.createActant(),t=a.transform,values=new Float32Array(34);
+    values.set(t.update(),1);values[13]=2;values[2]=-0;
+    t.setLocalMatrix(values,1);const owned=t.matrixOverride;
+    assert.notEqual(owned.buffer,values.buffer);assert.equal(owned[12],2);assert.ok(Object.is(owned[1],-0));
+    values[13]=3;t.setLocalMatrix(values,1);assert.equal(t.matrixOverride,owned);assert.equal(t.update()[12],3);
+    values[13]=4;assert.equal(owned[12],3);
+    const before=owned.slice();values[3]=NaN;assert.throws(()=>t.setLocalMatrix(values,1),/Invalid transform matrix/);assert.deepEqual(owned,before);
+    assert.throws(()=>t.setLocalMatrix(values,20),/Invalid transform matrix/);
+    t.setLocalMatrix(before);assert.notEqual(t.matrixOverride,owned);
 });

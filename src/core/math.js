@@ -1,10 +1,33 @@
 export const vec3 = (x = 0, y = 0, z = 0) => new Float32Array([x, y, z]);
 export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// Exact norm for axis-aligned vectors; preserve native hypot for general inputs.
+export function vectorLength(v){
+    if(v.length!==3)return Math.hypot(...v);
+    const x=v[0],y=v[1],z=v[2];
+    if(x===0){if(z===0)return Math.abs(y);if(y===0)return Math.abs(z);}
+    if(y===0&&z===0)return Math.abs(x);
+    return Math.hypot(x,y,z);
+}
+// Compare against a positive tolerance without a norm when a component
+// already decides the result. Near the boundary use the original norm,
+// retaining its rounding and handling of non-finite or unusual vectors.
+export function lengthExceeds(v,limit){
+    if(v.length===3&&limit>0&&Number.isFinite(limit)){
+        const max=Math.max(Math.abs(v[0]),Math.abs(v[1]),Math.abs(v[2]));
+        if(max>limit)return true;
+        if(max<=limit*.5)return false;
+    }
+    return vectorLength(v)>limit;
+}
 export const add3=(a,b,k=1)=>a.map((v,i)=>v+b[i]*k);
 export const sub3=(a,b)=>a.map((v,i)=>v-b[i]);
 export const cross3=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 export const multiplyQuat=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
-export function fromEuler(r){const [x,y,z]=Array.from(r,v=>v*.5),cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);return [sx*cy*cz-cx*sy*sz,cx*sy*cz+sx*cy*sz,cx*cy*sz-sx*sy*cz,cx*cy*cz+sx*sy*sz];}
+export function fromEuler(r,out=null,offset=0){
+    if(!Array.isArray(r)&&!ArrayBuffer.isView(r))r=Array.from(r);
+    const x=r[offset]*.5,y=r[offset+1]*.5,z=r[offset+2]*.5,cx=Math.cos(x),sx=Math.sin(x),cy=Math.cos(y),sy=Math.sin(y),cz=Math.cos(z),sz=Math.sin(z);
+    out??=[0,0,0,0];out[0]=sx*cy*cz-cx*sy*sz;out[1]=cx*sy*cz+sx*cy*sz;out[2]=cx*cy*sz-sx*sy*cz;out[3]=cx*cy*cz+sx*sy*sz;return out;
+}
 export function quatToEuler(q){const [x,y,z,w]=q,s=2*(w*y-z*x);if(Math.abs(s)>=1-1e-10)return [0,Math.sign(s)*Math.PI/2,Math.atan2(2*(w*z-x*y),1-2*(x*x+z*z))];return [Math.atan2(2*(w*x+y*z),1-2*(x*x+y*y)),Math.asin(Math.max(-1,Math.min(1,s))),Math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))];}
 export function rotateVectorQuat(q,offset){const u=q.slice(0,3),t=cross3(u,offset).map(x=>2*x),v=cross3(u,t);return offset.map((x,i)=>x+q[3]*t[i]+v[i]);}
 export const finite3 = v => v?.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
@@ -24,17 +47,22 @@ export function identity(out = new Float32Array(16)) {
     out[0] = out[5] = out[10] = out[15] = 1;
     return out;
 }
-export function multiply(a, b, out = new Float32Array(16)) {
-    for (let c = 0; c < 4; c++) {
-        const j = c * 4, x = b[j], y = b[j + 1], z = b[j + 2], w = b[j + 3];
-        for (let r = 0; r < 4; r++)
-            out[j + r] = a[r] * x + a[r + 4] * y + a[r + 8] * z + a[r + 12] * w;
+// Optional element offsets allow packed skeletal matrices to share the same
+// multiplication without allocating temporary TypedArray views for every bone.
+export function multiply(a, b, out = new Float32Array(16), aOffset = 0, bOffset = 0, outOffset = 0, columns = 4) {
+    for (let c = 0; c < columns; c++) {
+        const j = c * 4, k = bOffset + j, x = b[k], y = b[k + 1], z = b[k + 2], w = b[k + 3];
+        const i=aOffset,o=outOffset+j;
+        out[o]=a[i]*x+a[i+4]*y+a[i+8]*z+a[i+12]*w;
+        out[o+1]=a[i+1]*x+a[i+5]*y+a[i+9]*z+a[i+13]*w;
+        out[o+2]=a[i+2]*x+a[i+6]*y+a[i+10]*z+a[i+14]*w;
+        out[o+3]=a[i+3]*x+a[i+7]*y+a[i+11]*z+a[i+15]*w;
     }
     return out;
 }
 // XYZ Euler angles in radians, Rz * Ry * Rx, column-major.
 export function compose(p, r, s, out = new Float32Array(16)) {
-    const [x, y, z] = r, cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
+    const x=r[0],y=r[1],z=r[2], cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
     if (out.length < 16) throw new RangeError('Transform matrix requires 16 elements');
     const a = s[0], b = s[1], c = s[2], px = p[0], py = p[1], pz = p[2];
     out[0] = cz * cy * a; out[1] = sz * cy * a; out[2] = -sy * a; out[3] = 0;
@@ -98,6 +126,11 @@ export function orthographic(left, right, bottom, top, near, far, out = new Floa
     out[13] = -(top + bottom) / (top - bottom); out[14] = near / (near - far); out[15] = 1;
     return out;
 }
+
+// Largest column length (the existing primitive collider scale convention).
+export function maxAxisScale(m){return Math.max(Math.hypot(m[0],m[1],m[2]),Math.hypot(m[4],m[5],m[6]),Math.hypot(m[8],m[9],m[10]));}
+// Conservative spectral-norm bound for affine transforms, including shear.
+export function matrixScaleBound(m){const x=m[0]**2+m[1]**2+m[2]**2,y=m[4]**2+m[5]**2+m[6]**2,z=m[8]**2+m[9]**2+m[10]**2,ab=Math.abs(m[0]*m[4]+m[1]*m[5]+m[2]*m[6]),ac=Math.abs(m[0]*m[8]+m[1]*m[9]+m[2]*m[10]),bc=Math.abs(m[4]*m[8]+m[5]*m[9]+m[6]*m[10]);return Math.sqrt(Math.max(x+ab+ac,y+ab+bc,z+ac+bc));}
 
 export function worldBounds(b,m){
  const low=[0,0,0],high=[0,0,0];for(let a=0;a<3;a++){let l=m[12+a],h=l;for(let k=0;k<3;k++){const x=m[k*4+a]*b.low[k],y=m[k*4+a]*b.high[k];l+=Math.min(x,y);h+=Math.max(x,y);}low[a]=l;high[a]=h;}return {low,high};

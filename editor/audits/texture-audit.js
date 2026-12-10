@@ -1,12 +1,23 @@
 import {readTextureBytes,RGBA_BAND_BYTES} from '../../src/assets/texture-transfer.js';
 import {openKTXWriter} from '../projects.js';
 import {CooperativeWork} from '../../src/core/cooperative-work.js';
+import {FrameDiagnostics} from '../../src/core/frame-diagnostics.js';
 import {loadRasterTexture,decodeGLBImage} from '../../src/assets/glb.js';
 import {rgbaMipChain} from '../../src/gpu/textures.js';
-import {memoryTrace} from '../memory-trace.js';
+import {memoryTrace,inventorySignature} from '../memory-trace.js';
+import {nativeMipFixture} from './native-mip-fixture.js';
 import {resourcePlan} from '../../src/gpu/resource-policy.js';
 
 // Readback belongs to audits only; padding is not part of the image.
+const MAX_IMPORT_RAF_GAP_MS=100;
+const MAX_IMPORT_SLICE_MS=32;
+const MAX_RGBA_WRITE_MS=32;
+const RELOAD_CYCLES=3;
+const SETTLE_MS=1500;
+const MAX_LONG_TASK_ENTRIES=128;
+const MAX_LOAF_ENTRIES=64;
+const BC7_PARITY_READ_BYTES=256*1024;
+
 export async function readRGBA8Mip(renderer,handle,mip=handle.baseMip){
     const l=handle.source.levels[mip],row=Math.ceil(l.width*4/256)*256,d=renderer.device;
     if(mip<handle.baseMip||!['rgba8unorm','rgba8unorm-srgb'].includes(handle.format))throw Error('RGBA8 mip not resident');
@@ -85,58 +96,110 @@ async function auditBC7Bands(engine,canvas){
                 reference=await tm.compressedRasterAsync(w,h,bytes,'image/png',decodeGLBImage,{...options,owner,cache:{write:async(_,data)=>{stored=data;}}},work);
                 tm.releaseOwner(owner);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();reference=null;
                 const disk=await loadRasterTexture(r,bytes,'image/png',{...options,owner,cache:cache.cache(results.length)},work);
-                const source=disk.source;let compared=0;
+                const source=disk.source;let compared=0,residentCompared=0;
                 if(!source.disk||source.levels.some(l=>l.data)||source.disk.totalBytes!==stored.byteLength)throw Error('BC7 band cache ownership mismatch');
                 for(const l of source.levels){
-                    for(let offset=0;offset<l.length;offset+=262144){
-                        const length=Math.min(262144,l.length-offset),start=l.offset+offset;
+                    for(let offset=0;offset<l.length;offset+=BC7_PARITY_READ_BYTES){
+                        const length=Math.min(BC7_PARITY_READ_BYTES,l.length-offset),start=l.offset+offset;
                         await tm.readDiskRange(source,{offset:start,length},work,data=>{if(maxDelta(data,stored.subarray(start,start+length))!==0)throw Error('BC7 regional/full raster mip differs');});compared+=length;
                     }
                 }
-                if(compared!==disk.bytes||disk.baseMip!==0)throw Error('BC7 band comparison incomplete');
-                results.push({passed:true,...options,dimensions:[w,h],comparedBytes:compared,levels:source.levels.length,bitExact:true,stages:work.report().stages});
+                // Verify the new direct upload, not only the OPFS derivative. Read the
+                // small fixture in bounded, block-aligned rows; skip padding in comparison.
+                const device=r.device;
+                for(const [i,l] of source.levels.entries()){
+                    const row=Math.ceil(l.width/4)*16,padded=Math.ceil(row/256)*256,rows=Math.ceil(l.height/4),step=Math.max(1,Math.floor(BC7_PARITY_READ_BYTES/padded));
+                    const staging=r.resources.buffer('BC7 audit resident readback',padded*Math.min(rows,step),GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+                    try{
+                        for(let y=0;y<rows;y+=step){
+                            const n=Math.min(step,rows-y),encoder=device.createCommandEncoder();
+                            encoder.copyTextureToBuffer({texture:disk.texture,mipLevel:i,origin:[0,y*4,0]},{buffer:staging,bytesPerRow:padded},[row/16*4,n*4,1]);device.queue.submit([encoder.finish()]);
+                            await staging.mapAsync(GPUMapMode.READ);
+                            try{const bytes=new Uint8Array(staging.getMappedRange());for(let j=0;j<n;j++){
+                                const offset=l.offset+(y+j)*row;
+                                if(maxDelta(bytes.subarray(j*padded,j*padded+row),stored.subarray(offset,offset+row))!==0)throw Error('BC7 resident mip differs');residentCompared+=row;
+                            }}finally{staging.unmap();}
+                        }
+                    }finally{try{await device.queue.onSubmittedWorkDone();}finally{r.resources.release(staging);}}
+                }
+                if(compared!==disk.bytes||residentCompared!==disk.bytes||disk.baseMip!==0)throw Error('BC7 band comparison incomplete');
+                results.push({passed:true,...options,dimensions:[w,h],comparedBytes:compared,residentComparedBytes:residentCompared,levels:source.levels.length,bitExact:true,stages:work.report().stages});
             }finally{tm.releaseOwner(owner);work.releaseInput();work.releaseDecoded();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}
         }
         if(r.resources.bytes!==baseline)throw Error('BC7 band audit leaked resources');
-        return {passed:true,scope:'native BC7 bytes of every mip, regional vs full raster, sRGB and linear normal',results,released:true};
+        return {passed:true,scope:'native BC7 bytes of every disk and resident mip, regional vs full raster, sRGB and linear normal',results,released:true};
     }finally{await cache.close();}
 }
 
+// The exact reference is independent of Canvas, browser encoding and GPU.
+// The old Canvas round trip is retained as a diagnostic, not an oracle for
+// the bytes in a PNG that may already differ from putImageData input.
+function pixelDifference(actual,expected,width){
+    const maxError=maxDelta(actual,expected),i=actual.findIndex((v,i)=>v!==expected[i]);
+    return {maxError,firstMismatch:i<0?null:{x:Math.floor(i/4)%width,y:Math.floor(i/4/width),channel:i%4,actual:actual[i],expected:expected[i]}};
+}
+async function canvasDiagnostic(canvas,w,h,pixels){
+    try{
+        canvas.width=w;canvas.height=h;
+        const ctx=canvas.getContext('2d');ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels),w,h),0,0);
+        const readback=pixelDifference(ctx.getImageData(0,0,w,h).data,pixels,w);
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw Error('Fixture PNG encode failed');
+        const decoded=await decodeGLBImage(new Uint8Array(await blob.arrayBuffer()),'image/png',{direct:true});
+        if(decoded.width!==w||decoded.height!==h)throw Error('Canvas diagnostic dimensions changed');
+        return {readback,decoded:pixelDifference(decoded.data,pixels,w),decoder:decoded.decoder};
+    }catch(error){return {error:String(error.message??error)};}
+}
 export async function auditNativeTextures(engine){
     const r=engine.renderer,tm=r.textureManager,before=tm.report(),resourcesBefore=r.resources.bytes,results=[];
-    const w=7,h=5,canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
+    const canvas=document.createElement('canvas');
     try{
         for(const options of [{colorSpace:'srgb'},{colorSpace:'linear'},{colorSpace:'linear',normal:true}]){
-            const pixels=new Uint8ClampedArray(w*h*4);
-            for(let i=0;i<w*h;i++)pixels.set(options.normal?[160+i%29,100+i%37,220,255]:[i*37%256,i*19%256,i*67%256,255],i*4);
-            canvas.getContext('2d').putImageData(new ImageData(pixels,w,h),0,0);
-            const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw Error('Fixture PNG encode failed');
-            const bytes=new Uint8Array(await blob.arrayBuffer()),work=new CooperativeWork(engine),owner={};let handle;
+            const {width:w,height:h,pixels,bytes}=nativeMipFixture(options.normal),work=new CooperativeWork(engine),owner={};let handle;
+            const result={colorSpace:options.colorSpace,normal:!!options.normal,fixture:'independent RGBA8 PNG',passed:false};results.push(result);
             try{
+                result.canvasDiagnostic=await canvasDiagnostic(canvas,w,h,pixels);
+                const decoded=await decodeGLBImage(bytes,'image/png',{direct:true});
+                if(decoded.width!==w||decoded.height!==h)throw Error('Native decoder dimensions differ');
+                result.mainDecode={decoder:decoded.decoder,...pixelDifference(decoded.data,pixels,w)};
                 work.adjustInputBytes(bytes.byteLength);
                 handle=await loadRasterTexture(r,bytes,'image/png',{...options,owner},work);
                 if(!handle.source.encoded||handle.baseMip!==0||handle.originalWidth!==w||handle.virtualHeight!==h||work.decodedReserved!==0)throw Error('Native texture ownership/residency mismatch');
-                const expected=rgbaMipChain(w,h,new Uint8Array(pixels.buffer),options).levels,initial=[],errors=[];
+                const expected=rgbaMipChain(w,h,pixels,options).levels,initial=[],errors=[];
                 for(let i=0;i<expected.length;i++){
                     const actual=await readRGBA8Mip(r,handle,i);initial.push(actual);
-                    // Compare each level against the reference of its actual preceding
-                    // level. Hardware sRGB/UNORM rounding may differ by one code.
+                    // Generated levels retain the existing quantized filtering tolerance.
                     const ref=i?rgbaMipChain(expected[i-1].width,expected[i-1].height,initial[i-1],options).levels[1].data:expected[0].data;
                     errors.push(maxDelta(actual,ref));
                 }
-                if(errors[0]!==0||errors.slice(1).some(n=>n>2))throw Error('Native mip numerical parity: '+errors.join(','));
+                Object.assign(result,{dimensions:expected.map(l=>[l.width,l.height]),errors,baseReadback:pixelDifference(initial[0],pixels,w),baseVsMainDecode:pixelDifference(initial[0],decoded.data,w),encodedBytes:bytes.byteLength,peakDecodedBytes:work.peakDecodedReserved});
+                if(errors[0]!==0||result.mainDecode.maxError!==0){
+                    // Reuse the actual import decoder (Worker where available) to
+                    // distinguish decoder/transfer differences from GPU readback.
+                    const e=handle.source.encoded;
+                    try{
+                        const raster=await e.decode(e.bytes,e.mime,{work,direct:true,maxBytes:w*h*4});
+                        result.importDecoder={decoder:raster.decoder,...pixelDifference(raster.data,pixels,w),vsGPU:pixelDifference(initial[0],raster.data,w)};
+                    }finally{work.releaseDecoded();}
+                }
                 tm.setMip(handle,1);await r.resources.waitForRetirements();
                 const lowError=maxDelta(await readRGBA8Mip(r,handle,1),initial[1]);
                 if(await tm.setMipAsync(handle,0)!==0)throw Error('Native mip restore did not fit');
                 await r.resources.waitForRetirements();const restoreErrors=[];
                 for(let i=0;i<expected.length;i++)restoreErrors.push(maxDelta(await readRGBA8Mip(r,handle,i),initial[i]));
+                Object.assign(result,{lowError,restoreErrors});
                 if(lowError||restoreErrors.some(Boolean))throw Error('Native mip copy/restore differs');
-                results.push({colorSpace:options.colorSpace,normal:!!options.normal,dimensions:expected.map(l=>[l.width,l.height]),errors,lowError,restoreErrors,encodedBytes:bytes.byteLength,peakDecodedBytes:work.peakDecodedReserved,passed:true});
-            }finally{tm.releaseOwner(owner);work.releaseInput();work.releaseDecoded();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}
+                if(result.mainDecode.maxError!==0||errors[0]!==0||errors.slice(1).some(n=>n>2))throw Error('Native mip numerical parity: '+errors.join(',')+'; main decoder: '+result.mainDecode.maxError);
+                result.passed=true;
+            }catch(error){result.error=String(error.message??error);}
+            finally{tm.releaseOwner(owner);work.releaseInput();work.releaseDecoded();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}
         }
-        const compression=await auditBC7(engine,canvas),regionalCompression=await auditBC7Bands(engine,canvas);
-        const after=tm.report();if(after.sourceBytes!==before.sourceBytes||after.residentBytes!==before.residentBytes||r.resources.bytes!==resourcesBefore)throw Error('Native texture audit leaked resources');
-        return {passed:true,scope:'native WGSL readback, odd dimensions, exact base and mip restoration; quantized filtering tolerance <= 2 codes per generated level',results,compression,regionalCompression,released:true,deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
+        // A failed mip fixture must not suppress the independent BC7 checks.
+        const run=async fn=>{try{return await fn(engine,canvas);}catch(error){return {passed:false,error:String(error.message??error)};}};
+        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands);
+        const after=tm.report(),released=after.sourceBytes===before.sourceBytes&&after.residentBytes===before.residentBytes&&r.resources.bytes===resourcesBefore;
+        const accepted=x=>x.passed===true||x.status==='unsupported';
+        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression);
+        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
     }finally{canvas.width=0;canvas.height=0;}
 }
 
@@ -164,20 +227,51 @@ async function temporaryTextureCache(){
 // policy is explicit; other fixtures and normal project settings are restored.
 export async function auditNativeTextureGLB(engine,file){
     if(!file)return {status:'not-selected',scope:'optional local original GLB'};
+    const referenceFixture=file.name.toLowerCase()==='krampus.glb'&&file.size===34116444;
     const r=engine.renderer,tm=r.textureManager,policy=r.resourcePolicy,profile=resourcePlan('auto',4),savedPlan=policy.plan,savedBudget=tm.budgetBytes;
     if(tm.bytes>profile.textureBudget||r.resources.bytes>profile.trackedTarget)throw Error('Existing lab resources exceed 4 GB profile');
-    const before=tm.report(),inventoryBefore=r.resources.inventory(),gpuBefore=inventoryBefore.trackedBytes,existing=new Set(tm.handles);let model,result,cache=null,rafId=null,previousFrame=performance.now(),rafSamples=0,maxRafGapMs=0,maxGapContext=null;const trace=memoryTrace(engine,'prepare');
-    const observe=now=>{const gap=now-previousFrame;if(gap>maxRafGapMs){maxRafGapMs=gap;maxGapContext={from:previousFrame,to:now,lastOperations:[...(engine._activeGLBImports??[])].map(w=>w.lastOperation??null),waits:[...(engine._activeGLBImports??[])].map(w=>({active:w.activeWait,last:w.lastWait??null}))};}previousFrame=now;rafSamples++;rafId=requestAnimationFrame(observe);};
-    let phase='prepare',longTasks=[],longTasksDropped=0,longTaskObserver=null;
-    const captureLongTasks=entries=>{for(const e of entries){if(longTasks.length<128)longTasks.push({phase,startTime:e.startTime,duration:e.duration});else longTasksDropped++;}};
+    const before=tm.report(),inventoryBefore=r.resources.inventory(),gpuBefore=inventoryBefore.trackedBytes,existing=new Set(tm.handles);
+    let model,result,cache=null,rafId=null,previousFrame,previousCallback,rafSamples,maxRafGapMs,maxGapContext,maxCallbackGapMs,maxCallbackContext,contextCount,contextTotalMs,contextMaxMs;
+    const trace=memoryTrace(engine,'prepare');
+    // Reuse the existing bounded native browser attribution collector, only
+    // when LoAF is available. No extra frame loop or GPU waits.
+    const animationFrames=globalThis.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame')?new FrameDiagnostics(MAX_LOAF_ENTRIES):null;
+    animationFrames?.start(performance.now(),{deferBrowser:true});
+    const resetRaf=()=>{previousFrame=previousCallback=performance.now();rafSamples=maxRafGapMs=maxCallbackGapMs=0;maxGapContext=maxCallbackContext=null;contextCount=contextTotalMs=contextMaxMs=0;};
+    resetRaf();
+    // rAF's frame timestamp precedes callback entry. Correlate operations and
+    // long tasks with actual callback-entry intervals, not just frame stamps.
+    const observe=now=>{
+        const entry=performance.now(),gap=now-previousFrame,callbackGap=entry-previousCallback;
+        if(gap>maxRafGapMs||callbackGap>maxCallbackGapMs){
+            // Only retain the winning interval and current immutable operation
+            // references. Build arrays and correlate slow operations after import.
+            const context={from:previousFrame,to:now,callbackFrom:previousCallback,callbackTo:entry,previousCallbackObserved:rafSamples>0,heap:trace.latest,imports:[]};
+            if(engine._activeGLBImports)for(const w of engine._activeGLBImports)context.imports.push([w.lastOperation??null,w.activeWait,w.lastWait??null,w.texturePreparation.slowestRasterRead??null]);
+            if(gap>maxRafGapMs){maxRafGapMs=gap;maxGapContext=context;}
+            if(callbackGap>maxCallbackGapMs){maxCallbackGapMs=callbackGap;maxCallbackContext=context;}
+            const cost=performance.now()-entry;contextCount++;contextTotalMs+=cost;contextMaxMs=Math.max(contextMaxMs,cost);
+        }
+        previousFrame=now;previousCallback=entry;rafSamples++;rafId=requestAnimationFrame(observe);
+    };
+    const rafReport=performanceReport=>{
+        const expand=c=>{
+            if(!c)return null;
+            const {heap,imports,...timing}=c,gap=c.to-c.from,callbackGap=c.callbackTo-c.callbackFrom,observed=c.previousCallbackObserved;
+            return {...timing,callbackDelayMs:c.callbackTo-c.to,previousCallbackDelayMs:observed?c.callbackFrom-c.from:null,frameTimestampIntervalMs:gap,callbackEntryIntervalMs:callbackGap,callbackDelayChangeMs:observed?callbackGap-gap:null,heapBytes:heap?.heapBytes??null,heapSampleMs:heap?.ms??null,lastOperations:imports.map(w=>w[0]),waits:imports.map(w=>({active:w[1],last:w[2]})),rasterReads:imports.map(w=>w[3]),slowOperations:(performanceReport?.slowOperations??[]).filter(op=>op.endedAt>=c.callbackFrom&&op.startedAt<=c.callbackTo)};
+        };
+        return {samples:rafSamples,maxGapMs:maxRafGapMs,context:expand(maxGapContext),maxCallbackGapMs,callbackContext:expand(maxCallbackContext),contextCost:{count:contextCount,totalMs:contextTotalMs,maxMs:contextMaxMs},heapContextScope:"Latest periodic memory sample; ms relative to memoryTimeline start, not callback-entry heap",slowOperationScope:'Overlap with final bounded import report; older entries may have been evicted'};
+    };
+    let phase='prepare',longTasks=[],longTasksDropped=0,longTaskObserver=null;const phaseStarts=[{phase,at:performance.now()}];
+    const captureLongTasks=entries=>{for(const e of entries){if(longTasks.length<MAX_LONG_TASK_ENTRIES)longTasks.push({phase:phaseStarts.findLast(p=>p.at<=e.startTime)?.phase??'prepare',startTime:e.startTime,duration:e.duration});else longTasksDropped++;}};
     if(globalThis.PerformanceObserver?.supportedEntryTypes?.includes('longtask')){longTaskObserver=new PerformanceObserver(list=>captureLongTasks(list.getEntries()));longTaskObserver.observe({entryTypes:['longtask']});}
-    const mark=next=>{if(longTaskObserver)captureLongTasks(longTaskObserver.takeRecords());phase=next;trace.mark(next);};
+    const mark=next=>{if(longTaskObserver)captureLongTasks(longTaskObserver.takeRecords());phase=next;phaseStarts.push({phase,at:performance.now()});trace.mark(next);};
     if(typeof requestAnimationFrame==='function')rafId=requestAnimationFrame(observe);
     try{
         policy.plan=profile;tm.setBudget(profile.textureBudget);
         cache=await temporaryTextureCache();
         const options={streaming:false,autoLOD:false,autoImpostor:false,...(cache?{textureCache:cache.cache}:{})};
-        mark('cold-import');previousFrame=performance.now();rafSamples=0;maxRafGapMs=0;maxGapContext=null;
+        mark('cold-import');resetRaf();
         model=await engine.loadGLB(file,options);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();
         const handles=[...new Set(model.materials.flatMap(m=>m.textures))].filter(h=>!existing.has(h));
         const textures=handles.map(h=>({original:[h.originalWidth,h.originalHeight],virtual:[h.virtualWidth,h.virtualHeight],resident:[h.width,h.height],baseMip:h.baseMip,format:h.format,bytes:h.bytes,encodedBytes:h.source.encoded?.bytes.byteLength??0,compressionRecipe:h.compressionRecipe??null,compressionCacheHit:h.compressionCacheHit??null}));
@@ -185,31 +279,59 @@ export async function auditNativeTextureGLB(engine,file){
         if(inventory.categories.compressionTemporary!==0)throw Error('Compression staging remains after fence');
         const inventoryDelta=Object.fromEntries(Object.entries(inventory.categories).map(([key,n])=>[key,n-inventoryBefore.categories[key]]));
         if(textures.some(t=>t.baseMip!==0||t.original[0]!==t.resident[0]||t.original[1]!==t.resident[1]))throw Error('Native GLB resolution not preserved');
-        if(file.name.toLowerCase()==='krampus.glb'&&file.size===34116444&&(inventoryDelta.otherMaterialTextures!==0||textures.length!==3||textures.some(t=>t.original[0]!==4096||t.original[1]!==4096||!t.format.startsWith('bc7-'))||textures.reduce((n,t)=>n+t.bytes,0)!==67108944))throw Error('Krampus native BC7 admission differs from expected layout');
+        if(referenceFixture&&(inventoryDelta.otherMaterialTextures!==0||textures.length!==3||textures.some(t=>t.original[0]!==4096||t.original[1]!==4096||!t.format.startsWith('bc7-'))||textures.reduce((n,t)=>n+t.bytes,0)!==67108944))throw Error('Krampus native BC7 admission differs from expected layout');
         if(!textures.length||report.residentBytes>profile.textureBudget||budget.overTrackedTarget||policy.pendingDecodedBytes||policy.pendingImportBytes)throw Error('GLB texture admission/ownership mismatch');
         const geometryPacking=model.meshes.map(m=>({vertexCount:m.vertexCount,stride:m.vertexStride??32,vertexBytes:m.vertex.size,indexBytes:m.index.size,fullVertexBytes:m.vertexCount*32,savedBytes:m.vertexCount*32-m.vertex.size}));
-        if(file.name.toLowerCase()==='krampus.glb'&&file.size===34116444&&!geometryPacking.some(m=>m.vertexCount===530808&&m.stride===24&&m.savedBytes===4246464))throw Error('Krampus compact geometry mismatch');
+        if(referenceFixture&&!geometryPacking.some(m=>m.vertexCount===530808&&m.stride===24&&m.savedBytes===4246464))throw Error('Krampus compact geometry mismatch');
         const transfers=model.importPerformance.textureTransfers;
         if(transfers.rgbaMaxWriteBytes>RGBA_BAND_BYTES||transfers.rasterScratchBytes>RGBA_BAND_BYTES)throw Error('RGBA transfer exceeded bounded scratch');
+        const triangles=model.meshes.reduce((n,m)=>n+m.indexCount/3,0);
+        if(referenceFixture&&triangles!==800000)throw Error('Krampus triangle count differs from reference');
         mark('cold-resident');
-        result={passed:true,status:'loaded',scope:'local GLB original, profile 4 GB, actual native GPU texture preparation; no display FPS',file:file.name,fileBytes:file.size,triangles:model.meshes.reduce((n,m)=>n+m.indexCount/3,0),textures,geometryPacking,residentBytes:report.residentBytes-before.residentBytes,encodedSourceBytes:report.encodedSourceBytes-before.encodedSourceBytes,importPerformance:model.importPerformance,budget,inventoryBefore,inventory,inventoryDelta,browserRaf:{samples:rafSamples,maxGapMs:maxRafGapMs,context:maxGapContext},deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
+        result={passed:true,status:'loaded',referenceFixture,scope:'local GLB original, profile 4 GB, actual native GPU texture preparation; no display FPS',file:file.name,fileBytes:file.size,triangles,textures,geometryPacking,residentBytes:report.residentBytes-before.residentBytes,encodedSourceBytes:report.encodedSourceBytes-before.encodedSourceBytes,importPerformance:model.importPerformance,budget,inventoryBefore,inventory,inventoryDelta,browserRaf:rafReport(model.importPerformance),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
         if(cache){
             const cold=tm.report(),coldStats=cache.stats(),bc7=handles.filter(h=>h.format.startsWith('bc7-'));
             if(bc7.some(h=>!h.source.disk||h.source.levels.some(l=>l.data))||cold.diskPendingBytes)throw Error('BC7 disk source retained CPU payload');
-            model.destroy();model=null;await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();mark('cold-released');
-            if(tm.report().sourceBytes!==before.sourceBytes||tm.bytes!==before.residentBytes||r.resources.bytes!==gpuBefore)throw Error('Cold GLB leaked resources');
-            await new Promise(resolve=>setTimeout(resolve,1500));mark('cold-settled');
-            mark('warm-reload');previousFrame=performance.now();rafSamples=0;maxRafGapMs=0;maxGapContext=null;model=await engine.loadGLB(file,options);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();
-            const warm=tm.report(),stats=cache.stats(),warmHandles=[...new Set(model.materials.flatMap(m=>m.textures))].filter(h=>!existing.has(h)&&h.format.startsWith('bc7-'));
-            if(stats.writes!==coldStats.writes||warmHandles.length!==bc7.length||warmHandles.some(h=>!h.compressionCacheHit||!h.source.disk||h.source.levels.some(l=>l.data))||warm.diskPendingBytes||warm.sourceBytes!==cold.sourceBytes||warm.residentBytes!==cold.residentBytes||warm.diskPeakPendingBytes>1048576)throw Error('Persistent BC7 reload failed');
-            const warmTransfers=model.importPerformance.textureTransfers;
-            if(warmTransfers.diskScratchReads!==warm.diskReadCalls-cold.diskReadCalls||warmTransfers.diskScratchBytes>1048576)throw Error('Persistent BC7 reload did not reuse bounded range storage');
-            mark('warm-resident');
-            result.persistentReload={passed:true,scope:'temporary browser OPFS cache; actual GPU upload; independent of editor project files',writes:coldStats.writes,cacheHits:stats.hits-coldStats.hits,textureCPUBytes:cold.sourceBytes-before.sourceBytes,textureDiskSourceBytes:cold.diskSourceBytes-before.diskSourceBytes,textureGPUBytes:cold.residentBytes-before.residentBytes,rangeBytes:warm.diskReadBytes-cold.diskReadBytes,rangeCalls:warm.diskReadCalls-cold.diskReadCalls,peakRangeBytes:warm.diskPeakPendingBytes,browserRaf:{samples:rafSamples,maxGapMs:maxRafGapMs,context:maxGapContext},importPerformance:model.importPerformance};
-            // Observe naturally occurring GC; never force it or treat a sampled heap value as a pass criterion.
-            await new Promise(resolve=>setTimeout(resolve,1500));mark('warm-settled');
+            // Compare grouped resources rather than only total bytes; sort ties
+            // independently of allocation order. No physical memory inference.
+            const baseline=inventorySignature(inventoryBefore);
+            const release=async label=>{
+                model.destroy();model=null;await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();mark(label);
+                const state=tm.report(),inventory=r.resources.inventory();
+                if(state.sourceBytes!==before.sourceBytes||state.diskSourceBytes!==before.diskSourceBytes||state.diskPendingBytes!==before.diskPendingBytes||state.residentBytes!==before.residentBytes||policy.pendingDecodedBytes||policy.pendingImportBytes||inventorySignature(inventory)!==baseline)throw Error('GLB resource ledger differs after '+label);
+                return {released:true,trackedBytes:inventory.trackedBytes,resources:inventory.resources,retiringBytes:inventory.retiringBytes,sourceBytes:state.sourceBytes,diskSourceBytes:state.diskSourceBytes};
+            };
+            const coldRelease=await release('cold-released');
+            await new Promise(resolve=>setTimeout(resolve,SETTLE_MS));mark('cold-settled');
+            const cycles=[];let previous=cold,previousStats=coldStats;
+            for(let i=0;i<RELOAD_CYCLES;i++){
+                const label=i===0?'warm-reload':`warm-reload-${i+1}`;
+                mark(label);resetRaf();
+                model=await engine.loadGLB(file,options);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();
+                const warm=tm.report(),stats=cache.stats(),warmHandles=[...new Set(model.materials.flatMap(m=>m.textures))].filter(h=>!existing.has(h)&&h.format.startsWith('bc7-'));
+                if(stats.writes!==coldStats.writes||warmHandles.length!==bc7.length||warmHandles.some(h=>!h.compressionCacheHit||!h.source.disk||h.source.levels.some(l=>l.data))||warm.diskPendingBytes||warm.sourceBytes!==cold.sourceBytes||warm.residentBytes!==cold.residentBytes||warm.diskPeakPendingBytes>1048576)throw Error('Persistent BC7 reload failed');
+                const transfers=model.importPerformance.textureTransfers;
+                if(transfers.diskScratchReads!==warm.diskReadCalls-previous.diskReadCalls||transfers.diskScratchBytes>1048576)throw Error('Persistent BC7 reload did not reuse bounded range storage');
+                mark(i===0?'warm-resident':`${label}-resident`);
+                const measurement={passed:true,scope:'temporary browser OPFS cache; actual GPU upload; independent of editor project files',writes:coldStats.writes,cacheHits:stats.hits-previousStats.hits,textureCPUBytes:cold.sourceBytes-before.sourceBytes,textureDiskSourceBytes:cold.diskSourceBytes-before.diskSourceBytes,textureGPUBytes:cold.residentBytes-before.residentBytes,rangeBytes:warm.diskReadBytes-previous.diskReadBytes,rangeCalls:warm.diskReadCalls-previous.diskReadCalls,peakRangeBytes:warm.diskPeakPendingBytes,browserRaf:rafReport(model.importPerformance),importPerformance:model.importPerformance};
+                if(i===0)result.persistentReload=measurement;
+                // Observe natural GC, without forcing it or using heap as a gate.
+                if(i===0){await new Promise(resolve=>setTimeout(resolve,SETTLE_MS));mark('warm-settled');}
+                const released=await release(`${label}-released`);
+                cycles.push({cycle:i+1,cacheHits:measurement.cacheHits,rangeBytes:measurement.rangeBytes,rafSamples:measurement.browserRaf.samples,rafMaxMs:measurement.browserRaf.maxGapMs,maxSliceMs:measurement.importPerformance.maxSliceMs,maxOperation:measurement.importPerformance.maxOperation??null,slowOperations:measurement.importPerformance.slowOperations??[],slowOperationsDropped:measurement.importPerformance.slowOperationsDropped??0,rafContext:measurement.browserRaf.context,maxCallbackGapMs:measurement.browserRaf.maxCallbackGapMs,callbackContext:measurement.browserRaf.callbackContext,...released});
+                previous=warm;previousStats=stats;
+            }
+            result.reloadCycles={passed:true,scope:'cold release and three sequential warm reloads; full tracked inventory equality after fences; no forced GC',coldRelease,results:cycles};
         }else result.persistentReload={status:'unsupported',reason:'Browser OPFS unavailable; test project cache in editor'};
-    }finally{if(rafId!==null)cancelAnimationFrame(rafId);try{model?.destroy();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}finally{policy.plan=savedPlan;tm.setBudget(savedBudget);mark('released');longTaskObserver?.disconnect();const timeline=trace.finish();if(result){result.longTasks={supported:!!longTaskObserver,entries:longTasks,dropped:longTasksDropped};result.performanceTargets={coldRafUnder100ms:result.browserRaf.maxGapMs<=100,warmRafUnder100ms:result.persistentReload?.passed?result.persistentReload.browserRaf.maxGapMs<=100:null,coldMaxSliceUnder32ms:result.importPerformance.maxSliceMs<32,coldRGBAWriteUnder32ms:result.importPerformance.stages.textureRGBAUpload?result.importPerformance.stages.textureRGBAUpload.maxMs<32:null,warmMaxSliceUnder32ms:result.persistentReload?.passed?result.persistentReload.importPerformance.maxSliceMs<32:null};result.memoryTimeline=timeline;const coldStart=timeline.phaseStarts['cold-import']?.heapBytes,warmStart=timeline.phaseStarts['warm-reload']?.heapBytes;result.heapComparison={scope:'natural GC; separate phase baselines, not forced equalization or physical process memory',coldStartBytes:coldStart??null,warmStartBytes:warmStart??null,startDifferenceBytes:typeof coldStart==='number'&&typeof warmStart==='number'?warmStart-coldStart:null,coldPeakIncrease:timeline.phasePeakIncrease['cold-import']?.heapBytes??null,warmPeakIncrease:timeline.phasePeakIncrease['warm-reload']?.heapBytes??null};result.accountedBudget={sourceLimit:profile.trackedTarget/4,decodedLimit:profile.trackedTarget/2,gpuLimit:profile.trackedTarget,passed:timeline.peaks.importSourcePendingBytes<=profile.trackedTarget/4&&timeline.peaks.importDecodedPendingBytes<=profile.trackedTarget/2&&timeline.peaks.gpuTrackedBytes<=profile.trackedTarget};if(!result.accountedBudget.passed)result.passed=false;}await cache?.close();}}
+    }finally{if(rafId!==null)cancelAnimationFrame(rafId);try{model?.destroy();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}finally{policy.plan=savedPlan;tm.setBudget(savedBudget);mark('released');longTaskObserver?.disconnect();animationFrames?.stop();const timeline=trace.finish();if(result){
+                const contexts=[result.browserRaf?.context,result.browserRaf?.callbackContext,result.persistentReload?.browserRaf?.context,result.persistentReload?.browserRaf?.callbackContext,...(result.reloadCycles?.results??[]).flatMap(c=>[c.rafContext,c.callbackContext])];
+                const frames=animationFrames?.report();
+                result.longAnimationFrames={supported:frames?.browserSupport==='long-animation-frame',count:frames?.browserCount??0,entries:frames?.browser??[],observerCost:frames?.browserObserverCost??null,scope:'Buffered native LoAF retrieved after measured imports; browser may omit older entries; no live LoAF callback during import; diagnostic only'};
+                for(const context of new Set(contexts.filter(Boolean))){
+                    context.overlappingLongTasks=longTasks.filter(t=>t.startTime+t.duration>=context.callbackFrom&&t.startTime<=context.callbackTo);
+                    context.overlappingLongAnimationFrames=result.longAnimationFrames.entries.filter(t=>t.start+t.duration>=context.callbackFrom&&t.start<=context.callbackTo);
+                }
+                result.longTasks={supported:!!longTaskObserver,entries:longTasks,dropped:longTasksDropped,phaseStarts,scope:'phase by entry start time; overlap with callback-entry intervals is diagnostic, not proof of GC or I/O cause; original rAF timestamp gates unchanged'};result.performanceTargets={coldRafUnder100ms:result.browserRaf.maxGapMs<=MAX_IMPORT_RAF_GAP_MS,warmRafUnder100ms:result.persistentReload?.passed?result.persistentReload.browserRaf.maxGapMs<=MAX_IMPORT_RAF_GAP_MS:null,coldMaxSliceUnder32ms:result.importPerformance.maxSliceMs<MAX_IMPORT_SLICE_MS,coldRGBAWriteUnder32ms:result.importPerformance.stages.textureRGBAUpload?result.importPerformance.stages.textureRGBAUpload.maxMs<MAX_RGBA_WRITE_MS:null,warmMaxSliceUnder32ms:result.persistentReload?.passed?result.persistentReload.importPerformance.maxSliceMs<MAX_IMPORT_SLICE_MS:null};result.memoryTimeline=timeline;const coldStart=timeline.phaseStarts['cold-import']?.heapBytes,warmStart=timeline.phaseStarts['warm-reload']?.heapBytes;result.heapComparison={scope:'natural GC; separate phase baselines, not forced equalization or physical process memory',coldStartBytes:coldStart??null,warmStartBytes:warmStart??null,startDifferenceBytes:typeof coldStart==='number'&&typeof warmStart==='number'?warmStart-coldStart:null,coldPeakIncrease:timeline.phasePeakIncrease['cold-import']?.heapBytes??null,warmPeakIncrease:timeline.phasePeakIncrease['warm-reload']?.heapBytes??null};result.accountedBudget={sourceLimit:profile.trackedTarget/4,decodedLimit:profile.trackedTarget/2,gpuLimit:profile.trackedTarget,passed:timeline.peaks.importSourcePendingBytes<=profile.trackedTarget/4&&timeline.peaks.importDecodedPendingBytes<=profile.trackedTarget/2&&timeline.peaks.gpuTrackedBytes<=profile.trackedTarget};if(!result.accountedBudget.passed)result.passed=false;}await cache?.close();}}
     if(tm.report().sourceBytes!==before.sourceBytes||tm.bytes!==before.residentBytes||r.resources.bytes!==gpuBefore)throw Error('Local GLB texture audit leaked resources');
     return {...result,inventoryAfter:r.resources.inventory(),released:true};
 }

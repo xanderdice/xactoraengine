@@ -36,6 +36,17 @@ export function makeWorkerScene(){
     const marker=add('Disabled marker','worker-marker',[1,2,3]);marker.setEnabled(false);
     return serializeScene(root,{format:'entities'});
 }
+// Sparse transport workload with the same authored gameplay oracle.
+export function makeSnapshotDeltaScene(count=1000){
+    if(!Number.isInteger(count)||count<8||count>sceneLimits.maxActants)throw Error('Invalid snapshot fixture size');
+    const doc=makeWorkerScene();
+    for(let i=0;i<count-8;i++){
+        const id='delta-static-'+i;
+        doc.entities[id]={...structuredClone(doc.entities['worker-marker']),resource_id:id,name:id,parent:doc.root,enabled:true,components:{}};
+        doc.entities[doc.root].children.push(id);
+    }
+    return doc;
+}
 export function registerSimulationScripts(scripts){
     class Patrol extends Script{
         onInitialize(){this.engine.physics.setCharacterMove(this.actant,this.attributes.direction,0);}

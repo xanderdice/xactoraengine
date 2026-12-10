@@ -2,12 +2,14 @@ import {serveGamePreview} from './game-preview.js';
 import {scriptBindings} from '../src/core/scripts.js';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, totalmem, freemem } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { createReadStream } from 'node:fs';
 import { texturePageLayout, texturePageRange } from '../src/assets/texture-pages.js';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { auditProduct } from './product-audit.js';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from '../editor/projects.js';
 import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from '../editor/material.js';
 import { sceneLimits, validateEditorViewport, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget } from '../src/core/scene.js';
@@ -16,12 +18,13 @@ import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { rmSync, constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { gameSettings } from '../src/assets/project-game.js';
+import { gameSettings, validateGameManifest } from '../src/assets/project-game.js';
 import { touchLayout } from '../src/core/input.js';
 import { gameHUD } from '../src/core/game-ui.js';
 import { parseKTX2, textureCacheRangeLimit } from '../src/gpu/textures.js';
 import { readTextureRange } from './texture-cache-range.js';
 import {bc7KTX2Header} from '../src/gpu/bc7.js';
+import { decodeGLBLightmapPackage } from '../src/assets/glb-lightmap-package.js';
 import { parseGLB } from '../src/assets/glb.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
@@ -30,7 +33,7 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
 const textureCacheFolder='.xactora-textures';
 const cacheRecipe=/^bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}$/;
-const importable=/\.(glb|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
+const importable=/\.(glb|wglm|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
     const registry=new Map(),paths=new Map();
@@ -131,6 +134,20 @@ function checkScript(source){
     });
 }
 
+// Parse and link the derived package without evaluating any authored module.
+// Node's module parser is the authority, not the editor's highlighting lexer.
+const executeFile=promisify(execFile);
+async function validateExportScripts(target,entries,scripts){
+    try{
+        const command=executeFile(process.execPath,['--experimental-vm-modules',fileURLToPath(new URL('./validate-game-scripts.js',import.meta.url)),target],{
+            timeout:30000,maxBuffer:65536,windowsHide:true,env:{...process.env,NODE_OPTIONS:''}
+        });
+        command.child.stdin.on('error',()=>{});
+        command.child.stdin.end(JSON.stringify({entries,scripts}));
+        await command;
+    }catch(error){throw Error('Script export preflight: '+(error.stderr?.trim().slice(-4000)||error.message));}
+}
+
 export class EditorProjects {
     constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
     run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
@@ -174,12 +191,25 @@ export class EditorProjects {
         return meshes;
     }
     // Persist a derived manifest, never a second authority for PBR or binary data.
-    async sceneDocument(p,registry,document,override=null){
+    async sceneDocument(p,registry,document,override=null,verifyBakes=false){
         checkScene(document);
         const ids=referencedAssets(document),models=new Set();
         for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
-        for(const node of document.version===2?Object.values(document.entities):document.nodes)if(node.model?.asset)models.add(node.model.asset);
+        const bakes=new Map();
+        for(const {model} of document.version===2?Object.values(document.entities):document.nodes)if(model?.asset){
+            const path=registeredPath(registry,model.asset);
+            if(Object.hasOwn(model,'bakeSource')){
+                if(!/\.wglm$/i.test(path)||model.asset===model.bakeSource||Object.hasOwn(model,'clip')||!/\.glb$/i.test(registeredPath(registry,model.bakeSource)))throw Error('Invalid baked model reference');
+                if(bakes.has(model.asset)&&bakes.get(model.asset)!==model.bakeSource)throw Error('Conflicting baked model sources');
+                bakes.set(model.asset,model.bakeSource);models.add(model.bakeSource);
+            }else{if(/\.wglm$/i.test(path))throw Error('WGLM requires a source GLB');models.add(model.asset);}
+        }
+        if(verifyBakes)for(const [id,source] of bakes){
+            const plan=await decodeGLBLightmapPackage(await readBinaryAsset(await inside(p.assets,registeredPath(registry,id),false),48*1048576));
+            const hash=createHash('sha256');for await(const chunk of createReadStream(await inside(p.assets,registeredPath(registry,source),false)))hash.update(chunk);
+            if(hash.digest('hex')!==plan.sourceHash)throw Error('Invalid or stale GLB lightmap package');
+        }
         for(const render of renderDocuments(document))for(const key of [render?.mesh,render?.material])if(key?.startsWith('asset-')&&key.includes(':'))models.add(key.split(':')[0]);
         if(models.size)for(const mesh of await this.modelLinks(p,registry,models)){ids.add(mesh.id);for(const primitive of mesh.primitives)if(primitive.material)ids.add(primitive.material);}
         const assets=[];
@@ -427,7 +457,7 @@ export class EditorProjects {
                 if(data.trustedScripts!==true)throw Error('Export of authored scripts requires explicit trusted registration: '+name);
                 scripts.add(binding.asset);
             }
-            const document=await this.sceneDocument(p,p.registry,source);
+            const document=await this.sceneDocument(p,p.registry,source,null,true);
             for(const entry of document.assets){assets.set(entry.id,entry.path);if(/\.glb$/i.test(entry.path))models.add(entry.id);}
             return document;
         };
@@ -468,17 +498,7 @@ export class EditorProjects {
             for(const path of assets.values()){ 
                 const source=await inside(p.assets,path,false);if((await lstat(source)).size>ASSET_LIMIT)throw Error('Export asset exceeds byte limit: '+path);
                 if(prefabFiles.has(path)){const file=join(target,'assets',path);await mkdir(dirname(file),{recursive:true});await writeFile(file,prefabFiles.get(path),{flag:'wx'});fileCount++;}
-                else if(scripts.size&&/\.js$/i.test(path)){
-                    // Native Worker imports do not inherit the document import map.
-                    // Adapt only the exact editor template's first import in the
-                    // derived package. Other module syntax is left to the JS loader.
-                    const bytes=await readFile(source);
-                    const header=/^(\uFEFF?[ \t]*)import[ \t]*\{[ \t]*Script[ \t]*\}[ \t]*from[ \t]*(['"])xactora\2[ \t]*;/.exec(bytes.subarray(0,512).toString('utf8'));
-                    const file=join(target,'assets',path),specifier=relative(dirname(file),join(target,'src','core','scripts.js')).split(sep).join('/');
-                    await mkdir(dirname(file),{recursive:true});
-                    const adapted=header?Buffer.concat([Buffer.from(header[1]+'import { Script } from '+JSON.stringify(specifier)+';'),bytes.subarray(Buffer.byteLength(header[0]))]):bytes;
-                    await writeFile(file,adapted,{flag:'wx'});fileCount++;
-                }else await copy(source,'assets/'+path);
+                else await copy(source,'assets/'+path);
             }
             const engineRoot=fileURLToPath(new URL('../',import.meta.url));
             // Copy source modules only, including worker entrypoints; no editor/tests/audits.
@@ -497,17 +517,22 @@ export class EditorProjects {
                 try{dir=await inside(p.assets,folder);}catch(error){if(error.code==='ENOENT')continue;throw error;}
                 for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&/^image[0-9]*-bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}\.ktx2$/.test(entry.name)){const path='assets/'+folder+'/'+entry.name;await copy(await inside(p.assets,folder+'/'+entry.name,false),path);textureDerivatives.push(path);}
             }
+            textureDerivatives.sort();
             if(scripts.size){
+                await validateExportScripts(target,[...scripts].map(id=>'assets/'+assets.get(id)),[...assets.values()].filter(path=>/\.js$/i.test(path)).map(path=>'assets/'+path));
                 const entries=[...scripts].map(id=>[id,'./assets/'+assets.get(id).split('/').map(encodeURIComponent).join('/')]);
                 const registration=`import {registerModuleScripts} from './src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
                 await writeFile(join(target,'game-scripts.js'),registration,{flag:'wx'});fileCount++;
             }
             const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(textureDerivatives.length?{textureDerivatives}:{}),...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
+            validateGameManifest(manifest);
             await writeFile(join(target,'game.json'),boundedJSON(manifest),{flag:'wx'});fileCount++; // publish the manifest last
         }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
         return {path:target,scenes:data.scenes.length,assets:assets.size,files:fileCount};
     }
     async execute(op,data,upload,signal){
+        if(op==='auditHostMemory'){if(Object.keys(data).length)throw Error('Invalid host memory audit parameters');const total=totalmem(),free=freemem();return {totalBytes:total,freeBytes:free,usedBytes:Math.max(0,total-free),timestamp:Date.now()};}
+        if(op==='productAudit'){if(Object.keys(data).length)throw Error('Invalid product audit parameters');return auditProduct(signal);}
         if(op==='defaultBase')return {base:this.base};
         if(op==='create'){
             if(typeof data.base!=='string'||!isAbsolute(data.base))throw Error('Choose an absolute base folder');
@@ -617,7 +642,7 @@ export class EditorProjects {
             if(data.summaryOnly){const s=await lstat(file);return {name,bytes:s.size,modified:s.mtime.toISOString(),count:sceneCount(document)};}
             return this.listing(p);
         }
-        if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,p.registry,data.document));await writeFile(join(p.scenes,name),content,{flag:'wx'});return this.activate(p,name);}
+        if(op==='sceneCreate'){const name=sceneName(data.name),content=sceneJSON(await this.sceneDocument(p,p.registry,data.document));await atomicFile(join(p.scenes,name),content,{exclusive:true});return this.activate(p,name);}
         const {registry,paths}=p;
         const register=(path,sourceGuid)=>{let id=paths.get(path);if(!id){const candidate=typeof sourceGuid==='string'?'asset-'+sourceGuid.replace(/^asset-/i,'').toLowerCase():null;id=candidate&&/^asset-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(candidate)&&!registry.has(candidate)?candidate:'asset-'+randomUUID();registry.set(id,path);paths.set(path,id);}return id;};
         if(op==='projectFiles'){
@@ -646,6 +671,10 @@ export class EditorProjects {
         if(op==='assetReferences')return this.assetReferences(p,registry,data.ids);
         if(op==='scriptLinks')return this.scriptLinks(p,registry,data.ids);
         if(op==='materialPreviewDependents')return this.materialPreviewDependents(p,registry,data.id,data.candidates);
+        if(op==='assetPaths'){
+            if(!Array.isArray(data.ids)||data.ids.length>64||!data.ids.every(assetIdValid))throw Error('Invalid asset path selection');
+            return [...new Set(data.ids)].map(id=>({id,path:registeredPath(registry,id)}));
+        }
         if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'){
             const matches=op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
             const before=registry.size,items=[],queue=[''];let visited=0;
@@ -853,6 +882,7 @@ export class EditorProjects {
                 throw Error('EEXIST: asset path already registered');
             }
             const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);
+            if(/\.wglm$/i.test(name))await decodeGLBLightmapPackage(bytes);
             if(isPrefabAsset(name)){
                 if(bytes.length>JSON_LIMIT)throw Error('Prefab JSON exceeds 2 MiB');
                 await this.sceneDocument(p,registry,prefabDocument(JSON.parse(bytes.toString('utf8'))));
@@ -876,11 +906,31 @@ export async function editorRequest(req,res,projects){
         if(binary){
             ({op,data}=JSON.parse(decodeURIComponent(req.headers['x-webgpu-asset-meta']??'')));
         }else{
-            const limit=upload?Math.ceil(LEGACY_ASSET_LIMIT/3)*4+65536:(sceneWrite?SCENE_LIMIT:JSON_LIMIT)+65536;let size=0;const chunks=[];
+            const limit=upload?Math.ceil(LEGACY_ASSET_LIMIT/3)*4+65536:(sceneWrite?SCENE_LIMIT:JSON_LIMIT)+65536;
+            // A bounded discard lets a local client finish writing before we close
+            // the connection. Otherwise Windows may report a reset instead of 413.
+            // Rejected bytes are never retained, parsed or admitted to the project.
+            const discardLimit=limit+SCENE_LIMIT,declared=Number(req.headers['content-length']);
             const rejectLarge=()=>{res.setHeader('Connection','close');send(413,{error:'Request too large'});req.resume();};
-            if(Number(req.headers['content-length'])>limit){rejectLarge();return;}
-            for await(const chunk of req.iterator({destroyOnReturn:false})){size+=chunk.length;if(size>limit){rejectLarge();return;}chunks.push(chunk);}
-            ({op,data}=JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            if(declared>discardLimit){rejectLarge();return;}
+            let size=0,rejected=false,discardTimer;const chunks=[];
+            const discard=()=>{
+                if(rejected)return;
+                rejected=true;chunks.length=0;
+                // A peer that stalls after exceeding the budget must not hold the request open.
+                discardTimer=setTimeout(()=>req.destroy(),10000);
+            };
+            try{
+                if(declared>limit)discard();
+                for await(const chunk of req.iterator({destroyOnReturn:false})){
+                    size+=chunk.length;
+                    if(size>discardLimit){rejectLarge();return;}
+                    if(size>limit)discard();
+                    if(!rejected)chunks.push(chunk);
+                }
+                if(rejected){rejectLarge();return;}
+                ({op,data}=JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            }finally{clearTimeout(discardTimer);}
         }
         if(sceneWrite&&(upload||!sceneWriteOperation(op)))throw Error('Invalid scene write request');
         if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&(op==='previewWrite'||op==='textureCacheWrite')))throw Error('Invalid upload request');

@@ -13,8 +13,7 @@ export function stepSimulation(engine, dt, timing, cpu = null) {
     if(quality?.enabled&&!quality.suspended&&quality.policy.level>=3)animation.preset='performance';
     try{animation.update(dt,engine.camera,{simulationHz:1/dt,deferRenderPoses:true});}finally{animation.preset=preset;}
     if(cpu)stage=cpu.gameMark('animation',stage);
-    engine.physicsPresentation?.capture(engine.physics,timing.fixedFrame);
-    engine.physics.step(dt,engine._readPlayerInput,engine._cameraRelativeMove);
+    engine.physics.step(dt,engine._readPlayerInput,engine._cameraRelativeMove,engine.physicsPresentation,timing.fixedFrame);
     if(cpu)stage=cpu.gameMark('physics',stage);
     // Publish the completed camera pose once per fixed step. Gameplay reads
     // the previous completed view, avoiding a player/camera feedback cycle.

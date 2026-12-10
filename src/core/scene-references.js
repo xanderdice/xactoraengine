@@ -6,13 +6,14 @@ function componentDocuments(document,type){
 export const renderDocuments=document=>componentDocuments(document,'render');
 export const audioDocuments=document=>componentDocuments(document,'audioSource');
 export const scriptDocuments=document=>componentDocuments(document,'script');
-export function referencedAssets(document,{includeAudio=true,includeScripts=true}={}){
+export function referencedAssets(document,{includeAudio=true,includeScripts=true,includeBakeSources=true}={}){
     // Preserve discovery order (models, renders, audio, scripts) without allocating
     // a full component array per kind during each history capture.
     const ids=new Set(),renderIds=new Set(),audioIds=new Set(),scriptIds=new Set();
     const flat=document.version===2;
     for(const node of flat?Object.values(document.entities??{}):document.nodes??[]){
         if(typeof node.model?.asset==='string')ids.add(node.model.asset);
+        if(includeBakeSources&&typeof node.model?.bakeSource==='string')ids.add(node.model.bakeSource);
         const components=node.components;
         const render=flat?components?.render:components?.find(c=>c.type==='render')?.data;
         for(const key of [render?.mesh,render?.material])if(typeof key==='string'&&key.startsWith('asset-'))renderIds.add(key.split(':')[0]);

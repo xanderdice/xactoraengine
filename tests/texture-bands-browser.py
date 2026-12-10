@@ -14,7 +14,7 @@ def module(file):
     code=re.sub(r"(\bfrom\s*|\bimport\s*\(?\s*)(['\"])(\.{1,2}/[^'\"]+)\2",lambda m:m.group(1)+json.dumps(module(file.parent/m.group(3))),file.read_text())
     modules[key]='data:text/javascript;base64,'+base64.b64encode(code.encode()).decode()
     return key
-for name in ('src/assets/glb.js','src/core/cooperative-work.js','src/gpu/resource-policy.js'): module(root/name)
+for name in ('src/assets/glb.js','src/core/cooperative-work.js','src/gpu/resource-policy.js','editor/audits/native-mip-fixture.js'): module(root/name)
 with sync_playwright() as p:
     browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_PATH','/usr/bin/chromium'),args=['--no-sandbox'])
     page=browser.new_page()
@@ -30,6 +30,13 @@ with sync_playwright() as p:
         const pixels=new Uint8ClampedArray(width*height*4);for(let y=0;y<height;y++)for(let x=0;x<width;x++)pixels.set([x*13%256,y*19%256,(x+y*3)%256,(x+y)%17?255:73],(y*width+x)*4);
         canvas.getContext('2d').putImageData(new ImageData(pixels,width,height),0,0);
         const tests=[];
+        const {nativeMipFixture}=await import('@project/editor/audits/native-mip-fixture.js');
+        const exact=[];
+        for(const normal of [false,true]){
+            const {width:w,height:h,pixels,bytes}=nativeMipFixture(normal),actual=await decodeGLBImage(bytes,'image/png',{direct:true});
+            if(actual.width!==w||actual.height!==h||actual.data.some((v,i)=>v!==pixels[i]))throw Error('Independent PNG decode differs');
+            exact.push({normal,bytes:pixels.length,decoder:actual.decoder});
+        }
         for(const mime of ['image/png','image/jpeg']){
             const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,.94)),bytes=new Uint8Array(await blob.arrayBuffer()),reference=await decodeGLBImage(bytes,mime,{direct:true});
             const renderer={resourcePolicy:new ResourcePolicy({bytes:0},4)},engine={renderer,clock:{fps:60}};
@@ -56,7 +63,7 @@ with sync_playwright() as p:
             for(let i=0;i<length;i++)if(actual[i]!==expected[offset+i])throw Error('Range byte mismatch');
             rangeScratch=new Uint8Array(actual.buffer);rangeReads++;
         }
-        return {passed:true,tests,cancelled:true,rangeReads,scope:'native decoder and Blob stream, direct regional path; no WebGPU or OPFS'};
+        return {passed:true,tests,exact,cancelled:true,rangeReads,scope:'native decoder and Blob stream, direct regional path; no WebGPU or OPFS'};
     }''')
     print(json.dumps(result))
     browser.close()

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { World } from '../src/core/world.js';
 import { Physics } from '../src/physics/physics.js';
 import { primitiveContact } from '../src/physics/dynamic-solver.js';
+import { vectorLength } from '../src/core/math.js';
 const near=(a,b,e=.02)=>assert.ok(Math.abs(a-b)<e,`${a} != ${b}`);
 function setup(){const w=new World(),p=new Physics(w);function body(pos,opts={},collider={}){const e=w.createActant();e.transform.setPosition(...pos);e.addComponent('collider',{type:'box',...collider});const rb=e.addComponent('rigidbody',{type:'dynamic',gravityScale:0,...opts});return {e,rb};}return {w,p,body};}
 test('equal masses exchange velocities with elastic contact',()=>{const {p,body}=setup(),a=body([-.55,0,0],{velocity:[3,0,0],restitution:1}),b=body([.55,0,0],{velocity:[-3,0,0],restitution:1});for(let i=0;i<3;i++)p.step(1/60);near(a.rb.velocity[0],-3);near(b.rb.velocity[0],3);});
@@ -26,4 +27,33 @@ test('fixed-step scratch reuses body and contact records without retaining destr
     assert.ok(p.entryPool.every(e=>e.c===null&&e.rb===null&&e.s===null));assert.ok(p.solver.pairs.every(e=>e.a===null&&e.b===null));
     assert.equal(p.candidateScratch.size,0);assert.equal(p.solver.candidates.size,0);assert.ok(p.solver.grid.freeCells.every(c=>c.length===0));
     a.e.destroy();b.e.destroy();trigger.destroy();p.releaseDestroyed();p.step(1/60);assert.equal(p.entryPool.length,0);assert.equal(p.solver.pairs.length,0);assert.equal(p.solver.grid.freeCells.length,0);
+});
+
+test('incremental broadphase reuses complete ordered contacts but rechecks filters and moved bounds',()=>{
+ const {p,body}=setup(),a=body([.5,0,0]),b=body([1.5,0,0]);p.profileSteps=true;
+ p.step(1/60);assert.equal(p.stats.dynamicContacts,1);const storage=p.solver.grid.orderedRanges;
+ p.step(1/60);assert.equal(p.stats.phases.reusedBroadPhase,1);assert.equal(p.stats.phases.reusedPairs,1);assert.equal(p.solver.grid.orderedRanges,storage);
+ b.e.getComponent('collider').mask=0;p.step(1/60);assert.equal(p.stats.dynamicContacts,0);assert.equal(p.stats.phases.reusedBroadPhase,1);
+ b.e.getComponent('collider').mask=0xffffffff;p.step(1/60);assert.equal(p.stats.dynamicContacts,1);assert.equal(p.stats.phases.reusedBroadPhase,0);
+ b.e.transform.setPosition(2.5,0,0);p.step(1/60);assert.equal(p.stats.dynamicContacts,0);p.step(1/60);assert.equal(p.stats.phases.reusedBroadPhase,1);
+ b.e.transform.setPosition(1.25,0,0);p.step(1/60);assert.equal(p.stats.dynamicContacts,1);assert.equal(p.stats.phases.reusedBroadPhase,0);
+ assert.ok(p.solver.grid.entries.every(e=>e.c===null&&e.rb===null&&e.s===null));
+ a.e.destroy();b.e.destroy();p.releaseDestroyed();p.step(1/60);assert.equal(p.solver.grid.entries.length,0);assert.equal(p.solver.grid.orderedRanges,null);
+});
+
+test('coarse profile preserves solver counters and omits per-body timestamps',()=>{
+    const {p,body}=setup();body([0,0,0]);body([1,0,0]);
+    p.profileSteps='coarse';p.step(1/60);
+    assert.equal(p.stats.dynamicContacts,1);
+    assert.ok(Number.isFinite(p.stats.phases.integrateMs));
+    assert.equal(Object.hasOwn(p.stats.phases,'integrateSetupMs'),false);
+    p.profileSteps=true;p.step(1/60);
+    assert.ok(Number.isFinite(p.stats.phases.integrateSetupMs));
+    assert.equal(p.stats.phases.reusedBroadPhase,1);
+    p.profileSteps=false;p.step(1/60);assert.equal(p.stats.phases,undefined);
+});
+
+
+test('shared norm preserves native hypot for zero, axis-aligned and arbitrary vectors',()=>{
+    for(const v of [[0,0,0],[-0,0,-0],[0,-.125,0],[1e-300,0,0],[0,0,1e300],[3,4,5],[NaN,0,0],[NaN,Infinity,0],[1,2,3,4],new Float32Array([0,-2,0])])assert.equal(vectorLength(v),Math.hypot(...v));
 });

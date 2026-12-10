@@ -244,6 +244,15 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
     async function close(){await client.close();await worker.terminate();client=worker=null;}
     try{
         await open(scene,{models:[['robot',definition]]});await auditWorkerAuthoredGLB(client,r,source,scene,reference);await close();
+        // No physical presentation epoch: the exact and visual matrix blocks
+        // must match bit-for-bit, including native local matrices and disabled owners.
+        await open(scene,{models:[['robot',definition]],interpolatePhysics:true,interpolatePoses:true});
+        for(const alpha of [.5,1]){
+            const state=await client.visualSnapshot(undefined,alpha),bits=new Uint32Array(state.buffer),n=client.targets.length*17;
+            assert.deepEqual(bits.slice(0,n),bits.slice(-n));assert.deepEqual(state.visualCamera,state.camera);
+            await client.step();
+        }
+        await close();
         projection=createWorkerScenePresentation(r,scene,{assets,morph:true,interpolatePoses:true});await open(projection.simulationDocument,projection.simulationOptions);
         let maxVertexErrorObserved=0,samples=0;
         const result=await auditWorkerPoseInterpolation(client,r,projection,source,reference,(active,time)=>{
@@ -318,8 +327,8 @@ test('Engine-owned animated session combines producer movement/camera with consu
                 let owner=mesh.skinActor;while(owner&&!scene.entities[owner.guid]?.model)owner=owner.parent;
                 assert.ok(owner);vertexError=Math.max(vertexError,maxVertexError(actual,expectedMorphRobot(time,mesh.morphState.output,scene.entities[owner.guid].model.clip===1)));vertexSamples++;
             }
-        });assert.equal(vertexSamples,8);assert.ok(vertexError<1e-5);assert.equal(result.visualSamples,12);assert.equal(result.interpolatedRigs,24);assert.ok(result.maxPoseError<1e-5);console.log('Combined animated session',JSON.stringify({...result,vertexError,vertexSamples}));
-        const live=await auditWorkerSession(engine,scene,assets,v=>{pressed=v;},{interpolatePhysics:true,interpolatePoses:true,morph:true});assert.equal(live.passed,true);assert.deepEqual(errors,[]);console.log('Autonomous animated session',JSON.stringify(live));
+        });assert.equal(vertexSamples,8);assert.ok(vertexError<1e-5);assert.equal(result.visualSamples,12);assert.equal(result.interpolatedRigs,24);assert.equal(result.publication.baseline,48);assert.equal(result.publication.optimized,24);assert.equal(result.publication.maxDelta,0);assert.equal(result.invalidVisualCameraRejected,true);assert.ok(result.maxPoseError<1e-5);console.log('Combined animated session',JSON.stringify({...result,vertexError,vertexSamples}));
+        const live=await auditWorkerSession(engine,scene,assets,v=>{pressed=v;},{interpolatePhysics:true,interpolatePoses:true,morph:true});assert.equal(live.passed,true);assert.ok(live.combinedSamples>0);assert.deepEqual(errors,[]);console.log('Autonomous animated session',JSON.stringify(live));
     }finally{engine.stop();await Promise.all(threads.map(w=>w.terminate()));globalThis.Worker=oldWorker;globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;r.meshes.delete(mesh);r.materials.delete(material);source.destroy();cleanup();}
 });
 

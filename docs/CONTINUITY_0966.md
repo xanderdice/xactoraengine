@@ -1,7 +1,0 @@
-# Continuidad Xactora 0.9.66
-
-Base vigente: ZIP 0.9.66. Leer AGENTS, README, CHANGELOG, ROADMAP_1_0, CODING_RULES, COORDINATES y EDITOR_0966. La prioridad del operador es materiales/texturas, extracción completa de datos GLB, GUID/ID persistente en .mat. No retomar networking, Xactora Server Headless ni Pixel Streaming: están en standby. El plan de red anterior es sólo propuesta. Tampoco iniciar animaciones automáticas, Root Motion, IK, navegación/avoidance, prefabs vinculados/overrides, ejecución JS authored o BUILD externo sin autorización pertinente.
-
-La nueva autoría amplía .mat v1 con guid y gltf de procedencia inmutable; PBR activo y mapas siguen siendo la receta editable. No introducir otro manager de materiales, otro importador o duplicar texturas. Los descriptores referencian el ID de registro; el GUID fuente se preserva aunque haya colisión o no sea UUID. Para material implícito un .mat por GLB, enlazado por las primitivas sin índice. Guardado automático y compartición existentes. Próximos pasos si el operador los pide: diseño de edición activa de propiedades avanzadas y soporte visual WGSL incremental, empezando por doubleSided, UV/sampler y material PBR sin cambiar de golpe el ABI. Validar GPU nativa y recursos antes de declarar efectos implementados. No migración destructiva de materiales anteriores.
-
-Mantener versión, README de producto, CHANGELOG, doc de aceptación y ZIP sin validation/. GPU física sigue pendiente; última consola nativa recibida de 0.9.62. No confundir Node/Chromium simulado con mediciones GPU. Puerto START 8918.

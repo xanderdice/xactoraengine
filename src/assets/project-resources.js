@@ -5,7 +5,7 @@ import { materialSnapshot, createAuthoredMaterial, textureMime, isMaterialAsset,
 import { CooperativeWork } from '../core/cooperative-work.js';
 import { materialUsesTexture } from '../gpu/resources.js';
 import { isAudioAsset } from '../audio/audio.js';
-import { LEGACY_ASSET_LIMIT } from './asset-input.js';
+import { assetIdValid, LEGACY_ASSET_LIMIT } from './asset-input.js';
 import { serializeScene, boxGeometry, sphereGeometry } from '../engine.js';
 
 export function createBuiltinAssets(renderer){
@@ -34,11 +34,15 @@ export class ProjectResources {
                 staged.push([id,item,await this.buildMaterial(next,item)]);
             }
             const nodes=document.version===2?Object.values(document.entities??{}):document.nodes??[];
-            const models=new Set(nodes.filter(n=>n.model).map(n=>n.model.asset));
+            const models=new Set(nodes.filter(n=>n.model).map(n=>n.model.asset)),bakes=new Map();
+            for(const {model} of nodes)if(model&&Object.hasOwn(model,'bakeSource')){
+                if(bakes.has(model.asset)&&bakes.get(model.asset)!==model.bakeSource)throw Error('Conflicting baked model sources');
+                bakes.set(model.asset,model.bakeSource);
+            }
             const flat=this.streamNativeModels?new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0])):null;
-            for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false})){
+            for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false,includeBakeSources:false})){
                 if(flat?.has(id)&&this.loaded.get(id)?.model?.streaming?.primitives)throw Error('Streamed GLB cannot also resolve flattened subresources: '+id);
-                await this.load(id,{signal,forScene:models.has(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id)});
+                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id)});
             }
         }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
         for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
@@ -97,13 +101,32 @@ export class ProjectResources {
         }catch(error){r.textureManager?.releaseOwner(owner,h=>materialUsesTexture(r.materials,h));throw error;}
         finally{signal?.removeEventListener('abort',abort);work.releaseInput();work.releaseDecoded();}
     }
-    async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false}={}){
+    async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false,bakeSource}={}){
         signal?.throwIfAborted();
         if(this.loaded.has(id)){
             const item=this.loaded.get(id);
+            if(item.bakeSource!==bakeSource)throw Error('Baked model source mismatch');
             if(item.nativeInstance&&!forPreview&&!forScene)throw Error(item.model.streaming?.primitives?'Streamed GLB requires a native model instance':'Animated GLB requires a native model instance');
             if(forScene&&item.kind==='model'&&(item.nativeInstance||this.streamNativeModels)&&!this.assets.has(id)){this.assets.set(id,item.model);item.keys.push(id);}
             return item;
+        }
+        if(bakeSource!==undefined){
+            if(!forScene||!assetIdValid(id)||!assetIdValid(bakeSource)||id===bakeSource)throw Error('Invalid baked model reference');
+            const budget=this.engine.renderer.resourcePolicy.streamingSourceBudget();
+            const sidecar=await this.read(id,Math.min(budget,48*1048576),signal),bakedLightmaps=assetBytes(sidecar);
+            if(!/\.wglm$/i.test(sidecar.path)||!bakedLightmaps.byteLength||bakedLightmaps.byteLength>=budget)throw Error('Invalid baked model package or source budget');
+            const source=await this.read(bakeSource,budget-bakedLightmaps.byteLength,signal),bytes=assetBytes(source);
+            if(!/\.glb$/i.test(source.path)||bytes.byteLength+bakedLightmaps.byteLength>budget)throw Error('Invalid baked model source or combined budget');
+            signal?.throwIfAborted();
+            const model=await this.engine.loadGLB(bytes,{signal,name:source.path.split('/').pop(),bakedLightmaps,streaming:false,autoLOD:false,autoImpostor:false,textureCache:index=>this.textureCache?.(bakeSource,'image'+index)});
+            try{
+                const fallback=model.warnings.find(w=>w.includes('GLB lightmap fallback'));
+                if(fallback)throw Error(fallback);
+                if(model.animations.length||model.morphs.length)throw Error('Baked model requires rigid static content');
+                model.bakeSource=bakeSource;model.root.setEnabled(false);
+                const item={kind:'model',id,model,keys:[id],aliases:new Map(),nativeInstance:true,bakeSource};
+                this.assets.set(id,model);this.loaded.set(id,item);return item;
+            }catch(error){model.destroy();throw error;}
         }
         const file=await this.read(id,Infinity,signal),bytes=assetBytes(file);signal?.throwIfAborted();
         if(isMaterialAsset(file.path)){
@@ -161,7 +184,7 @@ export class ProjectResources {
     releaseUnused(document,history=[]){
         const before=this.loaded.size;
         if(!before)return {before,after:0,released:0};
-        const retained=referencedAssets(document),borrowed=new Set();
+        const retained=referencedAssets(document,{includeBakeSources:false}),borrowed=new Set();
         for(const ids of history)for(const id of ids)retained.add(id);
         for(const id of retained){const item=this.loaded.get(id);if(item?.kind==='model')for(const material of item.model.materials)borrowed.add(material);}
         for(const [id,item] of this.loaded)if(item.kind==='material'&&borrowed.has(item.material))retained.add(id);

@@ -42,7 +42,7 @@ import { TextureManager, textureFormat, levelBytes } from '../src/gpu/textures.j
 import { Resources } from '../src/gpu/resources.js';
 import { ResourcePolicy } from '../src/gpu/resource-policy.js';
 import { Renderer } from '../src/renderer/renderer.js';
-import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime } from '../editor/material.js';
+import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, materialFieldSchema, materialTextureSlots } from '../editor/material.js';
 const imageId='asset-00000000-0000-4000-8000-000000000001',linearId='asset-00000000-0000-4000-8000-000000000002';
 const basic={version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0};
 function ktx(vk){
@@ -61,6 +61,20 @@ function texturedFixture(files){
 }
 test('new material recipe is valid and independent',()=>{
     const a=newMaterialDocument(),b=newMaterialDocument();assert.deepEqual(a,{version:1,baseColor:[1,1,1,1],roughness:.65,metallic:0});assert.deepEqual(materialDocument(a),a);a.baseColor[0]=0;assert.equal(b.baseColor[0],1);
+});
+test('material authoring schema is the validation and persistence contract',()=>{
+    const fields=Object.fromEntries(Object.entries(materialFieldSchema).map(([key,field])=>[key,structuredClone(field.default)]));
+    const maps=Object.fromEntries(Object.keys(materialTextureSlots).map(key=>[key,imageId]));
+    const document={version:1,...fields,maps};
+    assert.deepEqual(materialDocument(document),document);
+    assert.deepEqual(materialSnapshot(document),document);
+    assert.deepEqual(newMaterialDocument(),{version:1,...Object.fromEntries(Object.entries(fields).filter(([key])=>materialFieldSchema[key].required))});
+    assert.throws(()=>materialDocument({...document,notAuthored:true}),/Unsupported material document/);
+    for(const [key,field] of Object.entries(materialFieldSchema)){
+        const missing={...document};delete missing[key];
+        if(field.required)assert.throws(()=>materialDocument(missing),/Invalid/);
+        else assert.equal(Object.hasOwn(materialDocument(missing),key),false);
+    }
 });
 test('PBR extension validates optional values and rejects unknown slots, IDs and extensions',()=>{
     assert.deepEqual(materialDocument(basic),basic);

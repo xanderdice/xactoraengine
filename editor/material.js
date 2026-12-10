@@ -1,17 +1,15 @@
 import { toLinear, toSRGB } from '../src/gpu/textures.js';
 import { labelControl, selectControl, componentSection } from './fields.js';
-import { materialTextureSlots, newMaterialDocument, textureMime } from '../src/assets/material-document.js';
+import { materialTextureSlots, materialFieldSchema, materialFieldMax, textureMime } from '../src/assets/material-document.js';
 export * from '../src/assets/material-document.js';
-const materialHints={specularFactor:1,specularColor:[1,1,1],normalScale:1,aoStrength:1,emissiveColor:[0,0,0],unlit:false,alphaMode:'opaque',alphaCutoff:.5};
 export function renderMaterialFields(container, material, choices, onSave, t, chooseTexture, readTexture, resetProperty){
     const doc=container.ownerDocument,fieldset=doc.createElement('fieldset'),legend=doc.createElement('legend');fieldset.className='component component-body';fieldset.append(legend);
     const sg=material.workflow==='specularGlossiness';
     legend.textContent=sg?'PBR Specular Glossiness':'PBR Metallic Roughness';
-    const hints={...newMaterialDocument(),...materialHints};
     let body;
     function section(label){body=componentSection(fieldset,t(label));body.parentElement.classList.add('material-section');}
     function field(label,control,hint){
-        const wrap=labelControl(body,t(label),control);
+        const wrap=labelControl(body,label,control);
         if(hint!==undefined&&resetProperty)resetProperty(wrap,control,()=>{
             if(control.type==='checkbox')control.checked=hint;else control.value=hint;
             control.dispatchEvent(new Event('input',{bubbles:true}));
@@ -24,9 +22,9 @@ export function renderMaterialFields(container, material, choices, onSave, t, ch
     // Swatches belong only to the mounted inspector. Serialize raster reads and
     // reuse another slot's visible canvas instead of decoding the same asset again.
     const maps={};let swatchReads=Promise.resolve();
-    function colorSwatch(inputs){
+    function colorSwatch(key,inputs){
         const swatch=doc.createElement('output'),sample=doc.createElement('span'),picker=doc.createElement('input');
-        swatch.className='material-color-swatch';picker.type='color';picker.setAttribute('aria-label',t('Color (sRGB)'));swatch.append(sample,picker);
+        swatch.className='material-color-swatch';picker.type='color';picker.setAttribute('aria-label',key+' (sRGB)');swatch.append(sample,picker);
         const update=()=>{
             const values=inputs.map(input=>input.valueAsNumber);
             if(!values.every(Number.isFinite))return;
@@ -45,16 +43,17 @@ export function renderMaterialFields(container, material, choices, onSave, t, ch
             }
             update(); // The bubbling change uses the existing single material commit.
         });
-        update();field('Color',swatch);
+        update();field(key,swatch);
     }
-    function map(slot,label=materialTextureSlots[slot]){
+    function map(slot){
+        const label='maps.'+slot;
         const current=material.maps?.[slot]??'',control=doc.createElement('div'),button=doc.createElement('button'),clear=doc.createElement('button');
         control.className='material-map';button.type=clear.type='button';button.dataset.materialMap=slot;clear.dataset.clearMaterialMap=slot;
-        clear.textContent='×';clear.title=t('Quitar textura');clear.setAttribute('aria-label',t('Quitar textura')+' · '+t(label));
+        clear.className='property-clear';clear.textContent='×';clear.title=t('Quitar textura');clear.setAttribute('aria-label',t('Quitar textura')+' · '+label);
         let revision=0;
         function set(id,path){
             const version=++revision;
-            button.value=id;button.title=path||t('Sin textura');clear.disabled=!id;
+            button.value=id;button.title=path||t('Sin textura');clear.hidden=!id;clear.disabled=!id;button.dataset.propertyState=id?'pinned':'unset';
             const label=doc.createElement('span');label.className='material-map-name';label.textContent=button.title;button.replaceChildren(label);
             const mime=textureMime(path);if(!id||!readTexture||!mime||mime==='image/ktx2')return;
             const valid=()=>button.isConnected&&revision===version;
@@ -76,35 +75,40 @@ export function renderMaterialFields(container, material, choices, onSave, t, ch
         button.ondrop=ev=>{if(accepts(ev)){ev.preventDefault();const id=ev.dataTransfer.getData('application/x-webgpu-texture');if(id)chooseTexture(id,apply,true);}};
         clear.onclick=()=>{set('','');void commit();};control.append(button,clear);field(label,control);maps[slot]=button;
     }
-    section('Color base');map('texture');
-    const base=material.baseColor.map((v,i)=>number(['R','G','B','A'][i],v,hints.baseColor[i]));colorSwatch(base);
-    section(sg?'Specular Glossiness':'Metallic Roughness');
-    const roughness=number(sg?'Glossiness':'Roughness',sg?1-material.roughness:material.roughness,sg?1:hints.roughness),metallic=sg?null:number('Metallic',material.metallic,hints.metallic);
-    if(!sg)map('ormMap');
-    section('Specular');if(!sg)map('specularMap');map('specularColorMap',sg?'Specular Glossiness (RGBA)':'Specular Color (RGB)');
-    const specularFactor=sg?null:number('Specular',material.specularFactor??hints.specularFactor,hints.specularFactor),specularColor=(material.specularColor??hints.specularColor).map((v,i)=>number('Specular '+['R','G','B'][i],v,hints.specularColor[i],sg?1:65504));
-    colorSwatch(specularColor);
-    section('Normal');map('normalMap');const normalScale=number('Escala normal',material.normalScale??hints.normalScale,hints.normalScale,65504);
-    section('Oclusión ambiental');map('aoMap');const aoStrength=number('Intensidad AO',material.aoStrength??hints.aoStrength,hints.aoStrength);
-    section('Emisión');map('emissiveMap');const emission=(material.emissiveColor??hints.emissiveColor).map((v,i)=>number('HDR '+['R','G','B'][i],v,hints.emissiveColor[i],65504));
-    colorSwatch(emission);
-    section('Renderizado');
-    const unlit=doc.createElement('input');unlit.type='checkbox';unlit.checked=material.unlit??hints.unlit;field('Sin iluminación',unlit,hints.unlit);
-    const alphaMode=select('Modo alfa',[['opaque',t('Opaco')],['mask',t('Recorte')],['blend',t('Transparente')]],material.alphaMode??hints.alphaMode,hints.alphaMode);
-    const alphaCutoff=number('Umbral alfa',material.alphaCutoff??hints.alphaCutoff,hints.alphaCutoff);
-    // Compare only editable fields, including their displayed defaults. An unchanged
-    // confirmation must not rewrite .mat, recreate GPU material or invalidate previews.
-    const values=()=>({unlit:unlit.checked,baseColor:base.map(i=>i.valueAsNumber),roughness:sg?1-roughness.valueAsNumber:roughness.valueAsNumber,metallic:metallic?.valueAsNumber??0,
-        specularFactor:specularFactor?.valueAsNumber??1,specularColor:specularColor.map(i=>i.valueAsNumber),
-        maps:Object.fromEntries(Object.entries(maps).filter(([,i])=>i.value).map(([slot,i])=>[slot,i.value])),alphaMode:alphaMode.value,alphaCutoff:alphaCutoff.valueAsNumber,
-        normalScale:normalScale.valueAsNumber,aoStrength:aoStrength.valueAsNumber,emissiveColor:emission.map(i=>i.valueAsNumber)});
-    let committed=JSON.stringify(values());
+    const readers={};
+    // The codec's canonical keys, defaults and kinds drive the form. Only the
+    // existing texture-reference and color widgets need specialized rendering.
+    section('material');
+    for(const [key,contract] of Object.entries(materialFieldSchema)){
+        const hint=sg?(contract.sgDefault??contract.default):contract.default,value=material[key]??hint;
+        if(contract.readonly||sg&&contract.metallicOnly){
+            const output=doc.createElement('output');output.textContent=String(value);output.className='disabled-property';field(key,output);continue;
+        }
+        if(typeof contract.kind==='number'){
+            const inputs=value.map((v,i)=>number(`${key}[${i}]`,v,hint[i],materialFieldMax(contract,material)));
+            if(contract.color)colorSwatch(key,inputs);
+            readers[key]=()=>inputs.map(input=>input.valueAsNumber);
+        }else if(contract.kind==='number'){
+            const input=number(key,value,hint,materialFieldMax(contract,material));readers[key]=()=>input.valueAsNumber;
+        }else if(contract.kind==='boolean'){
+            const input=doc.createElement('input');input.type='checkbox';input.checked=value;field(key,input,hint);readers[key]=()=>input.checked;
+        }else if(contract.options){
+            const input=select(key,contract.options.map(v=>[v,v]),value,hint);readers[key]=()=>input.value;
+        }else{
+            const input=doc.createElement('input');input.type='text';input.value=value;field(key,input,hint);readers[key]=()=>input.value;
+        }
+    }
+    section('maps');
+    for(const slot of Object.keys(materialTextureSlots))if(!sg||!['ormMap','specularMap'].includes(slot))map(slot);
+    readers.maps=()=>Object.fromEntries(Object.entries(maps).filter(([,input])=>input.value).map(([slot,input])=>[slot,input.value]));
+    const values=()=>Object.fromEntries(Object.entries(readers).map(([key,read])=>[key,read()]));
+    let committed=values(),authored=material;
     const commit=async()=>{
         if(fieldset.disabled||![...fieldset.querySelectorAll('input')].every(i=>i.reportValidity()))return;
-        const next=values(),json=JSON.stringify(next);
-        if(json===committed)return;
+        const next=values(),patch=Object.fromEntries(Object.entries(next).filter(([key,value])=>JSON.stringify(value)!==JSON.stringify(committed[key])));
+        if(!Object.keys(patch).length)return;
         fieldset.disabled=true;
-        try{if(await onSave({...material,...next})===true)committed=json;}finally{fieldset.disabled=false;}
+        try{const document={...authored,...patch};if(await onSave(document)===true){committed=next;authored=document;}}finally{fieldset.disabled=false;}
     };fieldset.onchange=commit;container.append(fieldset);
     if(material.guid){const label=doc.createElement('p');label.textContent='GUID: '+material.guid;label.style.overflowWrap='anywhere';container.append(label);}
     if(material.gltf){
