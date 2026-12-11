@@ -16,18 +16,19 @@ export function componentSection(parent,title,open=true,collapsible=true){
 }
 
 // Presentation only: authoring owns commits, validation and the inherited value.
-export function inlineProperty(row,controls,{unset,disabled,reason,clear,label,clearLabel,unsetLabel}){
+export function inlineProperty(row,controls,{unset,disabled,reason,clear,label,clearLabel,unsetLabel,inherited=false,inheritedLabel}){
     let button;
+    const initial=controls.map(control=>control.value);
     if(clear&&!disabled){
         const doc=row.ownerDocument,frame=doc.createElement('div');button=doc.createElement('button');
-        frame.className='inline-property';button.className='property-clear';button.type='button';button.textContent='×';button.hidden=unset;
+        frame.className='inline-property';button.className='property-clear';button.type='button';button.textContent='×';button.hidden=unset||inherited;
         button.title=clearLabel+' · '+label;button.setAttribute('aria-label',button.title);
         // Resetting a draft must not commit it on blur before the clear action runs.
         button.onmousedown=event=>event.preventDefault();
         button.onclick=()=>{
             if(controls.some(control=>control.matches(':disabled')))return;
-            if(!unset){clear();return;}
-            for(const control of controls){control.value='';control.dataset.propertyState='unset';}
+            if(!unset&&!inherited){clear();return;}
+            controls.forEach((control,i)=>{control.value=initial[i];control.dataset.propertyState=unset?'unset':'pinned';});
             button.hidden=true;
         };
         row.replaceWith(frame);frame.append(row,button);
@@ -37,6 +38,7 @@ export function inlineProperty(row,controls,{unset,disabled,reason,clear,label,c
         control.disabled=disabled;
         if(disabled)control.title=reason;
         else if(unset&&!control.title)control.title=unsetLabel;
+        else if(inherited&&!control.title&&inheritedLabel)control.title=inheritedLabel;
         if(!disabled)control.addEventListener('input',()=>{
             control.dataset.propertyState=control.type==='checkbox'||control.value!==''?'pinned':'unset';
             if(button)button.hidden=!controls.some(field=>field.dataset.propertyState==='pinned');

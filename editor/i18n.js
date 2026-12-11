@@ -1,7 +1,7 @@
 // UI labels only; actant names, paths, code and authored data are never translated.
 const en={
 'Materiales':'Materials','Vista previa no disponible':'Preview unavailable',
-'Sin definir':'Unset','Quitar valor fijado':'Clear authored value','Propiedad no disponible en el modo actual':'Property unavailable in the current mode','Nombre del cursor reservado':'Reserved cursor name','Iconos de escena deshabilitados':'Scene icons disabled',
+'Valor predeterminado (heredado)':'Default value (inherited)','Valor heredado · la política de simulación puede habilitar reposo automático':'Inherited value · simulation policy may enable automatic sleeping','Sin definir':'Unset','Quitar valor fijado':'Clear authored value','Propiedad no disponible en el modo actual':'Property unavailable in the current mode','Nombre del cursor reservado':'Reserved cursor name','Iconos de escena deshabilitados':'Scene icons disabled',
 
 'Ingresá una ruta absoluta completa del proyecto o carpeta base.':'Enter a complete absolute project or base folder path.',
 'La carpeta ya existe. Abrí el proyecto o elegí otro nombre; no se sobrescribió nada.':'The folder already exists. Open the project or choose another name; nothing was overwritten.', 

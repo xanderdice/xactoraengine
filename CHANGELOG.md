@@ -1,3 +1,13 @@
+# Xactora Engine 0.9.223 — Independent Selection Contexts (candidata)
+
+- Desacopla selección de escena, assets y contexto del Inspector. Conserva selección múltiple, resaltado, gizmos y navegación a referencias; limpiar un panel no borra el otro. Protege atajos de mutación de Actantes en Assets. Sin cambios en núcleo ni formatos.
+- DOM focalizado, referencias y virtualización PASS; producto 325/325, sintaxis 377 JS; regresión general 1182/1183 con prueba temporal Worker aprobada en ejecución aislada. [Continuidad](docs/CONTINUITY_09223.md).
+
+# Xactora Engine 0.9.222 — Play Focus & Asset Navigation (candidata)
+
+- Play y Resume transfieren el foco al iframe y al canvas del juego al confirmar el estado playing, sin listeners globales ni cambios en Input; la activación de audio conserva la política del navegador. El Inspector muestra defaults heredados sin materializarlos en escena y conserva reset, validación, selección múltiple y Undo/Redo. Clic en miniatura/nombre de mesh/material inspecciona el recurso; carpeta independiente selecciona GLB, mallas residentes o materiales. Los recursos internos siguen de sólo lectura. Sin modificaciones en `src/`, formatos, dependencias ni gates.
+- Pruebas Node 1183/1183, producto 325/325, sintaxis 377 JS; pruebas DOM focalizadas y controlador de juego con Input real y runtime simulado. [Continuidad](docs/CONTINUITY_09222.md).
+
 # Xactora Engine 0.9.221 — Schema-Driven Inspector (candidata)
 
 - Carpetas de mesh/material separadas y alineadas arriba; selector color y vector numérico en una misma fila. Conserva caché, picker y representación de referencias del editor.

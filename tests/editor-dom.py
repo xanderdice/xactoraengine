@@ -123,6 +123,42 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#projectCreateMode').click();page.locator('#projectForm [name=name]').fill('Test');page.locator('#projectConfirm').click();page.locator('#projectDialog').wait_for(state='hidden');project=base/'Test'
             assert not page.locator('main').evaluate('el=>el.inert');assert page.evaluate("localStorage.getItem('xeProjectName')")=='Test';assert page.evaluate("localStorage.getItem('xeProjectPath')")==str(project)
             print('Startup gate: modal mandatory, Escape blocked, invalid open rejected, creation and browser persistence passed',flush=True)
+            if os.environ.get('XE_INDEPENDENT_SELECTION_ONLY')=='1':
+                scene_path=project/'scenes/Main.json'
+                tree=page.locator('#tree');assets=page.locator('#assets');form=page.locator('#inspector')
+                cube=tree.locator('.tree-label').filter(has_text='Cube').first;sphere=tree.locator('.tree-label').filter(has_text='Sphere').first;floor=tree.locator('.tree-label').filter(has_text='Floor').first
+                def row_id(label):return label.locator('..').get_attribute('data-guid')
+                cube_id,sphere_id,floor_id=map(row_id,[cube,sphere,floor])
+                def selected_scene():return set(tree.locator('.tree-row.selected').evaluate_all('rows=>rows.map(r=>r.dataset.guid)'))
+                def selected_assets():return set(assets.locator('.asset-item[aria-pressed=true]').evaluate_all('rows=>rows.map(r=>r.dataset.assetPath)'))
+                def gizmos(ids):
+                    page.wait_for_function("ids=>{const g=__testEngine.renderer.gizmos;return g.selected&&g.handles.length>0&&JSON.stringify((g.selectionGroup??[g.selected]).map(a=>a.guid).sort())===JSON.stringify(ids.sort())}",arg=list(ids))
+                for name in ['First','Second']:
+                    page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill(name);page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
+                first=assets.locator('[data-asset-path="First.mat"]');second=assets.locator('[data-asset-path="Second.mat"]')
+                cube.click();sphere.click(modifiers=['Control']);ids={cube_id,sphere_id};assert selected_scene()==ids;gizmos(ids)
+                authored=scene_path.read_bytes()
+                first.click();form.locator('fieldset').first.wait_for();assert selected_scene()==ids;gizmos(ids);assert selected_assets()=={'First.mat'}
+                second.click(modifiers=['Control']);assert selected_assets()=={'First.mat','Second.mat'};assert selected_scene()==ids;gizmos(ids)
+                assert '2' in form.inner_text();page.keyboard.press('Delete');page.keyboard.press('Control+d');assert selected_scene()==ids and scene_path.read_bytes()==authored
+                floor.click(modifiers=['Control']);ids.add(floor_id);assert selected_scene()==ids;gizmos(ids);assert selected_assets()=={'First.mat','Second.mat'}
+                cube.click();assert selected_scene()=={cube_id} and selected_assets()=={'First.mat','Second.mat'}
+                first.click();assert selected_scene()=={cube_id};gizmos({cube_id});assert selected_assets()=={'First.mat'}
+                assets.evaluate('el=>el.click()');page.wait_for_function("!document.querySelector('#assets .asset-item[aria-pressed=true]')");assert selected_assets()==set() and selected_scene()=={cube_id};assert form.locator('[data-actant-name]').is_visible()
+                page.keyboard.press('Delete');assert scene_path.read_bytes()==authored
+                cube.click();form.locator('[data-material-id]').click();form.locator('h3').filter(has_text='matte').wait_for();assert selected_scene()=={cube_id};gizmos({cube_id})
+                cube.click();form.locator('[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
+                first.click();assert selected_scene()=={cube_id};tree.evaluate('el=>el.click()');page.wait_for_function("id=>document.querySelector('#tree .tree-row.selected')?.dataset.guid!==id",arg=cube_id);assert cube_id not in selected_scene() and selected_assets()=={'First.mat'}
+                cube.click();first.click();gizmos({cube_id})
+                canvas=page.locator('#sceneCanvas')
+                # Real canvas event path with a deterministic pick in the simulated GPU harness.
+                page.evaluate("id=>{const e=__testEngine,g=e.renderer.gizmos;window.__originalPick=g.pick;window.__originalHit=g.hit;g.pick=()=>e.world.guids.get(id);g.hit=()=>false;}",sphere_id)
+                canvas.click(position={'x':30,'y':30});page.wait_for_function("id=>document.querySelector('#tree .tree-row.selected')?.dataset.guid===id",arg=sphere_id)
+                page.evaluate("()=>{const g=__testEngine.renderer.gizmos;g.pick=window.__originalPick;g.hit=window.__originalHit;}")
+                assert selected_assets()=={'First.mat'};gizmos({sphere_id});assert form.locator('[data-actant-name]').is_visible()
+                assert scene_path.read_bytes()==authored and not errors,errors
+                print('Independent selections DOM: scene and asset multi-selection, gizmos, keyboard protection, empty panel clearing, resident navigation, picker and viewport selection; scene unchanged',flush=True)
+                browser.close();raise SystemExit(0)
             if os.environ.get('XE_COMPONENT_LAYOUT_ONLY')=='1':
                 scene_path=project/'scenes/Main.json'
                 page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
@@ -207,6 +243,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.locator('#filter').fill(node_id);page.locator(f'#tree .tree-row[data-guid="{node_id}"] .tree-label').click();page.locator('#filter').fill('')
                 primitive=show('[data-mesh-id]');assert primitive.get_attribute('data-mesh-id')==mesh_id and primitive.inner_text()=='TwinMesh · 2',primitive.inner_text()
                 assert show('[data-material-id]').get_attribute('data-reference-id') in [id for id,path in json.loads((project/'Test.xac').read_text())['assets'].items() if 'Blue' in path]
+                authored=scene_path.read_bytes();primitive.click();page.locator('#inspector h3').filter(has_text=mesh_id).wait_for();assert scene_path.read_bytes()==authored
+                page.locator(f'#tree .tree-row[data-guid="{node_id}"] .tree-label').click();material=show('[data-material-id]');material_id=material.get_attribute('data-reference-id');material.click();page.locator('#inspector fieldset').first.wait_for();assert page.locator(f'#assets [data-asset-id="{material_id}"][aria-pressed=true]').count()==1;assert scene_path.read_bytes()==authored
+                cube.click();show('[data-mesh-id]').click();page.locator('#inspector h3').filter(has_text='box').wait_for();cube.click();show('[data-material-id]').click();page.locator('#inspector h3').filter(has_text='matte').wait_for();cube.click();render.locator('[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
                 assert not errors,errors;print('Render references DOM: header trash, collapsed lazy capture, shared cache reuse, byte-exact Undo, two actual GLB materials and layout passed',flush=True);browser.close();raise SystemExit(0)
             if os.environ.get('XE_INLINE_PROPERTIES_ONLY')=='1':
                 scene_path=project/'scenes/Main.json'
@@ -223,23 +262,23 @@ with tempfile.TemporaryDirectory() as tmp:
                     page.locator('#menubar summary').nth(1).click();page.locator('#'+which).click();settled()
                 fov=field('camera','fov');original=scene_path.read_bytes()
                 assert state(fov)=='pinned' and border(fov)=='solid' and clear('camera','fov').is_visible()
-                clear('camera','fov').click();settled();assert 'fov' not in data() and state(fov)=='unset' and border(fov)=='dashed' and not clear('camera','fov').is_visible()
+                clear('camera','fov').click();settled();assert 'fov' not in data() and state(fov)=='pinned' and border(fov)=='solid' and fov.input_value()=='60' and not clear('camera','fov').is_visible()
                 absent=scene_path.read_bytes();fov.focus();assert scene_path.read_bytes()==absent
-                fov.fill('75');assert state(fov)=='pinned' and clear('camera','fov').is_visible() and scene_path.read_bytes()==absent
-                clear('camera','fov').click();assert fov.input_value()=='' and state(fov)=='unset' and scene_path.read_bytes()==absent
+                fov.fill('75');assert state(fov)=='pinned' and clear('camera','fov').is_visible() and scene_path.read_bytes()==absent,(fov.input_value(),state(fov),data())
+                clear('camera','fov').click();assert fov.input_value()=='60' and state(fov)=='pinned' and scene_path.read_bytes()==absent,(fov.input_value(),state(fov),data())
                 fov.fill('75');fov.press('Tab');settled();assert data()['fov']==75 and state(fov)=='pinned'
-                fov.fill('');fov.press('Tab');settled();assert 'fov' not in data() and state(fov)=='unset'
+                fov.fill('');fov.press('Tab');settled();assert 'fov' not in data() and state(fov)=='pinned' and fov.input_value()=='60'
                 menu('undo');assert data()['fov']==75;menu('redo');assert 'fov' not in data()
                 menu('undo');menu('undo');menu('undo');assert scene_path.read_bytes()==original
                 # A real optional boolean remains distinct from a false authored value.
-                follow=field('camera','followPlayer');assert state(follow)=='unset' and follow.evaluate('el=>el.indeterminate');follow.check();settled();assert data()['followPlayer'] is True
+                follow=field('camera','followPlayer');assert state(follow)=='pinned' and not follow.is_checked() and not follow.evaluate('el=>el.indeterminate');follow.check();settled();assert data()['followPlayer'] is True
                 follow.uncheck();settled();assert data()['followPlayer'] is False and state(follow)=='pinned'
                 clear('camera','followPlayer').click();settled();assert 'followPlayer' not in data()
                 # Preserve the complete vector when one axis is first authored; clear removes the entire property.
                 vector=page.locator('#inspector details[data-section="camera"] .vector[aria-label="target"] input')
                 if 'target' in data():clear('camera','target').click();settled()
-                assert vector.count()==3 and all(state(vector.nth(i))=='unset' for i in range(3))
-                vector.first.fill('2');vector.first.press('Tab');settled();assert data()['target']==[2,0,10]
+                assert vector.count()==3 and all(state(vector.nth(i))=='pinned' for i in range(3))
+                expected=[float(vector.nth(i).input_value()) for i in range(3)];expected[0]=2;vector.first.fill('2');vector.first.press('Tab');settled();assert data()['target']==expected
                 clear('camera','target').click();settled();assert 'target' not in data()
                 # A mode-inapplicable property is visible, disabled and inert, not dashed.
                 add=page.locator('#inspector section[data-section="Añadir componente"]')
@@ -247,7 +286,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 mode=field('cameraController','mode','select');distance=field('cameraController','distance')
                 assert distance.is_visible() and distance.is_disabled() and border(distance)=='solid' and distance.evaluate('el=>getComputedStyle(el).opacity')=='0.35' and distance.get_attribute('title')
                 mode.select_option('thirdPerson');settled();assert not distance.is_disabled() and data('cameraController')['mode']=='thirdPerson'
-                clear('cameraController','mode').click();settled();assert 'mode' not in data('cameraController') and state(mode)=='unset' and distance.is_disabled()
+                clear('cameraController','mode').click();settled();assert 'mode' not in data('cameraController') and state(mode)=='pinned' and mode.input_value()=='fixed' and distance.is_disabled()
                 mode.select_option('thirdPerson');settled();assert data('cameraController')['mode']=='thirdPerson'
                 check_inspector('inline-properties')
                 for theme in ['ice','matrix','graphite']:
@@ -517,7 +556,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:'https://wrong.invalid',source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
                 assert page.locator('#gamePause').is_disabled()
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
-                assert not page.locator('#gamePause').is_disabled()
+                assert not page.locator('#gamePause').is_disabled();assert frame.evaluate('el=>document.activeElement===el')
                 page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'paused'}}))}")
                 assert page.locator('#gameResume').is_enabled() and page.locator('#gameStep').is_enabled() and page.locator('#gameInspect').is_enabled() and page.locator('#gamePause').is_disabled()
                 assert page.locator('#viewport').get_attribute('data-game')=='paused'
@@ -544,7 +583,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Clipboard');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
                 material_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Clipboard.mat')
                 page.locator('#tree .tree-label').filter(has_text='Cube').first.click();source=page.locator('#tree .tree-row.selected').get_attribute('data-guid')
-                page.locator('#inspector [data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{material_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
+                page.locator('#inspector [data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{material_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
                 page.evaluate('id=>{window.__copiedMaterial=__testEngine.world.guids.get(id).getComponent("render").material;}',source)
                 page.locator('#inspector [data-copy-component="render"]').click();paste=page.locator('#inspector details[data-section=render] summary [data-paste-component="render"]');assert paste.is_enabled();paste.click();page.locator('#savingIndicator').wait_for(state='hidden')
                 original=(project/'scenes/Main.json').read_bytes()
@@ -564,7 +603,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     row(a).click();page.wait_for_function('id=>{const rows=document.querySelectorAll("#tree .tree-row.selected");return rows.length===1&&rows[0].dataset.guid===id}',arg=a);row(b).click(modifiers=['Control']);page.wait_for_function('()=>document.querySelectorAll("#tree .tree-row.selected").length===2')
                 def guid(name):return page.locator('#tree .tree-row').filter(has_text=name).first.get_attribute('data-guid')
                 def choose(selector,id):
-                    page.locator('#inspector '+selector).click();page.locator('#materialDialog').wait_for(state='visible')
+                    page.locator('#inspector '+selector+(' + button[data-icon=open-project]' if selector in ('[data-mesh-id]','[data-material-id]') else '')).click();page.locator('#materialDialog').wait_for(state='visible')
                     page.locator(f'#materialChoices button[data-id="{id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.locator('#savingIndicator').wait_for(state='hidden')
                 def drop_asset(id,selector):
                     source=page.locator(f'#assets [data-asset-id="{id}"]');target=page.locator('#inspector '+selector)
@@ -598,7 +637,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.wait_for_function('id=>document.querySelector("#inspector [data-material-id]")?.dataset.materialId===id',arg=material)
                 page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,'render','material')==[material,material];undo_to(before)
                 row(cube).click();choose('[data-material-id]',material);select_pair(*ids);before=scene_path.read_bytes()
-                page.locator('#inspector [data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                page.locator('#inspector [data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
                 choose('[data-material-id]',material);assert values(ids,'render','material')==[material,material];undo_to(before)
                 with page.expect_file_chooser() as chooser:page.locator('#importAssets').click()
                 chooser.value.set_files(str(root/'editor/audits/assets/lod-sample.glb'));page.locator('#assets .asset-item').filter(has_text='lod-sample').wait_for();assert (project/'assets/lod-sample/lod-sample.glb').is_file()
@@ -652,7 +691,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     select_pair(*ids);add_component(type);before=scene_path.read_bytes();drop_asset(ref,selector)
                     page.wait_for_function('([selector,id])=>document.querySelector("#inspector "+selector)?.getAttribute(selector.slice(1,-1))===id',arg=[selector,ref]);page.locator('#savingIndicator').wait_for(state='hidden');assert values(ids,type,key)==[ref,ref];undo_to(before)
                     choose(selector,ref);assert values(ids,type,key)==[ref,ref];undo_to(before)
-                    row(cube).click();choose(selector,ref);select_pair(*ids);before=scene_path.read_bytes();page.locator('#inspector '+selector).click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
+                    row(cube).click();choose(selector,ref);select_pair(*ids);before=scene_path.read_bytes();page.locator('#inspector '+selector+(' + button[data-icon=open-project]' if selector in ('[data-mesh-id]','[data-material-id]') else '')).click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#applyMaterial').is_disabled();page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert scene_path.read_bytes()==before
                     choose(selector,ref);assert values(ids,type,key)==[ref,ref];undo_to(before)
                 assert page.evaluate('()=>!window.__sharedScriptExecuted&&__testEngine.audio.context===null')
                 first=guid('Camera');root_id=json.loads(scene_path.read_text())['root'];row(root_id).click();page.locator('#primitiveMenu').click();page.locator('#create-camera').click();page.locator('#savingIndicator').wait_for(state='hidden');second=page.locator('#tree .tree-row.selected').get_attribute('data-guid');assert first!=second
@@ -1240,17 +1279,17 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#tree .tree-label').filter(has_text='Cube').first.click()
             # Stress model catalogue before any GLB is loaded; filtering and cancel never import it.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='modelAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Model '+String(i).padStart(5,'0')+'.glb'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
-            model_picker=page.locator('#inspector button[data-icon=open-project][aria-label="Elegir modelo del proyecto…"]');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())==10000
+            model_picker=page.locator('#inspector button[data-icon=open-project][aria-label="Elegir modelo del proyecto…"]');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('.glb');assert int(page.locator('#materialCount').inner_text())==10000
             model_rows=[]
             for fraction in [0,.25,.5,.75,1]:
                 page.locator('#materialChoices').evaluate('(el,f)=>el.scrollTop=f*el.scrollHeight',fraction);page.wait_for_timeout(80);model_rows.append(page.locator('#materialChoices button').count())
             assert max(model_rows)<100 and min(model_rows)>0,model_rows
             page.locator('#materialChoices button').filter(has_text='Model 09999.glb').click();page.locator('#materialFilter').fill('Model 00001.glb');assert page.locator('#materialChoices button').count()==1 and page.locator('#applyMaterial').is_disabled()
             page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.evaluate('()=>__restoreCatalogue()')
-            before_meshes=page.evaluate('()=>__testEngine.renderer.meshes.size');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices button').count()==1;page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')");assert page.locator('#materialChoices button').count()>0
+            before_meshes=page.evaluate('()=>__testEngine.renderer.meshes.size');model_picker.click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('.glb');assert page.locator('#materialChoices button').count()==1;page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')");assert page.locator('#materialChoices button').count()>0
             page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');page.wait_for_function('n=>__testEngine.renderer.meshes.size===n',arg=before_meshes)
             model_picker.click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#applyMaterial').click();page.wait_for_function("document.querySelector('#materialDialog h2').textContent.includes('Elegir malla')");page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector [data-mesh-id]').get_attribute('data-mesh-id').startswith('asset-')
-            page.locator('#inspector [data-mesh-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices [aria-pressed=true]').count()==1;page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
+            page.locator('#inspector [data-mesh-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.locator('#materialChoices [aria-pressed=true]').count()==1;page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden')
             print('Model catalogue virtual DOM JSON '+json.dumps({'entries':10000,'mountedRows':model_rows,'cancelReleased':True}),flush=True)
             check_inspector('Render');print('Project model mesh picker applied a real GLB resource',flush=True)
 
@@ -1267,10 +1306,10 @@ with tempfile.TemporaryDirectory() as tmp:
             before_bytes=(project/'assets/Blue.mat').read_bytes();before_mtime=(project/'assets/Blue.mat').stat().st_mtime_ns
             metal.click(button='right');page.get_by_role('menuitem',name='Restablecer valor sugerido').click();assert (project/'assets/Blue.mat').read_bytes()==before_bytes and (project/'assets/Blue.mat').stat().st_mtime_ns==before_mtime
             print('Material reset: actual contextual menu, persisted single property and no-op repeat passed',flush=True)
-            page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('[data-preview-view]').count()==0;assert page.locator('#inspector button:not([data-material-map]):not([data-clear-material-map])').count()==0;assert page.locator('#inspector details.material-section').count()==7;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
+            page.locator('#inspector canvas.asset-preview').wait_for();assert page.locator('[data-preview-view]').count()==0;assert page.locator('#inspector button:not([data-material-map]):not([data-clear-material-map])').count()==0;assert page.locator('#inspector details.material-section').count()==7;assert page.locator('#inspector').evaluate("el=>el.firstElementChild.classList.contains('material-preview') && el.querySelector('canvas').compareDocumentPosition(el.querySelector('fieldset')) & Node.DOCUMENT_POSITION_FOLLOWING");page.locator('#tree .tree-label').filter(has_text='Cube').first.click();blue_id=next(k for k,v in json.loads((project/'Test.xac').read_text())['assets'].items() if v=='Blue.mat');page.locator('#inspector button[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator(f'#materialChoices button[data-id="{blue_id}"]').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert page.locator('#inspector button[data-material-id]').get_attribute('data-material-id')==blue_id;page.locator('#menubar summary').first.click();page.locator('#save').click();page.wait_for_function("document.querySelector('#status').textContent.includes('Guardado')");scene=json.loads((project/'scenes/Main.json').read_text());assert any(e['components'].get('render',{}).get('material','').startswith('asset-') for e in scene['entities'].values())
             # Stress the real material picker with 10k synthetic catalogue metadata entries, no GPU loading.
             page.evaluate("""()=>{const original=window.fetch;window.fetch=async(u,o)=>{if(typeof o?.body==='string'&&JSON.parse(o.body).op==='materialAssets')return new Response(JSON.stringify(Array.from({length:10000},(_,i)=>({id:'test-'+i,path:'Virtual/Material '+String(i).padStart(5,'0')+'.mat'}))),{headers:{'Content-Type':'application/json'}});return original(u,o);};window.__restoreCatalogue=()=>window.fetch=original;}""")
-            before=page.evaluate('()=>__testEngine.renderer.materials.size');page.locator('#inspector button[data-material-id]').click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())>=10000
+            before=page.evaluate('()=>__testEngine.renderer.materials.size');page.locator('#inspector button[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');assert int(page.locator('#materialCount').inner_text())>=10000
             samples=[]
             for fraction in [0,.25,.5,.75,1]:
                 page.locator('#materialChoices').evaluate('(el,f)=>el.scrollTop=f*el.scrollHeight',fraction);page.wait_for_timeout(60);samples.append(page.locator('#materialChoices button').count())
@@ -1280,10 +1319,10 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Material catalogue virtual DOM JSON '+json.dumps({'syntheticEntries':10000,'mountedRows':samples,'maxRows':max(samples),'residentMaterialsBefore':before,'residentMaterialsAfter':before}),flush=True)
             # A material placed on disk in a non-open folder is discoverable without loading it.
             folder=project/'assets/nested';(folder/'Cold.mat').write_text(json.dumps({'version':1,'baseColor':[1,0,0,1],'roughness':.2,'metallic':.4}));(folder/'Broken.mat').write_text('invalid')
-            picker=page.locator('#inspector button[data-material-id]');before=page.evaluate('()=>__testEngine.renderer.materials.size');picker.click();page.locator('#materialDialog').wait_for(state='visible');assert page.evaluate('()=>__testEngine.renderer.materials.size')==before
+            picker=page.locator('#inspector button[data-material-id]');before=page.evaluate('()=>__testEngine.renderer.materials.size');page.locator('#inspector button[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');assert page.evaluate('()=>__testEngine.renderer.materials.size')==before
             page.locator('#materialFilter').fill('broken.mat');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog .dialog-error').wait_for(state='visible');assert page.evaluate('()=>__testEngine.renderer.materials.size')==before
             page.locator('#cancelMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert picker.get_attribute('data-material-id')==blue_id
-            picker.click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('cold.mat');cold=page.locator('#materialChoices button').get_attribute('data-id');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert picker.get_attribute('data-material-id')==cold;assert page.evaluate('()=>__testEngine.renderer.materials.size')==before+1
+            page.locator('#inspector button[data-material-id] + button[data-icon=open-project]').click();page.locator('#materialDialog').wait_for(state='visible');page.locator('#materialFilter').fill('cold.mat');cold=page.locator('#materialChoices button').get_attribute('data-id');page.locator('#materialChoices button').click();page.locator('#applyMaterial').click();page.locator('#materialDialog').wait_for(state='hidden');assert picker.get_attribute('data-material-id')==cold;assert page.evaluate('()=>__testEngine.renderer.materials.size')==before+1
             page.locator('#savingIndicator').wait_for(state='hidden');assert any(a['id']==cold and a['document']['metallic']==.4 for a in json.loads((project/'scenes/Main.json').read_text())['assets'])
             page.locator('#menubar summary').nth(1).click();page.locator('#undo').click();page.wait_for_function("id=>document.querySelector('#inspector button[data-material-id]')?.dataset.materialId===id",arg=blue_id)
             page.locator('#menubar summary').nth(1).click();page.locator('#redo').click();page.wait_for_function("id=>document.querySelector('#inspector button[data-material-id]')?.dataset.materialId===id",arg=cold)

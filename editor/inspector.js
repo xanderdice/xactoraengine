@@ -2,6 +2,7 @@ import {sceneModelAsset} from '../src/core/scene.js';
 import {scriptBindings,validateScriptBindings} from '../src/core/scripts.js';
 import { t as translate } from './i18n.js';
 import { labelControl, selectControl, componentSection, inlineProperty } from './fields.js';
+import { renderMobility, lodFlags } from '../src/renderer/mobility.js';
 import { defaultFollowOffset, cameraControllerDefaults } from '../src/core/camera.js';
 import { physicsComponentError } from '../src/physics/physics.js';
 import { toLinear, toSRGB } from '../src/gpu/textures.js';
@@ -10,15 +11,14 @@ import { sceneComponentSchemas, sceneComponentOptions, validateSceneComponent, v
 // Presentation hints only. Field names/types and save/load validation come from the
 // engine codec. New codec fields appear without adding an inspector branch.
 const suggestions={
-    camera:{followPlayer:false,followOffset:defaultFollowOffset,near:.1,far:1000,fov:60,target:[0,0,10]},
+    camera:{followPlayer:false,followOffset:defaultFollowOffset,near:.1,far:1000,fov:60},
     cameraController:cameraControllerDefaults,
-    light:{type:'point',color:[1,1,1],direction:[0,0,1],intensity:1,range:10,innerAngle:20,outerAngle:35,bakeMode:'auto',castShadows:false,shadowCascades:1,shadowDistance:25,shadowCasterDistance:25,shadowSplitLambda:.5,shadowBias:.001,shadowNormalBias:.02,shadowSoftness:1,shadowStrength:1,shadowNear:.1,shadowFilter:'pcf',shadowAngularRadius:.5,shadowMaxPenumbra:12},
+    light:{type:'point',color:[1,1,1],intensity:1,range:10,innerAngle:20,outerAngle:35,bakeMode:'auto',castShadows:false,shadowCascades:1,shadowDistance:40,shadowCasterDistance:40,shadowSplitLambda:.75,shadowBias:.001,shadowNormalBias:.025,shadowSoftness:1,shadowStrength:1,shadowNear:.1,shadowFilter:'pcf',shadowAngularRadius:.27,shadowMaxPenumbra:12},
     render:{color:[1,1,1,1],castShadows:true,receiveShadows:true,lod:true,impostor:true,occluder:false,occlusionCull:true,mobility:'static'},
     collider:{type:'box',radius:.5,halfExtents:[.5,.5,.5],trigger:false,layer:1,mask:0xffffffff},
     rigidbody:{type:'dynamic',mass:1,gravityScale:1,restitution:0,friction:.5,allowSleep:false,angular:false,angularDamping:.05},
     character:{playerInput:false,cameraRelative:false,radius:.35,height:1.8,skin:.02,stepHeight:.28,slopeLimit:45,groundSnap:.12,gravityScale:1,speed:4,jumpSpeed:5,layer:1,mask:0xffffffff},
     script:{asset:''},
-    audioListener:{target:[0,0,10]},
     audioSource:{clip:'',bus:'master',volume:1,loop:false,spatial:true,refDistance:1,maxDistance:100,rolloff:1}
 };
 const cameraFields={
@@ -29,16 +29,37 @@ const cameraFields={
 };
 const isVector=v=>(Array.isArray(v)||ArrayBuffer.isView(v))&&v.length>=2&&v.length<=4&&Array.from(v).every(Number.isFinite);
 function infer(value,kind){if(kind==='asset'||kind==='actant')return kind;if(isVector(value))return value.length;if(['number','string','boolean'].includes(typeof value))return typeof value;return 'readonly';}
-export function describeComponent(type,data){
+// Resolve contextual defaults without materializing them into the authored component.
+// An inherited target/direction follows the transform; an explicit vector does not.
+function fieldDefault(type,data,key,renderer){
+    const hint=key==='enabled'?true:suggestions[type]?.[key];
+    if(type==='camera'&&key==='target'||type==='audioListener'&&key==='target'||type==='light'&&key==='direction'){
+        const m=data.actant?.transform?.updateSimulation();
+        if(m)return key==='direction'?Array.from(m.slice(8,11)):[m[12]+m[8],m[13]+m[9],m[14]+m[10]];
+        return [0,0,1];
+    }
+    if(type==='render'&&data.actant){
+        if(key==='mobility')return renderMobility(data)==='static'?'static':'dynamic';
+        if(key==='lod'||key==='impostor'){const flags=lodFlags(data);return key==='lod'?flags!==1:flags===0;}
+    }
+    if(type==='light'){
+        if(key==='shadowDistance')return Math.min(renderer?.shadows?.far??40,40);
+        if(key==='shadowCasterDistance')return Math.min(renderer?.shadows?.far??Infinity,data.shadowDistance??fieldDefault(type,data,'shadowDistance',renderer));
+        if(key==='shadowNear')return Math.min(.1,Math.max(.05,data.range??10)*.05);
+        const globalKey={shadowBias:'bias',shadowNormalBias:'normalBias',shadowSoftness:'softness',shadowStrength:'strength'}[key];
+        if(globalKey)return renderer?.shadows?.[globalKey]??hint;
+    }
+    return hint;
+}
+export function describeComponent(type,data,renderer){
     const schema=sceneComponentSchemas[type]??{},keys=new Set(['enabled',...Object.keys(schema),...Object.keys(data)]);keys.delete('actant');
     return [...keys].map(key=>{
         const present=Object.hasOwn(data,key)&&data[key]!==undefined,kind=key==='enabled'?'boolean':schema[key],value=data[key];
         const inferred=present?infer(value,kind):kind??'readonly';
         // Hints do not override changed field types. Unknown fields are diagnostic only, not editable
         // until a serializable authoring contract exists.
-        const hint=suggestions[type]?.[key],options=inferred==='string'?sceneComponentOptions[type]?.[key]:undefined;
-        const fallback=typeof inferred==='number'?Array(inferred).fill(0):inferred==='boolean'?false:inferred==='number'?0:'';
-        const defaultValue=hint!==undefined&&infer(hint,kind)===inferred?hint:fallback;
+        const hint=fieldDefault(type,data,key,renderer),options=inferred==='string'?sceneComponentOptions[type]?.[key]:undefined;
+        const defaultValue=hint!==undefined&&infer(hint,kind)===inferred?hint:undefined;
         return {key,kind:inferred,present,value,options,defaultValue,editable:Object.hasOwn(sceneComponentSchemas,type)&&(key==='enabled'||Object.hasOwn(schema,key)&&inferred!=='readonly')};
     });
 }
@@ -61,7 +82,7 @@ export function patchCommonComponent(entities,type,key,value,context,axis=null){
         const c=actant.getComponent(type);if(!c)throw Error('Componente inexistente');
         const document={...c};
         if(value===undefined)delete document[key];
-        else if(axis!==null){const next=Array.from(c[key]??describeComponent(type,c).find(p=>p.key===key).defaultValue);next[axis]=value;document[key]=next;}
+        else if(axis!==null){const next=Array.from(c[key]??fieldDefault(type,c,key,context.renderer));next[axis]=value;document[key]=next;}
         else document[key]=value;
         return document;
     });
@@ -106,11 +127,12 @@ export function componentDefaults(type,assets,renderer){
 }
 export const availableComponents=(e,entities=[e])=>Object.keys(sceneComponentSchemas).filter(type=>entities.every(node=>!node.components.has(type)&&(type!=='cameraController'||node.components.has('camera'))));
 // Reference rows share the asset picker and identify the resource for the existing thumbnail queue.
-function renderReference(parent,kind,id,{choose,open,disabled=false,mixed=false}={}){
-    const row=document.createElement('div'),control=document.createElement(choose?'button':'div'),name=document.createElement('span');
+function renderReference(parent,kind,id,{choose,open,inspect,disabled=false,mixed=false}={}){
+    const navigate=id&&inspect?()=>inspect(control):null;
+    const row=document.createElement('div'),control=document.createElement(navigate||choose?'button':'div'),name=document.createElement('span');
     row.className='render-reference';control.className='render-reference-value';name.className='render-reference-name';
     name.textContent=mixed?translate('Valores distintos'):id??'—';control.title=name.textContent;
-    if(choose){control.type='button';control.dataset[kind+'Id']=id??'';control.disabled=disabled;control.onclick=choose;}
+    if(navigate||choose){control.type='button';if(choose)control.dataset[kind+'Id']=id??'';control.disabled=!navigate&&disabled;control.onclick=navigate||choose;}
     if(id){const thumb=document.createElement('span');thumb.className='render-reference-thumb';thumb.dataset.icon=kind==='model'?'mesh':kind;thumb.setAttribute('aria-hidden','true');control.dataset.renderPreview=kind;control.dataset.referenceId=id;control.append(thumb);}
     control.append(name);
     row.append(control);
@@ -127,7 +149,7 @@ function importedRenderSummary(e,assets){
     }for(const child of node.children)stack.push(child);}
     return source?{source,materials}:null;
 }
-export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,cursorVisibilityEnabled=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,audioPlayback=null,playback=change,clipboard=null,copyComponent=null,pasteComponent=null,resetProperty=null}){
+export function renderInspector(form,e,{assets,renderer,change,onCameraChange,transformInputs,selection=null,cursor=null,cursorVisible=true,cursorVisibilityEnabled=true,onCursorVisibility=null,chooseModel=null,chooseMesh=null,chooseMaterial=null,chooseAudio=null,chooseScript=null,chooseActant=null,inspectReference=null,audioPlayback=null,playback=change,clipboard=null,copyComponent=null,pasteComponent=null,resetProperty=null}){
     const openStates=new Map([...form.querySelectorAll('details[data-section]')].map(el=>[el.dataset.section,el.open]));
     form.replaceChildren();transformInputs.length=0;
     const labelled=(parent,label,control)=>labelControl(parent,label,control);
@@ -151,7 +173,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
         if(reset!==undefined)resetProperty?.(wrap,input,()=>commit(()=>setter(reset)));
         input.onchange=()=>{
             if(input.matches(':disabled'))return;
-            if(property?.clear&&kind!=='boolean'&&input.value===''&&!input.validity.badInput){if(!unset)property.clear();return;}
+            if(property?.clear&&kind!=='boolean'&&input.value===''&&!input.validity.badInput){property.clear();return;}
             const next=kind==='boolean'?input.checked:kind==='number'?input.valueAsNumber:input.value;
             if(kind==='number'&&!Number.isFinite(Math.fround(next))){input.value=input.defaultValue;if(property){input.dataset.propertyState=unset?'unset':'pinned';input.dispatchEvent(new Event('input'));}return;}
             commit(()=>setter(next));
@@ -208,7 +230,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
     if(e===cursor||multi&&entities.some(node=>sceneModelRoot(node)))return;
     if(!multi&&e.parent&&!e.getComponent('render')&&e.children.size){
         const summary=importedRenderSummary(e,assets);
-        if(summary){const body=section('render',{canonical:true});const mesh=document.createElement('span');mesh.className='property-label';mesh.textContent='mesh';body.append(mesh);renderReference(body,'model',summary.source);const label=document.createElement('span');label.className='property-label';label.textContent='material';body.append(label);for(const id of summary.materials)renderReference(body,'material',id);}
+        if(summary){const body=section('render',{canonical:true});const mesh=document.createElement('span');mesh.className='property-label';mesh.textContent='mesh';body.append(mesh);renderReference(body,'model',summary.source,{inspect:inspectReference});const label=document.createElement('span');label.className='property-label';label.textContent='material';body.append(label);for(const id of summary.materials)renderReference(body,'material',id,{inspect:inspectReference});}
     }
     if(sceneModelRoot(e)===e){
         const state=sceneModelAnimation(e,renderer.animation);
@@ -248,21 +270,24 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
             heading.append(toggle,copy,paste);
         }
         if(type==='script'){const note=document.createElement('p');note.textContent=translate('Play ejecuta los scripts del proyecto en un Worker de simulación aislado del editor.');body.append(note);}
-        for(const p of describeComponent(type,c)){
+        for(const p of describeComponent(type,c,renderer)){
             if(schema&&(p.key==='enabled'||!Object.hasOwn(schema,p.key)))continue;
             if(type==='script'&&(p.key==='scripts'||p.key==='bindings'||p.key==='asset'&&c.bindings!==undefined))continue;
             const label=p.key;
             const modeDependent=Object.values(cameraFields).some(keys=>keys.includes(p.key));
-            const applies=other=>type!=='cameraController'||!modeDependent||((cameraFields[other.mode??'fixed']??[]).includes(p.key)&&(p.key!=='collisionRadius'||other.collision));
+            const applies=other=>type!=='cameraController'||!modeDependent||((cameraFields[other.mode??cameraControllerDefaults.mode]??[]).includes(p.key)&&(p.key!=='collisionRadius'||(other.collision??cameraControllerDefaults.collision)));
             const disabled=!p.editable||!(multi?components.every(applies):applies(c));
             const reason=disabled?translate(p.editable?'Propiedad no disponible en el modo actual':'Sin contrato de autoría: no se puede guardar este componente todavía.'):'';
-            const values=multi?components.map(other=>other[p.key]):[p.value];
-            if(multi&&(!p.editable||values.some(value=>value!==undefined&&infer(value,schema?.[p.key])!==p.kind)))continue;
-            const unset=values.every(value=>value===undefined),mixed=!unset&&values.some(value=>isVector(p.value)&&isVector(value)?value.some((v,i)=>v!==p.value[i]):value!==p.value),currentValue=mixed?undefined:p.value;
+            const authored=multi?components.map(other=>other[p.key]):[p.value];
+            const values=multi?components.map(other=>other[p.key]??fieldDefault(type,other,p.key,renderer)):[p.value??p.defaultValue];
+            if(multi&&(!p.editable||authored.some(value=>value!==undefined&&infer(value,schema?.[p.key])!==p.kind)))continue;
+            const baseValue=p.value??p.defaultValue,unset=values.every(value=>value===undefined),mixed=!unset&&values.some(value=>isVector(baseValue)&&isVector(value)?value.some((v,i)=>v!==baseValue[i]):value!==baseValue),currentValue=mixed?undefined:baseValue;
+            const inherited=authored.every(value=>value===undefined);
             const required=p.key==='enabled'||p.kind==='asset'||p.key==='type'&&['light','rigidbody'].includes(type);
             const reference=p.kind==='actant'||type==='script'&&p.key==='asset'||type==='audioSource'&&p.key==='clip';
             const clear=required?null:()=>change(()=>update(p.key,reference?'':undefined));
-            const property={unset:reference?values.every(value=>!value):unset,disabled,reason,clear};
+            const property={unset:reference?values.every(value=>!value):unset,disabled,reason,clear,inherited:!reference&&inherited&&!unset,
+                inheritedLabel:translate(type==='rigidbody'&&p.key==='allowSleep'?'Valor heredado · la política de simulación puede habilitar reposo automático':'Valor predeterminado (heredado)')};
             if(p.kind==='actant'&&chooseActant){
                 const target=e.world.guids.get(currentValue),button=document.createElement('button');button.type='button';button.textContent=mixed?translate('Valores distintos'):target?.name??translate(currentValue?'Objetivo no disponible':'Elegir actante…');button.dataset.targetId=currentValue??'';button.title=currentValue??'';button.onclick=()=>chooseActant(e,currentValue);
                 inlineProperty(labelled(body,label,button),[button],{...property,label,clearLabel:translate('Quitar valor fijado'),unsetLabel:translate('Sin definir')});continue;
@@ -282,10 +307,10 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                 if(type==='render'&&(p.key==='mesh'&&chooseMesh||p.key==='material'&&chooseMaterial)){
                     const group=document.createElement('div'),heading=document.createElement('span'),references=document.createElement('div');group.className='property-row';heading.className='property-label';heading.textContent=label;references.className='render-reference-list';group.append(heading,references);body.append(group);
                     const choose=p.key==='mesh'?()=>chooseMesh(e,current):()=>chooseMaterial(e,current);
-                    renderReference(references,p.key,current,{choose,open:p.key==='mesh'&&chooseModel?()=>chooseModel(e):null,disabled,mixed});
+                    renderReference(references,p.key,current,{choose,open:p.key==='mesh'&&chooseModel?()=>chooseModel(e):null,inspect:inspectReference,disabled,mixed});
                     if(mixed){
                         const distinct=new Set(values);
-                        for(const [id,value] of assets)if(distinct.delete(value))renderReference(references,p.key,id);
+                        for(const [id,value] of assets)if(distinct.delete(value))renderReference(references,p.key,id,{inspect:inspectReference});
                     }
                 }else{
                     const owner=p.key==='mesh'?renderer.meshes:renderer.materials,opts=[...assets].filter(([,a])=>owner.has(a)).map(([id])=>[id,id]);
@@ -294,9 +319,9 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                 }
                 continue;
             }
-            const hint=p.key==='enabled'?true:suggestions[type]?.[p.key],reset=infer(hint,schema?.[p.key])===p.kind?hint:undefined;
+            const reset=p.defaultValue;
             if(typeof p.kind==='number'){
-                const base=p.value??p.defaultValue;
+                const base=baseValue??Array(p.kind).fill(null);
                 let colorPicker=null;
                 if(!multi&&p.key==='color'&&(p.kind===3||p.kind===4)){
                     const hex='#'+Array.from(base).slice(0,3).map(n=>Math.round(Math.max(0,Math.min(1,toSRGB(Math.max(0,n))))*255).toString(16).padStart(2,'0')).join('');
@@ -309,7 +334,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
             if(['string','boolean','number','actant'].includes(p.kind)){
                 const opts=p.options?.map(v=>[v,v]);if(opts&&p.present&&!opts.some(([v])=>v===p.value))opts.push([p.value,p.value]);
                 if(opts&&mixed)opts.unshift(['',translate('Valores distintos')]);
-                const input=field(body,label,mixed?null:p.value,p.kind,v=>update(p.key,v),opts,change,reset,property);
+                const input=field(body,label,mixed?null:baseValue,p.kind,v=>update(p.key,v),opts,change,reset,property);
                 if(mixed){if(p.kind==='boolean')input.indeterminate=true;else if(opts)input.options[0].disabled=true;else input.placeholder=translate('Valores distintos');}
                 continue;
             }

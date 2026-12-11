@@ -8,6 +8,14 @@ Motor 3D y editor visual para crear juegos y experiencias interactivas en la web
 
 Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni una certificación de calidad AAA o rendimiento móvil. La versión de distribución está en [`package.json`](package.json). Las capacidades de runtime descritas aquí no implican que todas estén expuestas como controles de autoría en el editor.
 
+## 0.9.223 — Independent Selection Contexts (candidata)
+
+Jerarquía y Viewport conservan una selección de Actantes compartida, independiente de `AssetBrowser`. El Inspector cambia de contexto sin borrar las selecciones ni los gizmos. Las referencias de Render navegan al recurso asignado sin perder la selección de escena; los selectores de carpeta permanecen independientes. Los atajos de mutación de Actantes se bloquean mientras se trabaja en Assets o metadatos de proyecto. La navegación de carpetas sigue limitando la selección al catálogo activo; un clic vacío en escena conserva la raíz como destino seguro. Sin cambios en `src/`, dependencias ni formatos. [Continuidad vigente](docs/CONTINUITY_09223.md).
+
+## 0.9.222 — Play Focus & Asset Navigation (candidata)
+
+Play y Resume transfieren el foco al iframe y al canvas del juego al confirmar el estado playing, sin listeners globales ni cambios en Input; la activación de audio conserva la política del navegador. El Inspector muestra defaults heredados sin materializarlos en escena y conserva reset, validación, selección múltiple y Undo/Redo. Clic en miniatura/nombre de mesh/material inspecciona el recurso; carpeta independiente selecciona GLB, mallas residentes o materiales. Los recursos internos siguen de sólo lectura. Sin modificaciones en `src/`, formatos, dependencias ni gates. [Continuidad vigente](docs/CONTINUITY_09222.md).
+
 ## 0.9.221 — Schema-Driven Inspector (candidata)
 
 Referencias `mesh` y `material` con carpeta separada alineada arriba; `color` reúne selector sRGB y vector lineal en la misma fila. Cabeceras: `enabled`, copiar, pegar compatible, quitar. Propiedades y enumeraciones canónicas del esquema de escenas; el Inspector de materiales y el codec `.mat` comparten `materialFieldSchema` para tipos, valores, límites y serialización. Sin cambios en el formato persistente, shaders, simulación, dependencias ni puertas físicas. [Continuidad vigente](docs/CONTINUITY_09221.md).

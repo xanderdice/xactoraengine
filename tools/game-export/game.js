@@ -23,7 +23,7 @@ function fail(error){failed=true;report(error);refresh();}
 async function action(fn){if(busy||failed||!game||inspectorBusy)return;inspector.close();busy=true;if(embedded)status.hidden=true;refresh();try{await fn();}catch(error){report(error);}finally{busy=false;refresh();}}
 async function pause(){await game.pause();status.textContent='Pausa';}
 async function load(name){await pause();await game.load(name);activeScene=name;scene.value=name;status.textContent='Escena lista';}
-async function play(){if(navigator.userActivation?.isActive){canvas.focus({preventScroll:true});void unlockGameAudio().catch(report);}await game.play();status.textContent='En juego';}
+async function play(){if(navigator.userActivation?.isActive)void unlockGameAudio().catch(report);await game.play();canvas.focus({preventScroll:true});status.textContent='En juego';}
 // Preview may auto-play without activation. The first actual input gesture
 // enables authored audio without blocking gameplay on autoplay policy.
 let unlockingAudio=null;
@@ -97,6 +97,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&game)refr
 window.addEventListener('message',event=>{
     if(!embedded||event.source!==parent||event.origin!==parentOrigin||event.data?.type!=='xe-preview-command')return;
     const command=event.data.command;
-    if(['play','pause','step','inspect'].includes(command))$(command).click();
+    if(command==='focus'&&game?.running&&!inspector.open)canvas.focus({preventScroll:true});
+    else if(['play','pause','step','inspect'].includes(command))$(command).click();
 });
 window.addEventListener('pagehide',event=>{if(!event.persisted){hud?.dispose();game?.dispose().catch(console.error);if(preview)fetch('/__preview/close',{method:'POST',keepalive:true}).catch(()=>{});}});

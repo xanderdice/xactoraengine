@@ -101,10 +101,10 @@ test('optional property clear removes authored keys, preserves identity and vali
     assert.equal(Object.hasOwn(captureSceneComponent('camera',first,context.assets),'fov'),false);
     const revision=world.revision;assert.throws(()=>patchCommonComponent([a,b],'camera','enabled',undefined,context),/enabled/);assert.equal(world.revision,revision);
     assert.equal(first.enabled,true);assert.equal(second.enabled,true);
-    // Absent axes use the existing inspector suggestions, while authored axes survive.
+    // Absent axes use the current transform-derived default, while authored axes survive.
     b.updateComponent('camera',{target:[4,5,6]});
     patchCommonComponent([a,b],'camera','target',2,context,0);
-    assert.deepEqual(first.target,[2,0,10]);assert.deepEqual(second.target,[2,5,6]);
+    assert.deepEqual(first.target,[2,0,1]);assert.deepEqual(second.target,[2,5,6]);
     patchCommonComponent([a,b],'camera','target',undefined,context);
     assert.equal(Object.hasOwn(first,'target'),false);assert.equal(Object.hasOwn(second,'target'),false);
     a.addComponent('light',{type:'point',castShadows:false,intensity:0});
@@ -132,4 +132,22 @@ test('every authored component uses the same enabled contract and retains its id
     }
     const a=world.createActant(),rb=a.addComponent('rigidbody',{type:'dynamic',enabled:false});a.addComponent('character',componentDefaults('character',assets,renderer));
     assert.throws(()=>componentPatch(a,'rigidbody','enabled',true,context),/cannot both be enabled/);assert.equal(rb.enabled,false);
+});
+
+
+test('inherited defaults are display values, not authored data; context-dependent defaults follow engine policies',()=>{
+    const world=new World(),a=world.createActant();a.transform.setPosition(2,3,4);
+    const camera=a.addComponent('camera',{}),renderer={shadows:{far:25,bias:.003,normalBias:.04,softness:2,strength:.8}};
+    const field=(type,data,key)=>describeComponent(type,data,renderer).find(p=>p.key===key);
+    assert.equal(field('camera',camera,'fov').defaultValue,60);assert.equal(field('camera',camera,'fov').present,false);
+    assert.deepEqual(field('camera',camera,'target').defaultValue,[2,3,5]);
+    assert.equal(field('camera',camera,'followPlayer').defaultValue,false);
+    assert.deepEqual(captureSceneComponent('camera',camera,new Map()),{enabled:true});
+    const light=a.addComponent('light',{type:'spot',range:1,intensity:0,castShadows:false});
+    assert.equal(field('light',light,'shadowDistance').defaultValue,25);assert.equal(field('light',light,'shadowNear').defaultValue,.05);
+    assert.equal(field('light',light,'shadowBias').defaultValue,.003);assert.equal(field('light',light,'intensity').value,0);assert.equal(field('light',light,'castShadows').value,false);
+    const render=a.addComponent('render',{mesh:{},material:{}});
+    assert.equal(field('render',render,'mobility').defaultValue,'static');assert.equal(field('render',render,'lod').defaultValue,true);
+    a.addComponent('rigidbody',{type:'dynamic'});assert.equal(field('render',render,'mobility').defaultValue,'dynamic');assert.equal(field('render',render,'lod').defaultValue,false);
+    assert.equal(Object.hasOwn(render,'lod'),false);assert.equal(Object.hasOwn(render,'mobility'),false);
 });

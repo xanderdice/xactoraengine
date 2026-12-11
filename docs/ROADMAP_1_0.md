@@ -1,11 +1,11 @@
-# Roadmap vigente — Xactora Engine 0.9.221
+# Roadmap vigente — Xactora Engine 0.9.223
 
-La versión no mide porcentaje de finalización. Núcleo .184 congelado como checkpoint funcional Low-End tras la evidencia física .184; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener el núcleo sin cambios salvo errores reproducibles o necesidades medidas. No rebajar puertas. [Continuidad vigente](CONTINUITY_09221.md), [historial original](HISTORY.md).
+La versión no mide porcentaje de finalización. Núcleo .184 congelado como checkpoint funcional Low-End tras la evidencia física .184; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener el núcleo sin cambios salvo errores reproducibles o necesidades medidas. No rebajar puertas. [Continuidad vigente](CONTINUITY_09223.md), [historial original](HISTORY.md).
 
 ## Próximas etapas (orden de trabajo)
 
 1. .217 congelada como checkpoint de desarrollo por decisión del operador: High-End 16/16, Low-End 15/16 aceptado con excepción importTiming; continuidad estricta Low-End FAIL. No certificación universal ni dos PASS consecutivos. .218 sólo modifica autoría y pruebas/versiones; `src/` idéntico. Mantener evidencia física separada y los 16 gates intactos.
-2. Mejoras del editor solicitadas por el operador: .218 edición inline de propiedades opcionales con tres estados y persistencia validada. .219 compacta Render y cabeceras, con previews bajo demanda. .220 unifica nombres y activación de componentes. .221 unifica nombres de propiedades, contrato de materiales y portapapeles de cabecera. Continuar mejoras visuales/funcionales autorizadas y luego auditoría integral de proyectos, assets, materiales, escenas, autoría, jerarquía, scripts y Play/Stop; preservar único Worker, rollback, GUID y ownership.
+2. Mejoras del editor solicitadas por el operador: .218 edición inline de propiedades opcionales con tres estados y persistencia validada. .219 compacta Render y cabeceras, con previews bajo demanda. .220 unifica nombres y activación de componentes. .221 unifica nombres de propiedades, contrato de materiales y portapapeles de cabecera. .222 mejora foco Play, defaults y navegación a referencias. .223 independiza selección de Actantes, assets y contexto del Inspector. Continuar mejoras visuales/funcionales autorizadas y luego auditoría integral de proyectos, assets, materiales, escenas, autoría, jerarquía, scripts y Play/Stop; preservar único Worker, rollback, GUID y ownership.
 3. Consolidar exportación de juegos, API pública, documentación y ejemplos mínimos. Exportación reproducible sin editor ni fixtures históricos, permisos de scripts explícitos.
 4. Completar juego de integración y mundo abierto con fixtures distintos; validar input, audio, lifecycle, transiciones, restauración, cancelación y presupuestos.
 5. Certificar sesiones reales en móviles, WebGPU, rendimiento, memoria y device lost. Resolver mínimos pendientes sin ampliar alcance por especulación.

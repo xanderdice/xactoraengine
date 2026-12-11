@@ -47,7 +47,7 @@
     }
   },
   "candidate": {
-    "version": "0.9.221",
+    "version": "0.9.223",
     "coreTreeSHA256": "7df6e94fef3dec5ba76e570fb2e0293873db317dc7af61a1dc43f81163f907fe",
     "agentsSHA256": "3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e",
     "treeSHA256": "63322dfa6e91c6010081d5dd634f231cd46ead471e6790a7f69c44e968ccf8cd",
