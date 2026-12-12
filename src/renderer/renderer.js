@@ -6,15 +6,16 @@ import { SkinningManager } from './skinning.js';
 import { skinWorldScale } from './skin-lod-policy.js';
 import {windStrength,windLODFlag,windBatchBounds,windBatchMayDeform,windBatchOnlyImpostors} from './wind.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES, fogPreset, fogUniform, fogAmount } from './fog.js';
-import { SPECULAR_COLOR, SPECULAR_FACTOR, SPECULAR_MODE, SPECULAR_MAP, SPECULAR_COLOR_MAP, specularPolicy, alphaPolicy, materialBatch, canOcclude, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
+import { lightmappingFields, SPECULAR_COLOR, SPECULAR_FACTOR, SPECULAR_MODE, SPECULAR_MAP, SPECULAR_COLOR_MAP, specularPolicy, alphaPolicy, materialBatch, canOcclude, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
 import { TransparentOrder, useOrderedTransparency } from './transparent-order.js';
 import { PostProcessing } from './postprocessing.js';
+import {renderingFields} from './post-presets.js';
 import { lodFlags,captureBakeLighting,matchesBakeLighting } from './mobility.js';
 import { ImpostorManager } from './impostors.js';
 import { LODJobs } from '../assets/lod-jobs.js';
 import { LODManager } from './lod.js';
 import { TextureManager, textureFormat, packLightmapRGB9E5, parseKTX2 } from '../gpu/textures.js';
-import { EnvironmentManager, skyWGSL, half } from './environment.js';
+import { EnvironmentManager, skyWGSL, half, backgroundFields } from './environment.js';
 import { GPUProfiler, CPUFrameProfiler } from '../gpu/profiler.js';
 import { ClusterManager } from './clusters.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
@@ -101,7 +102,7 @@ export class Renderer {
         this.format = navigator.gpu.getPreferredCanvasFormat();
         this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
         this.batches = new Map();
-        this._bakingLights='autobake';
+        this._bakingLights=lightmappingFields.bakingLights.value;
         this.transparentBatchingEnabled=true;
         this.transparentOrder=new TransparentOrder();
         this.meshes = new Set();
@@ -125,10 +126,10 @@ export class Renderer {
         this.geometryPending = null;
         this.captureGeometry = false;
         this.renderSerial = 0;
-        this.tonemap = 'neutral';
-        this.exposure = 1;
+        this.tonemap = renderingFields.tonemap.value;
+        this.exposure = renderingFields.exposure.value;
         this.fog = {enabled:false,...fogPreset()};
-        this.clearColor = [.035, .055, .09, 1];
+        this.clearColor = backgroundFields.color.value.slice();
         this.stats = {};
         this.view = new Float32Array(16);
         this.proj = new Float32Array(16);
@@ -283,9 +284,9 @@ export class Renderer {
         const pixels=typeof rgb==='function'?await rgb():rgb;
         return this.createLightmap(width,height,pixels,{format,owner});
     }
-    get bakingLights(){return this._bakingLights??'autobake';}
+    get bakingLights(){return this._bakingLights??lightmappingFields.bakingLights.value;}
     set bakingLights(mode){
-        if(!['autobake','off'].includes(mode))throw Error('bakingLights must be autobake or off');
+        if(!lightmappingFields.bakingLights.options.includes(mode))throw Error('bakingLights must be autobake or off');
         if(mode!==this.bakingLights){
             this._bakingLights=mode;
             this.world.touch();

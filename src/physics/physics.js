@@ -1,3 +1,4 @@
+import {vector,freezeSchema} from '../core/settings-schema.js';
 // CPU physics, independent of render visibility; static-world collision and queries.
 // All gameplay queries are CPU-side, independent of renderer visibility.
 import { SpatialGrid,bounds,overlaps } from './spatial.js';
@@ -135,7 +136,7 @@ export class Physics {
     constructor(world,{autoSleep=false}={}) {
         this.world = world;
         this.autoSleep=!!autoSleep;this.autoSleepState=this.autoSleep?new WeakMap():null;
-        this.gravity = [0, -9.81, 0];
+        this.gravity = physicsFields.gravity.value.slice();
         this.grid=new SpatialGrid();
         this.staticCache=new Map();
         this.dynamicQueryColliders=[];
@@ -612,3 +613,5 @@ export class Physics {
         }
     }
 }
+
+export const physicsFields=freezeSchema({gravity:vector([0,-9.81,0])});

@@ -1,3 +1,4 @@
+import {number,vector,freezeSchema} from '../core/settings-schema.js';
 // Shared environmental wind in world axes (m/s). Sample once per consumer,
 // not per particle. Local coordinates are rebased; spatial phases are global.
 const TAU=2*Math.PI;
@@ -54,7 +55,7 @@ function scalar(v,min,max,name){if(!Number.isFinite(v)||v<min||v>max)throw Error
 function velocity(v){if(!v||v.length!==3||!Array.from(v).every(x=>Number.isFinite(x)&&Math.abs(x)<=100))throw Error('Invalid wind velocity');return Object.freeze(Array.from(v));}
 function zoneSettings(o){return {velocity:velocity(o.velocity??[0,0,0]),radius:scalar(o.radius??10,.01,1e6,'radius')};}
 export class WindField {
- constructor(world){this.world=world;this.settings=Object.freeze({enabled:false,velocity:Object.freeze([0,0,0]),gust:0,period:8,turbulence:0,wavelength:32});this.frameSettings=this.settings;this.zones=[];this.clipped=0;this.phase=0;this.gain=1;this.origin=world.origin;this.gpuData=new Float32Array(WIND_WORDS);this.gpuLength=12;this.gpuRevision=0;this.maxSpeed=0;}
+ constructor(world){this.world=world;this.settings=Object.freeze(Object.fromEntries(Object.entries(windFields).map(([key,d])=>[key,d.value])));this.frameSettings=this.settings;this.zones=[];this.clipped=0;this.phase=0;this.gain=1;this.origin=world.origin;this.gpuData=new Float32Array(WIND_WORDS);this.gpuLength=12;this.gpuRevision=0;this.maxSpeed=0;}
  configure(options={}){
   const o={...this.settings,...options};
   this.settings=Object.freeze({enabled:!!o.enabled,velocity:velocity(o.velocity),gust:scalar(o.gust,0,1,'gust'),period:scalar(o.period,.1,3600,'period'),turbulence:scalar(o.turbulence,0,100,'turbulence'),wavelength:scalar(o.wavelength,.1,1e6,'wavelength')});return this.settings;
@@ -127,3 +128,5 @@ export function windBatchOnlyImpostors(b,camera){
  }
  return u[6]>=2;
 }
+
+export const windFields=freezeSchema({enabled:{value:false},velocity:vector([0,0,0],-100,100),gust:number(0,0,1),period:number(8,.1,3600),turbulence:number(0,0,100),wavelength:number(32,.1,1e6)});

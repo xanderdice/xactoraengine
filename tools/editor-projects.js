@@ -20,7 +20,7 @@ import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { rmSync, constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import {runtimeSettingKey} from '../src/core/runtime-settings.js';
+import {runtimeSettingKey} from '../src/assets/project-settings.js';
 import { gameSettings, validateGameManifest } from '../src/assets/project-game.js';
 import { touchLayout } from '../src/core/input.js';
 import { gameHUD } from '../src/core/game-ui.js';

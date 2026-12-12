@@ -1,3 +1,4 @@
+import {choice,freezeSchema} from '../core/settings-schema.js';
 import {windStrength} from './wind.js';
 import {renderMobility,lightBakeMode,inspectBakeLights,validateBakeDependencies} from './mobility.js';
 // Float32 offsets shared by CPU material consumers; mirror Material in WGSL.
@@ -170,3 +171,5 @@ export function customSurfaceShader(source,hook){
     if(!source.includes(original))throw Error('WGSL: hook no encontrado');
     return source.replace(original,()=>hook);
 }
+
+export const lightmappingFields=freezeSchema({bakingLights:choice('autobake',['off','autobake'])});

@@ -1,4 +1,5 @@
-import {resolveQualityPreset} from '../gpu/resource-policy.js';
+import {number,integer,choice,color,manual,freezeSchema} from '../core/settings-schema.js';
+import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {WindField} from './wind.js';
 import {captureBakeLighting,matchesBakeLighting} from './mobility.js';
 import { CAMERA_TYPE, fogWGSL } from './fog.js';
@@ -70,7 +71,7 @@ function prefilter(sample,n,kernel){if(!kernel)return sample(n);const t=Math.abs
 }
 export const IBL_SIZES=Object.freeze([32,64,128]);
 const cubeSizes=[1,2,4,8,16,...IBL_SIZES];
-export function iblSize(preset,policy,manual=64){const resolved=resolveQualityPreset(preset,policy);if(resolved==='manual'){if(!IBL_SIZES.includes(manual))throw Error('Invalid IBL size');return manual;}return IBL_SIZES[['performance','balanced','realistic'].indexOf(resolved)];}
+export function iblSize(preset,policy,manual=IBL_SIZES[1]){const resolved=resolveQualityPreset(preset,policy);if(resolved==='manual'){if(!IBL_SIZES.includes(manual))throw Error('Invalid IBL size');return manual;}return IBL_SIZES[['performance','balanced','realistic'].indexOf(resolved)];}
 function* cubeRows(sample,size,samples,check=()=>{}){
  if(!cubeSizes.includes(size))throw Error('Invalid environment cube size');
  const levels=Math.log2(size)+1,result=[];
@@ -247,10 +248,10 @@ export async function prepareEnvironmentHDRStream(stream,size=32,{maxSourceBytes
     }finally{try{await reader.cancel().catch(()=>{});}finally{reader.releaseLock();work?.releaseInput();work?.releaseDecoded();}}
 }
 export class EnvironmentManager {
-    constructor(renderer){this.wind=new WindField(renderer.world);this.weather=new WeatherController(()=>renderer.lastGameTime??0);this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=false;this.intensity=1;this.background=true;this.backgroundOnly=false;this.backgroundIntensity=null;this.ambient={color:[.12,.14,.19],intensity:1};this.proceduralSource=proceduralSky;this.preparedHDR=null;this.probes=[];this.probeLayers=[];this.data=new Float32Array(ENV_WORDS);this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});this.source=proceduralSky;this.size=32;this.revision=0;this.allocate(()=>[0,0,0],1);this.dirty=true;}
+    constructor(renderer){this.wind=new WindField(renderer.world);this.weather=new WeatherController(()=>renderer.lastGameTime??0);this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=false;this.intensity=1;this.background=true;this.backgroundOnly=false;this.backgroundIntensity=null;this.ambient={color:lightingFields.color.value.slice(),intensity:lightingFields.intensity.value};this.proceduralSource=proceduralSky;this.preparedHDR=null;this.probes=[];this.probeLayers=[];this.data=new Float32Array(ENV_WORDS);this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});this.source=proceduralSky;this.size=32;this.revision=0;this.allocate(()=>[0,0,0],1);this.dirty=true;}
     setHDR(width,height,pixels,{size=32}={}){this.preparedHDR=null;this.source=equirectSampler(width,height,pixels);this.dominantSource=dominantHDRSource(width,height,pixels);this.size=size;this.dirty=true;}
     async loadHDR(url,options){const response=await fetch(url);if(!response.ok)throw Error(`HDR HTTP ${response.status}`);const d=decodeHDR(await response.arrayBuffer());this.setHDR(d.width,d.height,d.pixels,options);}
-    configureLightingQuality(preset,manual=64){this.qualityPreset=preset;this.manualSize=manual;this.refreshLightingQuality();}
+    configureLightingQuality(preset,manual=IBL_SIZES[1]){this.qualityPreset=preset;this.manualSize=manual;this.refreshLightingQuality();}
     refreshLightingQuality(){if(!this.qualityPreset)return;const requested=iblSize(this.qualityPreset,this.r.resourcePolicy,this.manualSize);const size=Math.min(requested,this.preparedHDR?.size??(this.source===this.proceduralSource?32:requested));if(this.size!==size){this.size=size;this.dirty=true;}}
     get skyVisible(){return this.background&&(this.enabled||this.backgroundOnly);}
     usePreparedHDR(prepared){this.preparedHDR=prepared;this.source=prepared;this.dominantSource=prepared.dominant;this.size=prepared.size;this.dirty=true;}
@@ -331,3 +332,34 @@ fn cloudNoise(p:vec2f)->f32 {
  }
  if(fogCamera.fogParams.x==1.0||fogCamera.fogParams.x==3.0){let amount=fogAmount(c.projection.w*length(ray),c.projection.w,fogCamera.fog,fogCamera.fogParams);color=mix(color,fogCamera.fog.rgb,amount);}return vec4f(color,1.0);}
 `;
+
+export const backgroundFields=freezeSchema({type:choice('solid',['solid','procedural','hdr']),color:color([.035,.055,.09,1]),asset:{value:'',asset:'hdr'},intensity:number(1,0,64)});
+export const lightingFields=freezeSchema({
+    mode:choice('ambient',['none','ambient','ibl']),
+    color:color([.12,.14,.19]),
+    intensity:number(1,0,64),
+    qualityPreset:subsystemQualityField,
+    cubeSize:manual(choice(IBL_SIZES[1],IBL_SIZES),'qualityPreset')
+});
+export const weatherFields=freezeSchema({
+    enabled:{value:false},
+    preset:choice('clear',Object.keys(WEATHER_PRESETS)),
+    qualityPreset:subsystemQualityField,
+    rainCount:manual(integer(weatherQualityDefaults.rainCount,0,8192),'qualityPreset'),
+    snowCount:manual(integer(weatherQualityDefaults.snowCount,0,8192),'qualityPreset'),
+    cloudOctaves:manual(integer(weatherQualityDefaults.cloudOctaves,1,3),'qualityPreset')
+});
+
+export function applyEnvironmentSettings(r,settings,assets){
+    const {background:b,lighting:l,fog,weather,wind}=settings,e=r.environment;
+    const source=b.asset?assets.get(b.asset):null;
+    if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();
+    if(e.enabled!==(l.mode==='ibl')&&e.probes?.some(p=>p.reflection))e.dirty=true;
+    e.enabled=l.mode==='ibl';e.background=b.type!=='solid';e.backgroundOnly=e.background;e.backgroundIntensity=b.intensity;
+    e.configureLightingQuality?.(l.qualityPreset,l.cubeSize);
+    e.ambient.color=l.color;e.ambient.intensity=l.mode==='ambient'?l.intensity:0;e.intensity=l.intensity;
+    r.clearColor=b.color;r.fog=fog;
+    e.weather.configureQuality(weather.qualityPreset,r.resourcePolicy,{rainCount:weather.rainCount,snowCount:weather.snowCount,cloudOctaves:weather.cloudOctaves});
+    if(weather.enabled)e.weather.transitionTo(weather.preset,{duration:0});else e.weather.disable();
+    e.wind.configure(wind);
+}

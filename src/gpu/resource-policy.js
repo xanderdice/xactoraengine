@@ -1,3 +1,4 @@
+import {choice,freezeSchema} from '../core/settings-schema.js';
 // Advisory budgets for tracked allocations, not a measurement of physical VRAM.
 const MiB=1048576;
 const CONSTRAINED_MEMORY_GB=4;
@@ -85,3 +86,6 @@ export function physicsWorkerPlan({cores,memoryHint,resourceWorkers=0,availableB
  else if(resourceWorkers>0||cores-resourceWorkers<MIN_PARALLEL_CORES)reason='resource-contention';
  return {lanes:reason==='admitted'?2:1,reason,cores:cores??null,memoryHint:memoryHint??null,resourceWorkers,availableBytes,requiredBytes};
 }
+
+export const qualityField=freezeSchema(choice('auto',qualityProfiles));
+export const subsystemQualityField=freezeSchema(choice('global',subsystemQualityProfiles));

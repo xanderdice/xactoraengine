@@ -145,3 +145,27 @@ test('shadow presets and volumetric scene authoring have a single persistent con
  manager.configureQuality({...s.shadows,qualityPreset:'manual',resolution:256,maxViews:4,filter:'light'});assert.equal(manager.resolution,256);assert.equal(manager.maxViews,4);assert.equal(manager.filter,'light');
  assert.throws(()=>sceneSettings({volumetricLighting:{steps:33}}));assert.throws(()=>sceneSettings({shadows:{resolution:123}}));
 });
+
+
+test('scene composes system-owned immutable authoring descriptors by identity',async()=>{
+    const {backgroundFields,lightingFields,weatherFields}=await import('../src/renderer/environment.js');
+    const {fogFields}=await import('../src/renderer/fog.js');
+    const {windFields,WindField}=await import('../src/renderer/wind.js');
+    const {physicsFields}=await import('../src/physics/physics.js');
+    const {renderingFields,giFields}=await import('../src/renderer/post-presets.js');
+    const {shadowFields}=await import('../src/renderer/shadows.js');
+    const {volumeFields}=await import('../src/renderer/volumetric.js');
+    const {lightmappingFields}=await import('../src/renderer/material-policy.js');
+    const {subsystemQualityField}=await import('../src/gpu/resource-policy.js');
+    const s=sceneSettingsSchema;
+    for(const [actual,owner] of [[s.environment.background,backgroundFields],[s.environment.lighting,lightingFields],[s.environment.weather,weatherFields],[s.environment.fog,fogFields],[s.environment.wind,windFields],[s.physics,physicsFields],[s.rendering,renderingFields],[s.shadows,shadowFields],[s.globalIllumination,giFields],[s.volumetricLighting,volumeFields],[s.lightmapping,lightmappingFields]]){
+        assert.equal(actual,owner);assert.ok(Object.isFrozen(owner));
+    }
+    assert.equal(s.environment.lighting.qualityPreset,subsystemQualityField);
+    assert.equal(s.globalIllumination.qualityPreset,subsystemQualityField);
+    const world=new World(),physics=new Physics(world),wind=new WindField(world),defaults=sceneSettings();
+    assert.deepEqual(physics.gravity,defaults.physics.gravity);
+    assert.deepEqual(wind.settings,defaults.environment.wind);
+    physics.gravity[1]=0;assert.equal(sceneSettings().physics.gravity[1],-9.81);
+    assert.throws(()=>sceneSettings({globalIllumination:{samples:3}}));
+});

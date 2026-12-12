@@ -6,9 +6,8 @@ import { giWGSL, GI_FLAG, VOLUME_FLAG, POST_UNIFORM_BYTES, aoWGSL, brightWGSL, b
 import { ColorLUT, uploadLUT, parseCube } from './color-lut.js';
 import { half } from './environment.js';
 import { lutWGSL, postCommon } from './postprocessing-shaders.js';
-import { POST_PRESETS, applyPostPreset, streakStride } from './post-presets.js';
+import { POST_PRESETS, applyPostPreset, streakStride, GI_PROFILES, giFields } from './post-presets.js';
 const COMPOSE_FLAGS=255|GI_FLAG|VOLUME_FLAG;
-const GI_PROFILES=Object.freeze({performance:{samples:4,resolutionDivisor:4},balanced:{samples:8,resolutionDivisor:4},realistic:{samples:16,resolutionDivisor:2}});
 const modes={linear:0,none:0,reinhard:1,aces:2,neutral:3,agx:4};
 const clamp=(v,min,max,fallback=min)=>Number.isFinite(v)?Math.max(min,Math.min(max,v)):fallback;
 export function postDimensions(width,height,divisor){return [Math.max(1,Math.ceil(width/divisor)),Math.max(1,Math.ceil(height/divisor))];}
@@ -24,7 +23,7 @@ export class PostProcessing {
  constructor(renderer){this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=true;
   this.ao={enabled:false,mode:'ssao',quality:'low',radius:1,strength:.65};
   this.volumeAuthored=volumeDefaults;this.volume=volumeQuality(volumeDefaults,renderer.resourcePolicy);this.volumeData=new ArrayBuffer(VOLUME_BYTES);
-  this.gi={enabled:false,qualityPreset:'global',samples:8,resolutionDivisor:4,radius:1.5,intensity:1,debug:false};
+  this.gi=Object.fromEntries(Object.entries(giFields).map(([key,d])=>[key,d.value]));
   this.bloom={enabled:false,mode:'classic',threshold:1,intensity:.18,quality:'low'};
   this.streak={enabled:false,intensity:.16,length:5,quality:'low',threshold:1.2};
   this.flare={enabled:false,hdr:true,intensity:.75};
@@ -262,3 +261,4 @@ export class PostProcessing {
   try{const enc=this.device.createCommandEncoder();enc.copyTextureToBuffer({texture:t.texture},{buffer:staging,bytesPerRow:row},[t.w,t.h]);this.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);const src=new Uint16Array(staging.getMappedRange()),data=new Uint16Array(t.w*t.h*4);for(let y=0;y<t.h;y++)data.set(src.subarray(y*row/2,y*row/2+t.w*4),y*t.w*4);staging.unmap();return {width:t.w,height:t.h,data};}finally{this.resources.release(staging);}
  }
 }
+

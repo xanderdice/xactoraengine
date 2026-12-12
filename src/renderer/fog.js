@@ -1,3 +1,4 @@
+import {number as numberField,choice,color,freezeSchema} from '../core/settings-schema.js';
 // Native fog, shared between geometry and sky. Distances for the distance mode
 // are fractions of the active camera far plane, not fixed world distances.
 import {MAX_WIND_ZONES,WIND_WORDS} from './wind.js';
@@ -27,3 +28,14 @@ fn fogAmount(distance:f32,depth:f32,color:vec4f,params:vec4f)->f32 {
  else if(params.x==3.0){let optical=distance*color.w;amount=1.0-exp(-optical*optical);}
  return amount*params.w;
 }`;
+
+const fog=fogPreset();
+export const fogFields=freezeSchema({
+    enabled:{value:false},
+    mode:choice(fog.mode,Object.keys(FOG_MODES)),
+    color:color(fog.color),
+    density:numberField(fog.density,0,10),
+    start:numberField(fog.start,0,.98),
+    end:numberField(fog.end,.001,1),
+    intensity:numberField(1,0,1)
+});

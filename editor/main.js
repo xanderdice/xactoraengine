@@ -1,3 +1,4 @@
+import {runtimeSettingsSchema} from '../src/assets/project-settings.js';
 import {qualityProfiles} from '../src/gpu/resource-policy.js';
 import {sceneSettings,applySceneSettings} from '../src/core/scene-settings.js';
 import {renderSceneSettings,renderProjectRuntimeSettings} from './scenes.js';
@@ -1203,7 +1204,7 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
     if(engine.clock.fps!==preferences.viewportFPS)engine.setFPS(preferences.viewportFPS);
     const viewportResolution=preferences.gameResolution==='auto'?null:preferences.gameResolution.split('x').map(Number);engine.renderer.setCanvasResolution(...(viewportResolution??[null,null]));
     engine.renderer.setResolutionScale(preferences.viewportScale);
-    if(profileChanged||['viewportFPS','viewportAdaptive','viewportAdaptResolution','viewportAdaptShadows','viewportAdaptLOD','viewportAdaptPost','viewportMinScale','viewportScale'].some(k=>previous[k]!==preferences[k])||!persist)engine.quality.configure({enabled:preferences.viewportAdaptive&&preferences.gameQuality==='auto',targetFPS:preferences.viewportFPS||60,adaptResolution:preferences.viewportAdaptResolution,adaptShadows:preferences.viewportAdaptShadows,adaptLOD:preferences.viewportAdaptLOD,adaptPost:preferences.viewportAdaptPost,minResolutionScale:Math.min(preferences.viewportMinScale,preferences.viewportScale),lightStart:engine.quality.policy.level>=3});
+    if(profileChanged||['viewportFPS','viewportAdaptive','viewportAdaptResolution','viewportAdaptShadows','viewportAdaptLOD','viewportAdaptPost','viewportMinScale','viewportScale'].some(k=>previous[k]!==preferences[k])||!persist)engine.quality.configure({enabled:preferences.viewportAdaptive&&preferences.gameQuality==='auto',targetFPS:preferences.viewportFPS||runtimeSettingsSchema.runtime.fps.value,adaptResolution:preferences.viewportAdaptResolution,adaptShadows:preferences.viewportAdaptShadows,adaptLOD:preferences.viewportAdaptLOD,adaptPost:preferences.viewportAdaptPost,minResolutionScale:Math.min(preferences.viewportMinScale,preferences.viewportScale),lightStart:engine.quality.policy.level>=3});
     document.documentElement.dataset.theme=preferences.theme;
     document.documentElement.dataset.fontScale=preferences.fontScale;
     for(const key of ['grid','icons','snap']) {
@@ -1225,7 +1226,15 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
 }
 function bindPreferences(){
     const form=$('preferences');
-    for(const select of [form.elements.namedItem('gameQuality'),$('exportForm').elements.namedItem('quality')]){select.replaceChildren(...qualityProfiles.map(name=>new Option(name,name)));}
+    const {runtime,quality}=runtimeSettingsSchema,exportFields=$('exportForm').elements;
+    for(const [select,descriptor] of [[form.elements.gameQuality,quality.quality],[exportFields.quality,quality.quality],[form.elements.viewportFPS,runtime.fps],[exportFields.fps,runtime.fps],[form.elements.gameResolution,quality.resolution],[exportFields.resolution,quality.resolution]]){
+        select.replaceChildren(...descriptor.options.map(value=>{
+            const free=value===0||value==='auto'&&descriptor===quality.resolution;
+            const option=new Option(free?t('Libre'):String(value).replace('x',' × '),String(value));
+            if(free)option.dataset.i18n='Libre';return option;
+        }));
+    }
+    for(const [key,d] of [['viewportScale',quality.resolutionScale],['viewportMinScale',quality.minResolutionScale]]){const input=form.elements[key];input.min=d.min;input.max=d.max;}
     form.onsubmit=ev=>ev.preventDefault();
     const groups=[...form.querySelectorAll('[data-settings-group]')],nav=$('settingsGroups');
     for(const group of groups){const b=document.createElement('button');b.type='button';b.textContent=t(group.dataset.settingsGroup);b.dataset.groupLabel=group.dataset.settingsGroup;b.onclick=()=>{for(const g of groups)g.hidden=g!==group;for(const tab of nav.children)tab.setAttribute('aria-pressed',String(tab===b));};nav.append(b);}
@@ -1321,7 +1330,7 @@ function bindGameExport(){
         for(const entry of scenes){
             for(const select of [fields.startScene,fields.scenes]){const option=document.createElement('option');option.value=option.textContent=entry.name;option.selected=select===fields.scenes||entry.name===project.current.info.startScene;select.append(option);}
         }
-        fields.startScene.value=project.current.info.startScene;fields.resolution.value=project.current.info.gameSettings.resolution?.join('x')??'auto';fields.quality.value=project.current.info.gameSettings.quality;fields.fps.value=String(project.current.info.gameSettings.fps);for(const field of [fields.quality,fields.fps,fields.resolution])field.disabled=true;
+        fields.startScene.value=project.current.info.startScene;const resolution=project.current.info.gameSettings.resolution?.join('x')??'auto';for(const option of [...fields.resolution.options])if(option.dataset.custom)option.remove();if(![...fields.resolution.options].some(option=>option.value===resolution)){const option=new Option(resolution.replace('x',' × '),resolution);option.dataset.custom='true';fields.resolution.add(option);}fields.resolution.value=resolution;fields.quality.value=project.current.info.gameSettings.quality;fields.fps.value=String(project.current.info.gameSettings.fps);for(const field of [fields.quality,fields.fps,fields.resolution])field.disabled=true;
         dialog.querySelector('.dialog-error').textContent='';dialog.showModal();
     });
     const selectedPrefabs=()=>[...selection];

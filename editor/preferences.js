@@ -1,7 +1,8 @@
-import {qualityProfiles} from '../src/gpu/resource-policy.js';
+import {runtimeSettingsSchema,runtimeFieldValid} from '../src/assets/project-settings.js';
 import { gizmoSnapDefaults } from '../src/renderer/gizmos.js';
+const {runtime,quality}=runtimeSettingsSchema;
 // Editor preferences only; never persisted in a scene or used by the runtime.
-export const defaults = Object.freeze({language:'es', theme:'ice', fontScale:'1', gameResolution:'auto', gameQuality:'auto', viewportFPS:60, viewportScale:1, viewportMinScale:.55, viewportAdaptive:true, viewportAdaptResolution:true, viewportAdaptShadows:true, viewportAdaptLOD:true, viewportAdaptPost:true, speed:6, sensitivity:1, stats:true, grid:true, icons:true, cursorVisible:true, snap:false, ...gizmoSnapDefaults});
+export const defaults = Object.freeze({language:'es', theme:'ice', fontScale:'1', gameResolution:quality.resolution.value, gameQuality:quality.quality.value, viewportFPS:runtime.fps.value, viewportScale:quality.resolutionScale.value, viewportMinScale:quality.minResolutionScale.value, viewportAdaptive:quality.adaptiveQuality.value, viewportAdaptResolution:quality.adaptResolution.value, viewportAdaptShadows:quality.adaptShadows.value, viewportAdaptLOD:quality.adaptLOD.value, viewportAdaptPost:quality.adaptPost.value, speed:6, sensitivity:1, stats:true, grid:true, icons:true, cursorVisible:true, snap:false, ...gizmoSnapDefaults});
 const key = 'xePreferences';
 export function normalizePreferences(value) {
     const result = {...defaults};
@@ -11,10 +12,10 @@ export function normalizePreferences(value) {
         else if (name === 'language' && ['es','en'].includes(v)) result[name] = v;
         else if (name === 'theme' && ['ice','matrix','graphite'].includes(v)) result[name] = v;
         else if (name === 'fontScale' && ['1','1.15','1.3'].includes(v)) result[name] = v;
-        else if (name === 'gameQuality' && qualityProfiles.includes(v)) result[name] = v;
-        else if (['viewportScale','viewportMinScale'].includes(name) && Number.isFinite(v) && v>=.25 && v<=1) result[name]=v;
-        else if (name === 'viewportFPS' && [0,30,60,120].includes(v)) result[name] = v;
-        else if (name === 'gameResolution' && ['auto','360x640','640x360','720x1280','1280x720'].includes(v)) result[name] = v;
+        else if (name === 'gameQuality' && runtimeFieldValid('quality',v)) result[name] = v;
+        else if (['viewportScale','viewportMinScale'].includes(name) && runtimeFieldValid(name==='viewportScale'?'resolutionScale':'minResolutionScale',v)) result[name]=v;
+        else if (name === 'viewportFPS' && runtimeFieldValid('fps',v)) result[name] = v;
+        else if (name === 'gameResolution' && runtimeFieldValid('resolution',v)) result[name] = v;
         else if (name === 'speed' && Number.isFinite(v) && v >= .1 && v <= 100) result[name] = v;
         else if (name === 'snapPosition' && Number.isFinite(v) && v >= .001 && v <= 10000) result[name] = v;
         else if (name === 'snapRotation' && Number.isFinite(v) && v >= .1 && v <= 180) result[name] = v;

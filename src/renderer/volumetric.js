@@ -1,4 +1,5 @@
-import {resolveQualityPreset} from '../gpu/resource-policy.js';
+import {number,integer,choice,manual,freezeSchema} from '../core/settings-schema.js';
+import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {LIGHT_TYPE} from './clusters.js';
 import {CAMERA_TYPE} from './fog.js';
 import {SHADOW_DATA_TYPE} from './shadows.js';
@@ -6,7 +7,7 @@ import {postCommon} from './postprocessing-shaders.js';
 
 export const VOLUME_BYTES=96;
 export const VOLUME_PROFILES=Object.freeze({performance:Object.freeze({steps:8,resolutionDivisor:4,maxLocalLights:1}),balanced:Object.freeze({steps:16,resolutionDivisor:4,maxLocalLights:2}),realistic:Object.freeze({steps:32,resolutionDivisor:2,maxLocalLights:4})});
-export const volumeDefaults=Object.freeze({enabled:false,qualityPreset:'global',steps:16,resolutionDivisor:4,maxLocalLights:2,density:.02,intensity:1,anisotropy:.6,maxDistance:100});
+export const volumeDefaults=Object.freeze({enabled:false,qualityPreset:'global',...VOLUME_PROFILES.balanced,density:.02,intensity:1,anisotropy:.6,maxDistance:100});
 export function volumeQuality(settings,policy){const profile=resolveQualityPreset(settings.qualityPreset,policy);return {...settings,...(profile==='manual'?{}:VOLUME_PROFILES[profile])};}
 // Fixed-size uniform, borrowing the active camera and the existing local-light
 // and shadow buffers. Local-light selection is bounded, with no extra geometry.
@@ -58,3 +59,15 @@ fn phase(c:f32,g:f32)->f32 {return (1.0-g*g)/(12.5663706*pow(max(1.0+g*g-2.0*g*c
  // Additive in-scattering; the independent scene fog owns extinction.
  return vec4f(min(sum*volume.up.w,vec3f(65504.0)),min(z,65504.0));
 }`;
+
+export const volumeFields=freezeSchema({
+    enabled:{value:false},
+    qualityPreset:subsystemQualityField,
+    steps:manual(integer(volumeDefaults.steps,4,32),'qualityPreset'),
+    resolutionDivisor:manual(choice(volumeDefaults.resolutionDivisor,[2,4]),'qualityPreset'),
+    maxLocalLights:manual(integer(volumeDefaults.maxLocalLights,0,4),'qualityPreset'),
+    density:number(volumeDefaults.density,0,2),
+    intensity:number(volumeDefaults.intensity,0,16),
+    anisotropy:number(volumeDefaults.anisotropy,-.9,.9),
+    maxDistance:number(volumeDefaults.maxDistance,.1,1000)
+});

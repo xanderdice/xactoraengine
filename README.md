@@ -10,6 +10,10 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 
 Actualización normativa del 11/12/2026 por decisión expresa del operador: [AGENTS.md](AGENTS.md) es la única fuente normativa de reglas de desarrollo; `docs/CODING_RULES.md` fue retirado por obsoleto. Los contratos técnicos vigentes siguen aplicándose. Las referencias y hashes anteriores en documentos históricos describen sus versiones originales y no constituyen instrucciones vigentes.
 
+## 0.9.232 — Configuration Architecture Refactor (candidata)
+
+Contratos de autoría propiedad de sus subsistemas, composición en `core/scene-settings.js` y `assets/project-settings.js`. Elimina `core/runtime-settings.js` y la doble implementación de `gameSettings`; conserva su export público, la estructura de `.xac`, escenas, perfiles y preferencias independientes. Controles de FPS/resolución del viewport y exportación derivados del mismo contrato. Corrección del controlador adaptativo cuando faltan módulos gráficos opcionales. [Continuidad](docs/CONTINUITY_09232.md).
+
 ## 0.9.231 — Play Focus Delegation (candidata)
 
 El preview integrado espera la delegación de foco desde el editor tras entrar en playing; no solicita foco autónomamente al cargar ni reanudar. El host sólo delega si su documento tiene foco y el iframe es su elemento activo; el hijo valida origen, emisor y foco de documento. Conserva el sandbox y la Permissions Policy. [Continuidad](docs/CONTINUITY_09231.md).

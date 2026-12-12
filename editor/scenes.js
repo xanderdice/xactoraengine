@@ -10,7 +10,7 @@ export { isPrefabAsset, prefabDocument } from '../src/core/scene.js';
 export * from '../src/core/scene-references.js';
 
 import {t} from './i18n.js';
-import {runtimeSettingsSchema,runtimeFieldValue} from '../src/core/runtime-settings.js';
+import {runtimeSettingsSchema,runtimeFieldValue} from '../src/assets/project-settings.js';
 import {sceneSettingsSchema} from '../src/core/scene-settings.js';
 import {componentSection,labelControl,selectControl,colorControl} from './fields.js';
 const sectionIcons=Object.freeze({environment:'sphere',background:'image',lighting:'sun',fog:'fog',weather:'weather',wind:'wind',physics:'box',rendering:'camera',lightmapping:'light',globalIllumination:'sun',shadows:'sun',volumetricLighting:'light',streak:'light',flare:'sun',vignette:'frame',autoExposure:'eye',grading:'settings',lut:'image',aa:'grid',sharpen:'frame'});

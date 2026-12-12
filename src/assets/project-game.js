@@ -3,26 +3,14 @@ import {readTextureBytes} from './texture-transfer.js';
 import { xactoraengine } from '../engine.js';
 import { ProjectResources, createBuiltinAssets, hudImage } from './project-resources.js';
 import { readAssetBytes, ASSET_LIMIT } from './asset-input.js';
-import {runtimeFieldValid} from '../core/runtime-settings.js';
-import { resourcePlan } from '../gpu/resource-policy.js';
+import {gameSettings,runtimeFieldValue,runtimeSettingsSchema} from './project-settings.js';
+export {gameSettings} from './project-settings.js';
 import { touchLayout } from '../core/input.js';
 import { gameHUD } from '../core/game-ui.js';
 import { scriptBindings } from '../core/scripts.js';
 import { isPrefabAsset, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget, sceneLimits, validateWorkerGameScene } from '../core/scene.js';
 import { referencedAssets, scriptDocuments } from '../core/scene-references.js';
 
-export function gameSettings({quality='auto',fps=60,resolution=null,touch=true,deferPrefabs=false,physicsHz,scriptHz,adaptiveQuality,adaptResolution,adaptShadows,adaptLOD,adaptPost,resolutionScale,minResolutionScale}={}){
-    resourcePlan(quality);
-    if(![30,60,120,0].includes(fps)||typeof touch!=='boolean'||typeof deferPrefabs!=='boolean'||resolution!==null&&(!Array.isArray(resolution)||resolution.length!==2||!resolution.every(n=>Number.isInteger(n)&&n>0&&n<=4096)))throw Error('Invalid game settings');
-    const advanced={physicsHz,scriptHz,adaptiveQuality,adaptResolution,adaptShadows,adaptLOD,adaptPost,resolutionScale,minResolutionScale};
-    for(const [key,value] of Object.entries(advanced)){
-        if(value===undefined){delete advanced[key];continue;}
-        const valid=runtimeFieldValid(key,value);
-        if(!valid)throw Error('Invalid game setting '+key);
-    }
-    if((scriptHz??physicsHz??60)>(physicsHz??60)||(minResolutionScale??Math.min(.55,resolutionScale??1))>(resolutionScale??1))throw Error('Invalid game timing or resolution interval');
-    return {quality,fps,resolution,touch,...(deferPrefabs?{deferPrefabs:true}:{}),...advanced};
-}
 const safePath=(path)=>{
     if(typeof path!=='string'||!path||path.split('/').some(part=>!part||part==='.'||part==='..'||/[\\\x00-\x1f]/.test(part)))throw Error('Invalid packaged path');
     return path.split('/').map(encodeURIComponent).join('/');
@@ -67,8 +55,8 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     manifest.hud=hud;
     const scriptModule=scripts.length?new URL('game-scripts.js',base):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
-    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:settings.physicsHz??60,scriptHz:settings.scriptHz,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
-    if(engine.quality){engine.renderer.resolutionScale=settings.resolutionScale??1;engine.quality.configure({enabled:settings.adaptiveQuality??settings.quality==='auto',targetFPS:settings.fps||60,adaptResolution:settings.adaptResolution??true,adaptShadows:settings.adaptShadows??true,adaptLOD:settings.adaptLOD??true,adaptPost:settings.adaptPost??true,minResolutionScale:settings.minResolutionScale??Math.min(.55,settings.resolutionScale??1),lightStart:(engine.quality.policy?.level??0)>=3});}
+    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
+    if(engine.quality){engine.renderer.resolutionScale=runtimeFieldValue(settings,'resolutionScale');engine.quality.configure({enabled:runtimeFieldValue(settings,'adaptiveQuality'),targetFPS:settings.fps||runtimeSettingsSchema.runtime.fps.value,adaptResolution:runtimeFieldValue(settings,'adaptResolution'),adaptShadows:runtimeFieldValue(settings,'adaptShadows'),adaptLOD:runtimeFieldValue(settings,'adaptLOD'),adaptPost:runtimeFieldValue(settings,'adaptPost'),minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),lightStart:(engine.quality.policy?.level??0)>=3});}
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
     async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false}={}){

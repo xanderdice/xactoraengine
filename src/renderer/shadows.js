@@ -1,4 +1,5 @@
-import {resolveQualityPreset} from '../gpu/resource-policy.js';
+import {integer,choice,manual,freezeSchema} from '../core/settings-schema.js';
+import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {meshPipeline} from '../gpu/vertex-layout.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES } from './fog.js';
 import { INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
@@ -257,3 +258,14 @@ export class ShadowManager {
     submitted(){for(const v of this.views)if(v.dirty)v.valid=true;}
     stats() {return {shadowViews:this.views.length,shadowCachedViews:this.cached,shadowSpatiallyCachedViews:this.spatiallyCached,shadowDrawCalls:this.drawCalls,shadowDirectDraws:this.directDraws,shadowCoarseRejectedBatches:this.coarseRejected,shadowCoarseRejectedInstances:this.coarseInstances,shadowDispatches:this.dispatches,shadowUniformUploads:this.uniformUploads,shadowUniformUploadBytes:this.uniformUploadBytes,shadowMapBytes:this.size*this.size*this.layers*4,shadowDroppedLights:this.dropped,shadowCascades:this.cascades.length||Number(this.pending.some(p=>p.directional)),shadowCascadeSplits:this.cascades.map(c=>c.split),shadowCascadeTexelMeters:this.cascades.map(c=>c.texel),shadowPCSSViews:this.pending.filter(p=>p.soft[0]>0).length};}
 }
+
+export const shadowFields=freezeSchema({
+    enabled:{value:true},
+    qualityPreset:subsystemQualityField,
+    resolution:manual(choice(SHADOW_PROFILES.balanced.resolution,[128,256,512,1024,2048,4096]),'qualityPreset'),
+    maxCascades:manual(integer(SHADOW_PROFILES.balanced.maxCascades,1,3),'qualityPreset'),
+    maxViews:manual(integer(SHADOW_PROFILES.balanced.maxViews,1,MAX_SHADOW_VIEWS),'qualityPreset'),
+    filter:manual(choice('light',['light','pcf','pcss']),'qualityPreset'),
+    cache:{value:true},
+    coarseCulling:{value:true}
+});

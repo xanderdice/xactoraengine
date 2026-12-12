@@ -1,3 +1,4 @@
+import {number,freezeSchema} from '../core/settings-schema.js';
 import {DEFAULT_PRESENTATION_FPS} from '../core/clock.js';
 
 // Optional feedback controller. No GPU readback beyond the existing asynchronous profiler.
@@ -8,6 +9,16 @@ const MIN_QUALITY_LEVEL=4;
 const LIGHT_RESOLUTION_SCALE=.75;
 const MIN_BEST_EFFORT_RESOLUTION_SCALE=.55;
 const MIN_RESOLUTION_SCALE=.25;
+// Authored defaults are distinct from the controller's inactive initial state.
+export const adaptiveQualityFields=freezeSchema({
+    resolutionScale:number(1,MIN_RESOLUTION_SCALE,1),
+    minResolutionScale:number(MIN_BEST_EFFORT_RESOLUTION_SCALE,MIN_RESOLUTION_SCALE,1),
+    adaptiveQuality:{value:true},
+    adaptResolution:{value:true},
+    adaptShadows:{value:true},
+    adaptLOD:{value:true},
+    adaptPost:{value:true}
+});
 const GPU_DOWNGRADE_RATIO=.85;
 const WORKER_DOWNGRADE_RATIO=1;
 const FRAME_DOWNGRADE_RATIO=1.25;
@@ -98,7 +109,7 @@ export class AdaptiveQuality {
   if(!Object.is(a[i],target))changed=true;a[i++]=target;
   for(const key of SIGNATURE_ROOT){const v=r[key];if(!Object.is(a[i],v))changed=true;a[i++]=v;}
   for(const [group,keys] of SIGNATURE_GROUPS){const obj=r[group];for(const key of keys){const v=obj?.[key];if(!Object.is(a[i],v))changed=true;a[i++]=v;}}
-  for(const effect of POST_SIGNATURE_EFFECTS){const obj=r.postprocessing[effect];for(const key of POST_SIGNATURE_FIELDS){const v=obj?.[key];if(!Object.is(a[i],v))changed=true;a[i++]=v;}}
+  for(const effect of POST_SIGNATURE_EFFECTS){const obj=r.postprocessing?.[effect];for(const key of POST_SIGNATURE_FIELDS){const v=obj?.[key];if(!Object.is(a[i],v))changed=true;a[i++]=v;}}
   return changed;
  }
  render(camera,{now=performance.now(),frameTimeMs=null,cpuGameMs=null,fps=0,hidden=false,timing=null}={}){
@@ -155,13 +166,13 @@ export class AdaptiveQuality {
  }
  renderWithPlan(camera,timing){
   const r=this.r,p=r.profiler;
-  const plan=qualityPlan(r,this.policy.level,this),saved={scale:r.resolutionScale,shadow:r.shadows.resolution,shadowDistanceScale:r.shadows.distanceScale,lod:r.lod.adaptiveProfile,interval:p.interval};
+  const plan=qualityPlan(r,this.policy.level,this),shadows=r.shadows,lod=r.lod,saved={scale:r.resolutionScale,shadow:shadows?.resolution,shadowDistanceScale:shadows?.distanceScale,lod:lod?.adaptiveProfile,interval:p.interval};
   // Apply only during regular rendering. Direct render() calls/audits see authored settings.
   // No authored intensity, preset, enabled state, or manual thresholds are modified.
-  r.resolutionScale=plan.scale;r.shadows.resolution=plan.shadowResolution;if(this.bestEffort)r.shadows.distanceScale=plan.shadowDistanceScale;r.lod.adaptiveProfile=plan.lodProfile;
+  r.resolutionScale=plan.scale;if(shadows){shadows.resolution=plan.shadowResolution;if(this.bestEffort)shadows.distanceScale=plan.shadowDistanceScale;}if(lod)lod.adaptiveProfile=plan.lodProfile;
   for(const name of plan.postLow)r.postprocessing[name].quality='low';
   if(p.supported)p.interval=p.interval>0?Math.min(p.interval,SAMPLE_INTERVAL_MS):SAMPLE_INTERVAL_MS;
   try{return r.render(camera,timing);}
-  finally{r.resolutionScale=saved.scale;r.shadows.resolution=saved.shadow;if(this.bestEffort)r.shadows.distanceScale=saved.shadowDistanceScale;r.lod.adaptiveProfile=saved.lod;p.interval=saved.interval;for(const name of plan.postLow)r.postprocessing[name].quality='high';}
+  finally{r.resolutionScale=saved.scale;if(shadows){shadows.resolution=saved.shadow;if(this.bestEffort)shadows.distanceScale=saved.shadowDistanceScale;}if(lod)lod.adaptiveProfile=saved.lod;p.interval=saved.interval;for(const name of plan.postLow)r.postprocessing[name].quality='high';}
  }
 }

@@ -1,3 +1,10 @@
+# Xactora Engine 0.9.232 — Configuration Architecture Refactor (candidata)
+
+- Composición de contratos de escena y proyecto desde Clock, política de recursos, calidad adaptativa, entorno, niebla, viento, sombras, postprocesamiento, volumétricas, física y lightmapping. Descriptores inmutables compartidos.
+- Elimina `src/core/runtime-settings.js`; `src/assets/project-settings.js` consolida configuración y validación. `gameSettings` conserva su export público en `project-game.js`. El editor y la exportación consumen el mismo contrato; se mantienen separadas las preferencias del viewport y los valores del proyecto.
+- Corrige acceso a módulos gráficos opcionales no inicializados durante la adaptación. No cambia el Clock ni los algoritmos de física, IBL, GI, sombras o volumétricas.
+- Producto 340/340, regresión 1204/1205 (fallo intermitente Worker, posterior prueba individual PASS; sin alterar el criterio), sintaxis 383/383, Inspector Chromium PASS. Sin certificación física WebGPU. [Continuidad](docs/CONTINUITY_09232.md).
+
 # Xactora Engine 0.9.231 — Play Focus Delegation (candidata)
 
 - Elimina el intento de foco autónomo del canvas durante Play integrado. El editor conserva la delegación explícita tras recibir playing; el hijo verifica foco del documento y el mensaje del host. No se amplían permisos ni se modifica Input.

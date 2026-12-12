@@ -1,6 +1,8 @@
+import {choice,integer,freezeSchema} from './settings-schema.js';
 // One monotonic active timeline, independently budgeted fixed simulation and presentation.
 export const DEFAULT_PRESENTATION_FPS=60;
 const DEFAULT_FIXED_HZ=60;
+export const timingFields=freezeSchema({fps:choice(DEFAULT_PRESENTATION_FPS,[30,60,120,0]),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)});
 const CONTINUITY_MAX_STEPS=5;
 const CONTINUITY_MAX_DEBT_SECONDS=1;
 const BEST_EFFORT_MAX_FIXED_STEPS=2;

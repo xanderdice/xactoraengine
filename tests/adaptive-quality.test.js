@@ -32,3 +32,10 @@ test('authored resolution and adaptive resolution floor are independent from sha
  assert.equal(qualityPlan(r,4,{adaptResolution:false}).shadowResolution,256);
  r.resolutionScale=.5;assert.equal(qualityPlan(r,4,{minResolutionScale:.65}).scale,.5);
 });
+
+test('adaptive settings signature supports a renderer without optional postprocessing',()=>{
+ const r=make();delete r.postprocessing;delete r.shadows;delete r.lod;r.render=()=>{r.renderSerial++;};
+ const q=new AdaptiveQuality(r);q.configure({enabled:true});q.render(null,{now:0});
+ assert.equal(r.renderSerial,1);assert.equal(q.settingsChanged(60),false);
+ q.policy.level=4;q.render(null,{now:1});assert.equal(r.resolutionScale,1);
+});
