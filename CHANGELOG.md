@@ -1,4 +1,58 @@
+# Xactora Engine 0.9.231 — Play Focus Delegation (candidata)
+
+- Elimina el intento de foco autónomo del canvas durante Play integrado. El editor conserva la delegación explícita tras recibir playing; el hijo verifica foco del documento y el mensaje del host. No se amplían permisos ni se modifica Input.
+- Prueba de navegador del controlador exportado ampliada para arranque, pausa, reanudación, foco delegado y origen incorrecto. Chromium 144, fixture de mismo origen; política cross-origin de Chromium reciente pendiente de prueba física. [Continuidad](docs/CONTINUITY_09231.md).
+
+# Xactora Engine 0.9.230 — Project Settings, Shadows & Volumetric Lighting (candidata)
+
+- Configuración del proyecto persistente en .xac: FPS, física/scripts, perfil, resolución, escala mínima, adaptación por sistema. Play y exportación comparten contrato; preferencias Viewport independientes.
+- Inspector de escena reorganizado con lighting, sombras y volumétricas; se conservan los efectos post. Sombras con seis presets, límites de atlas y vistas, filtrado, caché y culling existentes. Se normaliza el antiguo booleano rendering.shadows.
+- Iluminación volumétrica experimental a resolución reducida, profundidad y shadow atlas compartidos, 8/16/32 pasos, participación por light, liberación de recursos al desactivar. In-scattering aditivo, no un medio volumétrico físico completo. Desactivada por defecto.
+- Calidad solicitada y resolución efectiva visibles; sin nuevas dependencias. Producto 338/338, focalizadas 83/83 y verificación posterior 50/50 (suites solapadas), sintaxis 382 JS, Inspector Chromium PASS. Regresión integral y WGSL/WebGPU físico pendientes. [Continuidad](docs/CONTINUITY_09230.md).
+
+# Xactora Engine 0.9.229 — GI Diagnostics & Post Effects (candidata)
+
+- Inspector rendering: streak, flare, vignette, autoExposure, grading, lut, aa, sharpen; activación, presets, parámetros manuales y persistencia desde el contrato existente. Bloom manual admite modo classic/physical. LUT permite looks nativos, intensidad y resolución; importación .cube como asset de escena pendiente.
+- GI SSGI: atenuación lineal, filtrado bilateral con normalización acotada, intensidad 0–4 (default nuevo 1), diagnóstico del aporte aislado en espacio lineal convertido para pantalla. Preserva intensidad explícita de escenas anteriores. Sin pases, muestras ni targets GI nuevos.
+- [Continuidad](docs/CONTINUITY_09229.md).
+
+# Xactora Engine 0.9.228 — Lighting Profiles & Experimental GI (candidata)
+
+- IBL HDR: presets comunes, cubemap especular 32/64/128, prefiltrado GGX cooperativo con kernel por nivel y selección de derivados preservando la escala de rugosidad. No se modifica el HDR original.
+- Horizon AO: selector horizon/ssao, perfiles low/medium/high, direcciones uniformes, eliminación de taps repetidos y reconstrucción de normales compartida. La composición aún aplica AO al HDR total.
+- GI difusa experimental de espacio de pantalla: un rebote aproximado a partir de HDR y profundidad actuales; 4/8/16 muestras, cuarto/cuarto/mitad de resolución lineal, sin realimentación temporal ni geometría extra. Desactivada por defecto; presupuesto y liberación de target, diagnóstico de errores, render graph integrado.
+- Inspector de escena con los seis perfiles y parámetros manuales, icono globalIllumination. Contratos persistentes, versión de auditoría y manifiesto candidato sincronizados.
+- 69/69 pruebas focalizadas, producto 335/335, Inspector Chromium PASS. No se realizó regresión integral ni ejecución WebGPU física; navegación de compilación WGSL bloqueada por política del entorno. [Continuidad](docs/CONTINUITY_09228.md).
+
+# Xactora Engine 0.9.227 — Unified Quality Profiles (candidata)
+
+- Perfiles canónicos con herencia global y auto en postprocesamiento y clima; selector de perfil general en preferencias y Play/export.
+- Calidad meteorológica independiente: presupuesto de precipitación y detalle de nubes; controles manuales persistentes.
+- Iconos CSS en las nueve secciones de escena; AO y bloom con perfiles y controles manuales.
+- Producto 334/334, sintaxis 380 JS, pruebas específicas y Chromium PASS. Regresión integral incompleta con fallo temporal Worker observado. Sin certificación física. [Continuidad](docs/CONTINUITY_09227.md).
+
+# Xactora Engine 0.9.226 — Environment Fixes (candidata)
+
+- Selección HDR atómica en el Inspector de escena: seleccionar el modo no persiste una escena inválida; la elección de asset confirma el cambio.
+- Lectura HTTP incremental de HDR de proyecto en editor y juego; comparte parser RGBE existente y prepara cubemap/SH desde una rejilla angular temporal acotada de hasta 512×256. Se conserva el original, el límite de archivo de 256 MiB y los presupuestos de memoria existentes. No se incorpora todavía un skybox de alta resolución.
+- Campos de color declarados en el esquema y control sRGB compartido con componentes; valores persistidos lineales, preservación de HDR/alfa no modificados.
+- Producto 333/333, sintaxis 380 JS, pruebas específicas de HDR y Chromium PASS. Regresión integral 1190/1191; prueba temporal de Worker PASS aislada sin cambiar tolerancias. Sin WebGPU físico. [Continuidad](docs/CONTINUITY_09226.md).
+
+# Xactora Engine 0.9.225 — FUI Motion (candidata)
+
+- Microinteracciones CSS con tokens de duración y curva, realimentación de hover/foco/selección y pulsación, giro del indicador de componentes, desplazamiento del switch y aparición breve de menús/diálogos. Se conserva el layout y los temas; sin animación de viewport, glow, filtros, tamaños ni bucles adicionales. Respeta `prefers-reduced-motion` y forced colors.
+- Chromium: comparación geométrica .224/.225 en tres temas, cero animaciones en reposo en fixture, accesibilidad, layout de assets y virtualización 10.000/10.000 PASS. Node focalizado 151/151, producto 331/331 y sintaxis 380 JS. Sin repetir suite Node integral ni certificación física WebGPU. [Continuidad](docs/CONTINUITY_09225.md).
+
+# Xactora Engine 0.9.224 — Scene Environment Architecture (candidata)
+
+- Configuración global de escena con esquema, defaults, validación, Inspector, historial, guardado y exportación. Ambient deja de ser tipo de light. Fondo e IBL independientes; importación HDR registrada por GUID, presupuesto de decodificación y recurso derivado compartido.
+- Gravedad autoritativa en Worker; cambios explícitos de settings enviados en el intercambio existente sólo por revisión. API `SceneManager.settings` y `configureSettings`; no incorpora carga HDR dinámica en Worker.
+- Ajusta fixtures y dependencias de baking al nuevo contrato. Actualiza inventario de API y manifiesto candidato A/B; referencia histórica intacta. No se modifican gates temporales.
+- Node 1188/1189, fallo temporal de sesión Worker PASS aislado; producto 331/331; seis pruebas nuevas PASS; sintaxis 380 JS. Prueba DOM bloqueada por política del navegador del entorno; sin certificación física. [Continuidad](docs/CONTINUITY_09224.md).
+
 # Xactora Engine 0.9.223 — Independent Selection Contexts (candidata)
+
+- Actualización documental del 11/12/2026: AGENTS.md aportado por el operador incorporado byte por byte; retirada de docs/CODING_RULES.md por obsoleto. Sin cambios de código, versión de runtime ni criterios de certificación.
 
 - Desacopla selección de escena, assets y contexto del Inspector. Conserva selección múltiple, resaltado, gizmos y navegación a referencias; limpiar un panel no borra el otro. Protege atajos de mutación de Actantes en Assets. Sin cambios en núcleo ni formatos.
 - DOM focalizado, referencias y virtualización PASS; producto 325/325, sintaxis 377 JS; regresión general 1182/1183 con prueba temporal Worker aprobada en ejecución aislada. [Continuidad](docs/CONTINUITY_09223.md).

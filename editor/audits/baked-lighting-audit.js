@@ -1,5 +1,5 @@
 import {buf,makeGroup} from '../../src/gpu/bindings.js';
-import {POST_EXACT_TEXEL} from '../../src/renderer/postprocessing-shaders.js';
+import {POST_EXACT_TEXEL,POST_UNIFORM_BYTES} from '../../src/renderer/postprocessing-shaders.js';
 import {readRGBA8Mip} from './texture-audit.js';
 import {serializeScene,instantiateScene} from '../../src/core/scene.js';
 import {loadGLB} from '../../src/assets/glb.js';
@@ -17,7 +17,7 @@ import {summarizeSamples,waitForGPUProfile} from './post-benchmark.js';
 // The runtime contains no scene-specific policy or diagnostic waits.
 async function fixture(engine,returnCamera,run){
  const r=engine.renderer,env=r.environment,sh=r.shadows,p=r.profiler,entities=[],materials=[],meshes=[],textures=[];
- const saved={baking:r.bakingLights,direct:r.directBake,environment:{enabled:env.enabled,background:env.background,intensity:env.intensity,size:env.size,source:env.source,probes:env.probes,bakedProbeLighting:env.bakedProbeLighting,bakedProbesValid:env.bakedProbesValid,weather:env.weather},shadows:{enabled:sh.enabled,cache:sh.cache,coarseCulling:sh.coarseCulling,resolution:sh.resolution,maxViews:sh.maxViews},culling:r.culling,stableVisibility:r.stableVisibility,occlusion:r.occlusion.enabled,lod:r.lod.enabled,debug:r.lod.debug,metrics:r.geometryMetricsInterval,interval:p.interval,fog:r.fog.enabled};
+ const saved={baking:r.bakingLights,direct:r.directBake,environment:{ambient:env.ambient,preparedHDR:env.preparedHDR,enabled:env.enabled,background:env.background,intensity:env.intensity,size:env.size,source:env.source,probes:env.probes,bakedProbeLighting:env.bakedProbeLighting,bakedProbesValid:env.bakedProbesValid,weather:env.weather},shadows:{enabled:sh.enabled,cache:sh.cache,coarseCulling:sh.coarseCulling,resolution:sh.resolution,maxViews:sh.maxViews},culling:r.culling,stableVisibility:r.stableVisibility,occlusion:r.occlusion.enabled,lod:r.lod.enabled,debug:r.lod.debug,metrics:r.geometryMetricsInterval,interval:p.interval,fog:r.fog.enabled};
  const components=['render','light','particles'].flatMap(type=>[...engine.world.query(type)].map(c=>[type,c]));
  const actant=name=>{const e=engine.createActant(name);entities.push(e);return e;};
  const mesh=g=>{const m=r.createMesh(g);meshes.push(m);return m;};
@@ -29,7 +29,7 @@ async function fixture(engine,returnCamera,run){
  await waitForGPUProfile(r);r.device.pushErrorScope('validation');
  try{
   r.setDirectBake(null);r.bakingLights='autobake';for(const [type,c] of components)c.actant.setComponentEnabled(type,false);
-  env.weather=new saved.environment.weather.constructor();env.setProbes([]);env.enabled=false;env.background=false;env.intensity=1;env.size=8;
+  env.ambient={color:[.12,.14,.19],intensity:1};env.preparedHDR=null;env.weather=new saved.environment.weather.constructor();env.setProbes([]);env.enabled=false;env.background=false;env.intensity=1;env.size=8;
   Object.assign(sh,{enabled:true,cache:false,coarseCulling:false,resolution:256,maxViews:8});r.culling=true;r.occlusion.enabled=false;r.lod.enabled=false;r.lod.debug=false;r.geometryMetricsInterval=0;r.fog.enabled=false;p.interval=0;
   cam=actant('Baked lighting audit camera');cam.transform.setPosition(0,10004,5);cam.addComponent('camera',{target:[0,10000,0],near:.1,far:30,fov:60});
   result=await run({r,env,sh,p,cam,actant,mesh,material,meshes,materials,textures,sample,delta,center});
@@ -58,7 +58,7 @@ export function auditRenderWork(engine,camera){return fixture(engine,camera,asyn
  add('Masked singleton',box,material({alphaMode:'mask',color:[.3,.7,.2,1]}),[1.5,.5,0],[1,1,1]);
  const shared=material({color:[.3,.4,.8,1]});add('Shared A',box,shared,[-2,.5,2],[1,1,1]);add('Shared B',box,shared,[2,.5,2],[1,1,1]);
  const sun=actant('Audit sun');sun.addComponent('light',{type:'directional',direction:[-.4,-1,-.3],intensity:3,castShadows:true,shadowDistance:24});
- actant('Audit ambient').addComponent('light',{type:'ambient',intensity:.25});
+ Object.assign(r.environment.ambient,{color:[1,1,1],intensity:.25});
  cam.getComponent('camera').target=[0,.5,0];cam.transform.setPosition(0,4,-12);
  const mode=enabled=>{sh.directSingletons=enabled;r.lod.cache=enabled;r.visibilityCache=enabled;};
  const counts=()=>({visibilityDispatches:r.stats.visibilityDispatches,visibilityCachedBatches:r.stats.visibilityCachedBatches,lodDispatches:r.stats.lodDispatches,lodCachedBatches:r.stats.lodCachedBatches,shadowDispatches:r.stats.shadowDispatches,shadowDirectDraws:r.stats.shadowDirectDraws,shadowDrawCalls:r.stats.shadowDrawCalls,drawCalls:r.stats.drawCalls,trackedBytes:r.resources.bytes});
@@ -129,10 +129,10 @@ async function auditExactTone(r){
  const draws=post.drawCalls;
  try{
   const src=tex('Tone audit HDR','rgba16float',GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST,8),dst=tex('Tone audit output',r.format,GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC,4);
-  const uniform=buffer('Tone audit uniform',192,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),staging=buffer('Tone audit readback',row*h,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
+  const uniform=buffer('Tone audit uniform',POST_UNIFORM_BYTES,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),staging=buffer('Tone audit readback',row*h,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
   const pixels=new Uint16Array(w*h*4);for(let i=0;i<w*h;i++){for(let k=0;k<3;k++)pixels[i*4+k]=half(((i*17+k*37)%211)/19);pixels[i*4+3]=half(1);}
   d.queue.writeTexture({texture:src},pixels,{bytesPerRow:w*8},[w,h]);
-  const group=makeGroup(d,post.basePipeline,0,[src.createView(),post.sampler,buf(uniform)]),data=new ArrayBuffer(192),u=new Uint32Array(data),f=new Float32Array(data);f[0]=1;u[2]=Number(!r.format.endsWith('-srgb'));
+  const group=makeGroup(d,post.basePipeline,0,[src.createView(),post.sampler,buf(uniform)]),data=new ArrayBuffer(POST_UNIFORM_BYTES),u=new Uint32Array(data),f=new Float32Array(data);f[0]=1;u[2]=Number(!r.format.endsWith('-srgb'));
   const run=async(mode,flags)=>{u[1]=mode;u[3]=flags;d.queue.writeBuffer(uniform,0,data);const enc=d.createCommandEncoder();post.pass(enc,'Tone parity',post.basePipeline,group,dst.createView());enc.copyTextureToBuffer({texture:dst},{buffer:staging,bytesPerRow:row},[w,h]);d.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);try{const raw=new Uint8Array(staging.getMappedRange()),out=new Uint8Array(w*h*4);for(let y=0;y<h;y++)out.set(raw.subarray(y*row,y*row+w*4),y*w*4);return out;}finally{staging.unmap();}};
   const results=[];for(let mode=0;mode<5;mode++){const a=await run(mode,0),b=await run(mode,POST_EXACT_TEXEL);let channels=0,maxCodeDelta=0;for(let i=0;i<a.length;i++){const n=Math.abs(a[i]-b[i]);channels+=Number(n!==0);maxCodeDelta=Math.max(maxCodeDelta,n);}results.push({mode,channels,maxCodeDelta});}
   check(results.every(x=>x.channels===0),'Exact texel tone parity',results);return {passed:true,width:w,height:h,results};
@@ -183,7 +183,7 @@ export function auditDirectBake(engine,camera,mode){return fixture(engine,camera
  const {r,cam,sh,p,actant,mesh,material,materials,textures,sample,delta,center}=f;
  const m=mesh(planeGeometry()),box=mesh(boxGeometry()),base=material({lightingModel:'lambert',color:[.5,.5,.5,1]}),unlit=material({unlit:true,color:[.2,.2,.2,1]});
  const sun=actant('Static directional').addComponent('light',{type:'directional',bakeMode:'mixed',direction:[0,-1,0],color:[1,1,1],intensity:2,castShadows:true,shadowCascades:1,shadowDistance:12,shadowStrength:1,shadowFilter:'pcf',shadowSoftness:0});
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const caster=actant('Static outside caster');caster.transform.setPosition(5,10001,0);caster.addComponent('render',{mesh:box,material:unlit,lod:false,receiveShadows:false});
  const baked=bakePlanar({geometry:boxBakeGeometry([{pos:[5,10001,0],scale:[1,1,1],color:[0,0,0,1]}]),center:[0,10000,0],size:[4,4],width:4,samples:4,sun,sky:()=>[0,0,0],includeDirect:true});
  const blocked=bakePlanar({geometry:boxBakeGeometry([{pos:[0,10001,0],scale:[8,.2,8],color:[0,0,0,1]}]),center:[0,10000,0],size:[4,4],width:4,samples:4,sun,sky:()=>[0,0,0],includeDirect:true});
@@ -253,11 +253,11 @@ export function auditLocalProbe(engine,camera,mode){return fixture(engine,camera
    check(actual[0]>off[0]&&actual[1]===off[1]&&actual[2]===off[2]&&rigidDiff.maxCodeDelta<=2,'Baked skinned probe color',{actual,off,rigidDiff});
    r.bakingLights='off';const actorOff=await sample();r.bakingLights='autobake';const actorOn=await sample();const onRestore=delta(animated.pixels,actorOn.pixels);
    check(onRestore.channels===0&&actorOn.stats.drawCalls===actorOff.stats.drawCalls&&actorOn.stats.dispatches===actorOff.stats.dispatches&&actorOn.cubeBytes===actorOff.cubeBytes,'Baked actor probe restore or overhead',{onRestore,on:actorOn.stats,off:actorOff.stats});
-   const ambient=actant('Baked probe dependency').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+   const ambient=r.environment.ambient,previousAmbient={...ambient};Object.assign(ambient,{color:[0,0,0],intensity:0});
    // Added light changes the import-time context even if its radiance is zero.
    const invalidated=await sample(),invalidReport=engine.inspectEnvironmentProbes();r.bakingLights='off';const invalidReference=await sample();r.bakingLights='autobake';const fallback=delta(invalidReference.pixels,invalidated.pixels);
    check(fallback.channels===0&&invalidReport.bakedValid===false&&invalidReport.diffuse===0,'Baked probe dependency fallback',{fallback,invalidReport});
-   ambient.actant.destroy();const dependencyRestored=await sample(),dependencyRestore=delta(actorOn.pixels,dependencyRestored.pixels),validReport=engine.inspectEnvironmentProbes();
+   Object.assign(ambient,previousAmbient);const dependencyRestored=await sample(),dependencyRestore=delta(actorOn.pixels,dependencyRestored.pixels),validReport=engine.inspectEnvironmentProbes();
    check(dependencyRestore.channels===0&&validReport.bakedValid===true&&dependencyRestored.cubeBytes===actorOn.cubeBytes,'Baked probe dependency restore',{dependencyRestore,validReport});
    e.getComponent('animator').seek=.5;engine.animation.update(0,cam);await sample();const deformed=await s.readMesh(skin);const poseY=deformed[1];check(Math.abs(poseY-.125)<1e-5,'Baked probe actor animation pose',poseY);
    e.transform.setPosition(20,10000,0);cam.transform.setPosition(20,10004,5);cam.getComponent('camera').target=[20,10000,0];const distant=await sample();engine.setEnvironmentProbes([]);const distantOff=await sample();const outsideDiff=delta(distant.pixels,distantOff.pixels);check(outsideDiff.channels===0,'Baked skinned probe outside region',outsideDiff);
@@ -283,7 +283,7 @@ export function auditOrientedBake(engine,camera,mode=null){return fixture(engine
   check(additional.rgb.every((v,i)=>v>=red.rgb[i])&&additional.rgb.some((v,i)=>v>red.rgb[i])&&absorbed.rgb.every((v,i)=>v===red.rgb[i]),'Radiosity transport and absorption',{rays:additional.radiosityRays});
  }
  check(red.directVisible===0&&red.bounceRays>0&&red.rgb.some(v=>v>0)&&red.rgb.every((v,i)=>i%3===0||v===0)&&black.rgb.every(v=>v===0),'Oriented bake CPU color transfer',{rays:red.bounceRays,direct:red.directVisible});
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const existing=new Set(r.textureManager.handles),atlas=r.createLightmap(red.width,red.height,red.rgb);if(!existing.has(atlas))textures.push(atlas);
  const options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),baked=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas}});materials.push(baked);
  const wall=actant('Vertical diffuse receiver');wall.transform.setPosition(0,10000,0);wall.addComponent('render',{mesh:mesh(g),material:base,castShadows:false,lod:false});
@@ -314,7 +314,7 @@ export function auditMeshUV2Bake(engine,camera){return fixture(engine,camera,asy
  check(bake.coveredTexels===256&&bake.directVisible===256&&bake.emptyTriangles===0,'UV2 raster coverage',bake.coveredTexels);
  const existing=new Set(r.textureManager.handles),atlas=r.createLightmap(bake.width,bake.height,bake.rgb);if(!existing.has(atlas))textures.push(atlas);
  const options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),baked=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas}});materials.push(baked);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const e=actant('Folded UV2 mesh');e.transform.setPosition(0,10000,0);e.addComponent('render',{mesh:mesh(g),material:base,castShadows:false,lod:false});
  const results=[];
  for(let i=0;i<2;i++){
@@ -336,7 +336,7 @@ export function auditAutomaticUV2(engine,camera){return fixture(engine,camera,as
  const original=mesh(source),generated=mesh(a.geometry),plain=material({unlit:true,color:[.25,.5,.75,1]}),dark=material({lightingModel:'lambert',color:[1,1,1,1]});
  const existing=new Set(r.textureManager.handles),atlas=r.createLightmap(a.width,a.height,a.bake.rgb);if(!existing.has(atlas))textures.push(atlas);
  const baked=await r.createLightmappedMaterial({lightingModel:'lambert',color:[1,1,1,1],lightmap:{texture:atlas}});materials.push(baked);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const e=actant('Automatic chart receiver');e.addComponent('render',{mesh:original,material:plain,castShadows:false,lod:false,impostor:false});
  cam.transform.setPosition(0,0,4);cam.getComponent('camera').target=[0,0,0];
  const before=await sample();e.updateComponent('render',{mesh:generated});const after=await sample(),geometryHDR=delta(before.pixels,after.pixels);
@@ -368,7 +368,7 @@ export function auditLightmapLOD(engine,camera){return fixture(engine,camera,asy
  const texels=new Float32Array([1,.5,.25,.25,1,.5,.5,.25,1,1,1,.25]);
  const existing=new Set(r.textureManager.handles),atlas=r.createLightmap(2,2,texels);if(!existing.has(atlas))textures.push(atlas);
  const mat=await r.createLightmappedMaterial({lightingModel:'lambert',color:[1,1,1,1],lightmap:{texture:atlas,instanced:true}});materials.push(mat);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const e=actant('Affine UV2 receiver');e.transform.setPosition(0,0,0);e.addComponent('render',{mesh:base,material:mat,castShadows:false,lod:true,occluder:false,impostor:false});r.setLightmapChart(e,[1,1,0,0]);
  cam.transform.setPosition(0,0,12);cam.getComponent('camera').target=[0,0,0];
  const offGeometry=await r.captureGeometryNow(cam),off=await sample(),reference=center(off.pixels);
@@ -475,7 +475,7 @@ export function auditReceiverAtlas(engine,camera){return fixture(engine,camera,a
  const texture=b=>auditAtlasTexture(r,textures,b);
  const atlas=texture(page.bake),individual=separate.map(texture),options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),m=mesh(g);
  const referenceMaterials=[];for(const t of individual)referenceMaterials.push(await auditAtlasMaterial(r,materials,options,t));const shared=await auditAtlasMaterial(r,materials,options,atlas,true);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const es=receivers.map((item,i)=>{const e=actant('Atlas receiver '+i);e.transform.setPosition(...item.translation);e.addComponent('render',{mesh:m,material:base,castShadows:false,lod:false,impostor:false});return e;});
  cam.transform.setPosition(0,10,8);cam.getComponent('camera').target=[0,0,0];
  // Sum actual logical GPU allocations for these batches and materials,
@@ -507,7 +507,7 @@ export function auditReceiverPages(engine,camera){return fixture(engine,camera,a
  const duplicate=bakeReceiverPages({...settings,receivers:receivers.slice(0,2),geometry:boxBakeGeometry([]),maxAtlasBytes:1024});
  check(grouped.admitted&&individual.admitted&&!duplicate.admitted&&duplicate.reason==='independent-dedup'&&grouped.groups===2&&grouped.pages.length===3&&individual.pages.length===5&&grouped.totalAtlasBytes===2560&&grouped.coveredTexels===320&&grouped.radiosityRays===48*8&&grouped.radiosityRays===individual.radiosityRays,'Receiver page plan',{groups:grouped.groups,pages:grouped.pages.length,admitted:grouped.admitted,duplicate:duplicate.reason,bytes:grouped.totalAtlasBytes,covered:grouped.coveredTexels,rays:grouped.radiosityRays});
  const options=[{lightingModel:'lambert',color:[1,1,1,1]},{lightingModel:'lambert',color:[.7,.85,1,1]}],bases=options.map(material),m=mesh(g);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const es=receivers.map((item,i)=>{const e=actant('Paged receiver '+i);e.transform.setPosition(...item.translation);e.addComponent('render',{mesh:m,material:bases[item.material],castShadows:false,lod:false,impostor:false});return e;});
  cam.transform.setPosition(0,22,12);Object.assign(cam.getComponent('camera'),{target:[0,0,0],far:80});
  async function make(plan,instanced){const handles=new Set(),bindings=[];for(const page of plan.pages){const t=auditAtlasTexture(r,textures,page.bake);handles.add(t);const mat=await r.createLightmappedMaterial({...options[page.material],lightmap:{texture:t,instanced}});materials.push(mat);page.receiverIndices.forEach((id,j)=>bindings[id]={mat,rect:instanced?page.items[j].rect:null});}return {bindings,bytes:[...handles].reduce((n,t)=>n+t.bytes,0)};}
@@ -541,7 +541,7 @@ export function auditStaticGLBTransport(engine,camera){return fixture(engine,cam
  const before=new Set(r.textureManager.handles),atlas=r.createLightmap(page.width,page.height,page.bake.rgb);if(!before.has(atlas))textures.push(atlas);
  const options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),shared=await r.createLightmappedMaterial({...options,lightmap:{texture:atlas,instanced:true}});materials.push(shared);
  const m=mesh(receivers[0].mesh),es=page.items.map((t,i)=>{const e=actant('GLB baked receiver '+i);e.transform.setLocalMatrix(t.matrix);e.addComponent('render',{mesh:m,material:base,castShadows:false,lod:false,impostor:false});return e;});
- const ambient=actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ const ambient=r.environment.ambient;Object.assign(ambient,{color:[0,0,0],intensity:0});
  const aim=x=>{cam.transform.setPosition(x,8,6);cam.getComponent('camera').target=[x,0,0];};
  aim(3);const off=await sample();es.forEach((e,i)=>{e.updateComponent('render',{material:shared});r.setLightmapChart(e,page.items[i].rect);});
  const on=await sample(),batches=r.opaqueBatches.length,left=center(on.pixels);aim(-3);const right=center((await sample()).pixels);
@@ -636,7 +636,7 @@ export function auditAffineReceiverAtlas(engine,camera){return fixture(engine,ca
  const texture=(width,height,rgb)=>auditAtlasTexture(r,textures,{width,height,rgb});
  const atlas=texture(page.width,page.height,page.bake.rgb),individual=expected.map(v=>texture(8,8,new Float32Array(8*8*3).fill(v))),options={lightingModel:'lambert',color:[1,1,1,1]},base=material(options),m=mesh(g);
  const refs=[];for(const t of individual)refs.push(await auditAtlasMaterial(r,materials,options,t));const shared=await auditAtlasMaterial(r,materials,options,atlas,true);
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const es=page.items.map((t,i)=>{const e=actant('Affine atlas receiver '+i);if(t.matrix)e.transform.setLocalMatrix(t.matrix);else e.transform.setPosition(...t.translation);e.addComponent('render',{mesh:m,material:base,castShadows:false,lod:false,impostor:false});return e;});
  cam.transform.setPosition(0,16,12);cam.getComponent('camera').target=[0,0,0];
  const off=await sample();es.forEach((e,i)=>e.updateComponent('render',{material:refs[i]}));const ref=await sample(),referenceBatches=r.opaqueBatches.length;
@@ -680,7 +680,7 @@ export function auditStaticShadowMask(engine,camera){return fixture(engine,camer
  let rgbMismatches=0,maskMismatches=0,lit=0;
  for(let i=0;i<64;i++){for(let c=0;c<3;c++)rgbMismatches+=Number(data[i*4+c]!==half(masked.rgb[i*3+c]));const a=data[i*4+3];maskMismatches+=Number(a!==(masked.shadowMask[i]?0x3c00:0));lit+=Number(a===0x3c00);}
  check(rgbMismatches===0&&maskMismatches===0&&lit===32&&regular.bytes===packed.bytes,'Static mask GPU storage',{rgbMismatches,maskMismatches,lit,regular:regular.bytes,packed:packed.bytes});
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const a=await r.createLightmappedMaterial({lightingModel:'lambert',lightmap:{texture:regular}});materials.push(a);
  const b=await r.createLightmappedMaterial({lightingModel:'lambert',lightmap:{texture:packed}});materials.push(b);
  const floor=actant('Shadow mask preparation receiver');floor.transform.setPosition(0,10000,0);floor.addComponent('render',{mesh:mesh(planeGeometry()),material:a,castShadows:false,lod:false});
@@ -695,7 +695,7 @@ export function auditStaticShadowMask(engine,camera){return fixture(engine,camer
 export function auditMixedShadowMask(engine,camera){return fixture(engine,camera,async f=>{
  const {r,cam,sh,p,actant,mesh,material,materials,textures,sample,delta,center}=f;
  const sun=actant('Mixed directional').addComponent('light',{type:'directional',bakeMode:'mixed',direction:[0,-1,0],color:[1,1,1],intensity:2,castShadows:true,shadowCascades:1,shadowDistance:12,shadowStrength:1,shadowFilter:'pcf',shadowSoftness:0});
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const g=planeGeometry(),plane=mesh(g),box=mesh(boxGeometry()),plain=material({unlit:true,color:[.2,.2,.2,1]}),mobile=material({unlit:true,color:[.3,.3,.3,1]});
  const wall=actant('Static mask blocker');wall.transform.setPosition(1,10002,0);wall.transform.setScale(1.5,.5,1.5);wall.addComponent('render',{mesh:box,material:plain,lod:false,receiveShadows:false});
  const baked=bakePlanar({geometry:boxBakeGeometry([{pos:[1,10002,0],scale:[1.5,.5,1.5],color:[0,0,0,1]}]),center:[0,10000,0],size:[4,4],width:32,samples:16,sun,sky:()=>[.2,.2,.2],shadowMask:true});
@@ -724,7 +724,7 @@ export function auditSpecularAA(engine,camera){return fixture(engine,camera,asyn
  const {r,cam,actant,mesh,material,sample,delta,center}=f;
  cam.transform.setPosition(0,10000,5);cam.getComponent('camera').target=[0,10000,0];
  actant('Specular AA directional').addComponent('light',{type:'directional',direction:[0,0,-1],color:[1,1,1],intensity:1,castShadows:false});
- actant('Black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const quad=(s)=>mesh({vertices:new Float32Array([-1,-1,0,0,-s,1,0,0,1,-1,0,0,-s,1,1,0,1,1,0,0,s,1,1,1,-1,1,0,0,s,1,0,1]),indices:new Uint16Array([0,1,2,0,2,3]),radius:Math.SQRT2});
  const curved=quad(.6),flat=quad(0),opts={color:[.5,.5,.5,1],metallic:1,roughness:.045},off=material({...opts,specularAA:false}),on=material({...opts,specularAA:true});
  const receiver=actant('Specular AA normal gradient');receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:curved,material:off,castShadows:false,receiveShadows:false,lod:false});
@@ -740,7 +740,7 @@ export function auditSpecularAA(engine,camera){return fixture(engine,camera,asyn
 // Actual embedded glTF textures, compared on the same geometry and camera.
 export function auditIndependentAO(engine,camera){return fixture(engine,camera,async f=>{
  const {r,cam,p,actant,mesh,sample,delta,center,textures}=f;
- const ambient=actant('Independent AO ambient').addComponent('light',{type:'ambient',color:[1,1,1],intensity:1});
+ const ambient=r.environment.ambient;Object.assign(ambient,{color:[1,1,1],intensity:1});
  const sun=actant('Independent AO direct').addComponent('light',{type:'directional',direction:[0,-1,0],color:[1,1,1],intensity:0,castShadows:false});
  const model=await engine.loadGLB(new URL('./assets/material-ao.glb',import.meta.url),{streaming:false,autoLOD:false,autoImpostor:false});
  const variants=[],receiver=actant('Independent AO receiver');
@@ -772,7 +772,7 @@ export function auditIndependentAO(engine,camera){return fixture(engine,camera,a
 // Emission is a surface HDR term, independent of albedo and baked irradiance.
 export function auditEmissiveHDR(engine,camera){return fixture(engine,camera,async f=>{
  const {r,actant,mesh,material,sample,center,delta,textures}=f;
- actant('Emission black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const model=await engine.loadGLB(new URL('./assets/material-emissive.glb',import.meta.url),{streaming:false,autoLOD:false,autoImpostor:false});
  const receiver=actant('Emissive HDR receiver'),variants=[];
  try{
@@ -795,7 +795,7 @@ export function auditEmissiveHDR(engine,camera){return fixture(engine,camera,asy
 // A constant tangent-space normal lets us vary UV scale/handedness independently of texture filtering.
 export function auditTangentBasis(engine,camera){return fixture(engine,camera,async f=>{
  const {r,actant,mesh,material,textures,sample,center,delta}=f;
- actant('Tangent black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const sun=actant('Tangent directional').addComponent('light',{type:'directional',direction:[-1,0,0],color:[1,1,1],intensity:Math.PI,castShadows:false});
  const make=(u,v)=>{const g=planeGeometry();for(let i=0;i<g.vertices.length;i+=8){g.vertices[i+6]*=u;g.vertices[i+7]*=v;}return mesh(g);};
  const base=make(1,1),tiny=make(1e-6,1e-6),mirror=make(-1e-6,1e-6),mirrorV=make(1e-6,-1e-6),degenerate=make(0,0);
@@ -814,7 +814,7 @@ export function auditTangentBasis(engine,camera){return fixture(engine,camera,as
 // Compare the dynamic coating to explicit dry material parameters under identical light.
 export function auditWetness(engine,camera){return fixture(engine,camera,async f=>{
  const {r,env,actant,mesh,material,textures,sample,center,delta}=f;
- actant('Wetness ambient').addComponent('light',{type:'ambient',color:[1,1,1],intensity:.25});
+ Object.assign(r.environment.ambient,{color:[1,1,1],intensity:.25});
  actant('Wetness directional').addComponent('light',{type:'directional',direction:[0,-1,0],color:[1,1,1],intensity:1,castShadows:false});
  const dry=material({roughness:.8,weatherExposure:1}),sheltered=material({roughness:.8}),equivalent=material({color:[.65,.65,.65,1],roughness:.08}),darkOnly=material({color:[.65,.65,.65,1],roughness:.8});
  const receiver=actant('Weather exposure receiver');receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:dry,castShadows:false,receiveShadows:false,lod:false});
@@ -832,7 +832,7 @@ export function auditWetness(engine,camera){return fixture(engine,camera,async f
 // Standing water uses the same PBR lighting and weather clock, with no second surface pass.
 export function auditPuddles(engine,camera){return fixture(engine,camera,async f=>{
  const {r,env,p,cam,actant,mesh,material,materials,textures,sample,center,delta}=f;
- actant('Puddle ambient').addComponent('light',{type:'ambient',color:[1,1,1],intensity:.25});
+ Object.assign(r.environment.ambient,{color:[1,1,1],intensity:.25});
  actant('Puddle sun').addComponent('light',{type:'directional',direction:[0,-1,0],color:[1,1,1],intensity:1,castShadows:false});
  const previous=new Set(r.textureManager.handles),normal=r.createTexture(1,1,new Uint8Array([218,128,218,255]),{colorSpace:'linear'});if(!previous.has(normal))textures.push(normal);
  const exposed=material({roughness:.8,weatherExposure:1,normalMap:normal,specularAA:false}),protectedMat=material({roughness:.8,normalMap:normal,specularAA:false}),reference=material({color:[.65,.65,.65,1],roughness:.045});
@@ -857,7 +857,7 @@ export function auditPuddles(engine,camera){return fixture(engine,camera,async f
 
 export function auditSnowCover(engine,camera){return fixture(engine,camera,async f=>{
  const {r,env,actant,mesh,material,materials,textures,sample,center,delta}=f;
- actant('Snow ambient').addComponent('light',{type:'ambient',color:[1,1,1],intensity:.25});
+ Object.assign(r.environment.ambient,{color:[1,1,1],intensity:.25});
  actant('Snow sun').addComponent('light',{type:'directional',direction:[0,-1,0],color:[1,1,1],intensity:1,castShadows:false});
  const base={color:[.2,.1,.05,1],roughness:.2,metallic:.6},exposed=material({...base,weatherExposure:1}),protectedMat=material(base),ref=material({color:[.85,.9,.95,1],roughness:.85,metallic:0});
  const receiver=actant('Snow receiver');receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:exposed,castShadow:false,receiveShadows:false,lod:false});
@@ -875,7 +875,7 @@ export function auditWater(engine,camera){return fixture(engine,camera,async f=>
  const {r,env,p,cam,actant,mesh,material,sample,center,delta}=f,previousTime=r.lastGameTime;
  // Black diffuse isolates environment specular; a directional HDR gradient reveals wave motion.
  env.enabled=true;env.background=false;env.size=8;env.source=([x,y,z])=>[1+3*(x+1),1+3*(y+1),1+3*(z+1)];env.dirty=true;
- actant('Water black ambient').addComponent('light',{type:'ambient',color:[0,0,0],intensity:0});
+ Object.assign(r.environment.ambient,{color:[0,0,0],intensity:0});
  const options={color:[0,0,0,1],roughness:.12},plain=material(options),water=material({...options,water:true});
  const receiver=actant('Water receiver');receiver.transform.setPosition(0,10000,0);receiver.addComponent('render',{mesh:mesh(planeGeometry()),material:plain,castShadows:false,receiveShadows:false,lod:false});
  const use=m=>receiver.updateComponent('render',{material:m}),at=async t=>{r.lastGameTime=t;return sample();};

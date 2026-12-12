@@ -1,7 +1,11 @@
 /* Native checkboxes share one switch appearance across editor and diagnostics. */
 input[type=checkbox] {
+    --switch-width:2.1rem;
+    --switch-thumb:.8rem;
+    --switch-inset:.12rem;
+    --switch-travel:calc(var(--switch-width) - var(--switch-thumb) - 2 * var(--switch-inset) - 2px);
     appearance:none;
-    width:2.1rem;
+    width:var(--switch-width);
     height:1.15rem;
     flex:none;
     margin:0;
@@ -17,15 +21,18 @@ input[type=checkbox]::before {
     content:'';
     position:absolute;
     top:50%;
-    left:.12rem;
-    width:.8rem;
-    height:.8rem;
-    transform:translateY(-50%);
+    left:var(--switch-inset);
+    width:var(--switch-thumb);
+    height:var(--switch-thumb);
+    transform:translate(0,-50%);
+    transition:transform var(--ui-motion-fast,0ms) var(--ui-motion-ease,ease-out);
     border-radius:50%;
     background:var(--muted, #9eb2c9);
 }
 input[type=checkbox]:checked { background:rgba(var(--ice, 143, 216, 232),.3); }
-input[type=checkbox]:checked::before { left:auto; right:.12rem; background:var(--text-hot, #eafaff); }
+input[type=checkbox]:checked::before { transform:translate(var(--switch-travel),-50%); background:var(--text-hot, #eafaff); }
+input[type=checkbox]:indeterminate::before { transform:translate(calc(var(--switch-travel) / 2),-50%); }
+input[type=checkbox]:disabled::before { transition:none; }
 input[type=checkbox]:focus-visible { outline:2px solid var(--accent, #8fd8e8); outline-offset:2px; }
 input[type=checkbox]:disabled { opacity:.45; cursor:default; }
 @media(forced-colors:active) {

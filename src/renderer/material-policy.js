@@ -87,7 +87,7 @@ export function directBakeState(r,config){
     let sun=null;
     for(const l of r.world.query('light')){
         if(l.type==='directional'){if(sun||l!==light)return fail('unsupported lighting state');sun=l;}
-        else if(mask&&l.castShadows===true&&l.type!=='ambient')return fail('other shadow light');
+        else if(mask&&l.castShadows===true)return fail('other shadow light');
     }
     if(!sun)return fail('unsupported lighting state');
     if(light.castShadows===true&&!r.shadows.enabled)return fail('shadows disabled');

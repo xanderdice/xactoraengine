@@ -520,10 +520,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert page.locator('#gameDestinationMenu input:checked').input_value()=='viewport'
                 assert page.locator('#gameExecution, #gameDestinationMenu input[value=registered], #gameExportForm [name=execution]').count()==0
                 assert page.locator('#gameProfiler, #gameAspect').count()==0 and not page.locator('#toolbargame').is_visible()
-                page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click()
-                page.locator('[name=gameResolution]').select_option('360x640')
-                assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).gameResolution==='360x640'")
+                page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click()
+                page.locator('[name=gameResolution]').select_option('640x360')
+                assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).gameResolution==='640x360'")
                 page.locator('.workspaces [data-layer=viewport]').click()
+                page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('360x640');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
                 page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
                 url=frame.get_attribute('src');assert url.startswith('http://127.0.0.1:') and url.endswith('?preview=1&embedded=1')
                 assert frame.get_attribute('sandbox')=='allow-scripts allow-same-origin allow-pointer-lock'
@@ -1090,7 +1091,8 @@ with tempfile.TemporaryDirectory() as tmp:
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
             assert page.locator('#gameStep').is_disabled()
-            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click();page.locator('[name=gameResolution]').select_option('360x640');page.locator('.workspaces [data-layer=viewport]').click()
+            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click();page.locator('[name=gameResolution]').select_option('640x360');page.locator('.workspaces [data-layer=viewport]').click()
+            page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('360x640');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
             def preview_state(state):
                 page.evaluate("state=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state}}));}",state)
             page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
@@ -1104,7 +1106,8 @@ with tempfile.TemporaryDirectory() as tmp:
             assert scene_path.read_bytes()==authored;assert not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
             assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled();assert page.locator('#gameStep').is_disabled()
             assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2",guid)
-            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Juego',exact=True).click();page.locator('[name=gameResolution]').select_option('auto');page.locator('.workspaces [data-layer=viewport]').click()
+            page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click();page.locator('[name=gameResolution]').select_option('auto');page.locator('.workspaces [data-layer=viewport]').click()
+            page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('auto');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
             print('Packaged Play: portrait manifest, simulated child state, authoring locked, Stop byte-identical',flush=True)
             if os.environ.get('XE_PLAY_STRESS')=='1':
                 before=scene_path.read_bytes();start=__import__('time').monotonic()

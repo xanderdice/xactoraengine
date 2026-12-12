@@ -11,9 +11,16 @@ export function isConstrainedHardware(memoryHint,cores,match='either') {
  const limitedCPU=cores>0&&cores<=CONSTRAINED_LOGICAL_CORES;
  return match==='both' ? limitedMemory&&limitedCPU : limitedMemory||limitedCPU;
 }
-const profiles=['auto','performance','balanced','realistic','manual'];
+export const qualityProfiles=Object.freeze(['performance','balanced','realistic','auto','manual']);
+export const subsystemQualityProfiles=Object.freeze([...qualityProfiles,'global']);
+export function resolveQualityPreset(preset,policy){
+ if(!subsystemQualityProfiles.includes(preset))throw Error('Invalid subsystem quality preset');
+ if(preset==='global')return policy?.plan.animationPreset??resourcePlan('auto',policy?.memoryHint).animationPreset;
+ if(preset==='auto')return resourcePlan('auto',policy?.memoryHint).animationPreset;
+ return preset;
+}
 export function resourcePlan(profile='auto',memoryHint=globalThis.navigator?.deviceMemory){
- if(!profiles.includes(profile))throw Error('Perfil de calidad inválido');
+ if(!qualityProfiles.includes(profile))throw Error('Perfil de calidad inválido');
  const known=Number.isFinite(memoryHint)&&memoryHint>0;
  const tier=known&&memoryHint<=2?'small':known&&memoryHint>=8?'large':'medium';
  const mode=profile==='auto'?(tier==='small'?'performance':'balanced'):profile==='manual'?'balanced':profile;

@@ -1,5 +1,7 @@
 # Xactora Engine 0.9.223 — Independent Selection Contexts (candidata)
 
+> Actualización normativa (11/12/2026): la copia vigente de [AGENTS.md](../AGENTS.md) fue proporcionada por el operador y tiene SHA-256 `b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b`. Es la única fuente de reglas de desarrollo. `CODING_RULES.md` fue eliminado; las referencias a ese documento y los hashes anteriores en registros históricos no son instrucciones vigentes. Leer AGENTS.md íntegro y conservarlo byte por byte. Mantener los contratos técnicos del proyecto y las puertas de aceptación vigentes. Esta revisión es exclusivamente documental y no cambia la evidencia de pruebas de la candidata original.
+
 Base .222 ZIP SHA-256 `e303a94f776344d161757621948c545b54d7f827210899c30f5e229ec60e9f73`. AGENTS.md de edición exclusiva del operador, SHA-256 `3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e`. Núcleo `src/` intacto. No nuevas dependencias, módulos productivos, formatos ni gates. Mantener checkpoint .217 y evidencias físicas originales.
 
 ## Contrato

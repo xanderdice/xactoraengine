@@ -60,7 +60,7 @@ import { textureFormat } from '../../src/gpu/textures.js';
 import { decodeHDR,half,proceduralSky } from '../../src/renderer/environment.js';
 import { xactoraengine, Script, boxGeometry, sphereGeometry, createAnimationGraph, AnimationController } from '../../src/engine.js';
 const delta=(a,b)=>{let n=0;for(let i=0;i<a.length;i++)n+=Number(a[i]!==b[i]);return n;};
-window.demoVersion='0.9.223';
+window.demoVersion='0.9.231';
 const $ = id => document.getElementById(id);
 $('auditVersion').textContent=window.demoVersion;
 const canvas = $('view');
@@ -186,8 +186,7 @@ try {
     }
     const sun = engine.createActant('Sun');
     const sunlight = sun.addComponent('light', { type: 'directional', bakeMode:'dynamic', direction: [-.4, -.9, -.2], color: [1, .86, .7], intensity: 4, castShadows: true, shadowDistance: 24, shadowCascades: 1 });
-    const ambient = engine.createActant('Ambient');
-    const ambientLight = ambient.addComponent('light', { type: 'ambient', bakeMode:'dynamic', color: [.48, .62, 1], intensity: .25 });
+    const ambientLight = engine.renderer.environment.ambient;Object.assign(ambientLight,{color:[.48,.62,1],intensity:.25});
     const light = object('Blue emitter', sphere, glow, [0, 3, 0], [.6, .6, .6]);
     const point = light.addComponent('light', { type: 'point', color: [.1, .45, 1], intensity: 75, range: 12, castShadows: false, lensFlare:true, flareIntensity:1, flareRadius:.31 });
     light.updateComponent('render', {castShadows:false,mobility:'dynamic'});

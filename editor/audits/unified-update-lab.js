@@ -78,7 +78,7 @@ async function runAll(){
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.223',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.231',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
     r.hostMemory={scope:'System-wide OS memory snapshots, outside timed windows; not browser/Worker/GPU attribution, not peak',samples:[]};
     const markHost=async phase=>{
         try{const sample=await projectRequest('auditHostMemory',{},AbortSignal.timeout(2000));if(![sample.totalBytes,sample.freeBytes,sample.usedBytes,sample.timestamp].every(Number.isSafeInteger)||sample.totalBytes<=0||sample.freeBytes<0||sample.freeBytes>sample.totalBytes||sample.usedBytes!==sample.totalBytes-sample.freeBytes)throw Error('Invalid host memory sample');r.hostMemory.samples.push({phase,status:'measured',...sample});}
@@ -512,7 +512,7 @@ $('runProductAudit').onclick=async()=>{
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine?.running,r={version:'0.9.223',mode:'product-only',passed:false};
+    const wasRunning=engine?.running,r={version:'0.9.231',mode:'product-only',passed:false};
     try{
         if(wasRunning)engine.stop();
         progress('Producto · ejecutando pruebas de proyectos, scripts, exportación y API…');
@@ -525,7 +525,7 @@ $('runProductAudit').onclick=async()=>{
 };
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.223',mode:'cpu-only',passed:false};
+    const r={version:'0.9.231',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };
@@ -570,7 +570,7 @@ try{
     engine.physics.setCharacterMove(player,direction,0);
     setScriptHz(Number($('scriptHz').value));
     engine.createActant('Sun').addComponent('light',{type:'directional',direction:[-.4,-.9,-.2],intensity:4,castShadows:true});
-    engine.createActant('Ambient').addComponent('light',{type:'ambient',intensity:.5});
+    Object.assign(engine.renderer.environment.ambient,{color:[1,1,1],intensity:.5});
     const camera=engine.createActant('Camera');camera.addComponent('camera',{fov:50,near:.1,far:100});camera.transform.setPosition(4,3,-7);camera.addComponent('cameraController',{mode:'thirdPerson',target:player.guid,distance:6,height:2.7,lookHeight:1});engine.camera=camera;
     let sample=null;
     function resetSample(){sample={time:engine.clock.unscaledTime,frames:engine.clock.frame,steps:engine.clock.fixedFrame,calls};}

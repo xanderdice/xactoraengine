@@ -1,5 +1,6 @@
 // Stable project asset IDs (metadata only; not paths or executable code).
 export const assetIdValid=id=>typeof id==='string'&&/^asset-[0-9a-f-]{36}$/.test(id);
+export const ASSET_LIMIT=256*1024*1024;
 export const LEGACY_ASSET_LIMIT=16*1024*1024;
 // Bound encoded sources before parsing or allocating GPU resources. The
 // reservation survives the read until the owning import finishes. Browser

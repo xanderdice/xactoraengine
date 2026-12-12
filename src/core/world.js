@@ -7,6 +7,7 @@ function newGuid(){
     const h=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
 }
 export const workerIdentityLimit=100000;
+export const lightTypes=Object.freeze(['directional','point','spot']);
 export const validGuid=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id)&&!['__proto__','constructor','prototype'].includes(id);
 // Tags are authored, case-sensitive labels; no frame polling or second actant registry.
 export function validateTags(values){
@@ -210,6 +211,7 @@ export class Actant {
             throw Error('Destroyed actant');
         if (this.components.has(type))
             throw Error(`Duplicate component ${type}`);
+        if(type==='light'&&data.type!==undefined&&!lightTypes.includes(data.type))throw Error('Invalid spatial light type');
         const c = { ...data, enabled: data.enabled !== false, actant: this };
         this.components.set(type, c);
         this.world.register(type, c);
@@ -224,6 +226,7 @@ export class Actant {
             throw Error(`Missing component ${type}`);
         if ('actant' in patch)
             throw Error('Cannot change component owner');
+        if(type==='light'&&Object.hasOwn(patch,'type')&&!lightTypes.includes(patch.type))throw Error('Invalid spatial light type');
         Object.assign(c, patch);
         this.world.componentDataRevision++;
         this.world.revision++;

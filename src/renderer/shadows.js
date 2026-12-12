@@ -1,3 +1,4 @@
+import {resolveQualityPreset} from '../gpu/resource-policy.js';
 import {meshPipeline} from '../gpu/vertex-layout.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES } from './fog.js';
 import { INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
@@ -6,6 +7,9 @@ import { lookAt, normalize, multiply, perspective, orthographic, frustumPlanes, 
 
 // One shared depth array, one reusable visibility scratch set per caster batch.
 export const MAX_SHADOW_VIEWS = 8;
+export const SHADOW_PROFILES=Object.freeze({performance:Object.freeze({resolution:512,maxCascades:1,maxViews:2,filter:'pcf'}),balanced:Object.freeze({resolution:1024,maxCascades:2,maxViews:6,filter:'pcf'}),realistic:Object.freeze({resolution:2048,maxCascades:3,maxViews:8,filter:'pcss'})});
+export const SHADOW_DATA_TYPE=`struct ShadowView { vp:mat4x4f, params:vec4f }
+struct ShadowData { views:array<ShadowView,${MAX_SHADOW_VIEWS}>, splits:vec4f, soft:array<vec4f,${MAX_SHADOW_VIEWS}> }`;
 const FACE_DIR = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
 const FACE_UP = [[0,1,0],[0,1,0],[0,0,-1],[0,0,1],[0,1,0],[0,1,0]];
 export function pointFace(d) {
@@ -73,8 +77,8 @@ export function directionalCascades(light,direction,camera,resolution,count,dist
 }
 // Directional PCSS: orthographic depth separation converted to penumbra texels.
 // Local lights deliberately retain the original PCF path.
-export function directionalSoftShadow(light,vp,resolution) {
-    if(light.type!=='directional'||light.shadowFilter!=='pcss')return [0,0];
+export function directionalSoftShadow(light,vp,resolution,filter=light.shadowFilter) {
+    if(light.type!=='directional'||filter!=='pcss')return [0,0];
     const angle=finite(light.shadowAngularRadius,.27,0,12)*Math.PI/180;
     const depthScale=Math.hypot(vp[2],vp[6],vp[10]);
     const widthScale=Math.hypot(vp[0],vp[4],vp[8]);
@@ -132,10 +136,15 @@ export class ShadowManager {
         this.uniform=this.resources.buffer('shadow sampling data',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
         this.sampler=this.device.createSampler({compare:'less-equal',magFilter:'linear',minFilter:'linear',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'});
     }
+    configureQuality(settings){this.qualitySettings={...settings};this.enabled=settings.enabled;this.refreshQuality();}
+    refreshQuality(){const s=this.qualitySettings;if(!s)return;const profile=resolveQualityPreset(s.qualityPreset,this.renderer.resourcePolicy);Object.assign(this,profile==='manual'?{resolution:s.resolution,maxCascades:s.maxCascades,maxViews:s.maxViews,filter:s.filter}:SHADOW_PROFILES[profile]);this.cache=s.cache;this.coarseCulling=s.coarseCulling;}
     begin(center,far,camera=null) {
         this.center=center; this.far=far;this.camera=camera;this.cascades=[]; this.pending.length=0; this.dropped=0;
         const requested=finite(this.resolution,1024,128,this.device.limits.maxTextureDimension2D);
-        this.requestedSize=2**Math.floor(Math.log2(requested));
+        // Bound the authored atlas by a fraction of the tracked resource budget.
+        const budget=this.qualitySettings&&this.renderer.resourcePolicy?.plan.trackedTarget;
+        const cap=budget?Math.max(128,Math.sqrt(budget/4/(Math.max(1,this.maxViews)*4))):requested;
+        this.requestedSize=2**Math.floor(Math.log2(Math.min(requested,cap)));
     }
     register(light,position,direction,maskBake=null) {
         if(!this.enabled || light.castShadows!==true || !(light.intensity??1) || (light.intensity??1)<0) return 0;
@@ -144,14 +153,14 @@ export class ShadowManager {
         if(this.pending.length+count>limit){this.dropped++;return 0;}
         let cascades=[];
         if(light.type==='directional'&&this.camera){
-            const requested=Math.floor(finite(light.shadowCascades,1,1,3));
+            const requested=Math.min(this.maxCascades??3,Math.floor(finite(light.shadowCascades,1,1,3)));
             cascades=directionalCascades(light,direction,this.camera,this.requestedSize,Math.min(requested,Math.floor(limit-this.pending.length)),this.distanceScale??1);
             if(cascades.length)this.cascades=cascades;
         }
         const matrices=cascades.length?cascades.map(c=>c.vp):shadowViews(light,position,direction,this.center,this.requestedSize,this.far,this.distanceScale??1);
         if(!matrices.length)return 0;
         const slot=this.pending.length+1;
-        for(let i=0;i<matrices.length;i++) this.pending.push({maskBake,directional:light.type==='directional',soft:directionalSoftShadow(light,matrices[i],this.requestedSize),key:`${light.actant.id}:${i}`,vp:matrices[i],bias:finite(light.shadowBias,this.bias,0,.05)*(cascades[i]?.biasScale??1),normalBias:finite(light.shadowNormalBias,this.normalBias,0,10),softness:finite(light.shadowSoftness,this.softness,0,4),strength:finite(light.shadowStrength,this.strength,0,1)});
+        for(let i=0;i<matrices.length;i++) this.pending.push({maskBake,directional:light.type==='directional',soft:directionalSoftShadow(light,matrices[i],this.requestedSize,this.filter&&this.filter!=='light'?this.filter:light.shadowFilter),key:`${light.actant.id}:${i}`,vp:matrices[i],bias:finite(light.shadowBias,this.bias,0,.05)*(cascades[i]?.biasScale??1),normalBias:finite(light.shadowNormalBias,this.normalBias,0,10),softness:finite(light.shadowSoftness,this.softness,0,4),strength:finite(light.shadowStrength,this.strength,0,1)});
         return slot;
     }
     allocate() {

@@ -23,7 +23,8 @@ function fail(error){failed=true;report(error);refresh();}
 async function action(fn){if(busy||failed||!game||inspectorBusy)return;inspector.close();busy=true;if(embedded)status.hidden=true;refresh();try{await fn();}catch(error){report(error);}finally{busy=false;refresh();}}
 async function pause(){await game.pause();status.textContent='Pausa';}
 async function load(name){await pause();await game.load(name);activeScene=name;scene.value=name;status.textContent='Escena lista';}
-async function play(){if(navigator.userActivation?.isActive)void unlockGameAudio().catch(report);await game.play();canvas.focus({preventScroll:true});status.textContent='En juego';}
+// Embedded Play waits for the host to delegate focus; it cannot claim it on load.
+async function play(){if(navigator.userActivation?.isActive)void unlockGameAudio().catch(report);await game.play();if(!embedded&&document.hasFocus())canvas.focus({preventScroll:true});status.textContent='En juego';}
 // Preview may auto-play without activation. The first actual input gesture
 // enables authored audio without blocking gameplay on autoplay policy.
 let unlockingAudio=null;
@@ -97,7 +98,13 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&game)refr
 window.addEventListener('message',event=>{
     if(!embedded||event.source!==parent||event.origin!==parentOrigin||event.data?.type!=='xe-preview-command')return;
     const command=event.data.command;
-    if(command==='focus'&&game?.running&&!inspector.open)canvas.focus({preventScroll:true});
+    if(command==='focus'&&game?.running&&!inspector.open&&document.hasFocus())canvas.focus({preventScroll:true});
     else if(['play','pause','step','inspect'].includes(command))$(command).click();
 });
-window.addEventListener('pagehide',event=>{if(!event.persisted){hud?.dispose();game?.dispose().catch(console.error);if(preview)fetch('/__preview/close',{method:'POST',keepalive:true}).catch(()=>{});}});
+const qualityTimer=preview?setInterval(()=>{
+    if(!game||failed||document.hidden||!game.running)return;
+    const r=game.engine.renderer,q=game.engine.quality.report(),profile=r.resourcePolicy.plan.profile,scale=q.effectiveScale,shadowSize=r.shadows.views.length?r.shadows.size:0;
+    if(embedded&&parentOrigin)parent.postMessage({type:'xe-preview-quality',profile,scale,shadowSize},parentOrigin);
+    else{const output=$('previewQuality');output.hidden=false;output.value=`${profile} · ${Math.round(scale*100)}% · ${shadowSize?shadowSize+'²':'—'}`;}
+},500):null;
+window.addEventListener('pagehide',event=>{if(!event.persisted){if(qualityTimer!==null)clearInterval(qualityTimer);hud?.dispose();game?.dispose().catch(console.error);if(preview)fetch('/__preview/close',{method:'POST',keepalive:true}).catch(()=>{});}});

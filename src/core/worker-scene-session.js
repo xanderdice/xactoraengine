@@ -1,3 +1,4 @@
+import {applySceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
 import {SimulationWorker} from './simulation-worker.js';
 import {createWorkerScenePresentation} from './scene.js';
 import {validGuid} from './world.js';
@@ -7,14 +8,16 @@ import {validGuid} from './world.js';
 export class WorkerSceneSession {
     static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,runtimePolicy=engine.clock.runtimePolicy??'continuity'}={}){
         let projection,client,session,physicsAdmission;
+        const settings=sceneSettings(scene.settings);if(engine.renderer?.environment)validateSceneSettingsAssets(settings,assets);
         try{
             if(deferredPrefabs.length&&typeof preparePrefab!=='function')throw Error('Deferred prefab loader required');
             projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses,remoteAudio,prefabs,deferredPrefabs});
             const clock=engine.clock,renderer=engine.renderer;
             physicsAdmission=renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0));
-            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:physicsAdmission?{...projection.simulationOptions,parallelContactAdmission:physicsAdmission}:projection.simulationOptions});
+            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:physicsAdmission?{...projection.simulationOptions,parallelContactAdmission:physicsAdmission}:projection.simulationOptions});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
-            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;
+            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.settingsAssets=assets;
+            if(scene.settings)applySceneSettings(engine,settings,assets);
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             return session;
@@ -120,6 +123,7 @@ export class WorkerSceneSession {
         }
         this.physicsParallel=state.physicsParallel??null;if(input)this.inputSamples++;
         if(state.prefabRequest!==undefined)this.beginPrefabLoad(state.prefabRequest);
+        if(state.settings)applySceneSettings(engine,state.settings,this.settingsAssets);
         this.retiredMirrors+=this.projection.reconcileTopology(state,{onRemove:a=>{engine.audio.cancelPendingClip(a);engine.audio.stop(a);},onError:error=>this.fault(error)});
         this.topologyRevisions=state.topologyRevision;
         if(this.projection.applyAudio){

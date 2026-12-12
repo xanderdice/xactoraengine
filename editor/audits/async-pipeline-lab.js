@@ -18,7 +18,7 @@ try{
     box('Hand marker',mirrors[1],[0,0,0],[.25,.25,.25],[1,.65,.2,1]);
     box('Blade',mirrors[2],[.35,0,0],[.7,.12,.15],[.85,.9,1,1]);
     engine.createActant('Sun').addComponent('light',{type:'directional',direction:[-.4,-.9,-.2],intensity:4});
-    engine.createActant('Ambient').addComponent('light',{type:'ambient',intensity:.5});
+    Object.assign(engine.renderer.environment.ambient,{color:[1,1,1],intensity:.5});
     const camera=engine.createActant('Camera');camera.addComponent('camera',{fov:50,near:.1,far:200});camera.transform.setPosition(0,4,-8);camera.addComponent('cameraController',{mode:'thirdPerson',target:mirrors[0].guid,distance:8,height:4,lookHeight:1});
     client=await SimulationWorker.open(new URL('./async-simulation-fixture.js',import.meta.url),{startPaused:true});
     if(disposed){client.dispose();throw Error("Lab closed");}

@@ -1,3 +1,4 @@
+import {applySceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
 import { instantiateScene, sceneActantCount, sceneLimits, runtimePrefabEntries, runtimePrefabSelection, validateRuntimePrefab } from './scene.js';
 import { readAssetBytes } from '../assets/asset-input.js';
 
@@ -6,6 +7,8 @@ import { readAssetBytes } from '../assets/asset-input.js';
 export class SceneManager {
     #roots=new Set();
     #assets=new WeakMap();
+    #settings=new WeakMap();
+    #settingsRevision=0;
     #pending=null;
     #busy=false;
     #disposed=false;
@@ -17,6 +20,16 @@ export class SceneManager {
     #prefabFailures=null;
     constructor(engine){this.engine=engine;}
     get current(){if(this.#current?.destroyed)this.#forget(this.#current);return this.#current;}
+    get settings(){return sceneSettings(this.#settings.get(this.current));}
+    get settingsRevision(){return this.#settingsRevision;}
+    // Settings changes are explicit, not detected by scanning properties each step.
+    configureSettings(input){
+        this.#requireIdle();const root=this.current;if(!root)throw Error('No managed scene');
+        const next=sceneSettings(input),previous=this.#settings.get(root);
+        if(!this.engine.renderer?.environment&&next.environment.background.asset&&next.environment.background.asset!==previous.environment.background.asset)throw Error('Worker cannot load a new HDR asset');
+        if(JSON.stringify(next)===JSON.stringify(previous))return this.settings;
+        applySceneSettings(this.engine,next,this.#assets.get(root));this.#settings.set(root,next);this.#settingsRevision++;return this.settings;
+    }
     get loaded(){
         const live=[];
         for(const root of this.#roots){if(root.destroyed)this.#roots.delete(root);else live.push(root);}
@@ -115,6 +128,7 @@ export class SceneManager {
     cancelLoad(){this.#pending?.abort();}
     #commit(document,{assets=new Map(),additive=false,activateCamera=!additive,prepareScripts=false,validateGameplay=false,requireCamera=false}={}){
         const engine=this.engine,old=this.loaded;
+        const settings=sceneSettings(document.settings);if(engine.renderer?.environment)validateSceneSettingsAssets(settings,assets);
         const remaining=additive?old.reduce((n,root)=>n+sceneActantCount(root),0):0;
         const maxActants=sceneLimits.maxActants-remaining;
         if(maxActants<1)throw Error('Managed scene actant budget exhausted');
@@ -127,7 +141,8 @@ export class SceneManager {
             if(prepareScripts)engine.scripts.prepare(next);
         }
         catch(error){next.destroy();throw error;}
-        this.#roots.add(next);this.#assets.set(next,assets);this.#current=next;
+        try{applySceneSettings(engine,settings,assets);}catch(error){next.destroy();throw error;}
+        this.#roots.add(next);this.#assets.set(next,assets);this.#settings.set(next,settings);this.#settingsRevision++;this.#current=next;
         next.onDestroy(()=>{
             this.#forget(next);
             if(!this.#busy&&engine.camera?.destroyed)engine.camera=this.#current?this.#cameraIn(this.#current):null;
@@ -147,7 +162,7 @@ export class SceneManager {
     }
     #forget(root){
         this.#roots.delete(root);this.#assets.delete(root);
-        if(this.#current===root)this.#current=this.loaded.at(-1)??null;
+        if(this.#current===root){this.#current=this.loaded.at(-1)??null;this.#settingsRevision++;if(!this.#busy&&!this.#disposed)applySceneSettings(this.engine,this.#settings.get(this.#current),this.#assets.get(this.#current));}
     }
     #remove(root){
         const engine=this.engine;
@@ -163,14 +178,14 @@ export class SceneManager {
     unload(root=this.current){
         this.#requireIdle();if(!this.#roots.has(root))return false;
         this.#busy=true;
-        try{this.#remove(root);if(!this.engine.camera?.active&&this.current)this.engine.camera=this.#cameraIn(this.current);return true;}
+        try{this.#remove(root);if(this.current)applySceneSettings(this.engine,this.#settings.get(this.current),this.#assets.get(this.current));else applySceneSettings(this.engine);if(!this.engine.camera?.active&&this.current)this.engine.camera=this.#cameraIn(this.current);return true;}
         finally{this.#busy=false;}
     }
     clear(){
         if(this.#busy)throw Error('Scene operation in progress');
         this.cancelLoad();this.#busy=true;
         const errors=[];
-        try{for(const root of this.#roots){try{this.#remove(root);}catch(error){errors.push(error);}}}
+        try{for(const root of this.#roots){try{this.#remove(root);}catch(error){errors.push(error);}}if(!this.#disposed)applySceneSettings(this.engine);}
         finally{this.#busy=false;}
         if(errors.length)throw new AggregateError(errors,'Scene disposal failed');
     }

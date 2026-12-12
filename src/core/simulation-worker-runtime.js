@@ -30,7 +30,7 @@ function usesLocalMatrix(a){
 // No GPU objects, DOM or editor privileges cross it.
 export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     let engine,targets,metrics,poseTargets=[],morphTargets=[],snapshotFloats=0,sceneShape,sceneRevision,sceneDataRevision,localMatrices,timer=null,paused=true,closed=false,initializing=false,fault=null,interpolatePoses=false,combinedInterpolation=false,poseEpoch=0,visualMatrixOffset=0,audioActors=[],audioByActor=new Map(),audioSequence=0,sceneRoot,topologyRevision=0,topologyDirty=false,prefabRequest=null,workerRenderCount=0,workerModelNodes=0;
-    let recoveryChannel=null;
+    let recoveryChannel=null,settingsRevision=-1;
     // Fixed-size rolling timing window; no per-step allocations or sorts.
     const stepSamples=new Float64Array(STEP_TIMING_WINDOW),stepScratch=new Float64Array(STEP_TIMING_WINDOW);
     let stepCount=0,stepSum=0,stepP95=null,stepP95At=0;
@@ -85,6 +85,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         if(!sceneShape)return {};
         const state={topologyRevision,...(topologyDirty?{targets:describeTargets(),poses:[],morphs:[],...describePoses(),...describeMorphs()}: {})};
         topologyDirty=false;
+        if(settingsRevision!==engine.scenes.settingsRevision){state.settings=engine.scenes.settings;settingsRevision=engine.scenes.settingsRevision;}
         return state;
     }
     function validateDynamicTopology(){
@@ -349,6 +350,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                     world,
                     root:world.root,
                     clock,
+                    scriptHz:message.clock?.scriptHz,
                     physics:new Physics(world,{autoSleep:clock.bestEffort}),
                     animation:new AnimationSystem(world),
                     camera:null,
@@ -394,7 +396,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                             prefabRequest=id;
                         }});
                     }
-                    engine.scenes.load(message.scene,{assets,prepareScripts:true,validateGameplay:true});
+                    engine.scenes.load(message.scene,{assets,prepareScripts:true,validateGameplay:true});settingsRevision=engine.scenes.settingsRevision;
                     targets=[...world.actants.values()].filter(a=>a!==world.root);
                     poseActors=targets.filter(a=>a.getComponent('animator'));
                     if(engine.remoteAudio){

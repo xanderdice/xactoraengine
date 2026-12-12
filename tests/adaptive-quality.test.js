@@ -24,3 +24,11 @@ test('best-effort light start and CPU pressure change visual workload, not autho
  for(let i=0;i<180;i++){const now=9000+i*100;r.profiler.sample={frame:r.renderSerial,timestamp:now,gpuMs:3};q.render(null,{now,timing:{workerStepP95Ms:2}});if(i<179)assert.equal(q.policy.level,4);}
  assert.equal(q.policy.level,3);
 });
+
+test('authored resolution and adaptive resolution floor are independent from shadow adaptation',()=>{
+ const r=make();r.resolutionScale=.8;
+ assert.equal(qualityPlan(r,4,{adaptResolution:false}).scale,.8);
+ assert.equal(qualityPlan(r,4,{minResolutionScale:.65}).scale,.65);
+ assert.equal(qualityPlan(r,4,{adaptResolution:false}).shadowResolution,256);
+ r.resolutionScale=.5;assert.equal(qualityPlan(r,4,{minResolutionScale:.65}).scale,.5);
+});

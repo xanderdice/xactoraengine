@@ -1,6 +1,7 @@
 /* PCSE / Scenvex palette, adapted from public/css/style.css and style-matrix.css.
    Keep the original ice HUD tokens, compact controls, thin frames and
-   menu styling. Layered theme-colored CSS glow; no fullscreen bloom/filter layers or animations. */
+   menu styling. Layered theme-colored CSS glow and short interaction-driven FUI motion;
+   no fullscreen bloom layers or continuous animations. */
 :root {
     color-scheme: dark;
     --ice: 143, 216, 232;
@@ -22,6 +23,9 @@
     --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace;
     --row: 2.1rem;
     --radius: 2px;
+    --ui-motion-fast: 100ms;
+    --ui-motion-open: 160ms;
+    --ui-motion-ease: cubic-bezier(.2,.7,.2,1);
     --bg: var(--bg-0);
     --panel: var(--bg-1);
     --head: var(--bg-2);
@@ -86,7 +90,7 @@ button,.button {
     cursor:pointer;
     white-space:nowrap;
 }
-button:hover,.button:hover {
+button:not(:disabled):hover,.button:hover {
     border-color:var(--accent);
     color:var(--text-hot);
 }
@@ -264,12 +268,11 @@ button.active,button[aria-pressed=true],button:focus-visible { box-shadow:inset 
     border:1px solid var(--line-hot);
     border-radius:0;
     opacity:.45;
-    transition:opacity 120ms ease-out;
+    transition:opacity var(--ui-motion-fast) var(--ui-motion-ease);
     box-shadow:0 0 9px var(--glow-soft);
 }
 .view-stats:hover,.view-stats:focus-within { opacity:1; }
 @media(hover:none) { .view-stats { opacity:1; } }
-@media(prefers-reduced-motion:reduce) { .view-stats { transition:none; } }
 .view-stats dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.25rem .5rem; width:100%; margin:0; }
 .fps-value { display:flex; align-items:center; justify-content:flex-end; gap:.25rem; }
 #closeStats { min-width:1rem; min-height:1rem; width:1rem; height:1rem; padding:0; --icon-size:.75rem; }
@@ -376,8 +379,8 @@ button.active,button[aria-pressed=true],button:focus-visible { box-shadow:inset 
     list-style:none;
 }
 .component summary.component-heading::-webkit-details-marker { display:none; }
-.component summary.component-heading::before { content:'▸'; flex:none; }
-.component[open] > summary.component-heading::before { content:'▾'; }
+.component summary.component-heading::before { content:'▸'; flex:none; transform:rotate(0deg); transition:transform var(--ui-motion-fast) var(--ui-motion-ease); }
+.component[open] > summary.component-heading::before { transform:rotate(90deg); }
 .component-body {
     display:grid;
     gap:6px;
@@ -908,9 +911,42 @@ body:has(#viewport[data-game]:not([data-game="editing"])) > header,
 #inspector [data-property-state="pinned"] { border:1px solid var(--line); color:var(--text-hot); }
 #inspector [data-property-state]:not(:disabled):hover,
 #inspector [data-property-state]:not(:disabled):focus { border-color:var(--accent); opacity:1; }
-#inspector input[type=checkbox]:indeterminate::before { left:50%; right:auto; transform:translate(-50%,-50%); }
 #inspector input[data-property-state]:not([type=checkbox],[type=color]):not(:disabled) { cursor:text; }
 #inspector select[data-property-state]:not(:disabled) { cursor:pointer; }
 #inspector :is(input,select,textarea,button):disabled,
 #inspector .disabled-property { opacity:.35; border-color:transparent; border-style:solid; background:transparent; color:var(--muted); box-shadow:none; cursor:not-allowed; outline:none; }
 #inspector .inline-property:has(:disabled) > .property-clear { display:none; }
+
+/* FUI feedback: only small interactive surfaces repaint. Never animate layout,
+   viewport content, virtualized lists as a whole, or the editor's existing glow. */
+:is(button:not(:disabled),.button,.menu > summary,.component > summary,
+    input:not([type=checkbox],[type=range],:disabled),select:not(:disabled),
+    .dropdown > a) {
+    transition:background-color var(--ui-motion-fast) var(--ui-motion-ease),
+        border-color var(--ui-motion-fast) var(--ui-motion-ease),
+        color var(--ui-motion-fast) var(--ui-motion-ease);
+}
+.component > summary:is(:hover,:focus-visible) { background-color:var(--bg-3); color:var(--text-hot); }
+button:not(:disabled):active,.button:active { background-color:rgba(var(--ice),.22); }
+.tree-row { transition:background-color var(--ui-motion-fast) var(--ui-motion-ease); }
+/* A focused panel's existing header becomes the status accent, not a new overlay. */
+#viewport[data-game="editing"] :is(#panelactant,#panelatributes,#assetPanel) > .panel-head {
+    transition:border-color var(--ui-motion-fast) var(--ui-motion-ease);
+}
+#viewport[data-game="editing"] :is(#panelactant,#panelatributes,#assetPanel):focus-within > .panel-head {
+    border-bottom-color:var(--accent);
+}
+@media (prefers-reduced-motion:no-preference) {
+    @keyframes fui-reveal { from { opacity:.55; } to { opacity:1; } }
+    .menu[open] > .dropdown,dialog[open],#gameDestinationMenu:popover-open,
+    .hierarchy-menu-panel,#hierarchySearchOptions:not([hidden]) {
+        animation:fui-reveal var(--ui-motion-open) var(--ui-motion-ease);
+    }
+}
+@media (prefers-reduced-motion:reduce) {
+    :root { --ui-motion-fast:0ms; --ui-motion-open:0ms; }
+}
+
+[data-icon="fog"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M3%208h18M5%2012h14M3%2016h18%22%2F%3E%3C%2Fsvg%3E"); }
+[data-icon="weather"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%2017a4%204%200%201%201%201-7%206%206%200%200%201%2011%202%203%203%200%200%201%200%206H6M4%204l2%202M10%202v3%22%2F%3E%3C%2Fsvg%3E"); }
+[data-icon="wind"] { --icon:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22white%22%20stroke-width%3D%221.6%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M3%208h13a3%203%200%201%200-3-3M3%2012h17a2%202%200%201%201-2%202M5%2016h8a3%203%200%201%201-3%203%22%2F%3E%3C%2Fsvg%3E"); }

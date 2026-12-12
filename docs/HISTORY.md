@@ -2,7 +2,7 @@
 
 El ZIP separado `xactora-documentacion-historica-hasta-0.9.183.zip` contiene una copia exacta de README, CHANGELOG, AGENTS y **todos** los documentos `docs/` originales de .183, con manifiesto SHA-256. Extraerlo en un directorio independiente, no sobre la distribución activa. No se necesita para ejecutar Unified Update.
 
-Los siguientes documentos de continuidad se trasladaron al archivo con su ruta original. Los contratos técnicos y notas del editor que documentan funcionalidades permanecen en `docs/`; prevalecen los contratos vigentes. Para continuar usar [continuidad vigente](CONTINUITY_09184.md), [roadmap](ROADMAP_1_0.md), [reglas](CODING_RULES.md) y AGENTS.md.
+Los siguientes documentos de continuidad se trasladaron al archivo con su ruta original. Los contratos técnicos y notas del editor que documentan funcionalidades permanecen en `docs/`; prevalecen los contratos vigentes. Para continuar usar [continuidad vigente](CONTINUITY_09223.md), [roadmap](ROADMAP_1_0.md) y [AGENTS.md](../AGENTS.md), única fuente normativa. Las menciones históricas a las reglas retiradas y sus hashes se conservan únicamente como evidencia de su época.
 
 SHA-256 del archivo: `a5d248f83e5c14e04258c3fbcc3fa6ec919c8829f3cdc99dba7e344f649f27f4`.
 

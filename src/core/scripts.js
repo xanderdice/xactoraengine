@@ -131,7 +131,7 @@ export class ScriptSystem {
                 catch(error){throw scriptFailure(entry,c.actant,'constructor',error);}
                 const updates = typeof instance.onUpdate === 'function';
                 if(['initialize','fixedUpdate','update','postUpdate','destroy'].some(name=>typeof instance[name]==='function'))throw Error('Legacy script callbacks unsupported; use onInitialize, onUpdate and onDestroy');
-                const hz = entry.type.updateHz;
+                const hz = entry.type.updateHz??(updates?this.engine.scriptHz:undefined);
                 if (hz !== undefined && (!updates || !Number.isFinite(hz) || hz <= 0 || hz > 1 / this.engine.clock.step + 1e-9)) throw Error('Invalid unified script updateHz');
                 const record = { entry, component: c, actant: c.actant, instance, updates, interval: hz === undefined ? 0 : 1/hz, elapsed: 0, phase: 0, dt: 0, initialized: false, active: false };
                 Object.defineProperty(instance, 'dt', { get: () => record.dt, enumerable: false });

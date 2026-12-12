@@ -358,3 +358,18 @@ test('packaged Worker reports script file, Actant GUID and failing callback',asy
     try{await assert.rejects(game.step(),error=>error.message.includes('Faulty.js')&&error.message.includes('Fault Actor')&&error.message.includes(doc.root)&&error.message.includes('onUpdate')&&error.message.includes('runtime failure oracle'));}
     finally{await game.dispose();await h.engine.audio.dispose();}
 });
+
+test('project runtime settings persist independently and are inherited by packaging',async t=>{
+    const {p,call}=await fixture(t);
+    const requested={quality:'realistic',fps:120,physicsHz:60,scriptHz:30,resolution:[640,360],adaptiveQuality:false,adaptResolution:false,resolutionScale:.8,minResolutionScale:.55};
+    const info=await call('projectSettings',{settings:{gameSettings:requested}});
+    assert.deepEqual(info.gameSettings,{...requested,touch:true});
+    await assert.rejects(call('projectSettings',{settings:{gameSettings:{quality:'global'}}}),/Perfil/);
+    await assert.rejects(call('projectSettings',{settings:{gameSettings:{scriptHz:120}}}),/timing/);
+    await assert.rejects(call('projectSettings',{settings:{gameSettings:{minResolutionScale:.9}}}),/interval/);
+    await call('projectSettings',{settings:{gameSettings:{fps:30}}});
+    const saved=await call('projectInfo');assert.deepEqual(saved.gameSettings,{...requested,fps:30,touch:true});
+    const result=await call('gameExport',{name:'ProjectDefaults',startScene:'Main.json',scenes:['Main.json']});
+    assert.deepEqual(JSON.parse(await readFile(join(result.path,'game.json'))).settings,saved.gameSettings);
+    assert.deepEqual(JSON.parse(await readFile(join(p.path,'Game.xac'))).gameSettings,saved.gameSettings);
+});

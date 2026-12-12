@@ -72,20 +72,21 @@ export class QualityPolicy {
   const old=this.level;this.level=next;this.lastChange=now;this.reset();return {from:old,to:next,source,ms,budget,now};
  }
 }
-export function qualityPlan(renderer,level,{adaptPost=true,adaptShadows=true,adaptLOD=true,bestEffort=false}={}){
+export function qualityPlan(renderer,level,{adaptPost=true,adaptShadows=true,adaptLOD=true,adaptResolution=true,minResolutionScale=MIN_RESOLUTION_SCALE,bestEffort=false}={}){
  const tier=QUALITY_LEVELS[level];if(!tier)throw Error('Nivel de calidad inválido');
  const post=renderer.postprocessing,changes=[];
  if(adaptPost&&tier.postLow&&post?.enabled!==false)for(const name of ['ao','bloom','streak','aa']){
   const effect=post?.[name];if(effect?.enabled&&effect.preset!=='manual'&&effect.quality==='high')changes.push(name);
  }
  const scale=bestEffort&&level>=LIGHT_QUALITY_LEVEL?(level===LIGHT_QUALITY_LEVEL?LIGHT_RESOLUTION_SCALE:MIN_BEST_EFFORT_RESOLUTION_SCALE):tier.scale;
- return {scale:Math.min(renderer.resolutionScale,Math.max(MIN_RESOLUTION_SCALE,renderer.resolutionScale*scale)),...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?tier.lod:null,postLow:changes};
+ return {scale:adaptResolution?Math.min(renderer.resolutionScale,Math.max(minResolutionScale,renderer.resolutionScale*scale)):renderer.resolutionScale,...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?tier.lod:null,postLow:changes};
 }
 export class AdaptiveQuality {
- constructor(renderer){this.r=renderer;this.policy=new QualityPolicy();this.enabled=false;this.targetFPS=DEFAULT_PRESENTATION_FPS;this.adaptPost=true;this.adaptShadows=true;this.adaptLOD=true;this.bestEffort=false;this.suspended=0;this.transitions=[];this.signature=[];this.resetSampling();}
- configure({enabled=this.enabled,targetFPS=this.targetFPS,adaptPost=this.adaptPost,adaptShadows=this.adaptShadows,adaptLOD=this.adaptLOD,bestEffort=this.bestEffort,lightStart=false}={}){
+ constructor(renderer){this.r=renderer;this.policy=new QualityPolicy();this.enabled=false;this.targetFPS=DEFAULT_PRESENTATION_FPS;this.adaptPost=true;this.adaptShadows=true;this.adaptLOD=true;this.adaptResolution=true;this.minResolutionScale=MIN_RESOLUTION_SCALE;this.bestEffort=false;this.suspended=0;this.transitions=[];this.signature=[];this.resetSampling();}
+ configure({enabled=this.enabled,targetFPS=this.targetFPS,adaptPost=this.adaptPost,adaptShadows=this.adaptShadows,adaptLOD=this.adaptLOD,adaptResolution=this.adaptResolution,minResolutionScale=this.minResolutionScale,bestEffort=this.bestEffort,lightStart=false}={}){
   if(!valid(targetFPS)||targetFPS>MAX_TARGET_FPS||targetFPS<MIN_TARGET_FPS)throw Error('Objetivo de FPS: 15–240');
-  this.enabled=!!enabled;this.targetFPS=targetFPS;this.adaptPost=!!adaptPost;this.adaptShadows=!!adaptShadows;this.adaptLOD=!!adaptLOD;
+  if(!Number.isFinite(minResolutionScale)||minResolutionScale<MIN_RESOLUTION_SCALE||minResolutionScale>1)throw Error('Invalid minimum resolution scale');
+  this.enabled=!!enabled;this.targetFPS=targetFPS;this.adaptPost=!!adaptPost;this.adaptShadows=!!adaptShadows;this.adaptLOD=!!adaptLOD;this.adaptResolution=!!adaptResolution;this.minResolutionScale=minResolutionScale;
   this.bestEffort=!!bestEffort;this.policy.level=this.enabled&&this.bestEffort&&lightStart?LIGHT_QUALITY_LEVEL:BASE_QUALITY_LEVEL;this.effectiveTargetFPS=this.targetFPS;this.policy.lastChange=-Infinity;this.transitions=[];this.resetSampling();return this;
  }
  resetSampling(){this.policy.reset();this.headroomFrames=0;this.minFrame=this.r.renderSerial+1;this.lastFrame=-1;this.nextFallback=0;this.fallback=[];this.signatureValid=false;this.lastSource=null;this.lastMs=null;}

@@ -45,6 +45,7 @@ Aplicar estos principios pragmáticamente, sin convertirlos en sobreingeniería.
 
 Consultar y obtener autorización explícita ANTES de:
 
+- Si no sabes como resolver, no inventes y consulta al operador.
 - Incorporar librerías, frameworks, paquetes o dependencias externas.
 - Agregar servicios, APIs externas o infraestructura.
 - Cambiar lenguajes, tecnologías o herramientas.

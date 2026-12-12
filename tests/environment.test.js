@@ -145,3 +145,9 @@ test('GPU profiler exposes completion for the exact asynchronous frame and repor
  assert.equal(p.pending,false);assert.equal(p.sample.frame,7);assert.equal(p.sample.gpuMs,2);assert.equal(unmapped,1);
  p.read.mapAsync=()=>Promise.reject(Error('test map failure'));p.submitted({labels:['opaque'],frame:8,now:6});await p.completion;assert.equal(p.pending,false);assert.equal(p.error,'test map failure');assert.equal(p.sample.frame,7);
 });
+
+test('IBL profile inheritance and roughness-preserving derivative selection',async()=>{
+ const {iblSize,selectIBLCube}=await import('../src/renderer/environment.js');const {ResourcePolicy}=await import('../src/gpu/resource-policy.js');
+ const policy=new ResourcePolicy({bytes:0},4);policy.configure('performance');assert.equal(iblSize('global',policy),32);policy.configure('realistic');assert.equal(iblSize('global',policy),128);assert.equal(iblSize('balanced',policy),64);assert.equal(iblSize('manual',policy,32),32);assert.throws(()=>iblSize('manual',policy,48));
+ const cube=bakeCube(()=>[4,2,1],8,8);for(const size of [2,4,8]){const result=selectIBLCube(cube,size);assert.deepEqual(result,bakeCube(()=>[4,2,1],size,8));}assert.equal(selectIBLCube(cube,8),cube);
+});

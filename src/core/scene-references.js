@@ -20,6 +20,7 @@ export function referencedAssets(document,{includeAudio=true,includeScripts=true
         if(includeAudio){const audio=flat?components?.audioSource:components?.find(c=>c.type==='audioSource')?.data;if(audio?.clip)audioIds.add(audio.clip);}
         if(includeScripts){const script=flat?components?.script:components?.find(c=>c.type==='script')?.data;for(const binding of scriptBindings(script))scriptIds.add(binding.asset);}
     }
+    if(document.settings?.environment?.background?.asset)ids.add(document.settings.environment.background.asset);
     for(const group of [renderIds,audioIds,scriptIds])for(const id of group)ids.add(id);
     return ids;
 }

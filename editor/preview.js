@@ -58,7 +58,7 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
     if(residentKind!==undefined&&!['mesh','material'].includes(residentKind))throw Error('Invalid resident preview kind');
     const {dir,zoom}=previewView(view);
     const engine=resources.engine,r=engine.renderer,d=engine.device,owned=r.resources,retained=new Set(resources.loaded.keys()),size=PREVIEW_SIZE,row=Math.ceil(size*4/256)*256;
-    const previous={running:engine.running,sceneEnabled:sceneRoot.enabled,gizmos:gizmos.enabled,post:r.postprocessing.enabled,background:r.environment.background,weather:r.environment.weather.enabled,fog:r.fog,clear:r.clearColor,tonemap:r.tonemap,exposure:r.exposure,debug:r.lod.debug};
+    const previous={running:engine.running,sceneEnabled:sceneRoot.enabled,gizmos:gizmos.enabled,post:r.postprocessing.enabled,background:r.environment.background,ambient:r.environment.ambient,weather:r.environment.weather.enabled,fog:r.fog,clear:r.clearColor,tonemap:r.tonemap,exposure:r.exposure,debug:r.lod.debug};
     let group,modelRoot,modelEnabled,output,staging,pixels,scope=false,isolated=false,metrics,animationSnapshot;
     const begin=performance.now();let loadMs;
     try{
@@ -71,7 +71,7 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
         if(engine.disposed||engine.deviceLoss)throw Error('Editor closed');
         if(!/^(rgba8unorm|bgra8unorm)(-srgb)?$/.test(r.format))throw Error('Unsupported preview output format');
         engine.stop();isolated=true;sceneRoot.setEnabled(false);gizmos.enabled=false;
-        r.postprocessing.enabled=false;r.environment.background=false;r.environment.weather.enabled=false;r.fog={...r.fog,enabled:false};r.clearColor=[.035,.04,.05,1];r.tonemap='neutral';r.exposure=1;r.lod.debug=false;
+        r.postprocessing.enabled=false;r.environment.background=false;r.environment.ambient={color:[1,1,1],intensity:.55};r.environment.weather.enabled=false;r.fog={...r.fog,enabled:false};r.clearColor=[.035,.04,.05,1];r.tonemap='neutral';r.exposure=1;r.lod.debug=false;
         group=engine.createActant('Asset preview');
         let subject=group;
         if(residentKind){
@@ -96,7 +96,7 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
         const {center,radius}=previewBounds(subject,animation),camera=engine.createActant('Preview camera');group.addChild(camera);
         const fov=40,distance=radius/Math.sin(fov*Math.PI/360)*1.1/zoom;
         camera.transform.setPosition(...center.map((v,i)=>v+dir[i]*distance));camera.addComponent('camera',{target:center,fov,near:Math.max(.0001,distance-radius*1.2),far:distance+radius*2});
-        for(const [type,direction,intensity] of [['ambient',[0,0,1],.55],['directional',[.5,-.7,.5],3]]){
+        for(const [type,direction,intensity] of [['directional',[.5,-.7,.5],3]]){
             const light=engine.createActant('Preview '+type);group.addChild(light);light.addComponent('light',{type,direction,intensity,color:[1,1,1],castShadows:false});
         }
         d.pushErrorScope('validation');scope=true;
@@ -118,7 +118,7 @@ export async function previewAsset3D(resources,id,sceneRoot,gizmos,{signal,mesh=
             }
         }finally{
             if(isolated){
-                sceneRoot.setEnabled(previous.sceneEnabled);gizmos.enabled=previous.gizmos;r.postprocessing.enabled=previous.post;r.environment.background=previous.background;r.environment.weather.enabled=previous.weather;r.fog=previous.fog;r.clearColor=previous.clear;r.tonemap=previous.tonemap;r.exposure=previous.exposure;r.lod.debug=previous.debug;
+                sceneRoot.setEnabled(previous.sceneEnabled);gizmos.enabled=previous.gizmos;r.postprocessing.enabled=previous.post;r.environment.background=previous.background;r.environment.ambient=previous.ambient;r.environment.weather.enabled=previous.weather;r.fog=previous.fog;r.clearColor=previous.clear;r.tonemap=previous.tonemap;r.exposure=previous.exposure;r.lod.debug=previous.debug;
                 if(!engine.disposed&&!engine.deviceLoss){
                     try{if(engine.camera?.active)r.render(engine.camera);}finally{if(previous.running)engine.startPreview();}
                 }

@@ -1,5 +1,6 @@
 // UI labels only; actant names, paths, code and authored data are never translated.
 const en={
+'HDR: seleccioná un asset .hdr para aplicar el fondo.':'HDR: select an .hdr asset to apply the background.',
 'Materiales':'Materials','Vista previa no disponible':'Preview unavailable',
 'Valor predeterminado (heredado)':'Default value (inherited)','Valor heredado · la política de simulación puede habilitar reposo automático':'Inherited value · simulation policy may enable automatic sleeping','Sin definir':'Unset','Quitar valor fijado':'Clear authored value','Propiedad no disponible en el modo actual':'Property unavailable in the current mode','Nombre del cursor reservado':'Reserved cursor name','Iconos de escena deshabilitados':'Scene icons disabled',
 

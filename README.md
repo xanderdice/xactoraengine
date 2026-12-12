@@ -8,6 +8,40 @@ Motor 3D y editor visual para crear juegos y experiencias interactivas en la web
 
 Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni una certificación de calidad AAA o rendimiento móvil. La versión de distribución está en [`package.json`](package.json). Las capacidades de runtime descritas aquí no implican que todas estén expuestas como controles de autoría en el editor.
 
+Actualización normativa del 11/12/2026 por decisión expresa del operador: [AGENTS.md](AGENTS.md) es la única fuente normativa de reglas de desarrollo; `docs/CODING_RULES.md` fue retirado por obsoleto. Los contratos técnicos vigentes siguen aplicándose. Las referencias y hashes anteriores en documentos históricos describen sus versiones originales y no constituyen instrucciones vigentes.
+
+## 0.9.231 — Play Focus Delegation (candidata)
+
+El preview integrado espera la delegación de foco desde el editor tras entrar en playing; no solicita foco autónomamente al cargar ni reanudar. El host sólo delega si su documento tiene foco y el iframe es su elemento activo; el hijo valida origen, emisor y foco de documento. Conserva el sandbox y la Permissions Policy. [Continuidad](docs/CONTINUITY_09231.md).
+
+## 0.9.230 — Project Settings, Shadows & Volumetric Lighting (candidata)
+
+El nodo de proyecto expone `runtime` y `quality`, persistidos en `.xac` y utilizados por Play y publicación. Las preferencias Viewport son personales e independientes. La escena agrupa IBL, sombras, GI, volumétricas y lightmapping bajo lighting; conserva postprocesamiento y demás ajustes. Sombras: perfiles comunes, límites de resolución/vistas/cascadas, PCF/PCSS, caché y culling. Volumétricas experimentales: integración reducida de in-scattering, profundidad y atlas de sombras existentes, participación por light, desactivadas por defecto. Diagnóstico de calidad solicitada, escala efectiva y sombras en Play. Sin certificación WGSL/WebGPU física. [Continuidad](docs/CONTINUITY_09230.md).
+
+## 0.9.229 — GI Diagnostics & Post Effects (candidata)
+
+Inspector de escena: todos los efectos post nativos con controles persistentes y perfiles comunes; LUT nativas, todavía sin importación .cube persistente de escena. GI experimental: intensidad hasta 4, valor inicial 1 en configuraciones nuevas, atenuación espacial lineal, filtrado con normalización acotada y vista `debug` del rebote aislado. No agrega muestras ni pases. Sin certificación física. [Continuidad](docs/CONTINUITY_09229.md).
+
+## 0.9.228 — Lighting Profiles & Experimental GI (candidata)
+
+IBL HDR con cubemap GGX de 32/64/128 por cara según perfil y prefiltrado cooperativo; Horizon AO con perfiles de 4/6/8 direcciones, deduplicación de taps y filtrado según calidad. GI difusa experimental en espacio de pantalla, desactivada por defecto, con un target reducido, presupuesto de recursos y diagnóstico. Inspector de escena generado por esquema. No es RSM ni DDGI; el skybox de resolución fuente y la aplicación AO exclusivamente indirecta permanecen pendientes. Sin certificación física. [Continuidad vigente](docs/CONTINUITY_09228.md).
+
+## 0.9.227 — Unified Quality Profiles (candidata)
+
+Perfiles comunes performance, balanced, realistic, auto y manual; global disponible en postprocesamiento y calidad meteorológica, no en el perfil del motor. Preferencias de Juego controla el perfil del editor y Play, y propone el valor de exportación. Los iconos de escena y controles manuales reutilizan el esquema y CSS existente. La extensión a otros sistemas, mejora IBL/Horizon AO y GI dinámica permanecen pendientes. [Continuidad vigente](docs/CONTINUITY_09227.md).
+
+## 0.9.226 — Environment Fixes (candidata)
+
+El Inspector aplica tipo HDR y asset conjuntamente, mantiene validación estricta de escenas y ofrece controles de color nativos sRGB compartidos con componentes para background, lighting y fog. Los valores persistidos siguen siendo lineales. Los HDR de proyecto se leen incrementalmente para preparar la iluminación dentro del presupuesto; el archivo original conserva sus dimensiones. El cubemap de 32 por cara sigue siendo el fondo provisional; un skybox de alta resolución independiente permanece pendiente. [Continuidad histórica](docs/CONTINUITY_09226.md).
+
+## 0.9.225 — FUI Motion (candidata)
+
+Microinteracciones CSS de 100 ms y aperturas de 160 ms, sin animación continua ni cambios geométricos. Conserva Ice, Matrix, Graphite, esquineros, glow y separación visual del editor de scripts. Switch con desplazamiento del indicador por transform; movimiento reducido según preferencia del sistema. El núcleo y Environment .224 permanecen intactos. [Continuidad vigente](docs/CONTINUITY_09225.md).
+
+## 0.9.224 — Scene Environment Architecture (candidata)
+
+La escena posee `settings` con `environment`, `physics`, `rendering` y `lightmapping`. Inspector de escena activa generado desde `sceneSettingsSchema`; guardado, historial y exportación comparten el contrato. `light` admite exclusivamente `directional`, `point`, `spot`: la luz ambiental es global. Fondo sólido/procedural/HDR y modo de iluminación none/ambient/ibl independientes; `.hdr` por GUID de asset, SH y cubemap precalculados, sin retener píxeles fuente en el recurso preparado. El Worker aplica gravedad y publica cambios explícitos de configuración al Main, dueño exclusivo de WebGPU. No se migra el antiguo light ambient por autorización del operador. [Continuidad](docs/CONTINUITY_09224.md).
+
 ## 0.9.223 — Independent Selection Contexts (candidata)
 
 Jerarquía y Viewport conservan una selección de Actantes compartida, independiente de `AssetBrowser`. El Inspector cambia de contexto sin borrar las selecciones ni los gizmos. Las referencias de Render navegan al recurso asignado sin perder la selección de escena; los selectores de carpeta permanecen independientes. Los atajos de mutación de Actantes se bloquean mientras se trabaja en Assets o metadatos de proyecto. La navegación de carpetas sigue limitando la selección al catálogo activo; un clic vacío en escena conserva la raíz como destino seguro. Sin cambios en `src/`, dependencias ni formatos. [Continuidad vigente](docs/CONTINUITY_09223.md).
@@ -335,7 +369,7 @@ npm run check
 
 Las pruebas de integración del editor en `tests/editor-dom.py`, `tests/editor-assets-layout.py` y `tests/editor-virtual-layout.py` requieren un entorno de pruebas con Python y Playwright/Chromium ya disponible; no son dependencias de runtime. Ejecutar también las auditorías nativas desde el editor o sus páginas de diagnóstico con hardware WebGPU real.
 
-- [AGENTS.md](AGENTS.md) y [reglas de código](docs/CODING_RULES.md): normas obligatorias, autorización, rendimiento y auditoría.
+- [AGENTS.md](AGENTS.md): única fuente normativa de reglas de desarrollo, autorización, rendimiento y auditoría.
 - [Coordenadas](docs/COORDINATES.md), [arquitectura](docs/ARCHITECTURE.md), [escenas](docs/SCENES_093.md) y [contrato de proyectos y runtime](docs/EDITOR_0962.md): contratos y evolución del runtime.
 - [LOD e impostores](docs/LOD_IMPOSTORS.md), [world streaming](docs/WORLD_STREAMING_ARCHITECTURE.md), [física regional](docs/PHYSICS_STREAMING.md), [lightmaps](docs/LIGHTMAPS.md) y [postprocesado](docs/POSTPROCESSING.md): diseño, API y restricciones por subsistema.
 - [Controladores de cámara](docs/EDITOR_0958.md) y [colisiones de cámara](docs/EDITOR_0959.md): contrato de gameplay.

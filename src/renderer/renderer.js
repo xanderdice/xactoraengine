@@ -231,7 +231,7 @@ export class Renderer {
         if(this.stableVisibility)await this.prepareOrderedVisibility();
         this.postprocessing=new PostProcessing(this);
         await this.postprocessing.init(module);
-        this.graph = new RenderGraph().add('skinning',{enabled:()=>this.skinning.pending.length>0,run:ctx=>this.skinning.render(ctx.encoder)}).add('shadows',{after:['skinning'],run:ctx=>this.shadows.render(ctx.encoder),enabled:()=>this.shadows.views.length>0}).add('occluderDepth',{after:['shadows'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.renderDepth(ctx.encoder)}).add('hiZ',{after:['occluderDepth'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.build(ctx.encoder)}).add('visibility', { after:['hiZ'],run: ctx => this.cull(ctx.encoder), enabled: () => this.batches.size > 0 }).add('lod',{after:['visibility'],run:ctx=>this.lod.render(ctx.encoder)}).add('clusters', {after:['visibility'],enabled:()=>this.clusters.active,run:ctx=>this.clusters.render(ctx.encoder)}).add('opaque', { after: ['lod','visibility','shadows','clusters'], run: ctx => this.opaque(ctx.encoder) }).add('postprocessing',{after:['opaque'],enabled:()=>!!(this.postprocessing.flags&47),run:ctx=>this.postprocessing.render(ctx.encoder)}).add('present', { after: ['postprocessing'], run: ctx => this.postprocessing.present(ctx.encoder,ctx.outputView) });
+        this.graph = new RenderGraph().add('skinning',{enabled:()=>this.skinning.pending.length>0,run:ctx=>this.skinning.render(ctx.encoder)}).add('shadows',{after:['skinning'],run:ctx=>this.shadows.render(ctx.encoder),enabled:()=>this.shadows.views.length>0}).add('occluderDepth',{after:['shadows'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.renderDepth(ctx.encoder)}).add('hiZ',{after:['occluderDepth'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.build(ctx.encoder)}).add('visibility', { after:['hiZ'],run: ctx => this.cull(ctx.encoder), enabled: () => this.batches.size > 0 }).add('lod',{after:['visibility'],run:ctx=>this.lod.render(ctx.encoder)}).add('clusters', {after:['visibility'],enabled:()=>this.clusters.active,run:ctx=>this.clusters.render(ctx.encoder)}).add('opaque', { after: ['lod','visibility','shadows','clusters'], run: ctx => this.opaque(ctx.encoder) }).add('postprocessing',{after:['opaque'],enabled:()=>this.postprocessing.hasPasses,run:ctx=>this.postprocessing.render(ctx.encoder)}).add('present', { after: ['postprocessing'], run: ctx => this.postprocessing.present(ctx.encoder,ctx.outputView) });
         return this;
     }
     createTexture(width,height,rgba,options={}) {return this.textureManager.rgba(width,height,rgba,options);}
@@ -1028,11 +1028,13 @@ export class Renderer {
         const planes=frustumPlanes(this.vp, f.subarray(20, 44));
         f.fill(0, 44, 60);
         const weather=this.environment.weather?.frame,ambientScale=weather?.ambientScale??1;
-        f.set([.12*ambientScale, .14*ambientScale, .19*ambientScale, 0], 52);
+        const ambient=this.environment.ambient;
+        f.set(ambient.color.map(x=>x*ambient.intensity*ambientScale),52);
         this.shadows.begin(target, c.far ?? 1000,{eye,view:this.view,proj:this.proj,near:c.near??.1,far:c.far??1000});
         const bakeStart=this.directBake?performance.now():0,bake=this.directBake?directBakeState(this,this.directBake):null;
         this.shadows.staticCasters=bake?.staticCasters??null;
         if(bake){const {staticCasters,...report}=bake;report.validationMs=performance.now()-bakeStart;this.stats.directBake=report;}else this.stats.directBake=null;
+        this.volumetricSun=0;
         let count = 0, sun = false, localRegistered = 0, localCulled = 0, localOverflow = 0;
         // The staging prefix mirrors the last successful upload, not a second retained light list.
         // Invalidate before mutating it: interrupted preparation must never suppress a retry.
@@ -1043,16 +1045,13 @@ export class Renderer {
         for (const light of this.world.query('light')) {
             const color = light.color || [1, 1, 1], intensity = light.intensity ?? 1;
             const mat = light.actant.transform.update();
-            if (light.type === 'ambient') {
-                f.set(color.map(x => x * intensity * ambientScale), 52);
-                continue;
-            }
             if (light.type === 'directional') {
                 if (!sun) {
                     const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
                     f.set([...direction, bake?.omitSun?0:intensity*(weather?.sunScale??1)], 44);
                     f.set([...color, 0], 48);
                     this.cameraU[58] = bake?.omitShadow?0:this.shadows.register(light, [mat[12],mat[13],mat[14]], direction,bake?.mask?this.directBake:null);
+                    this.volumetricSun=light.volumetric&&intensity>0&&!bake?.omitSun?Math.max(0,Math.min(16,light.volumetricIntensity??1)):0;
                     sun = true;
                 }
                 continue;
@@ -1070,7 +1069,7 @@ export class Renderer {
                 const j = count++ * 16;
                 const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
                 const shadowSlot = this.shadows.register(light, position, direction);
-                const values=[mat[12], mat[13], mat[14], range, ...color, intensity, ...direction, Math.cos((light.outerAngle ?? 35) * Math.PI / 180), Number(light.type === 'spot'), Math.cos((light.innerAngle ?? 20) * Math.PI / 180), shadowSlot, 0];
+                const values=[mat[12], mat[13], mat[14], range, ...color, intensity, ...direction, Math.cos((light.outerAngle ?? 35) * Math.PI / 180), Number(light.type === 'spot'), Math.cos((light.innerAngle ?? 20) * Math.PI / 180), shadowSlot, light.volumetric?Math.max(0,Math.min(16,light.volumetricIntensity??1)):0];
                 if(!lightDirty){
                     lightDirty=count>uploaded||this.lightBuffer!==previousLightBuffer||values.length!==16;
                     // Object.is preserves signed zero; never assume NaN payloads are identical.
@@ -1093,7 +1092,7 @@ export class Renderer {
         this.stats.localLightsOverflow = localOverflow;
         this.stats.localLightCapacity = this.lightData.length/16;
         this.cameraU[59] = Number(this.sampleThisFrame);
-        const sky=this.environment.enabled&&this.environment.background,far=c.far??1000;
+        const sky=this.environment.skyVisible,far=c.far??1000;
         const fogSettings=weather?{enabled:weather.fogDensity>0,mode:'global',density:weather.fogDensity,color:weather.fogColor,intensity:1}:this.fog;
         const fog=fogUniform(fogSettings,far,this.clearColor,sky);f.set(fog.color,60);f.set(fog.params,64);
         f.set([timing?.time??this.lastGameTime??0,timing?.deltaTime??0,timing?.unscaledTime??this.lastUnscaledTime??0,timing?.unscaledDeltaTime??0],68);
@@ -1188,7 +1187,7 @@ export class Renderer {
             if(!this.lod.draw(pass,b,base,next))this.drawBatch(pass,b);
             else currentPipeline=null;
         }
-        if(this.environment.enabled && this.environment.background){
+        if(this.environment.skyVisible){
             if(this.skyRevision!==this.environment.revision){
                 this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer)]);
                 this.skyRevision=this.environment.revision;
@@ -1293,7 +1292,7 @@ export class Renderer {
             lodCachedBatches:this.lod.cachedBatches,
             cpuSubmitMs: performance.now() - begin,
             transparentBatches:this.transparentBatches.length,
-            drawCalls: this.particles.stats.particleDraws + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.enabled&&this.environment.background) + this.shadows.drawCalls + this.occlusion.drawCalls,
+            drawCalls: this.particles.stats.particleDraws + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.skyVisible) + this.shadows.drawCalls + this.occlusion.drawCalls,
             dispatches: this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches,
             renderWidth: this.width,
             renderHeight: this.height,
@@ -1302,7 +1301,7 @@ export class Renderer {
             gpuMs: this.profiler.sample?.gpuMs??null,
             gpuTiming:this.profiler.sample,
             gpuTimingSupported:this.profiler.supported,
-            environmentBytes:this.environment.bytes,
+            environmentBytes:this.environment.bytes,environmentCubeSize:this.environment.residentSize,
             environmentEnabled:this.environment.enabled,
             ...this.shadows.stats(),
             ...this.occlusion.stats(),

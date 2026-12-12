@@ -11,8 +11,9 @@ export function clusterGrid(width,height,maxBytes,tile=96,slices=16) {
     return [x,y,z];
 }
 // Both compute and fragment use precisely the same coordinate system.
+export const LIGHT_TYPE=/* wgsl */ `struct Light { position:vec4f, color:vec4f, direction:vec4f, params:vec4f }`;
 export const clusterTypes = /* wgsl */ `
-struct Light { position:vec4f, color:vec4f, direction:vec4f, params:vec4f }
+${LIGHT_TYPE}
 struct ClusterParams { view:mat4x4f, grid:vec4u, projection:vec4f, viewport:vec4f }
 const CLUSTER_CAPACITY:u32=${CLUSTER_CAPACITY}u;
 const CLUSTER_STRIDE:u32=${CLUSTER_STRIDE}u;

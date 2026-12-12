@@ -47,16 +47,16 @@
     }
   },
   "candidate": {
-    "version": "0.9.223",
-    "coreTreeSHA256": "7df6e94fef3dec5ba76e570fb2e0293873db317dc7af61a1dc43f81163f907fe",
-    "agentsSHA256": "3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e",
-    "treeSHA256": "63322dfa6e91c6010081d5dd634f231cd46ead471e6790a7f69c44e968ccf8cd",
+    "version": "0.9.231",
+    "coreTreeSHA256": "f7e2532f677ac3f54fa458df681ddc6f48d648a5388c5400a25b363d61cf15f8",
+    "agentsSHA256": "b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b",
+    "treeSHA256": "e58660af3e7238c55ae182c078326cc1367b325e65c184c4c87085eb1e5e3af0",
     "files": {
       "src/animation/animator.js": "480f851eeee0c90d4720b34f24c779503ccd97275f24fce06c7cc61e89d29fba",
       "src/animation/morph.js": "268049c2f7dec2b3021170949ffba15b3f62f8d32978f40ee85d6bb86f9b482a",
       "src/animation/motion-sample.js": "ff331e0c2b0d99e0930a8d8584ffa4e62fa2644b6d1dce0a9d2ec2bc48fcece3",
       "src/animation/pose.js": "d127821a1b4e88003dca7c0f2ee233ea9499527b4b078dbe7f010113cfce0661",
-      "src/assets/asset-input.js": "aaaa27f9c5d9c584200ce4ed5ba565b8a4b56c8ba322ab4881606e197a42f13e",
+      "src/assets/asset-input.js": "170f655d0f57ec6a53d2e649ff055ead4b83ddfd52927daedc2c02eb6875c34b",
       "src/assets/glb-identity.js": "ad9590efdf9788a2cf004507eddf28b832f1c5196f1bbcdc667b79f86192cd74",
       "src/assets/glb-instance-nodes.js": "badd212542e85846cf3dde4d7dbfc72f7d32818defb530c8dcdfaa84e65e898d",
       "src/audio/audio.js": "9f25deea2ca56fc9ac3b671135ad926c43ae4088efa0dfa0883509898a9ca5de",
@@ -65,15 +65,16 @@
       "src/core/input.js": "f1c66606cd78006ec0a94e0e03dcd0abe643a5ba407dcfa92208e782914eb5f6",
       "src/core/math.js": "2155821b34752565be6ca187fd07fddbab8fb6b35fe25fb47aa33b1ce318a25f",
       "src/core/physics-presentation.js": "acd2673c436a938702ac2257c468220ac4b6836d9897b56a709865cfde4078bc",
-      "src/core/scene-manager.js": "e263aeb542afdef20366094b00c29aef650025251d5e65333d4a6ee6a1c7d578",
-      "src/core/scene.js": "97ec8a71567415913bed98663dc7980f2cd2335291fca4d72869a91cdaa89eac",
-      "src/core/scripts.js": "183f52c9e6c9db3330f5b93a2b39f38a671521e68eb996f82b9a42e89ba59cfd",
+      "src/core/scene-manager.js": "910f851c94cef83c6238c73567ede9733961cc42591a59ef59d249b404980267",
+      "src/core/scene-settings.js": "ee48f6b3b23411571b9cd2d87f66646e46e394e3ac0345be8f5c537538b3147b",
+      "src/core/scene.js": "fcd27a80f45d3a42ffc4eda16ca432e9e295e11a3d243a2f4c473449fe3cb0a3",
+      "src/core/scripts.js": "6c53b009622d9b63936eaa30cc72471f5f18e2ea89ecc5f6ba762a95f8b07a0c",
       "src/core/simulation-step.js": "78139e52da3e03f3f5a102a09216935cd99b1685f8fda2b4250dae653927027b",
       "src/core/simulation-worker-entry.js": "d1400f89a3baa3f39b865dc9da691bb5123813640e8acc64cf218e4525edc6b3",
-      "src/core/simulation-worker-runtime.js": "0f10e848f1357e025b73141a5af0dd94ec684f7349d4a7d00f597605bfc18902",
+      "src/core/simulation-worker-runtime.js": "338a54ee7b6c94aea0b1f91bc4327d0dab9f6e341994f3a57baff98bc71456f8",
       "src/core/simulation-worker.js": "2ec6028858170ef0db16e43e1aebd99c603954a9b5ace3461123526f90d22057",
       "src/core/snapshot-delta.js": "d4c3a342ea7db5a13e58be4845656aeda83816c80b807b25a38cddb56cef315c",
-      "src/core/world.js": "06f36fc8644568e770339786a53bdff3fc0b231ce2d140bf145351e2e2689b81",
+      "src/core/world.js": "84ea877f690d8dcf7e1d5d125e67e6aa951a0421b883745f569ec1b5875b6583",
       "src/physics/anchor-joints.js": "01bdb0038bf57996475fb97a0d7ec36fc54eaccc4e55cf1e1a9eaa3fc60d0754",
       "src/physics/angular.js": "ba0e5ac24a32b8a81d9c42fbc34c9331189b8c361827f7a51a946d67c0b14aec",
       "src/physics/casts.js": "fbec260e8a00344876bea6ec2354fd35c02cc2b055e1cdbe4654ae5002cf5811",
@@ -92,7 +93,9 @@
       "src/physics/physics.js": "eb501c10795df5a684df06ca4afb1d96157500e4baffe4403a95042af222d2cf",
       "src/physics/spatial.js": "a3c934b99d0b73586fdf58e5464fbfc09af6786afb4e385e613e7255b7fb7ce1",
       "src/physics/streaming.js": "9e16dd83a9a08b8245742bf5453c2760846069c04fc440de55f6cb068f723ddf",
-      "src/physics/triangle-mesh.js": "27a197fbf0c543d9fca57d8150979967f1ee6fb11b1b5eaaf7006af7cfbfc92c"
+      "src/physics/triangle-mesh.js": "27a197fbf0c543d9fca57d8150979967f1ee6fb11b1b5eaaf7006af7cfbfc92c",
+      "src/renderer/fog.js": "076d40a6093b11ddf17cad1ada849199b5d7c195ad2f07fdc775ec839af4536f",
+      "src/renderer/wind.js": "0296bee02830c1371819fed877086f6a4df19c35fa64414421be97ff6b31452c"
     }
   }
 }

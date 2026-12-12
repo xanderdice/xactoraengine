@@ -1,11 +1,10 @@
 import {readTextureBytes} from '../src/assets/texture-transfer.js';
-export { assetIdValid, LEGACY_ASSET_LIMIT } from '../src/assets/asset-input.js';
+export { assetIdValid, LEGACY_ASSET_LIMIT, ASSET_LIMIT } from '../src/assets/asset-input.js';
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
 // Scene-specific budget, independent of ordinary JSON and binary assets.
 export const SCENE_LIMIT=8*1024*1024;
 export const sceneWriteOperation=op=>op==='create'||op==='sceneCreate'||op==='sceneSave';
-export const ASSET_LIMIT=256*1024*1024;
 // The legacy JSON transport remains bounded; new clients send binary files.
 
 // Match the server's path convention without resolving relative paths in the browser.
@@ -31,7 +30,9 @@ export async function projectRequest(op,data={},signal,sceneJSON){
     }else body=binary?file:JSON.stringify({op,data});
     const response=await fetch('/__editor/project',{method:'POST',headers,signal,body});
     if(response.ok&&['assetRead','scriptRead'].includes(op)&&response.headers.get('content-type')==='application/octet-stream'){
-        return {id:data.id,path:decodeURIComponent(response.headers.get('x-webgpu-asset-path')),bytes:new Uint8Array(await response.arrayBuffer())};
+        const path=decodeURIComponent(response.headers.get('x-webgpu-asset-path'));
+        if(op==='assetRead'&&data.streamHDR&&/\.hdr$/i.test(path))return {id:data.id,path,stream:response.body};
+        return {id:data.id,path,bytes:new Uint8Array(await response.arrayBuffer())};
     }
     if(response.ok&&(op==='textureCacheRead'||op==='texturePageRead')&&response.headers.get('content-type')==='application/octet-stream'){
         if(data.range&&Number(response.headers.get('content-length'))!==data.range.length){await response.body?.cancel();throw Error('Invalid texture cache range response');}

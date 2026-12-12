@@ -26,7 +26,7 @@ test('renderer excludes out-of-frustum and inactive lights before shadow registr
     const world=new World(),camera=world.createActant('cam');camera.addComponent('camera',{target:[0,0,-1],far:100});
     for(const [x,range,intensity] of [[8,1,1],[8,7,1],[0,10,0]]){const e=world.createActant();e.transform.setPosition(x,0,-5);e.addComponent('light',{type:'point',range,intensity,castShadows:true});}
     const data=new ArrayBuffer(288),registered=[];
-    const r={clearColor:[0,0,0,1],environment:{enabled:false,background:false,prepare(){}},fog:{enabled:false,color:[.42,.48,.54],density:.006},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32*16),shadows:{begin(){},register(l){registered.push(l);return 1;},prepare(){}},stats:{},lightCulling:true,culling:true,device:{queue:{writeBuffer(){}}},postF:new Float32Array(4),postU:new Uint32Array(4),format:'bgra8unorm'};
+    const r={clearColor:[0,0,0,1],environment:{enabled:false,background:false,ambient:{color:[.12,.14,.19],intensity:1},prepare(){}},fog:{enabled:false,color:[.42,.48,.54],density:.006},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32*16),shadows:{begin(){},register(l){registered.push(l);return 1;},prepare(){}},stats:{},lightCulling:true,culling:true,device:{queue:{writeBuffer(){}}},postF:new Float32Array(4),postU:new Uint32Array(4),format:'bgra8unorm'};
     Renderer.prototype.updateCamera.call(r,camera,{time:2,deltaTime:.5,unscaledTime:3,unscaledDeltaTime:.75});
     assert.deepEqual([...r.cameraF.subarray(68,72)],[2,.5,3,.75]);
     assert.equal(r.stats.localLightsRegistered,3);assert.equal(r.stats.localLights,1);assert.equal(r.stats.localLightsCulled,2);assert.equal(registered.length,1);assert.equal(registered[0].range,7);assert.equal(r.cameraF[64],0);assert.equal(r.cameraF[63],0);r.fog.enabled=true;Renderer.prototype.updateCamera.call(r,camera);assert.ok(Math.abs(r.cameraF[63]-.006)<1e-7);
@@ -34,11 +34,11 @@ test('renderer excludes out-of-frustum and inactive lights before shadow registr
     const reads=new Map(),track=l=>{const direction=l.direction;reads.set(l,0);Object.defineProperty(l,'direction',{get(){reads.set(l,reads.get(l)+1);return direction;}});return l;};
     const locals=[...world.query('light')].map(track);
     const add=(type,direction)=>{const e=world.createActant();e.addComponent('light',{type,direction,color:[.25,.5,.75],intensity:2});return track(e.getComponent('light'));};
-    const ambient=add('ambient',[0,1,0]),sun=add('directional',[3,0,4]),extra=add('directional',[0,1,0]);
+    r.environment.ambient={color:[.25,.5,.75],intensity:2};const sun=add('directional',[3,0,4]),extra=add('directional',[0,1,0]);
     r.lightCulling=true;r.maxLocalLights=0;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);
     assert.equal(r.stats.localLights,0);assert.equal(r.stats.localLightsOverflow,1);assert.equal(r.stats.localLightsCulled,2);
     assert.deepEqual([...r.cameraF.subarray(44,48)],[Math.fround(.6),0,Math.fround(.8),2]);assert.deepEqual([...r.cameraF.subarray(52,55)],[.5,1,1.5]);
-    assert.deepEqual(registered,[sun]);assert.equal(reads.get(sun),1);for(const l of [...locals,ambient,extra])assert.equal(reads.get(l),0);
+    assert.deepEqual(registered,[sun]);assert.equal(reads.get(sun),1);for(const l of [...locals,extra])assert.equal(reads.get(l),0);
     r.maxLocalLights=1;registered.length=0;Renderer.prototype.updateCamera.call(r,camera);
     assert.equal(r.stats.localLights,1);assert.equal(reads.get(locals[1]),1);assert.equal(reads.get(locals[0]),0);assert.equal(reads.get(locals[2]),0);
     assert.deepEqual([...r.lightData.subarray(0,4)],[8,0,-5,7]);assert.deepEqual([...r.lightData.subarray(8,11)],[0,0,1]);
@@ -113,7 +113,7 @@ test('local light uploads reuse only an exact successfully uploaded prefix and r
     const world=new World(),camera=world.createActant('cam');camera.addComponent('camera',{target:[0,0,1],far:100});
     const add=()=>{const e=world.createActant('light');e.transform.setPosition(0,0,4);e.addComponent('light',{type:'point',color:[.25,.5,.75],intensity:2,range:4});return e;};
     const first=add(),second=add(),data=new ArrayBuffer(288),writes=[];let fail=false,slot=1;
-    const r=Object.assign(Object.create(Renderer.prototype),{clearColor:[0,0,0,1],environment:{enabled:false,background:false,prepare(){}},fog:{enabled:false},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32),cameraBuffer:{},lightBuffer:{},shadows:{begin(){},register(){return slot;}},stats:{},lightCulling:false,culling:true,batches:new Map(),resources:{buffer(){return {};},release(){}},device:{queue:{writeBuffer(buffer,_offset,payload,start,length){if(buffer!==r.lightBuffer)return;if(fail)throw Error('upload failed');writes.push(new Uint32Array(payload.buffer,payload.byteOffset+start*4,length).slice());}}}});
+    const r=Object.assign(Object.create(Renderer.prototype),{clearColor:[0,0,0,1],environment:{enabled:false,background:false,ambient:{color:[.12,.14,.19],intensity:1},prepare(){}},fog:{enabled:false},world,width:100,height:100,view:new Float32Array(16),proj:new Float32Array(16),vp:new Float32Array(16),cameraData:data,cameraF:new Float32Array(data),cameraU:new Uint32Array(data),lightData:new Float32Array(32),cameraBuffer:{},lightBuffer:{},shadows:{begin(){},register(){return slot;}},stats:{},lightCulling:false,culling:true,batches:new Map(),resources:{buffer(){return {};},release(){}},device:{queue:{writeBuffer(buffer,_offset,payload,start,length){if(buffer!==r.lightBuffer)return;if(fail)throw Error('upload failed');writes.push(new Uint32Array(payload.buffer,payload.byteOffset+start*4,length).slice());}}}});
     const frame=()=>{r.updateCamera(camera);return r.localLightUploadBytes;};
     assert.equal(frame(),128);assert.equal(frame(),0);assert.equal(writes.length,1);
     camera.transform.setPosition(1,0,0);assert.equal(frame(),0);

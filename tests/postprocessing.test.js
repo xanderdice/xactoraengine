@@ -34,7 +34,7 @@ test('post reuses bright target for final bloom, streak reads it before overwrit
 });
 test('flare depth sampling is only enabled for an on-screen candidate, not all lights',async()=>{
  const {r,post,camera}=await fixture();post.flare.enabled=true;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.depthNeeded,false);
- r.environment={enabled:true,background:true,intensity:1,dominantSource:{direction:[0,0,-1],color:[1,.8,.5],strength:2}};post.prepare(camera);assert.equal(post.flags,8);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postBytes,8);assert.deepEqual([...post.f.slice(16,19)],[.5,.5,1]);r.environment.background=false;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);
+ r.environment={enabled:true,background:true,get skyVisible(){return this.background&&this.enabled;},intensity:1,dominantSource:{direction:[0,0,-1],color:[1,.8,.5],strength:2}};post.prepare(camera);assert.equal(post.flags,8);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postBytes,8);assert.deepEqual([...post.f.slice(16,19)],[.5,.5,1]);r.environment.background=false;post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);
 });
 test('all post shaders share a single vertex and uniform contract, with explicit depth and no CPU visibility readback in normal rendering',()=>{
  for(const shader of [aoWGSL,brightWGSL,blurWGSL,visibilityWGSL,composeWGSL]){assert.equal((shader.match(/struct Post /g)||[]).length,1);assert.equal((shader.match(/@vertex fn vs/g)||[]).length,1);}
@@ -113,5 +113,37 @@ test('screen presets retain enable flags, expose intensity, and select high-qual
  assert.equal(post.f[24],4);assert.equal(post.stats().aoMode,'ssao');post.ao.mode='horizon';post.prepare(camera);assert.equal(post.f[24],-4);assert.equal(post.stats().aoMode,'horizon');assert.equal(post.targets.get('ao').texture,texture);assert.equal(r.resources.bytes,base);assert.equal(groups(),binds);assert.equal(post.groups.ao,group);
  const labels=[];post.render({beginRenderPass(d){labels.push(d.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}});assert.deepEqual(labels,['Horizon AO reduced resolution']);
  post.ao.quality='high';post.prepare(camera);assert.equal(post.f[24],-8);assert.equal(post.targets.get('ao').w,960);post.ao.mode='ssao';post.prepare(camera);assert.equal(post.f[24],8);post.ao.enabled=false;post.prepare(camera);assert.equal(post.stats().aoMode,null);assert.equal(post.stats().postBytes,0);
- assert.match(aoWGSL,/horizon=max\(horizon,/);assert.match(composeWGSL,/abs\(post.options.x\) < 8.0/);
+ assert.match(aoWGSL,/horizon=max\(horizon,/);assert.match(composeWGSL,/abs\(post.options.x\) < 6.0/);
+});
+
+test('screen-space GI quality, single reduced target, budget denial and release',async()=>{
+ const {r,post,camera}=await fixture();const {ResourcePolicy}=await import('../src/gpu/resource-policy.js');const {GI_FLAG}=await import('../src/renderer/postprocessing-shaders.js');
+ r.resourcePolicy=new ResourcePolicy(r.resources,4);r.resourcePolicy.configure('performance');post.prepare(camera);const baseline=r.resources.bytes;
+ post.configureGI({enabled:true,qualityPreset:'global',samples:8,resolutionDivisor:4,radius:2,intensity:.3});post.prepare(camera);
+ assert.equal(post.flags,GI_FLAG);assert.equal(post.hasPasses,true);assert.equal(post.gi.samples,4);assert.equal(post.stats().giBytes,480*270*8);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postTargets,1);
+ const labels=[],encoder={beginRenderPass(d){labels.push(d.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}};
+ post.render(encoder);assert.deepEqual(labels,['Screen-space diffuse GI']);assert.equal(post.groups.compose.entries[10].resource,post.targets.get('gi').view);
+ r.resourcePolicy.configure('realistic');post.refreshPresets();post.prepare(camera);assert.equal(post.gi.samples,16);assert.equal(post.stats().giBytes,960*540*8);
+ post.configureGI({...post.gi,qualityPreset:'manual',samples:7,resolutionDivisor:4});post.prepare(camera);assert.equal(post.gi.samples,7);
+ r.resourcePolicy.plan.trackedTarget=baseline;post.prepare(camera);assert.equal(post.stats().giBudgetDenied,true);assert.equal(post.stats().giActive,false);assert.equal(post.stats().giBytes,0);assert.equal(r.resources.bytes,baseline);
+ post.gi.enabled=false;post.prepare(camera);assert.equal(post.hasPasses,false);assert.equal(post.depthNeeded,false);assert.equal(post.flags,0);
+});
+
+test('GI isolated diagnostic uses the same target and suppresses spatial filtering only while active',async()=>{
+ const {post,camera,r}=await fixture();post.aa.enabled=true;post.configureGI({enabled:true,qualityPreset:'manual',samples:8,resolutionDivisor:4,radius:2,intensity:3,debug:false});post.prepare(camera);const gi=post.targets.get('gi');assert.ok(gi);assert.equal(post.f[49],3);assert.equal(post.f[51],0);assert.ok(post.stats().aaActive);
+ post.gi.debug=true;post.prepare(camera);assert.equal(post.f[51],1);assert.equal(post.targets.get('gi'),gi);assert.equal(post.stats().aaActive,false);
+ post.gi.enabled=false;post.prepare(camera);assert.equal(post.f[51],0);assert.equal(post.stats().aaActive,true);assert.ok(!post.targets.has('gi'));
+});
+
+test('volumetric profiles bound integration and release resources when inactive',async()=>{
+ const {r,post,camera}=await fixture();const {VOLUME_FLAG}=await import('../src/renderer/postprocessing-shaders.js');const {volumeDefaults,VOLUME_BYTES}=await import('../src/renderer/volumetric.js');
+ r.view=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);r.volumetricSun=1;r.lightUploadedCount=3;r.lightData=new Float32Array(48);r.lightData[15]=1;r.lightData[31]=1;r.lightData[47]=1;
+ r.cameraBuffer={};r.lightBuffer={};r.shadows={uniform:{},arrayView:{},sampler:{}};r.resourcePolicy={plan:{animationPreset:'performance',trackedTarget:64*1048576}};
+ post.prepare(camera);const base=r.resources.bytes;
+ post.configureVolume({...volumeDefaults,enabled:true});post.prepare(camera);
+ assert.equal(post.flags,VOLUME_FLAG);assert.equal(post.hasPasses,true);assert.equal(post.depthNeeded,true);assert.equal(post.volume.steps,8);assert.equal(new Uint32Array(post.volumeData)[20],1);assert.equal(post.stats().volumeBytes,480*270*8+VOLUME_BYTES);
+ let passes=[];post.render({beginRenderPass(d){passes.push(d.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}});assert.deepEqual(passes,['Volumetric lighting']);
+ r.resourcePolicy.plan.animationPreset='realistic';post.refreshPresets();post.prepare(camera);assert.equal(post.volume.steps,32);assert.equal(new Uint32Array(post.volumeData)[20],3);assert.equal(post.targets.get('volume').w,960);
+ post.configureVolume({...volumeDefaults,enabled:false});post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().volumeBytes,0);assert.equal(r.resources.bytes,base);
+ r.resourcePolicy.plan.trackedTarget=base;post.configureVolume({...volumeDefaults,enabled:true});post.prepare(camera);assert.equal(post.stats().volumeBudgetDenied,true);assert.equal(post.stats().volumeBytes,0);
 });

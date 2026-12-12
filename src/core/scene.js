@@ -1,8 +1,9 @@
+import {sceneSettings} from './scene-settings.js';
 import {headlessGLBExtent,getGLBSimulationDefinition} from '../assets/glb-instance-nodes.js';
 import {getGLBSourceIdentity} from '../assets/glb-identity.js';
 import {scriptBindings,validateScriptBindings} from './scripts.js';
 import { assetIdValid } from '../assets/asset-input.js';
-import { validGuid, validateTags, workerIdentityLimit } from './world.js';
+import { validGuid, validateTags, workerIdentityLimit, lightTypes } from './world.js';
 import { SimulationInput } from './input.js';
 import { validFollowOffset, cameraModes, cameraControllerDefaults } from './camera.js';
 import { physicsComponentError } from '../physics/physics.js';
@@ -23,7 +24,7 @@ const schemas = {
         shadowCascades: 'number', shadowDistance: 'number', shadowCasterDistance: 'number',
         shadowSplitLambda: 'number', shadowBias: 'number', shadowNormalBias: 'number',
         shadowSoftness: 'number', shadowStrength: 'number', shadowNear: 'number',
-        shadowFilter: 'string', shadowAngularRadius: 'number', shadowMaxPenumbra: 'number' },
+        volumetric:'boolean', volumetricIntensity:'number', shadowFilter: 'string', shadowAngularRadius: 'number', shadowMaxPenumbra: 'number' },
     render: { mesh: 'asset', material: 'asset', color: 4, castShadows: 'boolean',
         receiveShadows: 'boolean', lod: 'boolean', impostor: 'boolean', occluder: 'boolean', occlusionCull: 'boolean', mobility: 'string' },
     collider: { type: 'string', radius: 'number', halfExtents: 3, trigger: 'boolean', layer: 'number', mask: 'number' },
@@ -51,7 +52,7 @@ for(const schema of Object.values(schemas))Object.freeze(schema);
 export const sceneComponentSchemas=Object.freeze(schemas);
 const enums={
     cameraController:{mode:cameraModes},
-    light:{type:['ambient','directional','point','spot'],bakeMode:['auto','static','mixed','dynamic'],shadowFilter:['pcf','pcss']},
+    light:{type:lightTypes,bakeMode:['auto','static','mixed','dynamic'],shadowFilter:['pcf','pcss']},
     render:{mobility:['static','dynamic']},
     collider:{type:['box','sphere','obb']},
     rigidbody:{type:['static','dynamic']},
@@ -284,9 +285,10 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
 }
 // Map-style document -> the same validated node plan; never create a second ECS.
 function readActantMap(scene){
-    fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets']);
+    fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets','settings']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
     if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
+    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
     if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid actant map');
     const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ACTANTS||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid actant IDs');
     const nodes=[],ids=[],seen=new Set([scene.root]),queue=[[scene.root,-1,0]];
@@ -307,7 +309,7 @@ function readActantMap(scene){
         }
     }
     if(seen.size!==keys.length)fail('unreachable entities');
-    return {ids,scene:{version:VERSION,coordinates:scene.coordinates,origin:scene.origin,nodes}};
+    return {ids,scene:{version:VERSION,coordinates:scene.coordinates,origin:scene.origin,nodes,...(scene.settings?{settings:scene.settings}:{})}};
 }
 // Inspector validates authored patches using the same component codec used for save/load.
 export function validateSceneComponent(type,data,context){
@@ -422,9 +424,10 @@ function scenePlan(engine, scene, {assets,parent,maxActants,workerPresentation=f
     let documentOrder;
     if(scene?.assets!==undefined&&!Array.isArray(scene.assets))fail('invalid scene assets');
     if(scene?.version===2){const mapped=readActantMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
-    fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets']);
+    fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets','settings']);
     if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
     if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
+    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
     if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
     if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxActants) fail('invalid node count');
@@ -766,7 +769,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
             if(types.length)audioActors.push({a,types,stopRevision:0});
         }
         if(remoteAudio)simulationOptions.remoteAudio=true;
-        simulationDocument=structuredClone({version:scene.version,coordinates:scene.coordinates,origin:scene.origin,root:scene.root,entities:scene.entities});
+        simulationDocument=structuredClone({version:scene.version,coordinates:scene.coordinates,origin:scene.origin,root:scene.root,entities:scene.entities,...(scene.settings?{settings:scene.settings}:{})});
     }catch(error){dispose();throw error;}
     function deformationLayout(targetCount,byGuid,poses,morphs,morphDescriptions){
         if(!Array.isArray(poses)||!Array.isArray(morphs))fail('invalid worker topology deformation layout');

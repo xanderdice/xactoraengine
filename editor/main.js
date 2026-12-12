@@ -1,3 +1,6 @@
+import {qualityProfiles} from '../src/gpu/resource-policy.js';
+import {sceneSettings,applySceneSettings} from '../src/core/scene-settings.js';
+import {renderSceneSettings,renderProjectRuntimeSettings} from './scenes.js';
 import {scriptBindings} from '../src/core/scripts.js';
 import { hudImage } from '../src/assets/project-resources.js';
 import { gameHUD, mountGameHUD, hudTypes, hudAnchors, hudActions } from '../src/core/game-ui.js';
@@ -87,8 +90,8 @@ function component(type,data){return {type,data:{enabled:true,...data}};}
 function add(kind,parent=externalSelection()||selected===session.cursor?session.root:selected){
     const types={group:['Group',[]],box:['Cube',[component('render',{mesh:'box',material:'matte',color:[.85,.38,.16,1],castShadows:true,receiveShadows:true})]],sphere:['Sphere',[component('render',{mesh:'sphere',material:'matte',color:[.2,.55,.9,1],castShadows:true,receiveShadows:true})]],camera:['Camera',[component('camera',{near:.1,far:100,fov:60})]]};
     if(!types[kind]){
-        if(!['point','directional','spot','ambient'].includes(kind))throw Error('Tipo de actante desconocido');
-        const data={type:kind,color:[1,1,1],intensity:kind==='ambient'?.3:kind==='directional'?3:12,castShadows:kind==='directional'};
+        if(!['point','directional','spot'].includes(kind))throw Error('Tipo de actante desconocido');
+        const data={type:kind,color:[1,1,1],intensity:kind==='directional'?3:12,castShadows:kind==='directional'};
         if(['point','spot'].includes(kind))data.range=10;if(kind==='spot'){data.innerAngle=20;data.outerAngle=35;}
         types[kind]=[`${kind} light`,[component('light',data)]];
     }
@@ -99,7 +102,7 @@ function defaultScene(){
     const floor=add('box',root);floor.name='Floor';floor.transform.setPosition(0,-.5,3).setScale(8,1,8);floor.updateComponent('render',{color:[.35,.42,.5,1]});floor.addComponent('collider',{type:'box'});
     add('box',root).transform.setPosition(-1,.5,3);add('sphere',root).transform.setPosition(1,.5,3);
     const sun=add('directional',root);sun.name='Sun';sun.transform.setPosition(-2,3,2).setRotation(1.1,-.75,0);sun.updateComponent('light',{color:[1,.95,.85],shadowDistance:25,shadowCascades:1});
-    const ambient=add('ambient',root);ambient.name='Ambient';ambient.transform.setPosition(2,2,2);ambient.updateComponent('light',{color:[.55,.65,1]});
+    session.settings=sceneSettings({environment:{lighting:{color:[.55,.65,1],intensity:.3}}});applySceneSettings(engine,session.settings,session.assets);
     add('camera',root).transform.setPosition(0,1.7,-2);
 }
 function editorView(){engine.camera=viewCamera;gizmos.enabled=true;$('preview').setAttribute('aria-pressed','false');}
@@ -166,7 +169,7 @@ function record(before){
         autoSave(json,before.assetIds,document);
     }
 }
-function restore(state){const document=JSON.parse(state.json),root=session.replace(document);editorView();gizmos.setSelection(null);gizmos.root=root;gizmos.cursor=session.cursor;select(state.guids?state.guids.map(id=>engine.world.guids.get(id)):state.guid===null?session.cursor:engine.world.guids.get(state.guid),false);return document;}
+function restore(state){const document=JSON.parse(state.json),root=session.replace(document);applySceneSettings(engine,session.settings,session.assets);editorView();gizmos.setSelection(null);gizmos.root=root;gizmos.cursor=session.cursor;select(state.guids?state.guids.map(id=>engine.world.guids.get(id)):state.guid===null?session.cursor:engine.world.guids.get(state.guid),false);return document;}
 function historyMove(from,to){
     if(!from.length)return;
     const current=capture(),next=from.at(-1),document=restore(next);from.pop();
@@ -254,6 +257,7 @@ function renderProjectInspector(form,current){
     form.append(list);
     const start=selectControl(form.ownerDocument,current.scenes.map(({name})=>[name,name]),info.startScene);start.dataset.projectSetting='startScene';labelControl(form,t('Escena inicial'),start);
     const desc=document.createElement('textarea');desc.dataset.projectSetting='description';desc.rows=4;desc.maxLength=4096;desc.value=info.description;labelControl(form,t('Descripción'),desc);
+    renderProjectRuntimeSettings(form,info.gameSettings??{},action(async(key,value)=>{if(project.current!==current)return;try{await project.saveSettings({gameSettings:{[key]:value}});}finally{if(project.current===current&&selectedScene?.project)refreshInspector();}}));
     // Commit only the edited field, synchronously enqueue before any scene/project switch.
     // A response must not rebuild the inspector or overwrite a newer local edit.
     for(const control of [start,desc]){
@@ -276,7 +280,7 @@ async function openSceneEntry(entry){
 }
 async function adoptProject(result){
     const previous=projectResources,oldProject=project.current;
-    const resources=oldProject?.path===result.path?previous:new ProjectResources(engine,builtinAssets,(id,maxBytes=ASSET_LIMIT,signal)=>project.request('assetRead',{project:result.path,id,maxBytes:Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget())},signal),(id,signal)=>project.request('modelLinks',{project:result.path,id},signal),{textureCache:(id,slot)=>({
+    const resources=oldProject?.path===result.path?previous:new ProjectResources(engine,builtinAssets,(id,maxBytes=ASSET_LIMIT,signal,{streamHDR=false}={})=>project.request('assetRead',{project:result.path,id,maxBytes:Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),...(streamHDR?{streamHDR:true}:{})},signal),(id,signal)=>project.request('modelLinks',{project:result.path,id},signal),{textureCache:(id,slot)=>({
         readRange:async(key,signal,{maxBytes,verification,scratch,...range})=>{const data=await project.request('textureCacheRead',{project:result.path,id,slot,key,maxBytes,range,scratch},signal);if(range.offset===0&&range.version===undefined)console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:data.bytes?(verification?'verified':'hit'):'miss',bytes:data.totalBytes??0,range:true}));return data.bytes?data:null;},
         write:async(key,bytes,signal)=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file:new Blob([bytes])},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:bytes.byteLength}));return resultData;},
         ...(typeof navigator.storage?.getDirectory==='function'?{openWriter:(key,signal,size)=>openProjectKTXWriter(signal,size,async file=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:file.size,incremental:true}));return resultData;})}:{}),
@@ -287,7 +291,6 @@ async function adoptProject(result){
     try{
         const refreshedMaterials=await resources.prepare(document,session);
         switchScene(()=>{const root=session.replace(document,resources.assets);committed=true;project.adopt(result);scriptSearchSerial++;scriptNames=new Map((document.assets??[]).map(({id,path})=>[id,path]));projectResources=resources;return root;});
-        engine.bakingLights=(document.version===2?Object.values(document.entities):document.nodes).some(n=>n.model?.bakeSource)?'autobake':'off';
         loadViewport(document.editorViewport);
         if(refreshedMaterials)assetBrowser.invalidate3D();
     }catch(error){
@@ -409,7 +412,7 @@ function openPrimitiveMenu(ev,creationOnly=false){
     const group=(label,icon,children,disabled=false)=>({label,icon,children,disabled});
     const create=(kind,label,icon)=>command('create-'+kind,label,icon,action(()=>edit(()=>select(add(kind,e),false),false,[e],false)),!canChild);
     const newComponent=type=>command('create-'+type,type,'group',action(()=>edit(()=>select(session.add(e,type,[component(type,componentDefaults(type,session.assets,engine.renderer))]),false),false,[e],false)),!canChild);
-    const creation=[create('group','Grupo vacío','group'),group('3D','box',[create('box','Cubo','box'),create('sphere','Esfera','sphere')],!canChild),group('Audio','group',[newComponent('audioSource'),newComponent('audioListener')],!canChild),create('camera','Cámara','camera'),group('Luz','sun',[create('directional','Luz direccional','sun'),create('point','Luz puntual','light'),create('spot','Luz spot','spot'),create('ambient','Luz ambiente','sun')],!canChild)];
+    const creation=[create('group','Grupo vacío','group'),group('3D','box',[create('box','Cubo','box'),create('sphere','Esfera','sphere')],!canChild),group('Audio','group',[newComponent('audioSource'),newComponent('audioListener')],!canChild),create('camera','Cámara','camera'),group('Luz','sun',[create('directional','Luz direccional','sun'),create('point','Luz puntual','light'),create('spot','Luz spot','spot')],!canChild)];
     const roots=multi?selectedRoots():[];
     const canFold=!multi&&isHierarchyBranch(e)&&!$('filter').value.trim();
     const fold=collapse=>()=>{setHierarchyCollapsed(e,collapsed,collapse);refreshTree();};
@@ -434,7 +437,7 @@ function openPrimitiveMenu(ev,creationOnly=false){
     actantMenu.open(items,ev.clientX,ev.clientY,creationOnly?$('primitiveMenu'):$('tree').querySelector('.tree-row.selected .tree-label'));
 }
 function switchScene(load){
-    actantMenu?.close();closeSearchOptions();cancelPointer();const root=load();assetBrowser.assets=session.assets;hiddenBranches.clear();lockedBranches.clear();applyViewFilters();editorView();gizmos.root=root;gizmos.cursor=session.cursor;collapsed.clear();undo.length=redo.length=0;select(root,false);refresh();status(t('Escena activa · ')+root.name);
+    actantMenu?.close();closeSearchOptions();cancelPointer();const root=load();applySceneSettings(engine,session.settings,session.assets);assetBrowser.assets=session.assets;hiddenBranches.clear();lockedBranches.clear();applyViewFilters();editorView();gizmos.root=root;gizmos.cursor=session.cursor;collapsed.clear();undo.length=redo.length=0;select(root,false);refresh();status(t('Escena activa · ')+root.name);
 }
 async function savePrefab(){
     const document=session.prefab(selected),name=prompt(t('Nombre del prefab'),selected.name);
@@ -473,7 +476,6 @@ async function placeAsset(id,bakeSource){
         if(item.kind!=='model')throw Error('Expected a model asset');
         const position=session.spawnPosition();
         edit(()=>select(projectResources.place(item,session,position),false),false,[session.root],false);
-        if(bakeSource)engine.bakingLights='autobake';
         status('Asset aplicado');
     });
 }
@@ -1014,6 +1016,16 @@ function refreshInspector(){
     if(selectedAsset?.multiple){transformInputs.length=0;const assets=assetBrowser.selectedEntries;renderAssetInspector($('inspector'),{id:`${t('Assets seleccionados')} (${assets.length})`,kind:'Assets',disk:true,bytes:assets.reduce((sum,a)=>sum+a.bytes,0)});return;}
     if(selectedAsset){transformInputs.length=0;renderAssetInspector($('inspector'),selectedAsset);if(selectedAsset.disk||selectedAsset.residentKind)assetActions(selectedAsset);return;}
     if(selectedScene?.project){transformInputs.length=0;renderProjectInspector($('inspector'),project.current);return;}
+    if(selectedScene?.active){transformInputs.length=0;renderSceneSettings($('inspector'),selectedScene.name,session.settings,action(async(path,value)=>{
+        const next=structuredClone(session.settings);let group=next;for(const key of path.slice(0,-1))group=group[key];group[path.at(-1)]=value;
+        if(path.join('.')==='environment.background.asset'){if(value&&group.type==='procedural')group.type='hdr';else if(!value&&group.type==='hdr')group.type='procedural';}
+        if(path.join('.')==='environment.background.type'&&value==='procedural')group.asset='';
+        try{
+        const validated=sceneSettings(next);
+        if(validated.environment.background.asset)await withProject(()=>projectResources.load(validated.environment.background.asset));
+        const before=capture();session.settings=applySceneSettings(engine,validated,session.assets);record(before);historyButtons();
+        }finally{refreshInspector();}
+    }),()=>project.call('hdrAssets'));return;}
     if(selectedScene){transformInputs.length=0;const entry=selectedScene,form=$('inspector');renderAssetInspector(form,{id:entry.name,kind:'Escena',disk:!!project.current,bytes:entry.bytes??0,properties:{'Escena activa':entry.active?'✓':'—','Archivo de escena':project.current?'scenes/'+entry.name:undefined,'Modificado':entry.modified}});const button=document.createElement('button');button.type='button';button.dataset.icon='scene';button.textContent=t('Abrir escena');button.disabled=entry.active;button.onclick=action(()=>openSceneEntry(entry));form.append(button);return;}
     const form=$('inspector'),targets=selection;
     renderInspector(form,selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly,targets)),playback:action(fn=>{requireEditable(targets);fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,clipboard:componentClipboard?.path===project.current?.path?componentClipboard:null,copyComponent:action(copyComponent),pasteComponent:action(pasteComponent),resetProperty:(wrap,input,run)=>bindPropertyReset(wrap,input,run,()=>editBlocked(targets)),cursor:session.cursor,cursorVisible:preferences.cursorVisible,cursorVisibilityEnabled:preferences.icons,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),inspectReference:action(inspectRenderReference),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id,index)=>openAssetPicker(e,id,'script',false,index):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{requireEditable([e]);if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});
@@ -1184,9 +1196,14 @@ function bindLayers(){
     window.addEventListener('beforeunload',ev=>{if(scriptEditor?.dirty){ev.preventDefault();ev.returnValue='';}});
 }
 function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
-    const before=preferences.language,oldCursor=preferences.cursorVisible,oldIcons=preferences.icons;preferences=normalizePreferences(next);
+    const previous=preferences,before=previous.language,oldCursor=previous.cursorVisible,oldIcons=previous.icons;preferences=normalizePreferences(next);
     if(before!==preferences.language||document.documentElement.lang!==preferences.language){setLanguage(preferences.language);for(const button of $('settingsGroups').children)button.textContent=t(button.dataset.groupLabel);assetBrowser?.render();if(session&&selected)refresh();}
     if(resetSpeed)speed=preferences.speed;
+    const profileChanged=engine.renderer.resourcePolicy.plan.profile!==preferences.gameQuality;if(profileChanged)engine.setQuality(preferences.gameQuality);
+    if(engine.clock.fps!==preferences.viewportFPS)engine.setFPS(preferences.viewportFPS);
+    const viewportResolution=preferences.gameResolution==='auto'?null:preferences.gameResolution.split('x').map(Number);engine.renderer.setCanvasResolution(...(viewportResolution??[null,null]));
+    engine.renderer.setResolutionScale(preferences.viewportScale);
+    if(profileChanged||['viewportFPS','viewportAdaptive','viewportAdaptResolution','viewportAdaptShadows','viewportAdaptLOD','viewportAdaptPost','viewportMinScale','viewportScale'].some(k=>previous[k]!==preferences[k])||!persist)engine.quality.configure({enabled:preferences.viewportAdaptive&&preferences.gameQuality==='auto',targetFPS:preferences.viewportFPS||60,adaptResolution:preferences.viewportAdaptResolution,adaptShadows:preferences.viewportAdaptShadows,adaptLOD:preferences.viewportAdaptLOD,adaptPost:preferences.viewportAdaptPost,minResolutionScale:Math.min(preferences.viewportMinScale,preferences.viewportScale),lightStart:engine.quality.policy.level>=3});
     document.documentElement.dataset.theme=preferences.theme;
     document.documentElement.dataset.fontScale=preferences.fontScale;
     for(const key of ['grid','icons','snap']) {
@@ -1208,6 +1225,7 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
 }
 function bindPreferences(){
     const form=$('preferences');
+    for(const select of [form.elements.namedItem('gameQuality'),$('exportForm').elements.namedItem('quality')]){select.replaceChildren(...qualityProfiles.map(name=>new Option(name,name)));}
     form.onsubmit=ev=>ev.preventDefault();
     const groups=[...form.querySelectorAll('[data-settings-group]')],nav=$('settingsGroups');
     for(const group of groups){const b=document.createElement('button');b.type='button';b.textContent=t(group.dataset.settingsGroup);b.dataset.groupLabel=group.dataset.settingsGroup;b.onclick=()=>{for(const g of groups)g.hidden=g!==group;for(const tab of nav.children)tab.setAttribute('aria-pressed',String(tab===b));};nav.append(b);}
@@ -1215,7 +1233,7 @@ function bindPreferences(){
     form.onchange=action(ev=>{
         const input=ev.target;if(!Object.hasOwn(defaults,input.name))return;
         if(!input.checkValidity()){applyPreferences(preferences,{persist:false});return;}
-        const value=input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value;
+        const value=input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.name==='viewportFPS'?Number(input.value):input.value;
         applyPreferences({...preferences,[input.name]:value},{resetSpeed:input.name==='speed'});
     });
     $('toggleStats').onclick=action(()=>applyPreferences({...preferences,stats:!preferences.stats}));
@@ -1303,14 +1321,14 @@ function bindGameExport(){
         for(const entry of scenes){
             for(const select of [fields.startScene,fields.scenes]){const option=document.createElement('option');option.value=option.textContent=entry.name;option.selected=select===fields.scenes||entry.name===project.current.info.startScene;select.append(option);}
         }
-        fields.startScene.value=project.current.info.startScene;fields.resolution.value=preferences.gameResolution;
+        fields.startScene.value=project.current.info.startScene;fields.resolution.value=project.current.info.gameSettings.resolution?.join('x')??'auto';fields.quality.value=project.current.info.gameSettings.quality;fields.fps.value=String(project.current.info.gameSettings.fps);for(const field of [fields.quality,fields.fps,fields.resolution])field.disabled=true;
         dialog.querySelector('.dialog-error').textContent='';dialog.showModal();
     });
     const selectedPrefabs=()=>[...selection];
     $('saveRuntimePrefabs').onclick=action(async()=>{await project.saveSettings({runtimePrefabs:selectedPrefabs(),deferRuntimePrefabs:fields.deferPrefabs.checked});status(t('Prefabs de ejecución guardados'));});
     $('exportCancel').onclick=()=>dialog.close();
     form.onsubmit=ev=>{ev.preventDefault();return action(async()=>{
-        const data={name:fields.name.value,trustedScripts:fields.trustedScripts.checked,startScene:fields.startScene.value,prefabs:selectedPrefabs(),scenes:Array.from(fields.scenes.selectedOptions,option=>option.value),settings:{quality:fields.quality.value,deferPrefabs:fields.deferPrefabs.checked,fps:Number(fields.fps.value),resolution:fields.resolution.value==='auto'?null:fields.resolution.value.split('x').map(Number),touch:fields.touch.checked}};
+        const data={name:fields.name.value,trustedScripts:fields.trustedScripts.checked,startScene:fields.startScene.value,prefabs:selectedPrefabs(),scenes:Array.from(fields.scenes.selectedOptions,option=>option.value),settings:{deferPrefabs:fields.deferPrefabs.checked,touch:fields.touch.checked}};
         await withProject(async()=>{
             await project.writes;if(project.unsaved)throw Error(t('Guardá la escena antes de exportar'));
             $('exportConfirm').disabled=$('exportCancel').disabled=true;
@@ -1500,7 +1518,7 @@ function gameUI(){
     $('gamePause').disabled=state!=='playing';
     $('gameStop').disabled=!active||state==='stopping';
     $('viewport').dataset.game=state;
-    $('gameState').textContent=active?t(gameStatus[state]):'';
+    $('gameState').textContent=active?t(gameStatus[state]):'';if(!active||entering)$('gameQualityStatus').textContent='';
     if(entering)$('gameStop').focus({preventScroll:true});
 }
 function previewCommand(command){
@@ -1514,8 +1532,7 @@ async function playPackagedGame(destination,popup=null){
         if(![...engine.world.query('camera')].some(c=>session.contains(c.actant)))throw Error('La escena necesita una cámara activa');
         // No authored code is evaluated in the editor origin. The same package
         // builder used for export stages the saved scene and its dependencies.
-        const preset=preferences.gameResolution;
-        preview=await project.call('gamePreview',{startScene:project.current.scene,scenes:[project.current.scene],trustedScripts:true,settings:{quality:'auto',fps:60,resolution:preset==='auto'?null:preset.split('x').map(Number),touch:true}});
+        preview=await project.call('gamePreview',{startScene:project.current.scene,scenes:[project.current.scene],trustedScripts:true});
         if(destination==='tab'){
             if(!popup||popup.closed)throw Error('La pestaña de juego se cerró');
             popup.location.replace(preview.url+'?preview=1');status('Juego abierto en nueva pestaña');return;
@@ -1555,10 +1572,12 @@ function bindViewportPanels(){
 function bind(){
     bindViewportPanels();
     window.addEventListener('message',event=>{
-        if(!game||game.state==='stopping'||event.source!==game.frame.contentWindow||event.origin!==game.origin||event.data?.type!=='xe-preview-state')return;
+        if(!game||game.state==='stopping'||event.source!==game.frame.contentWindow||event.origin!==game.origin)return;
+        if(event.data?.type==='xe-preview-quality'){const {profile,scale,shadowSize}=event.data;if(qualityProfiles.includes(profile)&&Number.isFinite(scale)&&scale>=.25&&scale<=1&&Number.isInteger(shadowSize)&&shadowSize>=0&&shadowSize<=16384)$('gameQualityStatus').textContent=`${profile} · ${Math.round(scale*100)}% · ${shadowSize?shadowSize+'²':'—'}`;return;}
+        if(event.data?.type!=='xe-preview-state')return;
         const state=event.data.state;
         if(!['playing','paused','error'].includes(state))return;
-        if(game.state!==state){game.state=state;gameUI();if(state==='playing'){game.frame.focus({preventScroll:true});previewCommand('focus');}}
+        if(game.state!==state){game.state=state;gameUI();if(state==='playing'&&document.hasFocus()){game.frame.focus({preventScroll:true});if(document.activeElement===game.frame)previewCommand('focus');}}
         const detail=state==='error'&&typeof event.data.error==='string'?event.data.error.slice(0,4096):'';
         status(detail?gameStatus[state]+': '+detail:gameStatus[state],state==='error');
     });
@@ -1660,9 +1679,9 @@ async function main(){
             scheduleFolderPreviews();
         };
         await withProject(initializeProjects);
-        const statFields=['statFPS','statDraws','statGPU','statCPU','statFrame','statVRAM','statHeap'].map($);
+        const statFields=['statFPS','statDraws','statQuality','statGPU','statCPU','statFrame','statVRAM','statHeap'].map($);
         const ms=value=>Number.isFinite(value)?value.toFixed(2)+' ms':'—';
-        let last=0;engine.frameSystems.add(()=>{const now=performance.now();if(!preferences.stats||layer!=='viewport'||now-last<250)return;last=now;const s=r.stats,frame=engine.frameTimeMs;const values=[frame>0?Math.round(1000/frame):'—',s.drawCalls??'—',ms(s.gpuTiming&&now-s.gpuTiming.timestamp<=2500?s.gpuMs:null),ms(s.cpuSubmitMs),ms(frame>0?frame:null),availableBytes(r.resources.bytes),availableBytes(globalThis.performance?.memory?.usedJSHeapSize)];for(let i=0;i<values.length;i++){const value=String(values[i]);if(statFields[i].textContent!==value)statFields[i].textContent=value;}});
+        let last=0;engine.frameSystems.add(()=>{const now=performance.now();if(!preferences.stats||layer!=='viewport'||now-last<250)return;last=now;const s=r.stats,frame=engine.frameTimeMs;const values=[frame>0?Math.round(1000/frame):'—',s.drawCalls??'—',`${r.resourcePolicy.plan.profile} · ${Math.round(engine.quality.report().effectiveScale*100)}%`,ms(s.gpuTiming&&now-s.gpuTiming.timestamp<=2500?s.gpuMs:null),ms(s.cpuSubmitMs),ms(frame>0?frame:null),availableBytes(r.resources.bytes),availableBytes(globalThis.performance?.memory?.usedJSHeapSize)];for(let i=0;i<values.length;i++){const value=String(values[i]);if(statFields[i].textContent!==value)statFields[i].textContent=value;}});
         window.addEventListener('beforeunload',ev=>{if(!engine.deviceLoss&&!game&&project.current&&(fly||viewportTimer!==null||lastViewport===null))flushViewport();if(project.pendingWrites||project.unsaved||(!engine.deviceLoss&&!game&&project.current&&lastViewport===null)){ev.preventDefault();ev.returnValue='';}});
         window.addEventListener('pagehide',ev=>{if(!ev.persisted){const draining=previewQueue.cancel();Promise.resolve(draining).catch(()=>{}).then(()=>engine.dispose()).catch(console.error);}});
     }catch(error){await engine.dispose();throw error;}

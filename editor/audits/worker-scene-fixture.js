@@ -101,11 +101,11 @@ export function registerSimulationScripts(scripts){
             const addCamera=a=>{a.addComponent('camera',{near:.2,far:80,fov:50});a.addComponent('cameraController',{mode:'lookAt',target:'worker-npc'});this.engine.camera=a;};
             switch(clock.fixedFrame){
                 case 1:{
-                    marker.setEnabled(true);marker.addComponent('light',{type:'ambient',intensity:.3});
+                    marker.setEnabled(true);marker.addComponent('light',{type:'point',intensity:.3});
                     const l=world.createActant('Runtime light',true,{guid:'worker-live-light'});scenes.current.addChild(l);l.transform.setPosition(1,4,2);addLight(l);
                     const c=world.createActant('Runtime camera',true,{guid:'worker-live-camera'});scenes.current.addChild(c);c.transform.setPosition(6,4,-8);addCamera(c);break;
                 }
-                case 2:light.updateComponent('light',{intensity:3,castShadows:false});marker.removeComponent('light');marker.addComponent('light',{type:'ambient',intensity:.4});camera.updateComponent('camera',{near:.3,fov:55});break;
+                case 2:light.updateComponent('light',{intensity:3,castShadows:false});marker.removeComponent('light');marker.addComponent('light',{type:'point',intensity:.4});camera.updateComponent('camera',{near:.3,fov:55});break;
                 case 3:light.removeComponent('light');camera.removeComponent('cameraController');camera.removeComponent('camera');this.engine.camera=original;break;
                 case 4:addLight(light);addCamera(camera);break;
                 case 5:light.destroy();camera.destroy();marker.removeComponent('light');this.engine.camera=original;break;

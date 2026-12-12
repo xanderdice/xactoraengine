@@ -22,7 +22,7 @@ export function bc6hLightmapFixture(raw=512,size=8){
 export async function auditLightmaps(engine,returnCamera){
  const r=engine.renderer,d=r.device,entities=[],meshes=[],materials=[],extraAtlases=[];let atlas,result,ownsAtlas=false;
  const env=r.environment,weather=env.weather,p=r.profiler;
- const saved={bakingLights:r.bakingLights,env:env.enabled,envIntensity:env.intensity,background:env.background,fog:r.fog.enabled,weather:weather.enabled,shadows:r.shadows.enabled,occlusion:r.occlusion.enabled,culling:r.culling,metrics:r.geometryMetricsInterval,debug:r.lod.debug,lod:r.lod.enabled,interval:p.interval};
+ const saved={ambient:{...env.ambient},bakingLights:r.bakingLights,env:env.enabled,envIntensity:env.intensity,background:env.background,fog:r.fog.enabled,weather:weather.enabled,shadows:r.shadows.enabled,occlusion:r.occlusion.enabled,culling:r.culling,metrics:r.geometryMetricsInterval,debug:r.lod.debug,lod:r.lod.enabled,interval:p.interval};
  const lights=[...(engine.world.components.get('light')??[])].map(c=>[c,c.enabled]);
  const actant=name=>{const e=engine.createActant(name);entities.push(e);return e;};
  const compare=(a,b)=>{if(a.length!==b.length)throw Error('Lightmap audit resolution changed');let n=0;for(let i=0;i<a.length;i++)n+=Number(a[i]!==b[i]);return n;};
@@ -38,7 +38,7 @@ export async function auditLightmaps(engine,returnCamera){
   for(const [c] of lights)c.actant.setComponentEnabled('light',false);
   env.enabled=false;env.background=false;weather.enabled=false;r.fog.enabled=false;r.shadows.enabled=false;r.occlusion.enabled=false;r.culling=true;r.geometryMetricsInterval=0;r.lod.debug=false;r.lod.enabled=false;p.interval=0;
   const cam=actant('Lightmap audit camera');cam.transform.setPosition(0,10000,0);cam.addComponent('camera',{target:[0,10000,-1],near:.1,far:20,fov:60});
-  const ambient=actant('Lightmap audit ambient');ambient.addComponent('light',{type:'ambient',color:[.2,.3,.4],intensity:1});
+  const ambient=r.environment.ambient;Object.assign(ambient,{color:[.2,.3,.4],intensity:1});
   const plain=r.createMesh(baseGeometry);meshes.push(plain);
   const mesh=r.createMesh({...baseGeometry,uv2:new Float32Array([.75,.5,.75,.5,.75,.5,.75,.5])});meshes.push(mesh);
   const legacy=r.createMaterial(options);materials.push(legacy);
@@ -200,7 +200,7 @@ export async function auditLightmaps(engine,returnCamera){
   if(ownsAtlas)r.releaseTexture(atlas);
   for(const t of extraAtlases)r.releaseTexture(t);
   for(const [c,enabled] of lights)c.actant.setComponentEnabled('light',enabled);
-  r.bakingLights=saved.bakingLights;env.enabled=saved.env;env.intensity=saved.envIntensity;env.background=saved.background;weather.enabled=saved.weather;r.fog.enabled=saved.fog;r.shadows.enabled=saved.shadows;r.occlusion.enabled=saved.occlusion;r.culling=saved.culling;r.geometryMetricsInterval=saved.metrics;r.lod.debug=saved.debug;r.lod.enabled=saved.lod;p.interval=saved.interval;
+  Object.assign(env.ambient,saved.ambient);r.bakingLights=saved.bakingLights;env.enabled=saved.env;env.intensity=saved.envIntensity;env.background=saved.background;weather.enabled=saved.weather;r.fog.enabled=saved.fog;r.shadows.enabled=saved.shadows;r.occlusion.enabled=saved.occlusion;r.culling=saved.culling;r.geometryMetricsInterval=saved.metrics;r.lod.debug=saved.debug;r.lod.enabled=saved.lod;p.interval=saved.interval;
   try{r.render(returnCamera);await d.queue.onSubmittedWorkDone();}finally{const error=await d.popErrorScope();if(error)throw Error(error.message);}
   if(result){result.ownedBytesAfterRelease=owned.reduce((n,b)=>n+(r.resources.live.get(b)?.bytes??0),0);if(result.ownedBytesAfterRelease)throw Error('Lightmap fixture leaked resources');}
  }

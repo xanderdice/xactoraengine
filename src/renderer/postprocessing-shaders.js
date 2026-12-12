@@ -1,7 +1,8 @@
 // All post passes share the fullscreen vertex and uniform contract. HDR is linear.
+export const POST_UNIFORM_BYTES=208;
 export const postCommon = /* wgsl */ `
 struct Post { exposure:f32, mode:u32, gamma:u32, flags:u32,
- projection:vec4f, effects:vec4f, lens:vec4f, flare:vec4f, flareColor:vec4f, options:vec4f, adaptation:vec4f, grading:vec4f, optics:vec4f, lutMin:vec4f, lutScale:vec4f }
+ projection:vec4f, effects:vec4f, lens:vec4f, flare:vec4f, flareColor:vec4f, options:vec4f, adaptation:vec4f, grading:vec4f, optics:vec4f, lutMin:vec4f, lutScale:vec4f, gi:vec4f }
 struct Out { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
 @vertex fn vs(@builtin(vertex_index) i:u32)->Out {
  let points=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
@@ -32,9 +33,7 @@ var<workgroup> logs:array<f32,64>;
   eye.value=mix(eye.value,goal,1.0-exp(-speed*post.optics.w));eye.targetGain=goal;eye.luminance=lum;
  }
 }`;
-export const aoWGSL=postCommon+/* wgsl */`
-@group(0) @binding(0) var depth:texture_depth_2d;
-@group(0) @binding(1) var<uniform> post:Post;
+const depthGeometry=/* wgsl */`
 fn positionFromDepth(q:vec2i,dims:vec2u,d:f32)->vec3f {
  let z=viewZ(d,post.projection);
  let ndc=(vec2f(q)+.5)/vec2f(dims)*vec2f(2,-2)+vec2f(-1,1);
@@ -44,30 +43,36 @@ fn positionAt(p:vec2i,dims:vec2u)->vec3f {
  let q=clamp(p,vec2i(0),vec2i(dims)-vec2i(1));
  return positionFromDepth(q,dims,textureLoad(depth,q,0));
 }
+fn normalAt(q:vec2i,dims:vec2u,center:vec3f)->vec3f {
+ let right=positionAt(q+vec2i(1,0),dims)-center;let left=center-positionAt(q-vec2i(1,0),dims);
+ let down=positionAt(q+vec2i(0,1),dims)-center;let up=center-positionAt(q-vec2i(0,1),dims);
+ let tx=select(left,right,abs(right.z)<abs(left.z));let ty=select(up,down,abs(down.z)<abs(up.z));
+ let n=cross(ty,tx);return n/max(length(n),.000001);
+}
+`;
+export const aoWGSL=postCommon+depthGeometry+/* wgsl */`
+@group(0) @binding(0) var depth:texture_depth_2d;
+@group(0) @binding(1) var<uniform> post:Post;
 @fragment fn fs(v:Out)->@location(0) vec4f {
  let dims=textureDimensions(depth);let q=pixel(v.uv,dims);let d=textureLoad(depth,q,0);
  if(d>=1.0){return vec4f(1,0,0,1);}
  let center=positionAt(q,dims);let z=-center.z;
- let right=positionAt(q+vec2i(1,0),dims)-center;let left=center-positionAt(q-vec2i(1,0),dims);
- let down=positionAt(q+vec2i(0,1),dims)-center;let up=center-positionAt(q-vec2i(0,1),dims);
- let useRight=abs(right.z) < abs(left.z);let useDown=abs(down.z) < abs(up.z);
- let tangentX=select(left,right,useRight);let tangentY=select(up,down,useDown);
- let crossN=cross(tangentY,tangentX);let normal=crossN/max(length(crossN),.000001);
+ let normal=normalAt(q,dims,center);
  let radius=max(post.effects.x,.01);let screenRadius=clamp(radius*post.projection.w*f32(dims.y)/(2.0*z),1.0,64.0);
- let dirs=array<vec2f,8>(vec2f(1,0),vec2f(0,1),vec2f(-1,0),vec2f(0,-1),vec2f(.707,.707),vec2f(-.707,.707),vec2f(-.707,-.707),vec2f(.707,-.707));
- var sum=0.0;let samples=select(4u,8u,abs(post.options.x)>=8.0);
+ var sum=0.0;let samples=u32(clamp(abs(post.options.x),4.0,8.0));
  // Horizon mode integrates a bounded angular envelope in each azimuth.
  // A blocker is counted once per direction, rather than once per depth tap.
  if(post.options.x<0.0){
-  let steps=select(3u,4u,samples==8u);
+  let steps=select(3u,4u,samples>=6u);
   var occlusion=0.0;
   for(var i=0u;i<samples;i++){
-   var horizon=0.0;
+   var horizon=0.0;var previous=q;
+   let angle=6.2831853*f32(i)/f32(samples);let direction=vec2f(cos(angle),sin(angle));
    for(var j=1u;j<=steps;j++){
     let fraction=f32(j)/f32(steps);
-    let offset=dirs[i]*max(1.0,screenRadius*fraction*fraction);
+    let offset=direction*max(1.0,screenRadius*fraction*fraction);
     let s=q+vec2i(round(offset));
-    if(all(s==q)||any(s < vec2i(0))||any(s >= vec2i(dims))){continue;}
+    if(all(s==previous)||any(s < vec2i(0))||any(s >= vec2i(dims))){continue;}previous=s;
     let sampleDepth=textureLoad(depth,s,0);if(sampleDepth>=1.0){continue;}
     let delta=positionFromDepth(s,dims,sampleDepth)-center;let dist=length(delta);
     let elevation=max(dot(normal,delta/max(dist,.0001))-.04,0.0);
@@ -79,7 +84,7 @@ fn positionAt(p:vec2i,dims:vec2u)->vec3f {
   return vec4f(clamp(1.0-occlusion/f32(samples),0.0,1.0),min(z,65504.0),0,1);
  }
  for(var i=0u;i<samples;i++){
-  let s=q+vec2i(round(dirs[i]*screenRadius*select(.50,1.0,i%2u==0u)));
+  let s=q+vec2i(round(vec2f(cos(6.2831853*f32(i)/f32(samples)),sin(6.2831853*f32(i)/f32(samples)))*screenRadius*select(.50,1.0,i%2u==0u)));
   let below=any(s < vec2i(0));let above=any(s >= vec2i(dims));if(below||above){continue;}
   if(textureLoad(depth,s,0)>=1.0){continue;}
   let delta=positionAt(s,dims)-center;let dist=length(delta);
@@ -87,6 +92,38 @@ fn positionAt(p:vec2i,dims:vec2u)->vec3f {
   sum+=hemi*max(1.0-dist/radius,0.0);
  }
  return vec4f(clamp(1.0-sum/f32(samples)*3.0,0.0,1.0),min(z,65504.0),0,1);
+}`;
+export const GI_FLAG=4096;
+export const VOLUME_FLAG=8192;
+// One-bounce screen-space approximation, using current HDR and depth only.
+// No history, feedback, extra geometry pass or off-screen lighting claims.
+export const giWGSL=postCommon+depthGeometry+/* wgsl */`
+@group(0) @binding(0) var depth:texture_depth_2d;
+@group(0) @binding(1) var hdr:texture_2d<f32>;
+@group(0) @binding(2) var<uniform> post:Post;
+@fragment fn fs(v:Out)->@location(0) vec4f {
+ let dims=textureDimensions(depth);let q=pixel(v.uv,dims);let d=textureLoad(depth,q,0);
+ if(d>=1.0){return vec4f(0.0);}
+ let center=positionFromDepth(q,dims,d);let z=-center.z;let n=normalAt(q,dims,center);
+ let radius=post.gi.x;let screenRadius=clamp(radius*post.projection.w*f32(dims.y)/(2.0*z),1.0,96.0);
+ let count=u32(clamp(post.gi.z,4.0,16.0));var sum=vec3f(0.0);
+ for(var i=0u;i<count;i++){
+  let angle=f32(i)*2.39996323;let fraction=sqrt((f32(i)+.5)/f32(count));
+  let s=q+vec2i(round(vec2f(cos(angle),sin(angle))*max(1.0,screenRadius*fraction)));
+  if(all(s==q)||any(s<vec2i(0))||any(s>=vec2i(dims))){continue;}
+  let sd=textureLoad(depth,s,0);if(sd>=1.0){continue;}
+  let source=positionFromDepth(s,dims,sd);let delta=source-center;let dist=length(delta);
+  if(dist<.001||dist>=radius){continue;}
+  let direction=delta/dist;let receiver=max(dot(n,direction),0.0);if(receiver<=0.0){continue;}
+  let emitter=max(dot(normalAt(s,dims,source),-direction),0.0);
+  let falloff=1.0-dist/radius;
+  // Reject likely occluded paths using the midpoint depth (conservative screen-space test).
+  let mid=(q+s)/2;let md=textureLoad(depth,mid,0);let expected=2.0*z*(-source.z)/max(z-source.z,.001);
+  if(md<1.0&&viewZ(md,post.projection)<expected-max(.02,dist*.15)){continue;}
+  let radiance=clamp(textureLoad(hdr,s,0).rgb,vec3f(0.0),vec3f(16.0));
+  sum+=radiance*receiver*emitter*falloff;
+ }
+ return vec4f(sum/f32(count),min(z,65504.0));
 }`;
 export const brightWGSL=postCommon+exposureWGSL+/* wgsl */`
 @group(0) @binding(0) var source:texture_2d<f32>;
@@ -208,12 +245,14 @@ export const composeWGSL=postCommon+exposureWGSL+/* wgsl */`
 @group(0) @binding(7) var depth:texture_depth_2d;
 @group(0) @binding(8) var<storage,read> eye:Eye;
 @group(0) @binding(9) var lutMap:texture_3d<f32>;
+@group(0) @binding(10) var giMap:texture_2d<f32>;
+@group(0) @binding(11) var volumeMap:texture_2d<f32>;
 ${toneWGSL}
 ${lutWGSL}
 fn ambientOcclusion(uv:vec2f)->f32 {
  let d=textureLoad(depth,pixel(uv,textureDimensions(depth)),0);if(d>=1.0){return 1.0;}
  let z=viewZ(d,post.projection);
- if(abs(post.options.x) < 8.0){
+ if(abs(post.options.x) < 6.0){
   let s=textureSampleLevel(aoMap,smp,uv,0).rg;
   let edge=1.0-smoothstep(.02,.12,abs(s.y-z)/max(z,.1));
   return mix(1.0,s.x,post.effects.y*edge);
@@ -227,6 +266,15 @@ fn ambientOcclusion(uv:vec2f)->f32 {
  }}
  return mix(1.0,select(1.0,sum/max(weights,.00001),weights>.00001),post.effects.y);
 }
+fn depthAwareRadiance(radianceMap:texture_2d<f32>,uv:vec2f,allowSky:bool)->vec3f {
+ let d=textureLoad(depth,pixel(uv,textureDimensions(depth)),0);if(d>=1.0&&!allowSky){return vec3f(0.0);}
+ let z=min(viewZ(d,post.projection),65504.0);let dims=textureDimensions(radianceMap);let pos=uv*vec2f(dims)-.5;let q=vec2i(floor(pos));let f=fract(pos);var sum=vec3f(0.0);var weight=0.0;
+ for(var y=0i;y<2i;y++){for(var x=0i;x<2i;x++){
+  let s=textureLoad(radianceMap,clamp(q+vec2i(x,y),vec2i(0),vec2i(dims)-vec2i(1)),0);
+  let w=select(1.0-f.x,f.x,x==1i)*select(1.0-f.y,f.y,y==1i)*(1.0-smoothstep(.02,.12,abs(s.a-z)/max(z,.1)))*select(0.0,1.0,s.a>0.0);
+  sum+=s.rgb*w;weight+=w;
+ }}return sum/max(weight,.25);
+}
 fn ghost(uv:vec2f,center:vec2f,radius:f32)->f32 {
  let delta=(uv-center)*vec2f(post.projection.w/post.projection.z,1);let d=length(delta)/radius;
  return pow(max(1.0-d,0.0),2.0);
@@ -234,6 +282,12 @@ fn ghost(uv:vec2f,center:vec2f,radius:f32)->f32 {
 @fragment fn fs(v:Out)->@location(0) vec4f {
  var c=max(textureSampleLevel(hdr,smp,v.uv,0).rgb,vec3f(0));
  if((post.flags&1u)!=0u){c*=ambientOcclusion(v.uv);}
+ if((post.flags&${GI_FLAG}u)!=0u){
+  let bounce=depthAwareRadiance(giMap,v.uv,false)*post.gi.y;
+  if(post.gi.w>0.5){let visible=clamp(bounce,vec3f(0),vec3f(1));return vec4f(select(visible,srgb(visible),post.gamma!=0u),1);}
+  c+=bounce;
+ }
+ if((post.flags&${VOLUME_FLAG}u)!=0u){c+=depthAwareRadiance(volumeMap,v.uv,true);}
  if((post.flags&2u)!=0u){let b=textureSampleLevel(bloomMap,smp,v.uv,0).rgb;if(post.lens.w>.5){c=mix(c,b,clamp(post.effects.w,0.0,1.0));}else{c+=b*post.effects.w;}}
  if((post.flags&4u)!=0u){c+=textureSampleLevel(streakMap,smp,v.uv,0).rgb*post.lens.x;}
  if((post.flags&8u)!=0u){let visibility=textureLoad(flareMap,vec2i(0),0).r;if(visibility>0.0){let source=post.flare.xy;let axis=vec2f(.5)-source;

@@ -1,11 +1,10 @@
 import {sceneModelAsset} from '../src/core/scene.js';
 import {scriptBindings,validateScriptBindings} from '../src/core/scripts.js';
 import { t as translate } from './i18n.js';
-import { labelControl, selectControl, componentSection, inlineProperty } from './fields.js';
+import { labelControl, selectControl, componentSection, inlineProperty, colorControl } from './fields.js';
 import { renderMobility, lodFlags } from '../src/renderer/mobility.js';
 import { defaultFollowOffset, cameraControllerDefaults } from '../src/core/camera.js';
 import { physicsComponentError } from '../src/physics/physics.js';
-import { toLinear, toSRGB } from '../src/gpu/textures.js';
 import { sceneComponentSchemas, sceneComponentOptions, validateSceneComponent, validateSceneComponents, sceneModelRoot, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from '../src/engine.js';
 
 // Presentation hints only. Field names/types and save/load validation come from the
@@ -13,7 +12,7 @@ import { sceneComponentSchemas, sceneComponentOptions, validateSceneComponent, v
 const suggestions={
     camera:{followPlayer:false,followOffset:defaultFollowOffset,near:.1,far:1000,fov:60},
     cameraController:cameraControllerDefaults,
-    light:{type:'point',color:[1,1,1],intensity:1,range:10,innerAngle:20,outerAngle:35,bakeMode:'auto',castShadows:false,shadowCascades:1,shadowDistance:40,shadowCasterDistance:40,shadowSplitLambda:.75,shadowBias:.001,shadowNormalBias:.025,shadowSoftness:1,shadowStrength:1,shadowNear:.1,shadowFilter:'pcf',shadowAngularRadius:.27,shadowMaxPenumbra:12},
+    light:{type:'point',color:[1,1,1],intensity:1,range:10,innerAngle:20,outerAngle:35,bakeMode:'auto',castShadows:false,shadowCascades:1,shadowDistance:40,shadowCasterDistance:40,shadowSplitLambda:.75,shadowBias:.001,shadowNormalBias:.025,shadowSoftness:1,shadowStrength:1,shadowNear:.1,volumetric:false,volumetricIntensity:1,shadowFilter:'pcf',shadowAngularRadius:.27,shadowMaxPenumbra:12},
     render:{color:[1,1,1,1],castShadows:true,receiveShadows:true,lod:true,impostor:true,occluder:false,occlusionCull:true,mobility:'static'},
     collider:{type:'box',radius:.5,halfExtents:[.5,.5,.5],trigger:false,layer:1,mask:0xffffffff},
     rigidbody:{type:'dynamic',mass:1,gravityScale:1,restitution:0,friction:.5,allowSleep:false,angular:false,angularDamping:.05},
@@ -324,9 +323,7 @@ export function renderInspector(form,e,{assets,renderer,change,onCameraChange,tr
                 const base=baseValue??Array(p.kind).fill(null);
                 let colorPicker=null;
                 if(!multi&&p.key==='color'&&(p.kind===3||p.kind===4)){
-                    const hex='#'+Array.from(base).slice(0,3).map(n=>Math.round(Math.max(0,Math.min(1,toSRGB(Math.max(0,n))))*255).toString(16).padStart(2,'0')).join('');
-                    colorPicker=document.createElement('input');colorPicker.type='color';colorPicker.value=hex;colorPicker.setAttribute('aria-label',label+' (sRGB)');colorPicker.disabled=disabled;colorPicker.dataset.propertyState=unset?'unset':'pinned';if(disabled)colorPicker.title=reason;
-                    colorPicker.onchange=()=>{const v=colorPicker.value,next=[1,3,5].map(i=>toLinear(parseInt(v.slice(i,i+2),16)/255));if(p.kind===4)next.push(base[3]);change(()=>update(p.key,next));};
+                    colorPicker=colorControl(document,label,base,next=>change(()=>update(p.key,next)));colorPicker.disabled=disabled;colorPicker.dataset.propertyState=unset?'unset':'pinned';if(disabled)colorPicker.title=reason;
                 }
                 const common=multi?Array.from(base,(v,i)=>values.every(other=>other?.[i]===v)?v:null):base;
                 vector(body,label,common,(next,i)=>multi?update(p.key,next[i],i):update(p.key,next),null,reset,property,colorPicker);continue;

@@ -127,7 +127,8 @@ export class ParticleSystem {
  prepare(time){
   const r=this.r,s=this.stats,components=r.world.components.get('particles');this.active.length=0;
   const weather=r.environment?.weather?.frame,low=r.resourcePolicy.plan.tier==='small'||(r.lod?.adaptiveProfile??r.lod?.profile)==='performance';
-  let rainCount=Math.floor((weather?.rain??0)*(low?800:2400)),snowCount=Math.floor((weather?.snow??0)*(low?400:1200));
+  const processing=r.environment?.weather?.processing;
+  let rainCount=Math.floor((weather?.rain??0)*(processing?.rainCount??(low?800:2400))),snowCount=Math.floor((weather?.snow??0)*(processing?.snowCount??(low?400:1200)));
   // Camera-local shelter, sampled at 4 Hz of game time; no per-drop casts.
   s.rainShelterChecks=0;
   if((rainCount||snowCount)&&this.physics&&this.rainShelter!==false){

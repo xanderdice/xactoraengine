@@ -1,3 +1,4 @@
+import {toLinear,toSRGB} from '../src/gpu/textures.js';
 // Shared DOM construction; callers retain validation, translation and commits.
 export function labelControl(parent,label,control){
     const doc=parent.ownerDocument,wrap=doc.createElement('label'),name=doc.createElement('span');
@@ -44,4 +45,16 @@ export function inlineProperty(row,controls,{unset,disabled,reason,clear,label,c
             if(button)button.hidden=!controls.some(field=>field.dataset.propertyState==='pinned');
         });
     }
+}
+
+// The native picker displays sRGB; numeric properties remain linear, including HDR.
+export function colorControl(doc,label,values,change){
+    const picker=doc.createElement('input');picker.type='color';picker.setAttribute('aria-label',label+' (sRGB)');
+    const rgb=Array.from(values).slice(0,3).map(v=>Math.round(255*toSRGB(Math.max(0,Math.min(1,v)))));picker.value='#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('');
+    picker.onchange=()=>{
+        const next=Array.from(values);
+        for(let i=0;i<3;i++){const byte=parseInt(picker.value.slice(1+i*2,3+i*2),16);if(byte!==rgb[i])next[i]=toLinear(byte/255);}
+        change(next);
+    };
+    return picker;
 }

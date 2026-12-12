@@ -1,3 +1,4 @@
+import {prepareEnvironmentHDRStream, IBL_SIZES} from '../renderer/environment.js';
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
 import { loadRasterTexture, materialMapColorSpace } from './glb.js';
 import { releaseGLBResources } from './glb-instances.js';
@@ -5,7 +6,7 @@ import { materialSnapshot, createAuthoredMaterial, textureMime, isMaterialAsset,
 import { CooperativeWork } from '../core/cooperative-work.js';
 import { materialUsesTexture } from '../gpu/resources.js';
 import { isAudioAsset } from '../audio/audio.js';
-import { assetIdValid, LEGACY_ASSET_LIMIT } from './asset-input.js';
+import { assetIdValid, LEGACY_ASSET_LIMIT, ASSET_LIMIT } from './asset-input.js';
 import { serializeScene, boxGeometry, sphereGeometry } from '../engine.js';
 
 export function createBuiltinAssets(renderer){
@@ -128,7 +129,16 @@ export class ProjectResources {
                 this.assets.set(id,model);this.loaded.set(id,item);return item;
             }catch(error){model.destroy();throw error;}
         }
-        const file=await this.read(id,Infinity,signal),bytes=assetBytes(file);signal?.throwIfAborted();
+        const file=await this.read(id,Infinity,signal,{streamHDR:true});
+        if(/\.hdr$/i.test(file.path)){
+            const policy=this.engine.renderer.resourcePolicy,work=new CooperativeWork(this.engine);
+            const size=IBL_SIZES.at(-1);
+            let environment;
+            if(file.stream)environment=await prepareEnvironmentHDRStream(file.stream,size,{maxSourceBytes:ASSET_LIMIT,work,signal});
+            else{const bytes=assetBytes(file);signal?.throwIfAborted();if(bytes.byteLength>(policy?.streamingSourceBudget?.()??128*1048576))throw Error('HDR source exceeds import budget');const stream=new ReadableStream({start(controller){controller.enqueue(bytes);controller.close();}});environment=await prepareEnvironmentHDRStream(stream,size,{maxSourceBytes:ASSET_LIMIT,work,signal});}
+            signal?.throwIfAborted();const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
+        }
+        const bytes=assetBytes(file);signal?.throwIfAborted();
         if(isMaterialAsset(file.path)){
             const document=materialSnapshot(JSON.parse(new TextDecoder().decode(bytes))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
             this.assets.set(id,item.material);this.loaded.set(id,item);return item;
@@ -197,6 +207,7 @@ export class ProjectResources {
         // Templates must be destroyed before materials they may borrow.
         for(const [id,item] of this.loaded){
             if(retained.has(id))continue;
+            if(item.kind==='environmentHDR'){this.assets.delete(id);this.loaded.delete(id);continue;}
             (item.kind==='model'?models:materials).push([id,item]);
         }
         for(const [id,item] of models){

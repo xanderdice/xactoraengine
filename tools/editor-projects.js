@@ -1,3 +1,5 @@
+import {pipeline} from 'node:stream/promises';
+import {sceneSettings} from '../src/core/scene-settings.js';
 import {serveGamePreview} from './game-preview.js';
 import {scriptBindings} from '../src/core/scripts.js';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
@@ -18,6 +20,7 @@ import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { rmSync, constants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {runtimeSettingKey} from '../src/core/runtime-settings.js';
 import { gameSettings, validateGameManifest } from '../src/assets/project-game.js';
 import { touchLayout } from '../src/core/input.js';
 import { gameHUD } from '../src/core/game-ui.js';
@@ -33,7 +36,7 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
 const textureCacheFolder='.xactora-textures';
 const cacheRecipe=/^bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}$/;
-const importable=/\.(glb|wglm|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
+const importable=/\.(glb|wglm|hdr|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
     const registry=new Map(),paths=new Map();
@@ -96,7 +99,7 @@ async function inside(root,path='',directory=true){
     const s=await lstat(canonical);if(directory?!s.isDirectory():!s.isFile())throw Error('Invalid path type');return canonical;
 }
 function sceneName(name){nameOf(name);if(!name.toLowerCase().endsWith('.json'))throw Error('Expected .json scene');return name;}
-function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxActants)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);return scene;}
+function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxActants)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);return scene;}
 const assetTypes={folder:'',json:'.json',material:'.mat',script:'.js',shader:'.wgsl',text:'.txt'};
 const subassetKinds={prefab:'Prefab',material:'Material',mesh:'Malla',animation:'Animación',skeleton:'Esqueleto',morph:'Morph targets'};
 function subassetType(name){if(isPrefabAsset(name))return 'prefab';if(isMaterialAsset(name))return 'material';return /\.(material|mesh|animation|skeleton|morph)\.json$/i.exec(name)?.[1].toLowerCase();}
@@ -164,6 +167,7 @@ export class EditorProjects {
         if(selected.isFile()&&basename(path)!==manifestFile)throw Error('Invalid project manifest');
         const manifestPath=await inside(root,manifestFile,false),manifest=await readJSON(manifestPath);
         if(manifest.version!==1||manifest.coordinates!=='LH-Y-up-Z-forward'||!nameValid(manifest.name)||manifestFile!=='project.json'&&manifestFile!==manifest.name+'.xac')throw Error('Unsupported project format');
+        if(manifest.gameSettings!==undefined)gameSettings(manifest.gameSettings);
         sceneName(manifest.startScene);const {registry,paths}=records(manifest);
         if(manifest.hud!==undefined)gameHUD(manifest.hud);if(manifest.touchLayout!==undefined)touchLayout(manifest.touchLayout);
         if(manifest.deferRuntimePrefabs!==undefined&&typeof manifest.deferRuntimePrefabs!=='boolean')throw Error('Invalid runtime prefab loading mode');
@@ -172,7 +176,7 @@ export class EditorProjects {
         const assets=await inside(root,'assets'),scenes=await inside(root,'scenes');
         return {root,manifest,manifestFile,manifestPath,assets,scenes,registry,paths};
     }
-    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:p.registry.size,...(p.manifest.runtimePrefabs===undefined?{}:{runtimePrefabs:p.manifest.runtimePrefabs}),...(p.manifest.deferRuntimePrefabs===undefined?{}:{deferRuntimePrefabs:p.manifest.deferRuntimePrefabs}),legacy:p.manifestFile==='project.json',...(p.manifest.hud===undefined?{}:{hud:p.manifest.hud}),...(p.manifest.touchLayout===undefined?{}:{touchLayout:p.manifest.touchLayout})};}
+    projectInfo(p){return {name:p.manifest.name,file:p.manifestFile,version:p.manifest.version,coordinates:p.manifest.coordinates,startScene:p.manifest.startScene,description:p.manifest.description??'',assetCount:p.registry.size,gameSettings:gameSettings(p.manifest.gameSettings),...(p.manifest.runtimePrefabs===undefined?{}:{runtimePrefabs:p.manifest.runtimePrefabs}),...(p.manifest.deferRuntimePrefabs===undefined?{}:{deferRuntimePrefabs:p.manifest.deferRuntimePrefabs}),legacy:p.manifestFile==='project.json',...(p.manifest.hud===undefined?{}:{hud:p.manifest.hud}),...(p.manifest.touchLayout===undefined?{}:{touchLayout:p.manifest.touchLayout})};}
     async listing(project){const result=[];for(const entry of await readdir(project.scenes,{withFileTypes:true})){if(!entry.isFile()||!nameValid(entry.name)||extname(entry.name).toLowerCase()!=='.json')continue;const s=await lstat(join(project.scenes,entry.name));let count=null;try{count=sceneCount(checkScene(await readJSON(join(project.scenes,entry.name),SCENE_LIMIT)));}catch{/* Invalid external scene remains visible and cannot be counted. */}result.push({name:entry.name,bytes:s.size,modified:s.mtime.toISOString(),count});}return result.sort((a,b)=>a.name.localeCompare(b.name));}
     // sceneDocument replaces only derived assets; compare those rather than serializing the entire scene twice.
     async activate(project,scene){const file=sceneName(scene),path=await inside(project.scenes,file,false),previous=checkScene(await readJSON(path,SCENE_LIMIT)),document=await this.sceneDocument(project,project.registry,previous);if(JSON.stringify(previous.assets)!==JSON.stringify(document.assets))await atomicFile(path,sceneJSON(document));const scenes=await this.listing(project);this.opened.add(project.root);return {path:project.root,name:project.manifest.name,scene:file,document,scenes,info:this.projectInfo(project)};}
@@ -194,6 +198,7 @@ export class EditorProjects {
     async sceneDocument(p,registry,document,override=null,verifyBakes=false){
         checkScene(document);
         const ids=referencedAssets(document),models=new Set();
+        const hdr=document.settings?.environment?.background?.asset;if(hdr&&!/\.hdr$/i.test(registeredPath(registry,hdr)))throw Error('Expected HDR environment asset');
         for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         const bakes=new Map();
@@ -448,7 +453,7 @@ export class EditorProjects {
         return {stored:true};
     }
     async exportGame(p,data,previewTarget=null){
-        const name=nameOf(data.name),settings=gameSettings({deferPrefabs:p.manifest.deferRuntimePrefabs??false,...data.settings}),startScene=sceneName(data.startScene);
+        const name=nameOf(data.name),settings=gameSettings({...p.manifest.gameSettings,deferPrefabs:p.manifest.deferRuntimePrefabs??false,...data.settings}),startScene=sceneName(data.startScene);
         if(!Array.isArray(data.scenes)||!data.scenes.length||data.scenes.length>1000||!data.scenes.includes(startScene)||new Set(data.scenes).size!==data.scenes.length)throw Error('Invalid export scene selection');
         const assets=new Map(),models=new Set(),scripts=new Set(),prefabs=runtimePrefabSelection(Object.hasOwn(data,'prefabs')?data.prefabs:p.manifest.runtimePrefabs),prefabFiles=new Map();
         if(data.trustedScripts!==undefined&&typeof data.trustedScripts!=='boolean')throw Error('Invalid script authorization');
@@ -570,11 +575,12 @@ export class EditorProjects {
         }
         if(op==='projectSettings'){
             const patch=data.settings;
-            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout','runtimePrefabs','deferRuntimePrefabs'].includes(k)))throw Error('Invalid project settings');
+            if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||Object.keys(patch).some(k=>!['description','startScene','hud','touchLayout','runtimePrefabs','deferRuntimePrefabs','gameSettings'].includes(k)))throw Error('Invalid project settings');
             if(Object.hasOwn(patch,'deferRuntimePrefabs')&&typeof patch.deferRuntimePrefabs!=='boolean')throw Error('Invalid runtime prefab loading mode');
             if(Object.hasOwn(patch,'description')&&(typeof patch.description!=='string'||patch.description.length>4096))throw Error('Invalid project description');
             if(Object.hasOwn(patch,'startScene'))checkScene(await readJSON(await inside(p.scenes,sceneName(patch.startScene),false),SCENE_LIMIT));
             const manifest={...p.manifest,...patch};
+            if(Object.hasOwn(patch,'gameSettings')){if(!patch.gameSettings||Object.getPrototypeOf(patch.gameSettings)!==Object.prototype)throw Error('Invalid game settings patch');if(Object.keys(patch.gameSettings).some(k=>!runtimeSettingKey(k)))throw Error('Unknown game setting');manifest.gameSettings=gameSettings({...p.manifest.gameSettings,...patch.gameSettings});}
             if(Object.hasOwn(patch,'hud')){
                 manifest.hud=gameHUD(patch.hud);
                 for(const widget of manifest.hud)if(widget.type==='image'){
@@ -675,8 +681,8 @@ export class EditorProjects {
             if(!Array.isArray(data.ids)||data.ids.length>64||!data.ids.every(assetIdValid))throw Error('Invalid asset path selection');
             return [...new Set(data.ids)].map(id=>({id,path:registeredPath(registry,id)}));
         }
-        if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'){
-            const matches=op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
+        if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'||op==='hdrAssets'){
+            const matches=op==='hdrAssets'?path=>/\.hdr$/i.test(path):op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
             const before=registry.size,items=[],queue=[''];let visited=0;
             for(const folder of queue){
                 const dir=await inside(p.assets,folder);
@@ -767,7 +773,11 @@ export class EditorProjects {
         }
         if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
-            if(op==='assetRead'){if(data.binary)return {id:data.id,path,bytes:await readBinaryAsset(file,data.maxBytes)};const stat=await lstat(file);if(stat.size>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return {id:data.id,path,base64:(await readFile(file)).toString('base64')};}
+            if(op==='assetRead'){
+                if(data.binary&&data.streamHDR===true&&/\.hdr$/i.test(path)){
+                    const handle=await open(file,'r');try{const {size}=await handle.stat();if(!size||size>ASSET_LIMIT)throw Error('HDR source exceeds file limit');return {id:data.id,path,size,stream:handle.createReadStream({end:size-1,signal})};}catch(error){await handle.close();throw error;}
+                }
+                if(data.binary)return {id:data.id,path,bytes:await readBinaryAsset(file,data.maxBytes)};const stat=await lstat(file);if(stat.size>LEGACY_ASSET_LIMIT)throw Error('Asset exceeds 16 MiB');return {id:data.id,path,base64:(await readFile(file)).toString('base64')};}
             if(op==='prefabSave'){
                 if(!isPrefabAsset(path))throw Error('Expected prefab asset');
                 const document=prefabDocument(data.document),content=Buffer.from(JSON.stringify(document));
@@ -938,7 +948,8 @@ export async function editorRequest(req,res,projects){
         if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')data={...data,binary:read};
         const controller=new AbortController();res.once('close',()=>{if(!res.writableFinished)controller.abort(new Error('Project request cancelled'));});
         const result=await projects.run(op,data,binary?req:null,controller.signal);
-        if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='textureCacheRead'&&result.version?{'X-WebGPU-Texture-Version':result.version,'X-WebGPU-Texture-Bytes':result.totalBytes}:{}),...((op==='textureCacheRead'||op==='texturePageRead')?{}:op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
+        if(read&&result.stream){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.size,'X-WebGPU-Asset-Path':encodeURIComponent(result.path),'Cache-Control':'no-store'});await pipeline(result.stream,res,{signal:controller.signal});}
+        else if(read&&result.bytes){res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='textureCacheRead'&&result.version?{'X-WebGPU-Texture-Version':result.version,'X-WebGPU-Texture-Bytes':result.totalBytes}:{}),...((op==='textureCacheRead'||op==='texturePageRead')?{}:op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});res.end(result.bytes);}
         else send(200,result);
     }catch(error){if(!res.destroyed&&!res.headersSent){const exists=error.code==='PROJECT_EXISTS';send(exists?409:400,{error:error.message,...(exists?{code:error.code,projectPath:error.projectPath}:{})});}}
     finally{if(binary&&!req.complete&&!req.destroyed)req.resume();}

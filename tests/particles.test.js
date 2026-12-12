@@ -105,3 +105,11 @@ test('Snow and rain share one shelter query and release both emitters under roof
 
 
 test('render-only filter excludes local particle emitters without changing activation',async()=>{const {r,p,actant}=fixture(),a=actant(),b=actant();await p.create(a,{count:100});await p.create(b,{count:200});p.prepare(0);assert.equal(p.stats.particleInstances,300);r.renderFilter=e=>e!==b;p.prepare(0);assert.equal(p.stats.particleInstances,100);assert.equal(b.active,true);r.renderFilter=null;p.prepare(0);assert.equal(p.stats.particleInstances,300);p.dispose();assert.equal(r.resources.bytes,0);});
+
+test('weather processing presets change admitted precipitation independently of the weather state',async()=>{
+ const {WeatherController}=await import('../src/renderer/environment.js');const {r,p}=fixture();viewport(r);p.maxScreenCoverage=p.maxScreenSize=Infinity;
+ const weather=new WeatherController();r.environment={weather};weather.transitionTo('rain',{duration:0});r.resourcePolicy.configure('performance');weather.configureQuality('global',r.resourcePolicy);p.prepare(0);assert.equal(p.stats.rainInstances,800);
+ r.resourcePolicy.configure('realistic');weather.refreshQuality(r.resourcePolicy);p.prepare(0);assert.equal(p.stats.rainInstances,3600);assert.equal(p.stats.particleBytes,PARTICLE_BYTES);
+ weather.configureQuality('manual',r.resourcePolicy,{rainCount:42,snowCount:20,cloudOctaves:1});p.prepare(0);assert.equal(p.stats.rainInstances,42);assert.equal(weather.frame.rain,1);
+ weather.disable();p.prepare(0);assert.equal(r.resources.bytes,0);
+});

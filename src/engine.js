@@ -1,3 +1,4 @@
+export {sceneSettings,sceneSettingsSchema,applySceneSettings} from './core/scene-settings.js';
 import {StaticAssetStreaming} from './streaming/static-assets.js';
 export {StaticAssetStreaming} from './streaming/static-assets.js';
 import {VisualStreaming} from './streaming/visual.js';
@@ -92,6 +93,7 @@ export class xactoraengine {
         this.world = new World();
         this.root = this.world.root;
         this.scenes = new SceneManager(this);
+        this.scriptHz=options.scriptHz;
         this.clock = new Clock({runtimePolicy:'best-effort',...options});
         this.scripts = new ScriptSystem(this);
         this.adapter = adapter;
@@ -200,6 +202,10 @@ export class xactoraengine {
             try{r.textureManager.setBudget(plan.textureBudget);policy.textureWarning=null;}
             catch(error){policy.textureWarning=String(error.message??error);}
         }
+        r.postprocessing?.refreshPresets();
+        r.environment?.weather?.refreshQuality(policy);
+        r.environment?.refreshLightingQuality();
+        r.shadows?.refreshQuality?.();
         return policy.report();
     }
     setFPS(fps) {

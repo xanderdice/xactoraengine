@@ -77,9 +77,9 @@ export function captureBakeLighting(r){
     const w=r.world,e=r.environment,weather=e?.weather?.enabled?e.weather.current:null,lights=[];
     for(const l of w.query('light')){
         const mode=lightBakeMode(l);
-        if(l.type==='ambient'||l.type==='directional'||mode!=='dynamic'&&['spot','point'].includes(l.type))lights.push(l.actant.id,lightSignature(w,l,mode,true));
+        if(l.type==='directional'||mode!=='dynamic'&&['spot','point'].includes(l.type))lights.push(l.actant.id,lightSignature(w,l,mode,true));
     }
-    return [...lights,!!e?.enabled,e?.enabled?lightingIdentity(e.source):null,e?.enabled?e.intensity:0,weather?.sunScale??1,weather?.ambientScale??1,weather?.environmentScale??1,r.shadows?.strength,e?.enabled?lightingIdentity(e.probes):null];
+    return [...lights,...(e?.ambient?.color??[.12,.14,.19]),e?.ambient?.intensity??1,!!e?.enabled,e?.enabled?lightingIdentity(e.source):null,e?.enabled?e.intensity:0,weather?.sunScale??1,weather?.ambientScale??1,weather?.environmentScale??1,r.shadows?.strength,e?.enabled?lightingIdentity(e.probes):null];
 }
 // Probe guards ignore the final probe-set identity, not the lighting itself.
 export const matchesBakeLighting=(saved,current,ignoreProbeSet=false)=>sameValues(saved,current,Number(ignoreProbeSet));
@@ -111,10 +111,10 @@ function dependencyState(r,referenceIds,saved=null){
     }
     for(const l of w.query('light')){
         const mode=lightBakeMode(l),candidate=mode!=='dynamic'&&['directional','spot','point'].includes(l.type)&&(l.intensity??1)>0;
-        if(candidate||l.type==='ambient'||referenceIds.includes(l.actant.id))lights.push([l.actant.id,l,lightSignature(w,l,mode)]);
+        if(candidate||referenceIds.includes(l.actant.id))lights.push([l.actant.id,l,lightSignature(w,l,mode)]);
     }
     const e=r.environment,weather=e.weather;
-    const environment=[[e.source,e.enabled,e.intensity,e.probes,r.shadows?.strength,weather?.enabled??false,JSON.stringify(weather?.current??null),JSON.stringify(weather?.target??null)]],origin=[Array.from(w.origin)];
+    const environment=[[...(e.ambient?.color??[.12,.14,.19]),e.ambient?.intensity??1,e.source,e.enabled,e.intensity,e.probes,r.shadows?.strength,weather?.enabled??false,JSON.stringify(weather?.current??null),JSON.stringify(weather?.target??null)]],origin=[Array.from(w.origin)];
     if(!saved)return {geometry,lights,environment,origin};
     const changes=[];
     if(!geometryValid||geometryCount!==saved.geometry.length)changes.push('geometry');

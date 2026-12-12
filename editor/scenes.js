@@ -8,3 +8,68 @@ export function snapshotJSON(document){
 }
 export { isPrefabAsset, prefabDocument } from '../src/core/scene.js';
 export * from '../src/core/scene-references.js';
+
+import {t} from './i18n.js';
+import {runtimeSettingsSchema,runtimeFieldValue} from '../src/core/runtime-settings.js';
+import {sceneSettingsSchema} from '../src/core/scene-settings.js';
+import {componentSection,labelControl,selectControl,colorControl} from './fields.js';
+const sectionIcons=Object.freeze({environment:'sphere',background:'image',lighting:'sun',fog:'fog',weather:'weather',wind:'wind',physics:'box',rendering:'camera',lightmapping:'light',globalIllumination:'sun',shadows:'sun',volumetricLighting:'light',streak:'light',flare:'sun',vignette:'frame',autoExposure:'eye',grading:'settings',lut:'image',aa:'grid',sharpen:'frame'});
+// The authoring schema supplies every field; this is presentation, not validation.
+export function renderSceneSettings(form,name,settings,change,listHDR){
+    const doc=form.ownerDocument;form.replaceChildren();
+    const title=doc.createElement('h3');title.textContent=name;form.append(title);
+    function section(parent,schema,data,path){
+        let hdrDraft=false,assetInput,modeInput,note;
+        for(const [key,d] of Object.entries(schema)){
+            const next=[...path,key],value=data[key];
+            if(!Object.hasOwn(d,'value')){const body=componentSection(parent,key,true),heading=body.previousElementSibling,icon=doc.createElement('span');icon.dataset.icon=sectionIcons[key]??'settings';icon.setAttribute('aria-hidden','true');heading.prepend(icon);section(body,d,value,next);continue;}
+            if(d.when&&data[d.when]!=='manual')continue;
+            let input;
+            const commit=v=>change(next,v);
+            if(d.asset){
+                input=assetInput=selectControl(doc,[['','—'],...(value?[[value,value]]:[])],value);
+                input.disabled=true;
+                void Promise.resolve().then(listHDR).then(items=>{if(!input.isConnected)return;input.replaceChildren(...selectControl(doc,[['','—'],...items.map(a=>[a.id,a.path])],value).children);input.value=value;input.disabled=false;if(hdrDraft)input.focus();}).catch(error=>{input.title=String(error.message??error);if(note){note.hidden=false;note.textContent=input.title;}});
+                input.onchange=()=>{if(hdrDraft&&input.value)change(path,{...data,type:'hdr',asset:input.value});else if(!hdrDraft)commit(input.value);};
+            }else if(d.options){
+                input=selectControl(doc,d.options.map(v=>[v,v]),value);
+                if(key==='type'&&schema.asset?.asset==='hdr'){
+                    modeInput=input;note=doc.createElement('p');note.className='readonly';note.hidden=true;note.textContent=t('HDR: seleccioná un asset .hdr para aplicar el fondo.');
+                    input.onchange=()=>{hdrDraft=input.value==='hdr'&&!data.asset;note.hidden=!hdrDraft;if(hdrDraft){assetInput?.focus();return;}commit(input.value);};
+                }else input.onchange=()=>commit(typeof value==='number'?Number(input.value):input.value);
+            }else if(Array.isArray(value)){
+                input=doc.createElement('div');input.className='vector';input.style.gridTemplateColumns=`repeat(${value.length},minmax(0,1fr))`;
+                const fields=value.map((v,i)=>{const f=doc.createElement('input');f.type='number';f.step='any';f.min=d.min;f.max=d.max;f.value=v;f.setAttribute('aria-label',key+' '+(d.color?'RGBA':'XYZW')[i]);input.append(f);return f;});
+                for(const f of fields)f.onchange=()=>{if(fields.every(e=>e.value!==''&&e.validity.valid))commit(fields.map(e=>e.valueAsNumber));};
+                if(d.color){const combined=doc.createElement('div');combined.className='color-vector';combined.append(colorControl(doc,key,value,commit),input);input=combined;}
+            }else{input=doc.createElement('input');if(typeof value==='boolean'){input.type='checkbox';input.checked=value;input.onchange=()=>commit(input.checked);}else{input.type='number';input.step=d.integer?'1':'any';input.min=d.min;input.max=d.max;input.value=value;input.onchange=()=>{if(input.value!==''&&input.validity.valid)commit(input.valueAsNumber);};}}
+            if(Array.isArray(value)){
+                const row=doc.createElement('div'),name=doc.createElement('span');row.className='property-row vector-property';name.className='property-label';name.textContent=key;row.append(name,input);parent.append(row);
+            }else labelControl(parent,key,input);
+            if(input===modeInput)parent.append(note);
+        }
+    }
+    const {environment,rendering,physics,lightmapping,globalIllumination,shadows,volumetricLighting}=sceneSettingsSchema;
+    const group=(title,parent=form)=>{const body=componentSection(parent,title,true),icon=doc.createElement('span');icon.dataset.icon=sectionIcons[title]??'settings';icon.setAttribute('aria-hidden','true');body.previousElementSibling.prepend(icon);return body;};
+    const {lighting,...environmentFields}=environment;
+    section(group('environment'),environmentFields,settings.environment,['environment']);
+    const light=group('lighting');section(light,lighting,settings.environment.lighting,['environment','lighting']);
+    for(const [key,schema] of Object.entries({shadows,globalIllumination,volumetricLighting,lightmapping}))if(schema)section(group(key,light),schema,settings[key],[key]);
+    section(group('rendering'),rendering,settings.rendering,['rendering']);
+    section(group('physics'),physics,settings.physics,['physics']);
+}
+
+// Shared runtime schema, same native controls as scene settings.
+export function renderProjectRuntimeSettings(form,settings,change){
+ const doc=form.ownerDocument;
+ for(const [name,fields] of Object.entries(runtimeSettingsSchema)){
+  const body=componentSection(form,name,true),icon=doc.createElement('span');icon.dataset.icon=name==='runtime'?'play':'settings';icon.setAttribute('aria-hidden','true');body.previousElementSibling.prepend(icon);
+  for(const [key,d] of Object.entries(fields)){
+   const value=runtimeFieldValue(settings,key),choices=key==='resolution'&&!d.options.includes(value)?[...d.options,value]:d.options;
+   const input=choices?selectControl(doc,choices.map(v=>[String(v),String(v)]),String(value)):doc.createElement('input');
+   if(!choices){input.type=typeof value==='boolean'?'checkbox':'number';if(input.type==='checkbox')input.checked=value;else{input.min=d.min;input.max=d.max;input.step=d.integer?'1':'any';input.value=value;input.required=true;}}
+   input.dataset.projectSetting=key;labelControl(body,key,input);
+   input.onchange=()=>{if(!input.checkValidity())return;const v=key==='resolution'?(input.value==='auto'?null:input.value.split('x').map(Number)):typeof value==='boolean'?input.checked:typeof value==='number'?Number(input.value):input.value;change(key,v);};
+  }
+ }
+}

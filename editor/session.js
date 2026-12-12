@@ -1,3 +1,4 @@
+import {sceneSettings,validateSceneSettingsAssets} from '../src/core/scene-settings.js';
 import { serializeScene, instantiateScene, sceneNodeDocument, sceneLimits, sceneModelRoot, sceneActantCount } from '../src/engine.js';
 
 import { prefabDocument } from './scenes.js';
@@ -8,6 +9,7 @@ export class SceneSession {
     constructor(engine, assets, {cursor=false}={}) {
         this.engine = engine;
         this.assets = assets;
+        this.settings=sceneSettings();
         this.root = engine.createActant('Scene');
         this.cursor = cursor?this.createCursor(this.root,[0,0,0]):null;
     }
@@ -32,12 +34,13 @@ export class SceneSession {
     }
     snapshot(actant = this.root) {
         this.require(actant);
-        return serializeScene(actant, { assets: this.assets, exclude:this.cursor });
+        const doc=serializeScene(actant, { assets: this.assets, exclude:this.cursor });
+        if(actant===this.root)doc.settings=this.settings;return doc;
     }
     document(actant = this.root) {
         this.require(actant);
         const doc=serializeScene(actant, { assets: this.assets, format: 'entities',exclude:this.cursor });
-        if(actant===this.root&&this.cursor)doc.editorCursor=Array.from(this.cursor.transform.position);return doc;
+        if(actant===this.root){doc.settings=this.settings;if(this.cursor)doc.editorCursor=Array.from(this.cursor.transform.position);}return doc;
     }
     reparent(actant,parent,before=null) {
         this.require(actant);this.require(parent);
@@ -48,12 +51,13 @@ export class SceneSession {
     }
     replace(descriptor, assets=this.assets, replaceRoot=this.root) {
         // Do not destroy the current scene until validation and reconstruction succeed.
+        const settings=sceneSettings(descriptor.settings);validateSceneSettingsAssets(settings,assets);
         const next = instantiateScene(this.engine, descriptor, { assets,replaceRoot });
         if(sceneModelRoot(next)){next.destroy();throw Error('Scene root cannot be a native model');}
         let cursor;try{cursor=this.cursor?this.createCursor(next,descriptor.editorCursor??[0,0,0]):null;}catch(error){next.destroy();throw error;}
         this.root.destroy();
         this.engine.physics?.releaseDestroyed();
-        this.root = next;this.cursor=cursor;
+        this.root = next;this.cursor=cursor;this.settings=settings;
         this.assets = assets;
         return next;
     }

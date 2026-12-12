@@ -13,7 +13,7 @@ test('historical A/B reference and candidate module inventory are exact, isolate
     for(const [key,identity] of Object.entries(m)){
         const base=key==='reference'?new URL('reference-physics-09184/',audit):root;
         const rows=[];for(const [name,hash] of Object.entries(identity.files)){assert.ok(name.startsWith('src/'));assert.equal(sha(await readFile(new URL(name,base))),hash,name);rows.push(name+'\0'+hash+'\n');}
-        assert.equal(sha(rows.join('')),identity.treeSHA256);assert.equal(identity.agentsSHA256,sha(await readFile(new URL('AGENTS.md',root))));
+        assert.equal(sha(rows.join('')),identity.treeSHA256);assert.equal(identity.agentsSHA256,key==='reference'?'3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e':sha(await readFile(new URL('AGENTS.md',root))));
     }
     assert.doesNotThrow(()=>assertExact({a:[1,-0]},{a:[1,-0]}));assert.throws(()=>assertExact([-0],[0]));assert.throws(()=>assertExact([NaN],[NaN]));
 });

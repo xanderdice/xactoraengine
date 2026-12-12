@@ -17,9 +17,8 @@ export function referenceScene(){
     for(const [i,z] of [2,4,6].entries()){const e=node('Crystal '+(i+1),[0,.55,z],[.7,.7,.7]);render(e,sphere,[1,.68,.12,1]);e.tags.add('crystal');e.addComponent('collider',{type:'sphere',radius:.6,trigger:true});}
     const goal=node('Goal',[0,.25,8],[2,.5,1]);render(goal,box,[.2,.85,.35,1]);goal.tags.add('goal');goal.addComponent('collider',{type:'box',halfExtents:[.5,.5,.5],trigger:true});
     node('Camera',[0,10,-7]).addComponent('camera',{target:[0,0,4],near:.1,far:60,fov:55});
-    node('Ambient',[0,0,0]).addComponent('light',{type:'ambient',color:[1,1,1],intensity:.45});
     node('Sun',[0,5,0]).addComponent('light',{type:'directional',color:[1,1,.94],direction:[-.4,-1,.3],intensity:3,castShadows:true});
-    return serializeScene(root,{assets,format:'entities'});
+    return {...serializeScene(root,{assets,format:'entities'}),settings:{environment:{lighting:{color:[1,1,1],intensity:.45}}}};
 }
 export async function createReferenceGame(base){
     const service=new EditorProjects(base),project=await service.run('create',{base,name:'Crystal Run',document:referenceScene()});

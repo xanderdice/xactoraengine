@@ -40,10 +40,10 @@ test('light bake roles follow hierarchy and explicit mixed/dynamic policy',()=>{
  p.removeComponent('script');l.bakeMode='dynamic';assert.equal(lightBakeMode(l),'dynamic');
  l.bakeMode='typo';assert.throws(()=>lightBakeMode(l),/bakeMode/);
 });
-test('bake inspection excludes disabled, ambient and dynamic lights from candidates',()=>{
+test('bake inspection excludes disabled and dynamic lights from candidates',()=>{
  const w=new World();const make=(name,data)=>w.createActant(name).addComponent('light',data);
- make('static',{type:'point'});make('mixed',{type:'spot',bakeMode:'mixed'});make('sun',{type:'directional',bakeMode:'dynamic'});make('ambient',{type:'ambient'});make('off',{type:'point',enabled:false});make('zero',{type:'point',intensity:0});
- const r=inspectBakeLights(w);assert.deepEqual(r.counts,{static:3,mixed:1,dynamic:1});assert.equal(r.candidates,2);assert.equal(inspectBakeLights(w,'off').candidates,0);assert.ok(r.lights.filter(l=>!l.candidate).every(l=>l.signature===null));
+ make('static',{type:'point'});make('mixed',{type:'spot',bakeMode:'mixed'});make('sun',{type:'directional',bakeMode:'dynamic'});make('off',{type:'point',enabled:false});make('zero',{type:'point',intensity:0});
+ const r=inspectBakeLights(w);assert.deepEqual(r.counts,{static:2,mixed:1,dynamic:1});assert.equal(r.candidates,2);assert.equal(inspectBakeLights(w,'off').candidates,0);assert.ok(r.lights.filter(l=>!l.candidate).every(l=>l.signature===null));
 });
 test('light signatures detect direct edits and parent transforms without world revision changes',()=>{
  const w=new World(),p=w.createActant(),e=w.createActant();p.addChild(e);const l=e.addComponent('light',{type:'spot',color:[1,1,1]});

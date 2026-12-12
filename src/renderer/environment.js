@@ -1,3 +1,4 @@
+import {resolveQualityPreset} from '../gpu/resource-policy.js';
 import {WindField} from './wind.js';
 import {captureBakeLighting,matchesBakeLighting} from './mobility.js';
 import { CAMERA_TYPE, fogWGSL } from './fog.js';
@@ -17,9 +18,12 @@ export function proceduralSky([x,y,z]){
 export function dominantHDRSource(width,height,pixels){
  let sum=0,peak=0,best=0;
  for(let i=0;i<width*height;i++){const j=i*3,l=.2126*pixels[j]+.7152*pixels[j+1]+.0722*pixels[j+2];if(!Number.isFinite(l))continue;sum+=l;if(l>peak){peak=l;best=i;}}
+ return dominantHDRFeature(width,height,sum,peak,best,()=>Array.from(pixels.subarray(best*3,best*3+3)));
+}
+function dominantHDRFeature(width,height,sum,peak,best,readColor){
  if(peak<Math.max(2,8*sum/(width*height)))return null;
  const phi=((best%width+.5)/width-.5)*Math.PI*2,theta=(Math.floor(best/width)+.5)/height*Math.PI;
- const color=Array.from(pixels.subarray(best*3,best*3+3)),max=Math.max(...color,1e-6);
+ const color=readColor(),max=Math.max(...color,1e-6);
  return {direction:[Math.cos(phi)*Math.sin(theta),Math.cos(theta),Math.sin(phi)*Math.sin(theta)],color:color.map(v=>v/max),strength:Math.min(4,Math.log2(1+peak)*.2)};
 }
 export function equirectSampler(width,height,pixels){
@@ -29,17 +33,28 @@ export function equirectSampler(width,height,pixels){
         return [0,1,2].map(c=>(at(ix,iy,c)*(1-fx)+at(ix+1,iy,c)*fx)*(1-fy)+(at(ix,iy+1,c)*(1-fx)+at(ix+1,iy+1,c)*fx)*fy);};
 }
 // Radiance RGBE standard -Y +X scanline format (modern RLE or raw RGBE).
-export function decodeHDR(array){
-    const b=array instanceof Uint8Array?array:new Uint8Array(array);let pos=0;
+function hdrHeader(b){
+    let pos=0;
     const line=()=>{const start=pos;while(pos<b.length&&b[pos]!==10)pos++;if(pos===b.length)throw Error('Truncated HDR header');return new TextDecoder().decode(b.subarray(start,pos++)).trim();};
-    if(!/^#\?(RADIANCE|RGBE)$/.test(line()))throw Error('Invalid Radiance HDR');let header;let format=false;while((header=line())!==''){if(header==='FORMAT=32-bit_rle_rgbe')format=true;}
-    const m=/^-Y (\d+) \+X (\d+)$/.exec(line());if(!m||!format)throw Error('Unsupported HDR format/orientation');const height=Number(m[1]),width=Number(m[2]);if(width<2||height<2||width*height>16777216)throw Error('HDR dimensions exceed decoder budget');
-    const pixels=new Float32Array(width*height*3),row=new Uint8Array(width*4);const read=()=>{if(pos>=b.length)throw Error('Truncated HDR pixels');return b[pos++];};
+    if(!/^#\?(RADIANCE|RGBE)$/.test(line()))throw Error('Invalid Radiance HDR');let header,format=false;while((header=line())!==''){if(header==='FORMAT=32-bit_rle_rgbe')format=true;}
+    const m=/^-Y (\d+) \+X (\d+)$/.exec(line());if(!m||!format)throw Error('Unsupported HDR format/orientation');
+    const height=Number(m[1]),width=Number(m[2]);if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<2||height<2)throw Error('Invalid HDR dimensions');
+    return {width,height,pos};
+}
+function hdrRow(b,pos,width,row){
+    const read=()=>{if(pos>=b.length)throw Error('Truncated HDR pixels');return b[pos++];};
+    if(width>=8&&width<=32767&&b[pos]===2&&b[pos+1]===2&&!(b[pos+2]&128)){
+        pos+=2;if((read()*256+read())!==width)throw Error('Invalid HDR scanline width');
+        for(let c=0;c<4;c++)for(let x=0;x<width;){const code=read(),run=code>128,n=run?code-128:code;if(!n||x+n>width)throw Error('Invalid HDR run');const val=run?read():0;for(let j=0;j<n;j++)row[(x++)*4+c]=run?val:read();}
+    }else{for(let i=0;i<row.length;i++)row[i]=read();}
+    return pos;
+}
+export function decodeHDR(array,maxDecodedBytes=Infinity){
+    const b=array instanceof Uint8Array?array:new Uint8Array(array),header=hdrHeader(b),{width,height}=header;let pos=header.pos;
+    if(width*height>16777216||width*height*12+width*4>maxDecodedBytes)throw Error('HDR dimensions exceed decoder budget');
+    const pixels=new Float32Array(width*height*3),row=new Uint8Array(width*4);
     for(let y=0;y<height;y++){
-        if(width>=8&&width<=32767&&b[pos]===2&&b[pos+1]===2&&!(b[pos+2]&128)){
-            pos+=2;if((read()*256+read())!==width)throw Error('Invalid HDR scanline width');
-            for(let c=0;c<4;c++)for(let x=0;x<width;){const code=read(),run=code>128,n=run?code-128:code;if(!n||x+n>width)throw Error('Invalid HDR run');const val=run?read():0;for(let j=0;j<n;j++)row[(x++)*4+c]=run?val:read();}
-        }else{for(let i=0;i<row.length;i++)row[i]=read();}
+        pos=hdrRow(b,pos,width,row);
         for(let x=0;x<width;x++){const i=x*4,j=(y*width+x)*3,k=row[i+3]?2**(row[i+3]-136):0;for(let c=0;c<3;c++)pixels[j+c]=row[i+c]*k;}
     }return {width,height,pixels};
 }
@@ -47,11 +62,35 @@ function basis([x,y,z]){return [.2820947918,.4886025119*y,.4886025119*z,.4886025
 // Cosine-convolved SH, normalized by pi for Lambertian outgoing radiance.
 export function diffuseSH(sample,count=2048){const out=new Float32Array(36);for(let i=0;i<count;i++){const y=1-2*(i+.5)/count,phi=i*2.399963229728653,r=Math.sqrt(1-y*y),d=[r*Math.cos(phi),y,r*Math.sin(phi)],c=sample(d),b=basis(d);for(let j=0;j<9;j++){const k=b[j]*(4*PI/count)*(j===0?1:j<4?2/3:1/4);for(let a=0;a<3;a++)out[j*4+a]+=c[a]*k;}}return out;}
 function radical(i){let v=0,f=.5;while(i){v+=(i&1)*f;f*=.5;i>>>=1;}return v;}
-function prefilter(sample,n,rough,count){if(!rough)return sample(n);const t=Math.abs(n[1])<.99?unit(n[2],0,-n[0]):unit(0,-n[2],n[1]);const b=[n[1]*t[2]-n[2]*t[1],n[2]*t[0]-n[0]*t[2],n[0]*t[1]-n[1]*t[0]],a=rough**4;let sum=[0,0,0],weight=0;
-    for(let i=0;i<count;i++){const p=TAU*(i+.5)/count,q=radical(i),z=Math.sqrt((1-q)/(1+(a-1)*q)),r=Math.sqrt(Math.max(0,1-z*z)),x=r*Math.cos(p),y=r*Math.sin(p),h=n.map((v,j)=>v*z+t[j]*x+b[j]*y),l=h.map((v,j)=>2*z*v-n[j]),w=2*z*z-1;if(w<=0)continue;const c=sample(l);for(let j=0;j<3;j++)sum[j]+=c[j]*w;weight+=w;}
-    return weight?sum.map(v=>v/weight):sample(n);
+// GGX sample directions are invariant for each roughness level. Compute them once.
+function prefilterKernel(rough,count){if(!rough)return null;const kernel=[],a=rough**4;for(let i=0;i<count;i++){const p=TAU*(i+.5)/count,q=radical(i),z=Math.sqrt((1-q)/(1+(a-1)*q)),r=Math.sqrt(Math.max(0,1-z*z)),w=2*z*z-1;if(w>0)kernel.push([2*z*r*Math.cos(p),2*z*r*Math.sin(p),w]);}return kernel;}
+function prefilter(sample,n,kernel){if(!kernel)return sample(n);const t=Math.abs(n[1])<.99?unit(n[2],0,-n[0]):unit(0,-n[2],n[1]);const b=[n[1]*t[2]-n[2]*t[1],n[2]*t[0]-n[0]*t[2],n[0]*t[1]-n[1]*t[0]],sum=[0,0,0],dir=[0,0,0];let weight=0;
+ for(const [x,y,z] of kernel){for(let j=0;j<3;j++)dir[j]=n[j]*z+t[j]*x+b[j]*y;const c=sample(dir);for(let j=0;j<3;j++)sum[j]+=c[j]*z;weight+=z;}
+ return weight?sum.map(v=>v/weight):sample(n);
 }
-export function bakeCube(sample,size=32,samples=64){if(![1,2,4,8,16,32,64].includes(size))throw Error('Environment cube size must be a power of two up to 64');const levels=Math.log2(size)+1,result=[];for(let mip=0;mip<levels;mip++){const s=size>>mip,rough=levels>1?mip/(levels-1):0;const faces=[];for(let face=0;face<6;face++){const pixels=new Uint16Array(s*s*4);for(let y=0;y<s;y++)for(let x=0;x<s;x++){const c=prefilter(sample,cubeDirection(face,2*(x+.5)/s-1,2*(y+.5)/s-1),rough,samples),i=(y*s+x)*4;pixels.set([half(c[0]),half(c[1]),half(c[2]),0x3c00],i);}faces.push(pixels);}result.push({size:s,faces});}return result;}
+export const IBL_SIZES=Object.freeze([32,64,128]);
+const cubeSizes=[1,2,4,8,16,...IBL_SIZES];
+export function iblSize(preset,policy,manual=64){const resolved=resolveQualityPreset(preset,policy);if(resolved==='manual'){if(!IBL_SIZES.includes(manual))throw Error('Invalid IBL size');return manual;}return IBL_SIZES[['performance','balanced','realistic'].indexOf(resolved)];}
+function* cubeRows(sample,size,samples,check=()=>{}){
+ if(!cubeSizes.includes(size))throw Error('Invalid environment cube size');
+ const levels=Math.log2(size)+1,result=[];
+ for(let mip=0;mip<levels;mip++){const s=size>>mip,rough=levels>1?mip/(levels-1):0,kernel=prefilterKernel(rough,samples),faces=[];
+  for(let face=0;face<6;face++){const pixels=new Uint16Array(s*s*4);
+   for(let y=0;y<s;y++){check();for(let x=0;x<s;x++){const c=prefilter(sample,cubeDirection(face,2*(x+.5)/s-1,2*(y+.5)/s-1),kernel),i=(y*s+x)*4;pixels[i]=half(c[0]);pixels[i+1]=half(c[1]);pixels[i+2]=half(c[2]);pixels[i+3]=0x3c00;}yield;}
+   faces.push(pixels);
+  }result.push({size:s,faces});
+ }return result;
+}
+export function bakeCube(sample,size=32,samples=64){const rows=cubeRows(sample,size,samples);let step;do{step=rows.next();}while(!step.done);return step.value;}
+const fromHalf=v=>{const e=(v>>10)&31;return e?2**(e-15)*(1+(v&1023)/1024):(v&1023)*2**-24;};
+// Roughness is normalized across the whole chain, not merely a shifted mip index.
+export function selectIBLCube(cube,size){
+ if(cube[0].size===size)return cube;
+ if(!cubeSizes.includes(size)||size>cube[0].size)throw Error('Invalid IBL derivative size');
+ const levels=Math.log2(size)+1;
+ return Array.from({length:levels},(_,mip)=>{const s=size>>mip,r=levels===1?0:mip/(levels-1)*(cube.length-1),lo=Math.floor(r),hi=Math.ceil(r),t=r-lo;
+  const a=cube[lo],b=cube[hi],faces=Array.from({length:6},(_,face)=>{const out=new Uint16Array(s*s*4);for(let y=0;y<s;y++)for(let x=0;x<s;x++){const i=(y*s+x)*4,ai=(Math.floor((y+.5)*a.size/s)*a.size+Math.floor((x+.5)*a.size/s))*4,bi=(Math.floor((y+.5)*b.size/s)*b.size+Math.floor((x+.5)*b.size/s))*4;for(let c=0;c<3;c++)out[i+c]=half(fromHalf(a.faces[face][ai+c])*(1-t)+fromHalf(b.faces[face][bi+c])*t);out[i+3]=0x3c00;}return out;});return {size:s,faces};});
+}
 // Up to four authored regional volumes. No per-object buffers or new passes.
 export const MAX_LOCAL_PROBES=4;
 const PROBE_WORDS=48,ENV_WORDS=44+MAX_LOCAL_PROBES*PROBE_WORDS;
@@ -62,7 +101,7 @@ export function prepareLocalProbes(probes){
   if(!p||!vec(p.center)||!vec(p.halfExtent)||!Array.from(p.halfExtent).every(x=>Math.fround(x)>0)||!Number.isFinite(p.blendDistance)||Math.fround(p.blendDistance)<=0||p.blendDistance>Math.min(...p.halfExtent)||(!p.sh&&!p.reflection))throw Error('Invalid local probe volume');
   if(p.sh&&(!(p.sh instanceof Float32Array)||p.sh.length!==36||!p.sh.every(Number.isFinite)))throw Error('Invalid probe SH');
   const reflection=p.reflection;
-  if(reflection){const size=reflection[0]?.size;if(![1,2,4,8,16,32,64].includes(size)||reflection.length!==Math.log2(size)+1||!reflection.every((l,i)=>l.size===size>>i&&l.faces?.length===6&&l.faces.every(f=>f instanceof Uint16Array&&f.length===l.size*l.size*4&&f.every(v=>v<=0x7bff))))throw Error('Invalid prepared reflection cube');}
+  if(reflection){const size=reflection[0]?.size;if(!cubeSizes.includes(size)||reflection.length!==Math.log2(size)+1||!reflection.every((l,i)=>l.size===size>>i&&l.faces?.length===6&&l.faces.every(f=>f instanceof Uint16Array&&f.length===l.size*l.size*4&&f.every(v=>v<=0x7bff))))throw Error('Invalid prepared reflection cube');}
   return {center:Array.from(p.center),halfExtent:Array.from(p.halfExtent),blendDistance:p.blendDistance,sh:p.sh?.slice()??null,reflection:reflection?.map(l=>({size:l.size,faces:l.faces.map(f=>f.slice())}))??null};
  });
 }
@@ -127,7 +166,16 @@ function weatherState(base,options){
  const c=out.fogColor;if(!c||c.length!==3||!Array.from(c).every(v=>Number.isFinite(v)&&v>=0&&v<=64))throw Error('Invalid weather fogColor');
  out.fogColor=Object.freeze(Array.from(c));return Object.freeze(out);
 }
+const WEATHER_QUALITY=Object.freeze({performance:Object.freeze({rainCount:800,snowCount:400,cloudOctaves:1}),balanced:Object.freeze({rainCount:2400,snowCount:1200,cloudOctaves:2}),realistic:Object.freeze({rainCount:3600,snowCount:1800,cloudOctaves:3})});
+export const weatherQualityDefaults=WEATHER_QUALITY.balanced;
 export class WeatherController {
+ configureQuality(preset,policy,manual=weatherQualityDefaults){
+  const effective=resolveQualityPreset(preset,policy),values=effective==='manual'?manual:WEATHER_QUALITY[effective];
+  if(!Number.isInteger(values.rainCount)||values.rainCount<0||values.rainCount>8192||!Number.isInteger(values.snowCount)||values.snowCount<0||values.snowCount>8192||!Number.isInteger(values.cloudOctaves)||values.cloudOctaves<1||values.cloudOctaves>3)throw Error('Invalid weather processing settings');
+  this.qualityPreset=preset;this.manualQuality=manual;this.processing=values;
+ }
+ refreshQuality(policy){if(this.qualityPreset)this.configureQuality(this.qualityPreset,policy,this.manualQuality);}
+
  constructor(clock=null){this.clock=clock;this.enabled=false;this.current=WEATHER_CLEAR;this.from=this.target=WEATHER_CLEAR;this.time=0;this.start=0;this.duration=0;this.progress=1;this.frame=null;}
  transitionTo(options,{duration=5,time=this.clock?.()??this.time}={}){
   if(!Number.isFinite(duration)||duration<0||duration>86400||!Number.isFinite(time)||time<0)throw Error('Invalid weather transition time');
@@ -146,11 +194,67 @@ export class WeatherController {
  disable(){this.enabled=false;this.frame=null;this.current=this.from=this.target=WEATHER_CLEAR;this.duration=0;this.progress=1;}
  report(){return {enabled:this.enabled,progress:this.progress,current:this.current,target:this.target};}
 }
+// Decode once; only the existing bounded cubemap and SH survive import.
+export function prepareEnvironmentHDR(bytes,size=32,maxDecodedBytes=Infinity){
+    const {width,height,pixels}=decodeHDR(bytes,maxDecodedBytes),sample=equirectSampler(width,height,pixels);
+    return {kind:'environmentHDR',size,cube:bakeCube(sample,size),sh:diffuseSH(sample),dominant:dominantHDRSource(width,height,pixels)};
+}
+// Streaming authoring/runtime path: the original HDR stays on disk. Only a
+// bounded angular integration grid for the existing IBL derivative is decoded.
+// This grid is NOT a high-resolution background texture.
+export async function prepareEnvironmentHDRStream(stream,size=32,{maxSourceBytes,work,signal}={}){
+    if(!Number.isSafeInteger(maxSourceBytes)||maxSourceBytes<1)throw Error('Invalid HDR source limit');
+    const reader=stream.getReader();let scratch,chunk=null,offset=0,start=0,end=0,total=0,done=false;
+    const scratchSize=32768*8+4,headerLimit=65536;
+    const check=()=>{signal?.throwIfAborted();work?.check();};
+    async function fill(n){
+        if(end-start>=n||done&&chunk===null)return;
+        scratch.copyWithin(0,start,end);end-=start;start=0;
+        while(end<n){
+            check();
+            if(chunk===null){const part=await reader.read();check();if(part.done){done=true;break;}chunk=part.value;offset=0;total+=chunk.byteLength;if(total>maxSourceBytes)throw Error('HDR source exceeds file limit');work?.adjustInputBytes(chunk.byteLength);}
+            const count=Math.min(chunk.byteLength-offset,scratch.length-end);scratch.set(chunk.subarray(offset,offset+count),end);end+=count;offset+=count;
+            if(offset===chunk.byteLength){work?.adjustInputBytes(-chunk.byteLength);chunk=null;}
+        }
+    }
+    try{
+        work?.adjustInputBytes(scratchSize);scratch=new Uint8Array(scratchSize);await fill(headerLimit);
+        const {width,height,pos}=hdrHeader(scratch.subarray(0,Math.min(end,headerLimit)));start=pos;
+        if(width>32768||height>32768||width*height>134217728)throw Error('HDR dimensions exceed streaming decoder limit');
+        const w=Math.min(width,512),h=Math.min(height,256),bins=w*h;
+        work?.reserveDecoded(bins*(3*8+3*4+4)+width*4+size*size*64);
+        const sums=new Float64Array(bins*3),counts=new Uint32Array(bins),row=new Uint8Array(width*4);
+        let sum=0,peak=0,best=0,br=0,bg=0,bb=0;
+        for(let y=0;y<height;y++){
+            await fill(width*8+4);check();
+            const process=()=>{
+                start=hdrRow(scratch.subarray(0,end),start,width,row);
+                const base=Math.floor(y*h/height)*w;
+                for(let x=0;x<width;x++){
+                    const i=x*4,k=row[i+3]?2**(row[i+3]-136):0,r=Math.fround(row[i]*k),g=Math.fround(row[i+1]*k),b=Math.fround(row[i+2]*k),bin=base+Math.floor(x*w/width),j=bin*3;
+                    sums[j]+=r;sums[j+1]+=g;sums[j+2]+=b;counts[bin]++;
+                    const l=.2126*r+.7152*g+.0722*b;sum+=l;if(l>peak){peak=l;best=y*width+x;br=r;bg=g;bb=b;}
+                }
+            };
+            if(work){work.run('HDR scanline',process);const pending=work.checkpoint();if(pending)await pending;}else process();
+        }
+        // Drain the source to enforce the total length limit even on trailing bytes.
+        while(!done||chunk!==null){start=end;await fill(scratch.length);}
+        const pixels=new Float32Array(bins*3);for(let i=0;i<bins;i++)for(let c=0;c<3;c++)pixels[i*3+c]=sums[i*3+c]/counts[i];
+        const sample=equirectSampler(w,h,pixels),dominant=dominantHDRFeature(width,height,sum,peak,best,()=>[br,bg,bb]);
+        const cube=work?await work.iterate('HDR GGX prefilter row',cubeRows(sample,size,64,check)):bakeCube(sample,size);check();
+        return {kind:'environmentHDR',size,cube,sh:diffuseSH(sample),dominant};
+    }finally{try{await reader.cancel().catch(()=>{});}finally{reader.releaseLock();work?.releaseInput();work?.releaseDecoded();}}
+}
 export class EnvironmentManager {
-    constructor(renderer){this.wind=new WindField(renderer.world);this.weather=new WeatherController(()=>renderer.lastGameTime??0);this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=false;this.intensity=1;this.background=true;this.probes=[];this.probeLayers=[];this.data=new Float32Array(ENV_WORDS);this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});this.source=proceduralSky;this.size=32;this.revision=0;this.allocate(()=>[0,0,0],1);this.dirty=true;}
-    setHDR(width,height,pixels,{size=32}={}){this.source=equirectSampler(width,height,pixels);this.dominantSource=dominantHDRSource(width,height,pixels);this.size=size;this.dirty=true;}
+    constructor(renderer){this.wind=new WindField(renderer.world);this.weather=new WeatherController(()=>renderer.lastGameTime??0);this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=false;this.intensity=1;this.background=true;this.backgroundOnly=false;this.backgroundIntensity=null;this.ambient={color:[.12,.14,.19],intensity:1};this.proceduralSource=proceduralSky;this.preparedHDR=null;this.probes=[];this.probeLayers=[];this.data=new Float32Array(ENV_WORDS);this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});this.source=proceduralSky;this.size=32;this.revision=0;this.allocate(()=>[0,0,0],1);this.dirty=true;}
+    setHDR(width,height,pixels,{size=32}={}){this.preparedHDR=null;this.source=equirectSampler(width,height,pixels);this.dominantSource=dominantHDRSource(width,height,pixels);this.size=size;this.dirty=true;}
     async loadHDR(url,options){const response=await fetch(url);if(!response.ok)throw Error(`HDR HTTP ${response.status}`);const d=decodeHDR(await response.arrayBuffer());this.setHDR(d.width,d.height,d.pixels,options);}
-    useProcedural(){this.dominantSource=null;this.source=proceduralSky;this.dirty=true;}
+    configureLightingQuality(preset,manual=64){this.qualityPreset=preset;this.manualSize=manual;this.refreshLightingQuality();}
+    refreshLightingQuality(){if(!this.qualityPreset)return;const requested=iblSize(this.qualityPreset,this.r.resourcePolicy,this.manualSize);const size=Math.min(requested,this.preparedHDR?.size??(this.source===this.proceduralSource?32:requested));if(this.size!==size){this.size=size;this.dirty=true;}}
+    get skyVisible(){return this.background&&(this.enabled||this.backgroundOnly);}
+    usePreparedHDR(prepared){this.preparedHDR=prepared;this.source=prepared;this.dominantSource=prepared.dominant;this.size=prepared.size;this.dirty=true;}
+    useProcedural(){this.preparedHDR=null;this.dominantSource=null;this.source=proceduralSky;this.dirty=true;}
     setProbes(probes,{baked=false}={}){
         const next=prepareLocalProbes(probes);
         if(baked&&next.some(p=>p.reflection))throw Error('Baked probe guard currently supports SH only');
@@ -159,8 +263,8 @@ export class EnvironmentManager {
         if(this.probes.some(p=>p.reflection)||next.some(p=>p.reflection))this.dirty=true;else this.probeLayers=new Array(next.length).fill(0);
         this.probes=next;this.bakedProbeLighting=lighting;this.bakedProbesValid=lighting?this.enabled&&this.r.bakingLights!=='off':undefined;this.probeOrigin=null;
     }
-    allocate(sample,size){
-        const baked=bakeCube(sample,size),cubeBytes=baked.reduce((n,l)=>n+l.size*l.size*6*8,0),cubes=[baked],layers=[];
+    allocate(sample,size,prepared=null){
+        const baked=prepared?selectIBLCube(prepared.cube,size):bakeCube(sample,size),cubeBytes=baked.reduce((n,l)=>n+l.size*l.size*6*8,0),cubes=[baked],layers=[];
         const limit=this.device.limits?.maxTextureArrayLayers??256,target=this.r.resourcePolicy?.plan.trackedTarget??Infinity;
         const probes=this.enabled?this.probes:[];
         for(const p of probes){if(p.reflection?.[0].size===size&&(cubes.length+1)*6<=limit&&this.resources.bytes+(cubes.length+1)*cubeBytes<=target){layers.push(cubes.length);cubes.push(p.reflection);}else layers.push(0);}
@@ -177,7 +281,7 @@ export class EnvironmentManager {
             const valid=this.enabled&&this.r.bakingLights!=='off'&&matchesBakeLighting(this.bakedProbeLighting,lighting=captureBakeLighting(this.r),true);
             if(valid!==this.bakedProbesValid){this.bakedProbesValid=valid;this.probeOrigin=null;}
         }
-        if(this.enabled&&(this.dirty||this.residentSize!==this.size)){this.allocate(this.source,this.size);this.data.set(diffuseSH(this.source));this.dirty=false;}else if(!this.enabled&&(this.residentSize!==1||this.probeLayers?.some(Boolean))){this.allocate(()=>[0,0,0],1);this.dirty=true;}
+        if((this.enabled||this.skyVisible)&&(this.dirty||this.residentSize!==this.size)){this.allocate(this.source,this.size,this.preparedHDR);this.data.set(this.preparedHDR?.sh??diffuseSH(this.source));this.dirty=false;}else if(!this.enabled&&!this.skyVisible&&(this.residentSize!==1||this.probeLayers?.some(Boolean))){this.allocate(()=>[0,0,0],1);this.dirty=true;}
         // SH coefficient alpha is unused by RGB lighting. Reuse it for weather even with IBL off.
         const weather = this.weather.frame;
         this.data[3] = weather?.wetness ?? 0;
@@ -185,9 +289,10 @@ export class EnvironmentManager {
         this.data[11] = weather?.snowCover ?? 0;
         this.data[15] = weather?.clouds ?? 0;
         this.data[19] = this.data[15] > 0 ? (this.weather.time % 3200) * .08 : 0;
+        this.data[31] = this.weather.processing?.cloudOctaves ?? 2;
         // Periodic water waves are world-anchored across Floating Origin changes.
         const origin=this.r?.world?.origin;this.data[23]=(origin?.[0]??0)%16;this.data[27]=(origin?.[2]??0)%16;
-        this.data[36]=this.enabled?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[37]=this.levels-1;this.data[38]=Number(this.background);this.data[39]=Number(this.enabled);
+        this.data[36]=this.enabled?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[37]=this.levels-1;this.data[38]=this.skyVisible?(this.backgroundIntensity??this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[39]=Number(this.enabled);
         // Original environment parameters remain the only recurring upload when static.
         if(this.probes){const origin=this.r.world.origin;if(this.probeOrigin!==origin||this.probesEnabled!==this.enabled){this.data.fill(0,40);const probes=this.enabled&&this.bakedProbesValid!==false?this.probes:[];this.data[40]=probes.length;
             for(let i=0;i<probes.length;i++){const p=probes[i],j=44+i*PROBE_WORDS;const local=p.center.map((v,k)=>v-origin[k]);if(!local.every(v=>Number.isFinite(Math.fround(v))))continue;this.data.set(local,j);this.data[j+3]=p.blendDistance;this.data.set(p.halfExtent,j+4);if(p.sh)this.data.set(p.sh,j+8);this.data[j+44]=Number(!!p.sh);this.data[j+45]=this.probeLayers[i]??0;}
@@ -213,11 +318,13 @@ fn cloudNoise(p:vec2f)->f32 {
  let i=floor(p);let f=fract(p);let t=f*f*(vec2f(3.0)-2.0*f);
  return mix(mix(cloudHash(i),cloudHash(i+vec2f(1,0)),t.x),mix(cloudHash(i+vec2f(0,1)),cloudHash(i+vec2f(1,1)),t.x),t.y);
 }
-@fragment fn fs(v:Out)->@location(0) vec4f {let ray=vec3f(v.xy/c.projection.xy,-1.0);let rot=mat3x3f(c.view[0].xyz,c.view[1].xyz,c.view[2].xyz);let dir=normalize(transpose(rot)*ray);var color=textureSampleLevel(sky,smp,dir,0,0.0).rgb*env.params.x;
+@fragment fn fs(v:Out)->@location(0) vec4f {let ray=vec3f(v.xy/c.projection.xy,-1.0);let rot=mat3x3f(c.view[0].xyz,c.view[1].xyz,c.view[2].xyz);let dir=normalize(transpose(rot)*ray);var color=textureSampleLevel(sky,smp,dir,0,0.0).rgb*env.params.z;
  let cover=env.sh[3].w;
  if(cover>0.0&&dir.y>.08){
   let p=dir.xz*(3.0/max(dir.y,.15))+vec2f(env.sh[4].w);
-  let density=cloudNoise(p)*.7+cloudNoise(p*2.0+vec2f(17.0,31.0))*.3;
+  var density=cloudNoise(p);
+  if(env.sh[7].w>=2.0){density=density*.7+cloudNoise(p*2.0+vec2f(17.0,31.0))*.3;}
+  if(env.sh[7].w>=3.0){density=density*.85+cloudNoise(p*4.0+vec2f(43.0,19.0))*.15;}
   let opacity=smoothstep(.9-cover,1.1-cover,density)*min(1.0,cover*4.0)*smoothstep(.08,.23,dir.y);
   let luminance=dot(color,vec3f(.2126,.7152,.0722));
   color=mix(color,vec3f(luminance*(1.05+.85*density)),opacity);
