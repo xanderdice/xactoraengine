@@ -13,7 +13,7 @@ export { packMorph } from './renderer/morph.js';
 import { AnimationSystem } from './animation/animator.js';
 export { AnimationSystem, animationPresets } from './animation/animator.js';
 export { createSkeleton, createAnimationClip, samplePose, getSkeletonDefinition, getAnimationTracks } from './animation/pose.js';
-export { diffuseSH,bakeCube } from './renderer/environment.js';
+export { diffuseSH,bakeCube,cubeSampler } from './renderer/environment.js';
 export { fogPreset } from './renderer/fog.js';
 import { loadGLB } from './assets/glb.js';
 import { World } from './core/world.js';

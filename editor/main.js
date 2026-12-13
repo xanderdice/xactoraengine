@@ -1,3 +1,4 @@
+import {environmentCubeDocument,isEnvironmentFaceAsset} from '../src/assets/environment-document.js';
 import {adaptiveTargetFPS} from '../src/renderer/adaptive-quality.js';
 import {runtimeSettingsSchema} from '../src/assets/project-settings.js';
 import {qualityProfiles} from '../src/gpu/resource-policy.js';
@@ -848,6 +849,7 @@ function bindAssetPicker(){
         model:{catalog:'modelAssets',title:'Elegir modelo del proyecto…',icon:'mesh',component:'render'},
         mesh:{title:'Elegir malla…',icon:'mesh',component:'render'},
         texture:{catalog:'textureAssets',title:'Elegir textura…',icon:'image'},
+        environmentFace:{catalog:'hdrAssets',title:'Elegir imagen de entorno…',icon:'image'},
         material:{catalog:'materialAssets',title:'Elegir material…',icon:'material',component:'render'},
         audio:{catalog:'audioAssets',title:'Elegir audio…',icon:'file',component:'audioSource'},
         script:{catalog:'scriptAssets',title:'Elegir script…',icon:'code',component:'script'},
@@ -921,7 +923,7 @@ function bindAssetPicker(){
     dialog.onclose=()=>{releaseStaged();items=[];targets=[];choice=null;rows.set([],{rowRem:2,render:()=>document.createElement('div')});};
     $('materialForm').onsubmit=ev=>{ev.preventDefault();return action(async()=>{
         const entities=targets,actant=entities.at(-1),id=choice,resources=projectResources;
-        if(kind==='texture'||kind==='bakeSource'){const item=items.find(item=>item.id===id);if(!item||typeof actant!=='function')throw Error('Asset target unavailable');dialog.close();await actant(id,item.path);return;}
+        if(kind==='texture'||kind==='bakeSource'||kind==='environmentFace'){const item=items.find(item=>item.id===id);if(!item||typeof actant!=='function')throw Error('Asset target unavailable');dialog.close();await actant(id,item.path);return;}
         if(!id||!session.contains(actant)||types[kind].component&&!validTargets())throw Error('Asset target unavailable');
         if(kind==='model'){
             const valid=()=>dialog.open&&targets===entities&&choice===id&&validTargets();
@@ -961,7 +963,7 @@ function bindAssetPicker(){
             if(kind==='actant'){
                 catalog=[];const excluded=new Set(entities),stack=[{e:session.root,path:''}];while(stack.length){const {e,path}=stack.pop();if(e===session.cursor||excluded.has(e))continue;const name=path?path+' / '+e.name:e.name;catalog.push({id:e.guid,path:name});if(!sceneModelRoot(e))for(const child of e.children)stack.push({e:child,path:name});}
             }else if(kind==='mesh'){catalog=[];for(const [id,mesh] of session.assets)if(engine.renderer.meshes.has(mesh))catalog.push({id,path:id});}
-            else{catalog=await project.call(types[kind].catalog);if(kind==='script'){scriptSearchSerial++;scriptNames=new Map(catalog.map(({id,path})=>[id,path]));}}
+            else{catalog=await project.call(types[kind].catalog);if(kind==='environmentFace')catalog=catalog.filter(item=>isEnvironmentFaceAsset(item.path));if(kind==='script'){scriptSearchSerial++;scriptNames=new Map(catalog.map(({id,path})=>[id,path]));}}
             const byId=new Map(catalog.map(item=>[item.id,item]));
             if(kind==='model')for(const [id,mesh] of session.assets)if(engine.renderer.meshes.has(mesh)&&!byId.has(id))byId.set(id,{id,path:id,resident:true});
             if(kind==='material')for(const [id,material] of session.assets)if(engine.renderer.materials.has(material)&&!byId.has(id))byId.set(id,{id,path:id});
@@ -1027,7 +1029,14 @@ function refreshInspector(){
         if(validated.environment.background.asset)await withProject(()=>projectResources.load(validated.environment.background.asset,{includeSky:validated.environment.background.type==='hdr',lighting:validated.environment.lighting}));
         const before=capture();session.settings=applySceneSettings(engine,validated,session.assets);record(before);historyButtons();
         }finally{refreshInspector();}
-    }),()=>project.call('hdrAssets'),session.assets.get(session.settings.environment.background.asset)?.background);return;}
+    }),()=>project.call('hdrAssets'),session.assets.get(session.settings.environment.background.asset)?.background,{
+        choose:(choose,id)=>openAssetPicker(choose,id,'environmentFace'),
+        create:action(async(name,faces)=>withProject(async()=>{
+            const document=environmentCubeDocument({version:1,faces}),file=new Blob([JSON.stringify(document)],{type:'application/json'});
+            if(!name.trim())throw Error('Cubemap name required');
+            const item=await project.call('assetImport',{folder:assetBrowser.folder,name:name.trim()+'.env.json',file});
+            await assetBrowser.refreshSelection();return item;
+        }))});return;}
     if(selectedScene){transformInputs.length=0;const entry=selectedScene,form=$('inspector');renderAssetInspector(form,{id:entry.name,kind:'Escena',disk:!!project.current,bytes:entry.bytes??0,properties:{'Escena activa':entry.active?'✓':'—','Archivo de escena':project.current?'scenes/'+entry.name:undefined,'Modificado':entry.modified}});const button=document.createElement('button');button.type='button';button.dataset.icon='scene';button.textContent=t('Abrir escena');button.disabled=entry.active;button.onclick=action(()=>openSceneEntry(entry));form.append(button);return;}
     const form=$('inspector'),targets=selection;
     renderInspector(form,selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly,targets)),playback:action(fn=>{requireEditable(targets);fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,clipboard:componentClipboard?.path===project.current?.path?componentClipboard:null,copyComponent:action(copyComponent),pasteComponent:action(pasteComponent),resetProperty:(wrap,input,run)=>bindPropertyReset(wrap,input,run,()=>editBlocked(targets)),cursor:session.cursor,cursorVisible:preferences.cursorVisible,cursorVisibilityEnabled:preferences.icons,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),inspectReference:action(inspectRenderReference),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id,index)=>openAssetPicker(e,id,'script',false,index):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{requireEditable([e]);if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});

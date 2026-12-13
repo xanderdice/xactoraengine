@@ -1,4 +1,5 @@
-import {prepareEnvironmentHDRStream, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
+import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset} from './environment-document.js';
+import {prepareEnvironmentHDRStream, prepareEnvironmentImages, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
 import { loadRasterTexture, materialMapColorSpace } from './glb.js';
 import { releaseGLBResources } from './glb-instances.js';
@@ -110,6 +111,21 @@ export class ProjectResources {
         const stream=new ReadableStream({start(controller){controller.enqueue(bytes);controller.close();}});
         return prepareEnvironmentHDRStream(stream,IBL_SIZES.at(-1),options);
     }
+    async prepareEnvironment(file,{signal,includeSky=true,includeIBL=true,profileSize=IBL_SIZES.at(-1)}={}){
+        if(/\.hdr$/i.test(file.path))return this.prepareHDR(file,{signal,includeSky,includeIBL,profileSize});
+        if(!isEnvironmentAsset(file.path))throw Error('Expected environment image or cubemap asset');
+        const renderer=this.engine.renderer,work=new CooperativeWork(this.engine),cube=isEnvironmentCubeAsset(file.path),size=IBL_SIZES.at(-1);
+        let faces=null;if(cube){const bytes=assetBytes(file);if(bytes.byteLength>2*1048576)throw Error('Environment descriptor exceeds limit');faces=environmentCubeDocument(JSON.parse(new TextDecoder().decode(bytes))).faces;}
+        if(cube)file=null;
+        const read=async(name,signal)=>{
+            if(!cube){const bytes=assetBytes(file);file=null;return bytes;}
+            const source=await this.read(faces[name],ASSET_LIMIT,signal);
+            if(!isEnvironmentFaceAsset(source.path))throw Error('Expected an image for cube face '+name);
+            return assetBytes(source);
+        };
+        const environment=await prepareEnvironmentImages(read,size,{projection:cube?'cube':'panorama',renderer,work,signal,includeSky,includeIBL,profileSize});
+        if(faces)environment.sourceAssets=Object.values(faces);return environment;
+    }
     async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false,bakeSource,includeSky=true,lighting}={}){
         signal?.throwIfAborted();
         if(this.loaded.has(id)){
@@ -139,15 +155,15 @@ export class ProjectResources {
         }
         const renderer=this.engine.renderer;
         const profileSize=renderer.device&&lighting?iblSize(lighting.qualityPreset??lightingFields.qualityPreset.value,renderer.resourcePolicy,lighting.cubeSize??lightingFields.cubeSize.value):IBL_SIZES.at(-1);
-        const file=await this.read(id,Infinity,signal,{streamHDR:true});
-        if(/\.hdr$/i.test(file.path)){
-            const environment=await this.prepareHDR(file,{signal,includeSky,profileSize});
+        let file=await this.read(id,Infinity,signal,{streamHDR:true});
+        if(isEnvironmentAsset(file.path)){
+            const pending=this.prepareEnvironment(file,{signal,includeSky,profileSize});file=null;const environment=await pending;
             if(signal?.aborted){releaseEnvironmentSky(this.engine.renderer,environment);signal.throwIfAborted();}
-            const reopen=async(signal,options)=>this.prepareHDR(await this.read(id,Infinity,signal,{streamHDR:true}),{signal,...options});
+            const reopen=async(signal,options)=>this.prepareEnvironment(await this.read(id,Infinity,signal,{streamHDR:true}),{signal,...options});
             environment.reopenSky=signal=>reopen(signal,{includeIBL:false});
             environment.reopenIBL=(profileSize,signal)=>reopen(signal,{includeSky:false,profileSize});
             environment.reopenCombined=(profileSize,signal)=>reopen(signal,{profileSize});
-            if(environment.background&& !['native','not-required'].includes(environment.background.status))console.warn('HDR background uses IBL fallback',environment.background);
+            if(environment.background&& !['native','not-required'].includes(environment.background.status))console.warn('Environment background uses IBL fallback',environment.background);
             const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
         }
         const bytes=assetBytes(file);signal?.throwIfAborted();

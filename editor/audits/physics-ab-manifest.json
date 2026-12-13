@@ -47,10 +47,10 @@
     }
   },
   "candidate": {
-    "version": "0.9.249",
-    "coreTreeSHA256": "5a65dc10e43fea9ddad9c2a467eb2663e780257476c3c417064d5ea1a6ab0b56",
+    "version": "0.9.250",
+    "coreTreeSHA256": "cbe038e7b24a3736d817e751b54a2a6b4d1c3c50150c414c89427505f19363e0",
     "agentsSHA256": "b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b",
-    "treeSHA256": "497102bcbcab9a86b63b8e22394dd5a3ed3bfc6960f84809f5b7592797d71234",
+    "treeSHA256": "5201cbb27a04acbaa929f983a499e6b79e92451483763b4721a103be1bd72e5e",
     "files": {
       "src/animation/animator.js": "480f851eeee0c90d4720b34f24c779503ccd97275f24fce06c7cc61e89d29fba",
       "src/animation/morph.js": "268049c2f7dec2b3021170949ffba15b3f62f8d32978f40ee85d6bb86f9b482a",
@@ -102,7 +102,7 @@
       "src/physics/triangle-mesh.js": "27a197fbf0c543d9fca57d8150979967f1ee6fb11b1b5eaaf7006af7cfbfc92c",
       "src/renderer/clusters.js": "229662895c3ac7ae6dca2b1a80db82949210652437eaedeae4edb3c754be7222",
       "src/renderer/color-lut.js": "d87d4f7636a00096364976ceb137306e1300e8c3334845b662b5916e97264f76",
-      "src/renderer/environment.js": "3c6129a22c06075b9743117ae45304a7b350766fa00ae52d0e21e4768724014c",
+      "src/renderer/environment.js": "be067c97e3fa3f832050a811b2e9250f413f0829650601c3f239d730d9cc8de8",
       "src/renderer/fog.js": "729e3297055c92bfbd5fbb569feed4fc6641691560f4ab0dc391e21a18dc4dba",
       "src/renderer/material-policy.js": "781816d5985b2de3662c3c054dd5b782adcfaa316a4edd78cc32620422f7a9f6",
       "src/renderer/mobility.js": "7c4aa1c401096939d7918667b790552cd00fbd38ea28ff55f93576ac97f0afa3",

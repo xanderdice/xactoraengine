@@ -1,12 +1,12 @@
-# Roadmap vigente — Xactora Engine 0.9.249
+# Roadmap vigente — Xactora Engine 0.9.250
 
-La versión no mide porcentaje de finalización. Núcleo .184 congelado como referencia histórica A/B; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener puertas de validación. [Continuidad vigente](CONTINUITY_09249.md), [historial original](HISTORY.md).
+La versión no mide porcentaje de finalización. Núcleo .184 congelado como referencia histórica A/B; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener puertas de validación. [Continuidad vigente](CONTINUITY_09250.md), [historial original](HISTORY.md).
 
-## Prioridad actual (.249)
+## Prioridad actual (.250)
 
-.248 checkpoint físico 16/16, producto 412/412, continuidad estricta y paridad BC7 PASS. .249 reduce staging BC7 regional y por mip, preserva publicación transaccional y permite restauración con backing comprimido si no hay almacenamiento escribible. Revalidar con una única corrida física completa. No equivale a certificación física de 4 GB/móvil ni publicación 1.0.
+.249 checkpoint físico 16/16, producto 413/413, continuidad estricta y paridad regional BC7 PASS; se cierra etapa de optimización general de memoria por decisión del operador. .250 amplía entorno estático y editor con panorámica LDR y cubemap de seis caras, un único pipeline IBL; revalidar una sola corrida física. Día/noche y fuentes dinámicas futuros: invalidar entorno por cambio explícito de fuente/revisión, mantener un Clock y separar iluminación de visualización. No se implementan todavía generación temporal, capturas de escena o política de actualización.
 
-Pendientes: paridad física y presupuestos/latencia de staging regional, soporte HTTP de rangos en producción, bake con hash integral (ruta completa vigente), errores GPU en restantes APIs síncronas y pérdida espontánea de dispositivo, inventario completo heap Worker/driver, diagnóstico de intermitencia temporal, certificación low-end/móvil y producto. El backing comprimido sin escritura es necesario para el contrato síncrono actual; no suprimirlo arbitrariamente ni añadir cachés persistentes. ASTC móvil, cubemap seis caras, pixelRatio, Horizon AO, GI, volumétricas, probes, editor, exportación y API permanecen en backlog.
+Pendientes: prueba física de fuentes nuevas; soporte HTTP de rangos en producción, bake con hash integral (ruta completa vigente), errores GPU en restantes APIs síncronas y pérdida espontánea de dispositivo, inventario completo heap Worker/driver, diagnóstico de intermitencia temporal, certificación low-end/móvil y producto. El backing comprimido sin escritura es necesario para el contrato síncrono actual; no suprimirlo arbitrariamente ni añadir cachés persistentes. ASTC móvil, pixelRatio, Horizon AO, GI, volumétricas, probes, editor, exportación y API permanecen en backlog.
 
 ## Próximas etapas (orden histórico de trabajo)
 

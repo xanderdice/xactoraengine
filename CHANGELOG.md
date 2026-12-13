@@ -1,4 +1,11 @@
-# Xactora Engine 0.9.249 — Regional BC7 & Memory Consolidation (candidata)
+# Xactora Engine 0.9.250 — Unified Environment & IBL (candidata)
+
+- Motor: `loadEnvironment` para panorámica HDR/PNG/JPEG/WebP o seis caras con nombres canónicos; convierte LDR a lineal, procesa caras secuenciales y reutiliza SH/GGX, BC6H, publicación transaccional y residencia selectiva. Fondo cúbico separado sin nuevo pase ni modificación WGSL.
+- Editor/servicio/exportador: lista entornos, crea `.env.json` v1 por GUID, resuelve y verifica dependencias, protege fuentes cargadas contra reemplazo, copia originales sin editor en el juego. Sin nuevas cachés persistentes.
+- Laboratorio: casos nativos de formatos, orientación, radiancia, GGX y restauración integrados en nativeTextures; conserva las 16 puertas. Pruebas Node y Chromium de decodificación/autoría; ver evidencia y límites en [continuidad](docs/CONTINUITY_09250.md).
+- Cielo dinámico futuro separado de fuente/derivados; no implementado. AGENTS.md original intacto.
+
+# Xactora Engine 0.9.249 — Regional BC7 & Memory Consolidation (checkpoint físico aprobado)
 
 - Staging de base por bandas alineadas y generación sucesiva de mipmaps. Conserva filtro WGSL, codec, calidad y formatos. Reutiliza scratch y escritor KTX2; acceso posicional sólo con soporte explícito. Comprueba cobertura y evita solapamientos. Mantiene escritor secuencial compatible.
 - Sin almacenamiento escribible: conserva sólo el respaldo comprimido necesario para restauración síncrona, sin serialización KTX2 innecesaria. Ajusta admisión de temporales, conserva rollback y publicación transaccional.

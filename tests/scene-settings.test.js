@@ -188,3 +188,23 @@ test('native HDR background preserves RGBE rows, independent of IBL quality and 
     await assert.rejects(prepareEnvironmentHDRStream(stream(source.subarray(0,-1)),4,{maxSourceBytes:source.length,renderer,work}),/Truncated HDR/);await resources.waitForRetirements();assert.equal(resources.bytes,baseline);assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(scopes,0);
     resources.dispose();
 });
+
+test('environment cube GUID descriptor saves, resolves dependencies and exports without editor data',async t=>{
+    const {ENVIRONMENT_FACES,environmentCubeDocument}=await import('../src/assets/environment-document.js');
+    const base=await mkdtemp(join(tmpdir(),'xe-environment-cube-'));t.after(()=>rm(base,{recursive:true,force:true}));
+    const service=new EditorProjects(base),document=doc(),project=await service.run('create',{base,name:'Cube',document}),call=(op,data={})=>service.run(op,{project:project.path,...data}),faces={};
+    for(const face of ENVIRONMENT_FACES)faces[face]=(await call('assetImport',{name:face+'.hdr',base64:hdr().toString('base64')})).id;
+    const raster=await call('assetImport',{name:'Panorama.webp',base64:Buffer.from('test catalog only').toString('base64')});
+    const descriptor=environmentCubeDocument({version:1,faces}),base64=Buffer.from(JSON.stringify(descriptor)).toString('base64');
+    const cube=await call('assetImport',{name:'Sky.env.json',base64});
+    const catalog=await call('hdrAssets');assert.equal(catalog.length,8);assert.ok(catalog.some(a=>a.id===raster.id));assert.ok(catalog.some(a=>a.id===cube.id));
+    await assert.rejects(call('assetImport',{name:'Bad.env.json',base64:Buffer.from(JSON.stringify({version:1,faces:{...faces,back:cube.id}})).toString('base64')}),/cube face image/);
+    document.settings=sceneSettings({environment:{background:{type:'hdr',asset:cube.id},lighting:{mode:'ibl'}}});await call('sceneSave',{name:'Main.json',document});
+    const saved=JSON.parse(await readFile(join(project.path,'scenes','Main.json')));assert.deepEqual(new Set(saved.assets.map(a=>a.id)),new Set([cube.id,...Object.values(faces)]));
+    const refs=await call('assetReferences',{ids:[faces.front]});assert.ok(refs.references.some(r=>r.from==='assets/Sky.env.json'&&r.to==='assets/front.hdr'));
+    const paths=new Map(saved.assets.map(a=>[a.id,a.path])),read=async id=>({path:paths.get(id),bytes:await readFile(join(project.path,'assets',paths.get(id)))});
+    const runtime=new ProjectResources(engine(),new Map(),read);await runtime.prepare(saved);assert.equal(runtime.loaded.size,1);assert.equal(runtime.assets.get(cube.id).background.projection,'cube');runtime.dispose();
+    const result=await call('gameExport',{name:'Build',startScene:'Main.json',scenes:['Main.json'],settings:{}});
+    assert.deepEqual(JSON.parse(await readFile(join(result.path,'assets','Sky.env.json'))),descriptor);
+    for(const face of ENVIRONMENT_FACES)assert.deepEqual(await readFile(join(result.path,'assets',face+'.hdr')),hdr());
+});

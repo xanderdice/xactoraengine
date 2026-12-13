@@ -1189,9 +1189,9 @@ export class Renderer {
             else currentPipeline=null;
         }
         if(this.environment.skyVisible){
-            if(this.skyRevision!==this.environment.revision||this.boundSkyView!==this.environment.skyView||this.boundSkyFloatView!==this.environment.skyFloatView){
-                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer),this.environment.skyView,this.environment.skyFloatView,this.environment.skySampler]);
-                this.skyRevision=this.environment.revision;this.boundSkyView=this.environment.skyView;this.boundSkyFloatView=this.environment.skyFloatView;
+            if(this.skyRevision!==this.environment.revision||this.boundSkyView!==this.environment.skyView||this.boundSkyFloatView!==this.environment.skyFloatView||this.boundSkyCubeView!==this.environment.skyCubeView){
+                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(true),buf(this.cameraBuffer),this.environment.skyView,this.environment.skyFloatView,this.environment.skySampler]);
+                this.skyRevision=this.environment.revision;this.boundSkyView=this.environment.skyView;this.boundSkyFloatView=this.environment.skyFloatView;this.boundSkyCubeView=this.environment.skyCubeView;
             }
             pass.setPipeline(this.skyPipeline);pass.setBindGroup(0,this.skyGroup);pass.draw(3);
         }

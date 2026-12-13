@@ -306,3 +306,51 @@ test('recoverable IBL rejects scoped GPU errors and stale uploads without replac
     }
     assert.equal(reads,3);env.useProcedural();resources.dispose();assert.equal(resources.bytes,0);
 });
+
+// Static environments share the old lighting oracle but have independent sky residency.
+test('six named HDR faces preserve orientation, native sky layers and exact shared IBL bake',async()=>{
+    const {prepareEnvironmentImages,cubeSampler,cubeDirection,bakeCube,diffuseSH}=await import('../src/renderer/environment.js');
+    const {ENVIRONMENT_FACES}=await import('../src/assets/environment-document.js');
+    const {renderer,resources,work,writes}=fixture(false),names=[],faces=[],sources={};
+    for(let i=0;i<6;i++){
+        const bytes=hdr(4,4),pixels=new Float32Array(4*4*3),start=bytes.length-4*4*4;
+        for(let p=0;p<16;p++){const rgb=[16+i*16+p,32+p*2,48+i*8];bytes.set([...rgb,130],start+p*4);pixels.set(rgb.map(v=>v/64),p*3);}
+        faces.push(pixels);sources[ENVIRONMENT_FACES[i]]=bytes;
+    }
+    const sample=cubeSampler(4,faces);
+    for(let face=0;face<6;face++)for(const [x,y] of [[0,0],[1,2],[3,3]]){
+        const dir=cubeDirection(face,2*(x+.5)/4-1,2*(y+.5)/4-1),expected=faces[face].subarray((y*4+x)*3,(y*4+x)*3+3);
+        sample(dir).forEach((v,i)=>near(v,expected[i],1e-6));
+    }
+    // Independent directions check the +Z front and the up/down face orientation.
+    assert.deepEqual(sample([1,-.25,-.25]),Array.from(faces[0].subarray(30,33)));
+    assert.deepEqual(sample([-.25,1,.25]),Array.from(faces[2].subarray(27,30)));
+    assert.deepEqual(sample([.25,-1,-.25]),Array.from(faces[3].subarray(30,33)));
+    assert.deepEqual(sample([.25,-.25,1]),Array.from(faces[4].subarray(30,33)));
+    assert.deepEqual(sample([-.25,-.25,-1]),Array.from(faces[5].subarray(30,33)));
+    const prepared=await prepareEnvironmentImages(name=>{names.push(name);return sources[name];},4,{projection:'cube',renderer,work});
+    assert.deepEqual(names,ENVIRONMENT_FACES);assert.deepEqual(prepared.cube,bakeCube(sample,4));assert.deepEqual(prepared.sh,diffuseSH(sample));
+    assert.equal(prepared.background.projection,'cube');assert.equal(prepared.background.bytes,6*4*4*8);assert.deepEqual(prepared.sky.d.size,[4,4,6]);
+    assert.deepEqual(writes.map(w=>w.dst.origin[2]),[0,1,2,3,4,5]);
+    assert.equal(work.inputReserved,0);assert.equal(work.decodedReserved,0);assert.equal(work.peakInputReserved,Math.max(...Object.values(sources).map(b=>b.length)));
+    const env=new EnvironmentManager(renderer);env.usePreparedHDR(prepared);env.enabled=true;env.prepare();assert.equal(env.skyCubeView,prepared.skyView);assert.equal(env.bindings(true)[1],prepared.skyView);assert.equal(env.bindings()[1],env.view);assert.notEqual(env.skyCubeView,env.view);
+    env.enabled=false;env.backgroundOnly=true;env.prepare();assert.equal(env.residentSize,1);assert.equal(env.skyCubeView,prepared.skyView);
+    env.useProcedural();releaseEnvironmentSky(renderer,prepared);await resources.waitForRetirements();assert.equal(env.skyCubeView,env.view);resources.dispose();assert.equal(resources.bytes,0);
+});
+
+test('direct cube sources are reopenable; invalid later faces and cancellation roll back the staged sky',async()=>{
+    const {prepareEnvironmentImages}=await import('../src/renderer/environment.js');
+    const {ENVIRONMENT_FACES}=await import('../src/assets/environment-document.js');
+    const {renderer,resources,work}=fixture(true),source=hdr(4,4),faces=Object.fromEntries(ENVIRONMENT_FACES.map(name=>[name,new Blob([source])]));
+    const env=new EnvironmentManager(renderer);env.enabled=true;await env.loadEnvironment(faces,{size:4});env.prepare();await env.iblTask;await resources.waitForRetirements();
+    assert.equal(env.iblResidency.status,'resident');assert.equal(env.iblCPUBytes,0);assert.equal(env.preparedHDR.background.format,'bc6h-rgb-ufloat');assert.equal(env.preparedHDR.background.bytes,96);
+    const old=env.preparedHDR,oldCube=env.texture;env.background=false;env.prepare();await resources.waitForRetirements();assert.equal(old.skyView,null);assert.equal(env.texture,oldCube);
+    env.background=true;env.prepare();await old.skyTask;assert.ok(old.skyView);assert.equal(env.skyCubeView,old.skyView);assert.equal(env.texture,oldCube);
+    const baseline=resources.bytes;
+    await assert.rejects(env.loadEnvironment({...faces,back:new Blob([hdr(8,8)])},{size:4}),/equal square dimensions/);
+    await resources.waitForRetirements();assert.equal(env.preparedHDR,old);assert.equal(env.texture,oldCube);assert.equal(resources.bytes,baseline);
+    await assert.rejects(env.loadEnvironment({right:faces.right},{size:4}),/six environment faces/);
+    const controller=new AbortController();await assert.rejects(prepareEnvironmentImages(name=>{if(name==='up')controller.abort();return source;},4,{projection:'cube',renderer,work,signal:controller.signal}),/abort/i);
+    await resources.waitForRetirements();assert.equal(resources.bytes,baseline);assert.equal(work.inputReserved,0);assert.equal(work.decodedReserved,0);
+    env.useProcedural();await resources.waitForRetirements();resources.dispose();assert.equal(resources.bytes,0);
+});

@@ -1,3 +1,4 @@
+import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset} from '../src/assets/environment-document.js';
 import {pipeline} from 'node:stream/promises';
 import {sceneSettings} from '../src/core/scene-settings.js';
 import {serveGamePreview} from './game-preview.js';
@@ -99,6 +100,11 @@ async function inside(root,path='',directory=true){
     const s=await lstat(canonical);if(directory?!s.isDirectory():!s.isFile())throw Error('Invalid path type');return canonical;
 }
 function sceneName(name){nameOf(name);if(!name.toLowerCase().endsWith('.json'))throw Error('Expected .json scene');return name;}
+function environmentDependencies(registry,value){
+    const faces=Object.values(environmentCubeDocument(value).faces);
+    for(const face of faces)if(!isEnvironmentFaceAsset(registeredPath(registry,face)))throw Error('Expected cube face image asset');
+    return faces;
+}
 function checkScene(scene){if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');const count=sceneCount(scene);if(count<1||count>sceneLimits.maxActants)throw Error('Scene node limit');if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);return scene;}
 const assetTypes={folder:'',json:'.json',material:'.mat',script:'.js',shader:'.wgsl',text:'.txt'};
 const subassetKinds={prefab:'Prefab',material:'Material',mesh:'Malla',animation:'Animación',skeleton:'Esqueleto',morph:'Morph targets'};
@@ -110,10 +116,10 @@ function projectTextMode(p,path){
     if(path.toLowerCase()===p.manifestFile.toLowerCase()||/^backups(?:\/|$)/i.test(path))return 'copy';
     if(/^scenes\/[^/]+\.json$/i.test(path))return 'scene';
     if(path.startsWith('assets/')&&isPrefabAsset(path))return 'prefab';
-    if(subassetType(path))return 'copy';
+    if(subassetType(path)||isEnvironmentCubeAsset(path))return 'copy';
     return 'text';
 }
-function assetIcon(name){return (isPrefabAsset(name)?'group':subassetType(name))??(/\.(glb|gltf)$/i.test(name)?'mesh':/\.(js|wgsl)$/i.test(name)?'code':/\.(png|jpe?g|webp|gif|ktx2)$/i.test(name)?'image':'file');}
+function assetIcon(name){return (isEnvironmentCubeAsset(name)||/\.hdr$/i.test(name)?'image':isPrefabAsset(name)?'group':subassetType(name))??(/\.(glb|gltf)$/i.test(name)?'mesh':/\.(js|wgsl)$/i.test(name)?'code':/\.(png|jpe?g|webp|gif|ktx2)$/i.test(name)?'image':'file');}
 
 // Syntax only: use the same Node parser as npm run check, without importing
 // the submitted module. Source is stdin, never a shell argument or a file path.
@@ -198,7 +204,7 @@ export class EditorProjects {
     async sceneDocument(p,registry,document,override=null,verifyBakes=false){
         checkScene(document);
         const ids=referencedAssets(document),models=new Set();
-        const hdr=document.settings?.environment?.background?.asset;if(hdr&&!/\.hdr$/i.test(registeredPath(registry,hdr)))throw Error('Expected HDR environment asset');
+        const hdr=document.settings?.environment?.background?.asset;if(hdr&&!isEnvironmentAsset(registeredPath(registry,hdr)))throw Error('Expected HDR or image environment asset');
         for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         const bakes=new Map();
@@ -226,6 +232,7 @@ export class EditorProjects {
                 entry.document=pbr;
                 for(const texture of Object.values(entry.document.maps??{})){if(!textureMime(registeredPath(registry,texture)))throw Error('Expected a supported texture asset');ids.add(texture);}
             }
+            if(isEnvironmentCubeAsset(path))for(const face of environmentDependencies(registry,await readJSON(file)))ids.add(face);
             if(textureMime(path)||/\.mesh\.json$/i.test(path))Object.assign(entry,{guid:id,name:basename(path)});
             assets.push(entry);
         }
@@ -331,7 +338,8 @@ export class EditorProjects {
                 if(source){packageLink(id,source.model);for(const binding of Object.values(source.textures))textures.add(binding.asset);}
                 for(const texture of textures)if(!textureMime(registeredPath(registry,texture)))throw Error('Expected a supported texture asset');
                 record(from,id,source?[source.model,...textures]:textures);
-            }else if(isPrefabAsset(path))record(from,id,referencedAssets(prefabDocument(await readJSON(file))));
+            }else if(isEnvironmentCubeAsset(path))record(from,id,environmentDependencies(registry,await readJSON(file)));
+            else if(isPrefabAsset(path))record(from,id,referencedAssets(prefabDocument(await readJSON(file))));
             else if(/\.(animation|skeleton|morph)\.json$/i.test(path)){
                 const doc=await readJSON(file);
                 if(doc.version!==1||!Number.isInteger(doc.index)||doc.index<0)throw Error('Invalid subasset descriptor');
@@ -682,7 +690,7 @@ export class EditorProjects {
             return [...new Set(data.ids)].map(id=>({id,path:registeredPath(registry,id)}));
         }
         if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'||op==='hdrAssets'){
-            const matches=op==='hdrAssets'?path=>/\.hdr$/i.test(path):op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
+            const matches=op==='hdrAssets'?isEnvironmentAsset:op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
             const before=registry.size,items=[],queue=[''];let visited=0;
             for(const folder of queue){
                 const dir=await inside(p.assets,folder);
@@ -725,7 +733,7 @@ export class EditorProjects {
             for(const id of ids){
                 const path=registeredPath(registry,id),file=await inside(p.assets,path,false),name=nameOf(multiple?basename(path):data.name),nextPath=assetPath(folder,name);
                 result.push({id,path:nextPath});if(nextPath===path)continue;
-                if(paths.has(nextPath)||destinations.has(nextPath)||assetIcon(path)!==assetIcon(nextPath)||(extname(path).toLowerCase()!==extname(nextPath).toLowerCase()&&!(isMaterialAsset(path)&&isMaterialAsset(nextPath))))throw Error('Asset move conflicts or changes file type');
+                if(paths.has(nextPath)||destinations.has(nextPath)||isEnvironmentCubeAsset(path)!==isEnvironmentCubeAsset(nextPath)||assetIcon(path)!==assetIcon(nextPath)||(extname(path).toLowerCase()!==extname(nextPath).toLowerCase()&&!(isMaterialAsset(path)&&isMaterialAsset(nextPath))))throw Error('Asset move conflicts or changes file type');
                 destinations.add(nextPath);moves.push({id,file,target:join(directory,name),nextPath});
             }
             // Stage exclusive links before committing the registry once. Original files
@@ -857,7 +865,7 @@ export class EditorProjects {
             return items.sort((a,b)=>Number(b.folder)-Number(a.folder)||a.id.localeCompare(b.id));
         }
         if(op==='assetCreate'){
-            if(!Object.hasOwn(assetTypes,data.kind))throw Error('Unsupported asset type');const name=nameOf(nameOf(data.name)+assetTypes[data.kind]);if(isPrefabAsset(name))throw Error('Use Save as prefab');const file=join(folder,name);if(paths.has(assetPath(folderPath,name)))throw Error('EEXIST: asset path already registered');
+            if(!Object.hasOwn(assetTypes,data.kind))throw Error('Unsupported asset type');const name=nameOf(nameOf(data.name)+assetTypes[data.kind]);if(isPrefabAsset(name))throw Error('Use Save as prefab');if(isEnvironmentCubeAsset(name))throw Error('Use Create cubemap');const file=join(folder,name);if(paths.has(assetPath(folderPath,name)))throw Error('EEXIST: asset path already registered');
             if(data.kind==='folder')await mkdir(file);else await writeFile(file,{json:'{}\n',material:json(newMaterialDocument()),script:'import { Script } from \"xactora\";\n\nexport default class Behaviour extends Script {\n    onUpdate() {\n        // this.actant · this.dt\n    }\n}\n',shader:'// WGSL\n',text:''}[data.kind],{flag:'wx'});
             if(data.kind==='folder')return {name};
             const id=register(assetPath(folderPath,name));try{await this.saveRegistry(p,registry);}catch(error){await unlink(file);throw error;}return {name,id};
@@ -897,6 +905,7 @@ export class EditorProjects {
                 if(bytes.length>JSON_LIMIT)throw Error('Prefab JSON exceeds 2 MiB');
                 await this.sceneDocument(p,registry,prefabDocument(JSON.parse(bytes.toString('utf8'))));
             }
+            if(isEnvironmentCubeAsset(name)){if(bytes.length>JSON_LIMIT)throw Error('Environment document exceeds 2 MiB');environmentDependencies(registry,JSON.parse(bytes.toString('utf8')));}
             if(isMaterialAsset(name)){if(bytes.length>JSON_LIMIT)throw Error('Material JSON exceeds 2 MiB');materialDocument(JSON.parse(bytes.toString('utf8')));}
             await writeFile(file,bytes,{flag:'wx'});const id=register(path);
             try{await this.saveRegistry(p,registry);}catch(error){await unlink(file);throw error;}return {name,id};

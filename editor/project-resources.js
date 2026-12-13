@@ -55,6 +55,7 @@ export class ProjectResources extends RuntimeProjectResources {
         this.commitMaterial(id,item,replacement,session);return item;
     }
     async refreshTexture(id,session,{file=null,save=async()=>{}}={}){
+        for(const [key,item] of this.loaded)if(item.kind==='environmentHDR'&&(key===id||item.environment.sourceAssets?.includes(id)))throw Error('Environment image is loaded; unload its environment and history before replacing or refreshing it');
         const r=this.engine.renderer,staged=[];
         const source={...(file??await this.read(id)),reimport:true},read=key=>key===id?Promise.resolve(source):this.read(key);
         try{

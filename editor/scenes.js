@@ -12,11 +12,12 @@ export * from '../src/core/scene-references.js';
 import {t} from './i18n.js';
 import {runtimeSettingsSchema,runtimeFieldValue} from '../src/assets/project-settings.js';
 import {runtimeOptions,resolutionLabel,parseResolution} from './preferences.js';
+import {ENVIRONMENT_FACES} from '../src/assets/environment-document.js';
 import {sceneSettingsSchema} from '../src/core/scene-settings.js';
 import {componentSection,labelControl,selectControl,colorControl} from './fields.js';
 const sectionIcons=Object.freeze({environment:'sphere',background:'image',lighting:'sun',fog:'fog',weather:'weather',wind:'wind',physics:'box',rendering:'camera',lightmapping:'light',globalIllumination:'sun',shadows:'sun',volumetricLighting:'light',streak:'light',flare:'sun',vignette:'frame',autoExposure:'eye',grading:'settings',lut:'image',aa:'grid',sharpen:'frame'});
 // The authoring schema supplies every field; this is presentation, not validation.
-export function renderSceneSettings(form,name,settings,change,listHDR,backgroundInfo){
+export function renderSceneSettings(form,name,settings,change,listHDR,backgroundInfo,cubeAuthoring){
     const doc=form.ownerDocument;form.replaceChildren();
     const title=doc.createElement('h3');title.textContent=name;form.append(title);
     function section(parent,schema,data,path){
@@ -33,9 +34,9 @@ export function renderSceneSettings(form,name,settings,change,listHDR,background
                 void Promise.resolve().then(listHDR).then(items=>{if(!input.isConnected)return;input.replaceChildren(...selectControl(doc,[['','—'],...items.map(a=>[a.id,a.path])],value).children);input.value=value;input.disabled=false;if(hdrDraft)input.focus();}).catch(error=>{input.title=String(error.message??error);if(note){note.hidden=false;note.textContent=input.title;}});
                 input.onchange=()=>{if(hdrDraft&&input.value)change(path,{...data,type:'hdr',asset:input.value});else if(!hdrDraft)commit(input.value);};
             }else if(d.options){
-                input=selectControl(doc,d.options.map(v=>[v,v]),value);
+                input=selectControl(doc,d.options.map(v=>[v,key==='type'&&schema.asset?.assetKind==='environmentHDR'&&v==='hdr'?t('Imagen de entorno'):v]),value);
                 if(key==='type'&&schema.asset?.assetKind==='environmentHDR'){
-                    modeInput=input;note=doc.createElement('p');note.className='readonly';note.hidden=true;note.textContent=t('HDR: seleccioná un asset .hdr para aplicar el fondo.');
+                    modeInput=input;note=doc.createElement('p');note.className='readonly';note.hidden=true;note.textContent=t('Seleccioná una panorámica HDR, PNG, JPG, WebP o un cubemap.');
                     input.onchange=()=>{hdrDraft=input.value==='hdr'&&!data.asset;note.hidden=!hdrDraft;if(hdrDraft){assetInput?.focus();return;}commit(input.value);};
                 }else input.onchange=()=>commit(typeof value==='number'?Number(input.value):input.value);
             }else if(Array.isArray(value)){
@@ -47,8 +48,18 @@ export function renderSceneSettings(form,name,settings,change,listHDR,background
             if(Array.isArray(value)){
                 const row=doc.createElement('div'),name=doc.createElement('span');row.className='property-row vector-property';name.className='property-label';name.textContent=key;row.append(name,input);parent.append(row);
             }else labelControl(parent,key,input);
-            if(input===assetInput&&backgroundInfo){const info=doc.createElement('p');info.className='readonly';info.textContent=backgroundInfo.status==='not-required'?`HDR ${backgroundInfo.width} × ${backgroundInfo.height} · IBL · 0 bytes background`:backgroundInfo.status==='loading'?`HDR ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Cargando')}…`:backgroundInfo.status==='native'?`HDR ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Resolución original')}${backgroundInfo.format==='bc6h-rgb-ufloat'?' · BC6H':''}`:`HDR ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Fondo IBL reducido')} (${backgroundInfo.status})`;parent.append(info);}
+            if(input===assetInput&&backgroundInfo){const kind=backgroundInfo.projection==='cube'?'Cubemap ×6':backgroundInfo.range??'HDR';const info=doc.createElement('p');info.className='readonly';info.textContent=backgroundInfo.status==='not-required'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · IBL · 0 bytes background`:backgroundInfo.status==='loading'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Cargando')}…`:backgroundInfo.status==='native'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Resolución original')}${backgroundInfo.format==='bc6h-rgb-ufloat'?' · BC6H':''}`:`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Fondo IBL reducido')} (${backgroundInfo.status})`;parent.append(info);}
             if(input===modeInput)parent.append(note);
+        }
+        if(schema.asset?.assetKind==='environmentHDR'&&cubeAuthoring){
+            const toggle=doc.createElement('button');toggle.type='button';toggle.dataset.icon='image';toggle.textContent=t('Crear cubemap…');parent.append(toggle);
+            const panel=doc.createElement('div');panel.hidden=true;parent.append(panel);
+            const name=doc.createElement('input');name.type='text';name.value='Cubemap';labelControl(panel,t('Nombre'),name);
+            const faces={},save=doc.createElement('button');save.type='button';save.textContent=t('Crear y aplicar cubemap');save.disabled=true;
+            for(const face of ENVIRONMENT_FACES){const pick=doc.createElement('button');pick.type='button';pick.textContent=t('Elegir imagen…');labelControl(panel,face,pick);
+                pick.onclick=()=>cubeAuthoring.choose((id,path)=>{if(!pick.isConnected)return;faces[face]=id;pick.textContent=path;pick.title=path;save.disabled=ENVIRONMENT_FACES.some(key=>!faces[key]);},faces[face]);}
+            panel.append(save);toggle.onclick=()=>{panel.hidden=!panel.hidden;};
+            save.onclick=async()=>{if(save.disabled)return;save.disabled=true;try{const item=await cubeAuthoring.create(name.value,faces);if(item&&panel.isConnected)await change(path,{...data,type:'hdr',asset:item.id});}finally{if(panel.isConnected)save.disabled=false;}};
         }
     }
     const {environment,rendering,physics,lightmapping,globalIllumination,shadows,volumetricLighting}=sceneSettingsSchema;

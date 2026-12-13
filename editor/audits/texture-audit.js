@@ -7,8 +7,8 @@ import {rgbaMipChain} from '../../src/gpu/textures.js';
 import {memoryTrace,inventorySignature} from '../memory-trace.js';
 import {nativeMipFixture} from './native-mip-fixture.js';
 import {resourcePlan} from '../../src/gpu/resource-policy.js';
-import {Resources} from '../../src/gpu/resources.js';
-import {EnvironmentManager,prepareEnvironmentHDRStream,releaseEnvironmentSky} from '../../src/renderer/environment.js';
+import {Resources,checkedGPU} from '../../src/gpu/resources.js';
+import {EnvironmentManager,prepareEnvironmentHDRStream,releaseEnvironmentSky,cubeDirection,cubeSampler,bakeCube} from '../../src/renderer/environment.js';
 
 // Readback belongs to audits only; padding is not part of the image.
 const MAX_IMPORT_RAF_GAP_MS=100;
@@ -292,6 +292,53 @@ async function auditHDRCompression(engine){
     if(validation||oom)throw Error((validation??oom).message);
     return {...report,released:resources.bytes===0};
 }
+// Real browser decoding and native sampling for each new source kind. The
+// reference cube is generated from uncompressed linear source texels, not a
+// second GPU bake. Old HDR and BC7 oracles remain unchanged.
+export async function auditEnvironmentSources(engine){
+    const device=engine.renderer.device,resources=new Resources(device),renderer={device,resources,world:engine.world},env=new EnvironmentManager(renderer),canvas=document.createElement('canvas'),results=[];
+    env.enabled=true;
+    const linear=n=>{const x=n/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;};
+    const halfValue=v=>{const e=(v>>10)&31;return e?2**(e-15)*(1+(v&1023)/1024):(v&1023)*2**-24;};
+    const names=['right','left','up','down','front','back'];
+    async function image(mime,w,h,pixel){canvas.width=w;canvas.height=h;const data=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++)data.set([...pixel(x,y),255],(y*w+x)*4);canvas.getContext('2d').putImageData(new ImageData(data,w,h),0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,mime,1));if(blob?.type!==mime)throw Error('Browser cannot encode '+mime);return blob;}
+    async function samples(view,cube,queries){
+        let output,readback;
+        try{
+            const expr=queries.map(([dir,lod],i)=>`out[${i}]=textureSampleLevel(tex,smp,vec${cube?3:2}f(${dir.map(n=>Number(n).toFixed(8)).join(',')}),${cube?'0,':''}${lod}.0);`).join('');
+            const module=device.createShaderModule({code:`@group(0) @binding(0) var tex:texture_${cube?'cube_array':'2d'}<f32>;@group(0) @binding(1) var smp:sampler;@group(0) @binding(2) var<storage,read_write> out:array<vec4f>;@compute @workgroup_size(1) fn main(){${expr}}`});
+            const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}}),bytes=queries.length*16;
+            await checkedGPU(device,'Environment native sampling',()=>{output=resources.buffer('environment audit samples',bytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC);readback=resources.buffer('environment audit readback',bytes,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:view},{binding:1,resource:env.sampler},{binding:2,resource:{buffer:output}}]});const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(1);pass.end();encoder.copyBufferToBuffer(output,0,readback,0,bytes);device.queue.submit([encoder.finish()]);});
+            await readback.mapAsync(GPUMapMode.READ);try{return new Float32Array(readback.getMappedRange()).slice();}finally{readback.unmap();}
+        }finally{if(output)resources.release(output);if(readback)resources.release(readback);}
+    }
+    const error=(actual,expected)=>{let max=0;for(let i=0;i<expected.length;i++)for(let c=0;c<3;c++){const v=actual[i*4+c];if(!Number.isFinite(v))throw Error('Nonfinite environment radiance');max=Math.max(max,Math.abs(v-expected[i][c]));}return max;};
+    async function load(source){await env.loadEnvironment(source,{size:4});env.prepare();await env.iblTask;await resources.waitForRetirements();if(env.iblCPUBytes||env.iblResidency.status!=='resident'||env.residentSize!==4)throw Error('Environment IBL residency mismatch');return env.preparedHDR;}
+    const axes=names.map((_,f)=>cubeDirection(f,0,0)),queries=Array.from({length:3},(_,m)=>axes.map(d=>[d,m])).flat();
+    try{
+        for(const mime of ['image/png','image/jpeg','image/webp']){
+            const rgb=[128,96,160],expected=rgb.map(linear),p=await load(await image(mime,8,4,()=>rgb));
+            const skyError=error(await samples(env.skyFloatView,false,[[[.5,.5],0]]),[expected]),iblError=error(await samples(env.view,true,queries),queries.map(()=>expected));
+            if(p.background.range!=='LDR'||skyError>.035||iblError>.035)throw Error(mime+' linear radiance mismatch '+skyError+'/'+iblError);
+            results.push({mime,projection:'panorama',format:p.background.format,skyError,iblError,facesAndMips:queries.length});
+        }
+        const faces={},linearFaces=[],skyQueries=[],skyExpected=[];
+        for(let f=0;f<6;f++){
+            const pixel=(x,y)=>[32+20*f+5*x+9*y,42+16*f+6*x+8*y,52+14*f+7*x+6*y];faces[names[f]]=await image('image/png',8,8,pixel);
+            const pixels=new Float32Array(8*8*3);for(let y=0;y<8;y++)for(let x=0;x<8;x++)pixels.set(pixel(x,y).map(linear),(y*8+x)*3);linearFaces.push(pixels);
+            for(const [x,y] of [[2,5],[5,2]]){skyQueries.push([cubeDirection(f,2*(x+.5)/8-1,2*(y+.5)/8-1),0]);skyExpected.push(pixel(x,y).map(linear));}
+        }
+        const p=await load(faces),skyError=error(await samples(env.skyCubeView,true,skyQueries),skyExpected),reference=bakeCube(cubeSampler(8,linearFaces),4),expected=queries.map((_,i)=>{const level=reference[Math.floor(i/6)],pixels=level.faces[i%6],s=level.size,a=Math.floor((s-1)/2),b=Math.floor(s/2);return [0,1,2].map(c=>[a,b].reduce((n,y)=>n+[a,b].reduce((n,x)=>n+halfValue(pixels[(y*s+x)*4+c]),0),0)/4);}),iblError=error(await samples(env.view,true,queries),expected);
+        if(p.background.projection!=='cube'||env.skyCubeView===env.view||skyError>.045||iblError>.045)throw Error('Cube orientation/radiance mismatch '+skyError+'/'+iblError);
+        const old=env.texture,sky=p.sky;env.background=false;env.prepare();await resources.waitForRetirements();if(p.sky||resources.live.has(sky)||env.texture!==old)throw Error('Cube sky hide affected IBL');env.background=true;env.prepare();await p.skyTask;if(!p.sky||p.sky===sky||env.texture!==old)throw Error('Cube sky restore failed');
+        const restoreError=error(await samples(env.skyCubeView,true,skyQueries),skyExpected);if(restoreError>.045)throw Error('Cube restored radiance mismatch');
+        results.push({mime:'image/png',projection:'cube',format:p.background.format,skyError,iblError,restoreError,orientationSamples:skyQueries.length,facesAndMips:queries.length});
+        const header=new TextEncoder().encode('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 8 +X 8\n'),raw=new Uint8Array(8*8*4);for(let i=0;i<raw.length;i+=4)raw.set([128,64,32,131],i);const hdr=new Blob([header,raw]),h=await load(Object.fromEntries(names.map(n=>[n,hdr]))),hdrExpected=[4,2,1];
+        const hdrSky=error(await samples(env.skyCubeView,true,skyQueries),skyQueries.map(()=>hdrExpected)),hdrIBL=error(await samples(env.view,true,queries),queries.map(()=>hdrExpected));if(h.background.range!=='HDR'||hdrSky>.14||hdrIBL>.14)throw Error('HDR cube radiance mismatch');
+        results.push({mime:'image/vnd.radiance',projection:'cube',format:h.background.format,skyError:hdrSky,iblError:hdrIBL,facesAndMips:queries.length});
+        return {passed:true,results,scope:'native browser image decode, sky orientation, linear GPU samples, GGX mip parity, independent sky restore'};
+    }finally{env.useProcedural();await resources.waitForRetirements();resources.dispose();canvas.width=canvas.height=0;if(resources.bytes!==0)throw Error('Environment source audit leaked resources');}
+}
 export async function auditNativeTextures(engine){
     const r=engine.renderer,tm=r.textureManager,before=tm.report(),resourcesBefore=r.resources.bytes,results=[];
     const canvas=document.createElement('canvas');
@@ -338,11 +385,11 @@ export async function auditNativeTextures(engine){
         }
         // A failed mip fixture must not suppress the independent BC7 checks.
         const run=async fn=>{try{return await fn(engine,canvas);}catch(error){return {passed:false,error:String(error.message??error)};}};
-        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands),hdrCompression=await run(auditHDRCompression);
+        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands),hdrCompression=await run(auditHDRCompression),environmentSources=await run(auditEnvironmentSources);
         const after=tm.report(),released=after.sourceBytes===before.sourceBytes&&after.residentBytes===before.residentBytes&&r.resources.bytes===resourcesBefore;
         const accepted=x=>x.passed===true||x.status==='unsupported';
-        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression)&&hdrCompression.passed===true&&hdrCompression.released===true;
-        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,hdrCompression,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
+        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression)&&hdrCompression.passed===true&&hdrCompression.released===true&&environmentSources.passed===true;
+        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,hdrCompression,environmentSources,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
     }finally{canvas.width=0;canvas.height=0;}
 }
 

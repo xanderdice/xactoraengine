@@ -10,7 +10,11 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 
 Actualización normativa del 11/12/2026 por decisión expresa del operador: [AGENTS.md](AGENTS.md) es la única fuente normativa de reglas de desarrollo; `docs/CODING_RULES.md` fue retirado por obsoleto. Los contratos técnicos vigentes siguen aplicándose. Las referencias y hashes anteriores en documentos históricos describen sus versiones originales y no constituyen instrucciones vigentes.
 
-## 0.9.249 — Regional BC7 & Memory Consolidation (candidata)
+## 0.9.250 — Unified Environment & IBL (candidata)
+
+Panorámicas HDR/PNG/JPEG/WebP y cubemap de seis caras HDR o LDR (`right`, `left`, `up`, `down`, `front`, `back`). Una sola generación SH/GGX, BC6H y publicación/evicción recuperable, con fondo independiente de iluminación. Motor sin editor, API `renderer.environment.loadEnvironment(...)`, descriptor authored `.env.json` por GUID y editor con selector de seis caras, exportación de las fuentes originales. Sin cache IBL nueva ni día/noche dinámico. [API](docs/API_09172.md) · [Continuidad y orientación](docs/CONTINUITY_09250.md).
+
+## 0.9.249 — Regional BC7 & Memory Consolidation (checkpoint físico aprobado)
 
 Compresión BC7 con staging RGBA por bandas de base alineadas a bloques y mipmaps sucesivos; conserva shader, dimensiones, formato y orden físico de KTX2 mediante escritor posicional con cobertura completa. Ruta de compatibilidad para escritores secuenciales, y ruta sin escritura con respaldo comprimido requerido por `setMip()` síncrono. Oráculo GPU simulado 512×516: staging 1408852→919552 B, pico contabilizado 2286292→1796992 B, bloques y KTX2 exactos. Para 4096², plan RGBA 89478484→20971520 B (no medición GPU real). [Continuidad y límites](docs/CONTINUITY_09249.md).
 

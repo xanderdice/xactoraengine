@@ -72,5 +72,15 @@ with sync_playwright() as p:
     assert page.locator('[data-project-setting=quality]').input_value()=='performance'
     assert page.locator('[data-project-setting=quality] option').evaluate_all('es=>es.map(e=>e.value)')==['performance','balanced','realistic','auto','manual']
     page.locator('[data-project-setting=fps]').fill('45');page.locator('[data-project-setting=fps]').press('Tab');assert page.evaluate('projectChanges.at(-1)')=={'key':'fps','value':45}
+    page.evaluate('''async ([editor,core])=>{const {renderSceneSettings}=await import(editor),{sceneSettings}=await import(core);window.cubeChanges=[];window.cubeCreated=null;let i=0;const ids=Array.from({length:6},(_,n)=>'asset-00000000-0000-0000-0000-000000000b0'+n);renderSceneSettings(document.querySelector('#inspector'),'Cube',sceneSettings({}),(path,value)=>cubeChanges.push({path,value}),async()=>[],null,{choose:cb=>{const n=i++;cb(ids[n],['right','left','up','down','front','back'][n]+'.png');},create:async(name,faces)=>{window.cubeCreated={name,faces:{...faces}};return {id:'asset-00000000-0000-0000-0000-000000000c00'};}});}''',entries)
+    page.get_by_role('button',name=re.compile(r'Crear cubemap|Create cubemap')).click()
+    apply=page.get_by_role('button',name=re.compile(r'Crear y aplicar cubemap|Create and apply cubemap'))
+    assert apply.is_disabled()
+    for i in range(6):
+        page.locator('button').filter(has_text=re.compile(r'Elegir imagen|Choose image')).first.click()
+        assert apply.is_disabled()==(i<5)
+    apply.click();page.wait_for_function('window.cubeChanges.length===1')
+    assert page.evaluate('Object.keys(cubeCreated.faces)')==['right','left','up','down','front','back']
+    change=page.evaluate('cubeChanges[0]');assert change['path']==['environment','background'] and change['value']['type']=='hdr' and change['value']['asset'].endswith('c00')
     assert not errors,errors
-    print(json.dumps({'passed':True,'paletteCount':3,'hdrAtomic':True,'widths':[180,220,320,460],'hdrAlphaPreserved':True}));browser.close()
+    print(json.dumps({'passed':True,'paletteCount':3,'hdrAtomic':True,'widths':[180,220,320,460],'hdrAlphaPreserved':True,'cubeAtomic':True}));browser.close()
