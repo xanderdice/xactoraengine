@@ -1,4 +1,4 @@
-import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset} from './environment-document.js';
+import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from './environment-document.js';
 import {prepareEnvironmentHDRStream, prepareEnvironmentImages, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
 import { loadRasterTexture, materialMapColorSpace } from './glb.js';
@@ -24,8 +24,17 @@ export async function hudImage(read,id,signal){
 }
 // Keep the actual importer ownership alive, without rendering its template root.
 // All authored instances reference the same engine-owned meshes and materials.
+export function environmentLoadOptions(settings,id){
+    const b=settings?.environment?.background,l=settings?.environment?.lighting;
+    return {includeSky:b?.asset===id&&b.type!=='solid',lighting:l};
+}
 export class ProjectResources {
     constructor(engine,builtins,read,modelLinks=async()=>[],{streamNativeModels=false,textureCache=null}={}){this.streamNativeModels=streamNativeModels;this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
+    async prepareEnvironmentSettings(settings,signal){
+        const retained=new Set(this.loaded.keys());
+        try{for(const id of new Set([settings.environment.background.asset,settings.environment.lighting.asset]))if(id)await this.load(id,{...environmentLoadOptions(settings,id),signal});}
+        catch(error){this.releaseExcept(retained);throw error;}
+    }
     async prepare(document,session=null,signal){
         const retained=new Set(this.loaded.keys()),staged=[];
         try{
@@ -44,7 +53,7 @@ export class ProjectResources {
             const flat=this.streamNativeModels?new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0])):null;
             for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false,includeBakeSources:false})){
                 if(flat?.has(id)&&this.loaded.get(id)?.model?.streaming?.primitives)throw Error('Streamed GLB cannot also resolve flattened subresources: '+id);
-                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id),includeSky:document.settings?.environment?.background?.type!=='solid',lighting:document.settings?.environment?.lighting});
+                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id),...environmentLoadOptions(document.settings,id)});
             }
         }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
         for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
@@ -140,10 +149,10 @@ export class ProjectResources {
             const budget=this.engine.renderer.resourcePolicy.streamingSourceBudget();
             const sidecar=await this.read(id,Math.min(budget,48*1048576),signal),bakedLightmaps=assetBytes(sidecar);
             if(!/\.wglm$/i.test(sidecar.path)||!bakedLightmaps.byteLength||bakedLightmaps.byteLength>=budget)throw Error('Invalid baked model package or source budget');
-            const source=await this.read(bakeSource,budget-bakedLightmaps.byteLength,signal),bytes=assetBytes(source);
-            if(!/\.glb$/i.test(source.path)||bytes.byteLength+bakedLightmaps.byteLength>budget)throw Error('Invalid baked model source or combined budget');
+            const source=await this.read(bakeSource,budget-bakedLightmaps.byteLength,signal,{seekableGLB:true}),input=source.assetURL??source.blob??assetBytes(source);
+            if(!/\.glb$/i.test(source.path)||(input.byteLength??input.size??0)+bakedLightmaps.byteLength>budget)throw Error('Invalid baked model source or combined budget');
             signal?.throwIfAborted();
-            const model=await this.engine.loadGLB(bytes,{signal,name:source.path.split('/').pop(),bakedLightmaps,streaming:false,autoLOD:false,autoImpostor:false,textureCache:index=>this.textureCache?.(bakeSource,'image'+index)});
+            const model=await this.engine.loadGLB(input,{signal,maxInputBytes:budget-bakedLightmaps.byteLength,name:source.path.split('/').pop(),bakedLightmaps,streaming:false,autoLOD:false,autoImpostor:false,textureCache:index=>this.textureCache?.(bakeSource,'image'+index)});
             try{
                 const fallback=model.warnings.find(w=>w.includes('GLB lightmap fallback'));
                 if(fallback)throw Error(fallback);
@@ -155,7 +164,13 @@ export class ProjectResources {
         }
         const renderer=this.engine.renderer;
         const profileSize=renderer.device&&lighting?iblSize(lighting.qualityPreset??lightingFields.qualityPreset.value,renderer.resourcePolicy,lighting.cubeSize??lightingFields.cubeSize.value):IBL_SIZES.at(-1);
-        let file=await this.read(id,Infinity,signal,{streamHDR:true});
+        let file=await this.read(id,Infinity,signal,{streamHDR:true,seekableGLB:true});
+        if(isEnvironmentVideoAsset(file.path)){
+            if(!file.videoURL)throw Error('Expected seekable video URL, not asset bytes');
+            const environment=await renderer.environment.prepareVideo(file.videoURL,{size:IBL_SIZES.at(-1),signal,dynamic:false});
+            if(signal?.aborted){environment.producer.close();signal.throwIfAborted();}
+            const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
+        }
         if(isEnvironmentAsset(file.path)){
             const pending=this.prepareEnvironment(file,{signal,includeSky,profileSize});file=null;const environment=await pending;
             if(signal?.aborted){releaseEnvironmentSky(this.engine.renderer,environment);signal.throwIfAborted();}
@@ -166,15 +181,15 @@ export class ProjectResources {
             if(environment.background&& !['native','not-required'].includes(environment.background.status))console.warn('Environment background uses IBL fallback',environment.background);
             const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
         }
-        const bytes=assetBytes(file);signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if(isMaterialAsset(file.path)){
-            const document=materialSnapshot(JSON.parse(new TextDecoder().decode(bytes))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
+            const document=materialSnapshot(JSON.parse(new TextDecoder().decode(assetBytes(file)))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
             this.assets.set(id,item.material);this.loaded.set(id,item);return item;
         }
         if(!/\.glb$/i.test(file.path))throw Error('Expected GLB or material asset');
         let animated;
         const canonical=new Map();
-        const model=await this.engine.loadGLB(bytes,{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,textureCache:index=>this.textureCache?.(id,'image'+index),forceCompression:file.reimport===true,
+        const model=await this.engine.loadGLB(file.assetURL??file.blob??assetBytes(file),{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,textureCache:index=>this.textureCache?.(id,'image'+index),forceCompression:file.reimport===true,
             prepareImport:async(json,signal)=>{
                 animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
                 if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
@@ -227,7 +242,7 @@ export class ProjectResources {
         for(const id of retained){
             const item=this.loaded.get(id);
             if(item?.kind==='environmentHDR'&&!active.has(id)){
-                const environment=item.environment;releaseEnvironmentIBL(environment);releaseEnvironmentSky(this.engine.renderer,environment);
+                const environment=item.environment;if(environment.videoSource!==undefined)this.engine.renderer.environment.closeVideo(environment);releaseEnvironmentIBL(environment);releaseEnvironmentSky(this.engine.renderer,environment);
                 if(environment.background&&environment.background.status!=='not-required')environment.background={...environment.background,bytes:0,status:'not-required'};
             }
             if(item?.kind==='model')for(const material of item.model.materials)borrowed.add(material);
@@ -242,7 +257,7 @@ export class ProjectResources {
         // Templates must be destroyed before materials they may borrow.
         for(const [id,item] of this.loaded){
             if(retained.has(id))continue;
-            if(item.kind==='environmentHDR'){releaseEnvironmentIBL(item.environment);releaseEnvironmentSky(r,item.environment);this.assets.delete(id);this.loaded.delete(id);continue;}
+            if(item.kind==='environmentHDR'){if(item.environment.videoSource!==undefined)r.environment.closeVideo(item.environment);releaseEnvironmentIBL(item.environment);releaseEnvironmentSky(r,item.environment);this.assets.delete(id);this.loaded.delete(id);continue;}
             (item.kind==='model'?models:materials).push([id,item]);
         }
         for(const [id,item] of models){

@@ -1,6 +1,6 @@
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
 import test from 'node:test';import assert from 'node:assert/strict';
-import {CooperativeWork} from '../src/core/cooperative-work.js';import {TextureManager,rgbaMipChain} from '../src/gpu/textures.js';import {Resources} from '../src/gpu/resources.js';
+import {CooperativeWork,yieldToTask} from '../src/core/cooperative-work.js';import {TextureManager,rgbaMipChain} from '../src/gpu/textures.js';import {Resources} from '../src/gpu/resources.js';
 test('work yields actual scheduler task only with an active engine, records phase and aborts after disposal',async()=>{let now=0,tasks=0;const engine={running:true,clock:{fps:60}},w=new CooperativeWork(engine,{now:()=>now,yieldTask:async()=>{tasks++;}});w.run('geometry',()=>now+=2);assert.equal(w.checkpoint(),null);w.run('geometry',()=>now+=2);await w.checkpoint();assert.equal(tasks,1);assert.equal(w.report().stages.geometry.totalMs,4);w.observeFrame(.1);assert.equal(w.report().framesOverBudget,1);engine.running=false;w.run('geometry',()=>now+=10);assert.equal(w.checkpoint(),null);engine.disposed=true;assert.throws(()=>w.checkpoint(),/disposed/);});
 test('cooperative RGBA mips match synchronous bytes and deduplication, including odd edges and normals',async()=>{globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};const device={features:new Set(),limits:{maxTextureDimension2D:4096},createTexture(d){return {width:d.size[0],height:d.size[1],destroy(){}};},queue:{writeTexture(){}}},tm=new TextureManager(device,new Resources(device));let now=0;const work=new CooperativeWork({running:true,clock:{fps:60}},{now:()=>now+=.5,yieldTask:async()=>{}});const data=Uint8Array.from({length:31*17*4},(_,i)=>(i*37)%256);for(const options of [{colorSpace:'srgb'},{colorSpace:'linear',normal:true}]){const expected=rgbaMipChain(31,17,data,options),h=await tm.rgbaAsync(31,17,data,options,work);assert.deepEqual(h.source.levels,expected.levels);assert.equal(h,tm.rgba(31,17,data,options));}assert.ok(work.yields>0);assert.ok(work.report().stages.textureHash.calls>0);tm.dispose();});
 
@@ -102,3 +102,5 @@ test('paused visible editor yields normal-priority tasks at the existing import 
         globalThis.document.hidden=true;work.run('upload',()=>now+=4);assert.equal(work.checkpoint(),null);assert.equal(normal,1);
     }finally{if(previous===undefined)delete globalThis.document;else globalThis.document=previous;}
 });
+
+test('startup yield schedules a task beyond the microtask checkpoint',async()=>{let done=false;const task=yieldToTask().then(()=>{done=true;});await Promise.resolve();assert.equal(done,false);await task;assert.equal(done,true);});

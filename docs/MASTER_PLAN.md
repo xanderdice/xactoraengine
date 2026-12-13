@@ -1,5 +1,8 @@
 # Xactora Engine 0.9.19 — Proyecto obligatorio y sesión local del navegador
 
+> Registro histórico, no contrato actual. Reglas vigentes: únicamente `../AGENTS.md`; `CODING_RULES.md` fue retirado. Desde .255 Play es exclusivamente independiente; ver `CONTINUITY_09255.md`.
+
+
 - Eliminada la configuración global en disco: preferencias y sesión se guardan exclusivamente en LocalStorage, con claves `xeProjectName`, `xeProjectPath`, `xeProjectScene` y `xePreferences`. Los proyectos externos y `project.json` permanecen compatibles.
 - Al entrar: restaurar proyecto/escena si ambos identificadores existen y el proyecto es válido; de lo contrario, mostrar modal obligatorio para crear o abrir un proyecto, con el editor bloqueado y el bucle del viewport detenido. Importar abre el selector nativo únicamente después de activar un proyecto.
 - Puerto fijo de START: 8918; `npm start` conserva 8080, origen independiente. Si está ocupado, detener el servidor anterior; no hay cambio de puerto automático. Las referencias antiguas a configuración global en las secciones históricas no son instrucciones vigentes.

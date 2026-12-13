@@ -386,7 +386,8 @@ test('packaged game with authored scripts and material manifest opens the real W
  assert.ok(JSON.parse(packagedBytes).assets.some(a=>a.id===material.id));
  assert.equal(await readFile(scriptPath,'utf8'),authored);assert.match(await readFile(join(build.path,'assets',folder,'Motion.js'),'utf8'),/^import \{ Script \} from "\.\.\/\.\.\/src\/core\/scripts\.js";/);assert.equal(await readFile(join(build.path,'assets',folder,'Rates.js'),'utf8'),helperSource);
  globalThis.fetch=async url=>{try{return new Response(await readFile(join(build.path,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
- e.renderer.createMesh=()=>{const mesh={};e.renderer.meshes.add(mesh);return mesh;};e.renderer.createMaterial=()=>{const material={};e.renderer.materials.add(material);return material;};e.renderer.render=()=>{e.renderer.renderSerial++;};e.quality.enabled=false;
+ e.renderer.createMesh=()=>{const mesh={};e.renderer.meshes.add(mesh);return mesh;};e.renderer.createMaterial=()=>{const material={};e.renderer.materials.add(material);return material;};let renderedTiming=null,previousFixed=0,previousReal=0;
+ e.renderer.render=(camera,timing)=>{assert.equal(timing.deltaTime,timing.fixedTime-previousFixed);assert.equal(timing.unscaledDeltaTime,timing.unscaledTime-previousReal);assert.ok(Number.isFinite(timing.deltaTime)&&timing.deltaTime>=0);previousFixed=timing.fixedTime;previousReal=timing.unscaledTime;renderedTiming=timing;e.renderer.renderSerial++;};e.quality.enabled=false;
  let pressed=false;e._input={setTouchControls(){},captureSimulationControls(){return {focused:true,character:{x:0,z:Number(pressed),jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};},clear(){pressed=false;},dispose(){}};
  const previousAudio=globalThis.AudioContext;
  const param=()=>({value:0});
@@ -404,7 +405,7 @@ test('packaged game with authored scripts and material manifest opens the real W
   assert.ok(first);assert.equal(game.running,false);assert.equal(e.renderer.materials.size,2);assert.equal(Object.hasOwn(first.projection.simulationDocument,'assets'),false);
   const renders=[...e.world.actants.values()].map(a=>a.getComponent('render')).filter(Boolean);assert.equal(renders.length,4);assert.equal(new Set(renders.map(r=>r.material)).size,1);
   const before=first.timing.fixedFrame;
-  for(let i=0;i<60;i++)await game.step();assert.equal(first.timing.fixedFrame,before+60);assert.equal(e.clock.fixedFrame,local);
+  for(let i=0;i<60;i++)await game.step();assert.ok(Math.abs(renderedTiming.deltaTime-1/60)<1e-9);assert.equal(first.timing.fixedFrame,before+60);assert.equal(e.clock.fixedFrame,local);
   const matrix=e.world.guids.get(probe).transform.updateSimulation();
   assert.ok(Math.abs(matrix[12]-2)<1e-5,`script x ${matrix[12]}`);assert.ok(Math.abs(matrix[0]-Math.cos(1))<1e-5);assert.ok(Math.abs(matrix[5]-1.5)<1e-5);assert.equal(e.scripts.types.size,0);assert.equal(e.scripts.records.size,0);
   assert.equal(await readFile(scriptPath,'utf8'),authored);
@@ -424,8 +425,8 @@ test('packaged game with authored scripts and material manifest opens the real W
   ctx.decodeAudioData=()=>{enteredDecode();return new Promise(resolve=>resolveDecode=resolve);};
   const pending=game.playAudio(speaker);const cancelled=assert.rejects(pending,{name:'AbortError'});await entered;await game.pause();resolveDecode({length:1,numberOfChannels:1});await cancelled;assert.equal(e.audio.active.get(speaker),voice);
 
-  await game.load('Second.json');assert.equal(voice.source.stopped,true);assert.equal(e.audio.active.size,0);assert.ok(first.closed);assert.notEqual(e._workerScene,first);assert.equal(game.running,false);assert.equal(e.renderer.materials.size,1);
-  await game.load('Main.json');assert.equal(e.renderer.materials.size,2);
+  previousFixed=previousReal=0;await game.load('Second.json');assert.equal(renderedTiming.deltaTime,0);assert.equal(voice.source.stopped,true);assert.equal(e.audio.active.size,0);assert.ok(first.closed);assert.notEqual(e._workerScene,first);assert.equal(game.running,false);assert.equal(e.renderer.materials.size,1);
+  previousFixed=previousReal=0;await game.load('Main.json');assert.equal(renderedTiming.deltaTime,0);assert.equal(e.renderer.materials.size,2);
   await game.dispose();assert.equal(e._workerScene,null);assert.equal(e.world.actants.size,1);assert.equal(e.disposed,true);assert.deepEqual(await readFile(source),beforeBytes);assert.deepEqual(await readFile(packaged),packagedBytes);
   // A missing bare specifier in a package must fail explicitly, not run a
   // second simulation or silently fall back to the main thread.
@@ -484,4 +485,17 @@ test('device loss cancels pending resource jobs, keeps authoring and rejects new
   await assert.rejects(lod.generate(null),error=>error===e.deviceLoss);await assert.rejects(lod.generateSkin(null),error=>error===e.deviceLoss);
  }finally{e.scenes.cancelLoad=cancelLoad;globalThis.Worker=oldWorker;await e.dispose();}
  assert.equal(e.renderer.resources.bytes,0);
+});
+
+test('local scene presentation and shared hooks count only actual submissions',async()=>{
+ const {e}=construct(),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame,callbacks=[];
+ globalThis.requestAnimationFrame=fn=>{callbacks.push(fn);return callbacks.length;};globalThis.cancelAnimationFrame=()=>{};
+ const camera=e.createActant('Presentation camera');camera.addComponent('camera');e.camera=camera;
+ e.updateStreaming=()=>{};e.audio.update=()=>{};let actual=0,frames=0;const imports=[];
+ const work={observeFrame(dt){imports.push(dt);},abort(){}};e._activeGLBImports.add(work);
+ e.frameSystems.add((dt,alpha,real,timing)=>{frames++;assert.equal(dt,timing.deltaTime);assert.equal(real,timing.unscaledDeltaTime);assert.equal(alpha,timing.alpha);});
+ e.quality.render=()=>{if(frames!==2){e.renderer.renderSerial++;actual++;}};
+ try{e.startPreview();callbacks.shift()(0);callbacks.shift()(20);callbacks.shift()(40);
+  assert.equal(frames,3);assert.equal(actual,2);assert.equal(e.frameCount,2);assert.equal(e.framePipelineReport().submitted,2);assert.equal(imports.length,3);assert.equal(e.frameTimeMs,40);
+ }finally{e._activeGLBImports.delete(work);globalThis.requestAnimationFrame=oldRAF;globalThis.cancelAnimationFrame=oldCancel;await e.dispose();}
 });

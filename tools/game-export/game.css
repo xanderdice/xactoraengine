@@ -2,4 +2,4 @@
 
 #runtimeInspector{max-width:min(36rem,95vw);max-height:90vh;max-height:90dvh;background:#242b32;color:inherit;border:1px solid #66717b;border-radius:.5rem;padding:1rem}#runtimeInspector::backdrop{background:#0008}#runtimeInspector h2{margin:0}#runtimeInspector select{width:100%}#runtimeInspector pre{white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere;font-size:.8rem}#runtimeInspector footer{display:flex;gap:.5rem;justify-content:flex-end;margin-top:1rem}#runtimeVectors label{display:grid;grid-template-columns:6rem repeat(3,minmax(0,1fr));gap:.4rem;margin:.4rem 0;align-items:center}#runtimeVectors input{width:100%;min-width:0;font:inherit}#runtimeInspector fieldset{min-width:0}#runtimeInfo{word-wrap:break-word;overflow-wrap:anywhere}
 
-body[data-embedded]{grid-template-rows:minmax(0,1fr) auto}nav[hidden],#status[hidden]{display:none}
+nav[hidden],#status[hidden]{display:none}

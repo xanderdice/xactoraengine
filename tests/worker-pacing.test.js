@@ -7,13 +7,13 @@ import {WorkerSceneSession} from '../src/core/worker-scene-session.js';
 async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,skip=()=>false,timing=()=>({}),runtimePolicy='continuity'}={}){
     const keys=['performance','requestAnimationFrame','cancelAnimationFrame'];
     const saved=keys.map(k=>Object.getOwnPropertyDescriptor(globalThis,k));
-    let now=0,serial=0,pending=null,exchanges=0,polls=0,peak=0;
-    const callbacks=new Map(),submissions=[];
+    let now=0,serial=0,pending=null,exchanges=0,polls=0,peak=0,toolTicks=0,toolElapsed=0;
+    const callbacks=new Map(),submissions=[],presentationTimes=[],frameUpdates=[],importDeltas=[];
     Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now,timeOrigin:0}});
     globalThis.requestAnimationFrame=fn=>{callbacks.set(++serial,fn);return serial;};
     globalThis.cancelAnimationFrame=id=>callbacks.delete(id);
-    const engine={clock:{fps,runtimePolicy},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(){engine.renderer.renderSerial++;submissions.push(now);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
-    const client={exchange(buffer,{capture}){
+    const engine={frameSystems:new Set([(dt,alpha,real,timing)=>frameUpdates.push({dt,alpha,real,timing})]),unscaledSystems:new Set([dt=>{toolTicks++;toolElapsed+=dt;}]),_activeGLBImports:new Set([{observeFrame(dt){importDeltas.push(dt);}}]),clock:{fps,runtimePolicy},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(camera,{timing}){engine.renderer.renderSerial++;submissions.push(now);presentationTimes.push(timing);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
+    const client={fixedHz:60,exchange(buffer,{capture}){
         assert.equal(pending,null,'overlapping exchange');
         const delay=latencies[exchanges++%latencies.length];if(!capture)polls++;
         return new Promise(resolve=>{pending={at:now+delay,resolve,capture,buffer};peak=Math.max(peak,1);});
@@ -23,7 +23,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
     async function finishThrough(end){
         if(pending&&pending.at<=end){
             const p=pending;pending=null;now=p.at;
-            p.resolve({timing:{fixedTime:now/1000,...timing(now)},topologyRevision:0,...(p.capture?{buffer:p.buffer??new ArrayBuffer(64),capturedAt:now,packMs:0}: {})});
+            p.resolve({timing:{fixedTime:now/1000,unscaledTime:now/1000,...timing(now)},topologyRevision:0,...(p.capture?{buffer:p.buffer??new ArrayBuffer(64),capturedAt:now,packMs:0}: {})});
             await session.inFlight;
         }
         now=end;
@@ -41,7 +41,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
         }
         await finishThrough(seconds*1000+Math.max(...latencies));
         session.cancelFrame();assert.equal(callbacks.size,0);
-        return {...session.report(),exchanges,polls,peak,submissions,cpuRecoverySkips:engine._cpuRecoverySkips??0};
+        return {...session.report(),exchanges,polls,peak,submissions,presentationTimes,frameUpdates,importDeltas,toolTicks,toolElapsed,cpuRecoverySkips:engine._cpuRecoverySkips??0};
     }finally{for(const [i,k] of keys.entries())if(saved[i])Object.defineProperty(globalThis,k,saved[i]);else delete globalThis[k];}
 }
 
@@ -120,4 +120,38 @@ test('best effort never skips capture to chase physical debt and retains the FPS
         const r=await run({runtimePolicy:'best-effort',fps,latencies:[latency],timing});
         assert.equal(r.submitted,submitted);assert.equal(r.cpuRecoverySkips,0);assert.equal(r.recoveryLevel,0);assert.equal(r.peak,1);assert.equal(r.observedDebtMax,.5);
     }
+});
+
+test('Worker presentation deltas accumulate only across submitted frames, not skipped polls',async()=>{
+    const r=await run({seconds:2,fps:30,deny:now=>now<500,timing:now=>({fixedTime:Math.floor(now/1000*30)/60})});
+    assert.ok(r.presentationTimes.length>0);
+    let fixed=0,real=0;
+    for(const t of r.presentationTimes){
+        assert.equal(t.time,t.fixedTime);
+        assert.equal(t.deltaTime,t.fixedTime-fixed);
+        assert.equal(t.unscaledDeltaTime,t.unscaledTime-real);
+        assert.ok(Number.isFinite(t.deltaTime)&&t.deltaTime>=0);
+        fixed=t.fixedTime;real=t.unscaledTime;
+    }
+    assert.ok(r.presentationTimes[0].unscaledDeltaTime>=.5);
+});
+
+test('Worker and presentation hooks observe the same accepted frames; real-time tools run even when GPU denies frames',async()=>{
+    const r=await run({refresh:120,fps:30,seconds:2,latencies:[3],deny:now=>now<500});
+    assert.equal(r.toolTicks,239);assert.ok(Math.abs(r.toolElapsed-239/120)<1e-8);
+    assert.equal(r.frameUpdates.length,r.submitted);assert.equal(r.importDeltas.length,r.submitted);
+    for(let i=0;i<r.submitted;i++){
+        assert.equal(r.frameUpdates[i].timing,r.presentationTimes[i]);
+        assert.equal(r.frameUpdates[i].dt,r.presentationTimes[i].deltaTime);
+        assert.equal(r.importDeltas[i],r.presentationTimes[i].unscaledDeltaTime);
+        assert.ok(Number.isFinite(r.frameUpdates[i].alpha));
+    }
+});
+
+test('shared presentation rejects incomplete timing before callbacks or import observation',async()=>{
+    const {preparePresentation}=await import('../src/core/frame-presentation.js');
+    let callbacks=0;const engine={frameSystems:new Set([()=>callbacks++]),_activeGLBImports:new Set([{observeFrame(){callbacks++;}}])};
+    const timing={time:1,unscaledTime:1,deltaTime:1/60,unscaledDeltaTime:1/60,alpha:.5,isFixed:false};
+    for(const patch of [{deltaTime:undefined},{deltaTime:NaN},{unscaledDeltaTime:-1},{time:Infinity},{alpha:NaN},{alpha:2},{isFixed:true}])assert.throws(()=>preparePresentation(engine,{...timing,...patch}),/Invalid presentation timing/);
+    assert.equal(callbacks,0);preparePresentation(engine,timing);assert.equal(callbacks,2);
 });

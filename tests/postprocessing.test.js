@@ -147,3 +147,22 @@ test('volumetric profiles bound integration and release resources when inactive'
  post.configureVolume({...volumeDefaults,enabled:false});post.prepare(camera);assert.equal(post.flags,0);assert.equal(post.stats().volumeBytes,0);assert.equal(r.resources.bytes,base);
  r.resourcePolicy.plan.trackedTarget=base;post.configureVolume({...volumeDefaults,enabled:true});post.prepare(camera);assert.equal(post.stats().volumeBudgetDenied,true);assert.equal(post.stats().volumeBytes,0);
 });
+
+// The existing full HDR readback also supports bounded diagnostic regions.
+test('HDR readback region keeps the same output contract and only copies the requested pixels',async()=>{
+ const {Renderer}=await import('../src/renderer/renderer.js');
+ globalThis.GPUBufferUsage={MAP_READ:1,COPY_DST:2};globalThis.GPUMapMode={READ:1};
+ let copied,released=0;const data=new Uint16Array(128);data.set([1,2,3,4]);
+ const staging={async mapAsync(){},getMappedRange(){return data.buffer;},unmap(){}};
+ const r={width:8,height:6,hdr:{},resources:{buffer(label,size){assert.equal(size,256);return staging;},release(b){assert.equal(b,staging);released++;}},device:{queue:{submit(){}},createCommandEncoder(){return {copyTextureToBuffer(src,dst,size){copied={src,dst,size};},finish(){return {};}};}}};
+ assert.deepEqual([...await Renderer.prototype.readHDR.call(r,{x:5,y:3,width:1,height:1})],[1,2,3,4]);
+ assert.deepEqual(copied.src.origin,[5,3,0]);assert.deepEqual(copied.size,[1,1]);assert.equal(copied.dst.bytesPerRow,256);assert.equal(released,1);
+ await assert.rejects(Renderer.prototype.readHDR.call(r,{x:8,y:0,width:1,height:1}),/Invalid HDR readback region/);assert.equal(released,1);
+});
+
+test('auto exposure rejects missing or invalid presentation delta before uploading NaN',async()=>{
+ const {post,camera}=await fixture();post.autoExposure.enabled=true;
+ for(const deltaTime of [undefined,NaN,Infinity,-1])assert.throws(()=>post.prepare(camera,{deltaTime}),/Invalid auto-exposure presentation delta/);
+ for(const deltaTime of [0,1/60,.2]){post.prepare(camera,{deltaTime});assert.equal(post.f[39],Math.fround(deltaTime));}
+ post.prepare(camera);assert.ok(Number.isFinite(post.f[39]));
+});

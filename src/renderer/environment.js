@@ -1,3 +1,4 @@
+import {VideoIBL,openEnvironmentVideo,videoOptions,videoRadianceWGSL} from './environment-video.js';
 import {number,integer,choice,color,manual,freezeSchema} from '../core/settings-schema.js';
 import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {WindField} from './wind.js';
@@ -480,65 +481,192 @@ export class EnvironmentManager {
     setHDR(width,height,pixels,{size=32}={}){const sample=equirectSampler(width,height,pixels),dominant=dominantHDRSource(width,height,pixels);sample.hdrSourceBytes=pixels.buffer.byteLength;this.replaceEnvironmentSource(sample,dominant,size);}
     // One ownership transition for synchronous pixels, prepared URL/project HDR
     // and procedural reset. Pixels without a recoverable origin remain borrowed.
-    replaceEnvironmentSource(source,dominant,size,prepared=null){
-        if(!prepared||this.preparedHDR!==prepared){this.discardReloadableSky();this.discardReloadableIBL();this.releaseDirectHDR();this.iblAttempt=null;}
+    replaceEnvironmentSource(source,dominant,size,prepared=null,preserveSky=false){
+        if(!prepared||this.preparedHDR!==prepared){
+            if(!preserveSky)this.backgroundRequest?.abort();
+            if(!preserveSky){this.closeVideo(this.skyPrepared);this.discardReloadableSky();this.backgroundPrepared=undefined;this.releaseIndependentSky();}
+            if(!preserveSky)this.closeVideo(this.preparedHDR);
+            this.video=null;this.discardReloadableIBL();
+            if(!preserveSky)this.releaseDirectHDR();this.iblAttempt=null;
+        }
         this.preparedHDR=prepared;this.source=source;this.dominantSource=dominant;this.size=size;this.dirty=true;
     }
-    async loadHDR(url,{size=32,signal}={}){
+    // The prepared descriptor retains source identity, never decoded frames.
+    async prepareVideo(source,options={}){
+        const config=videoOptions(options),media=await openEnvironmentVideo(source,{...config,signal:options.signal});
+        let producer;
+        try{
+            producer=new VideoIBL(this,media,config);
+            // Compile only when a video is requested, not on static startup.
+            if(options.dynamic!==false)await producer.init();await this.r.prepareVideoSky();options.signal?.throwIfAborted();
+            return {kind:'environmentHDR',videoSource:source,videoOptions:config,producer,size:config.size,background:{projection:'video',range:'SDR',width:media.video.videoWidth,height:media.video.videoHeight,status:'native',bytes:0}};
+        }catch(error){if(producer)producer.close();else media.close();throw error;}
+    }
+    async loadVideo(source,options={}){
+        const rate=options.frameRate??0;if(!Number.isInteger(rate)||rate<0||rate>60)throw Error('Invalid video frame rate');
+        this.backgroundRequest?.abort();this.hdrRequest?.abort();const request=new AbortController();this.hdrRequest=request;
+        const abort=()=>request.abort(options.signal.reason);options.signal?.addEventListener('abort',abort,{once:true});if(options.signal?.aborted)abort();
+        let prepared;
+        try{prepared=await this.prepareVideo(source,{...options,signal:request.signal});request.signal.throwIfAborted();if(this.r.disposed||this.hdrRequest!==request)throw Error('Video request superseded');this.hdrRequest=null;this.usePreparedHDR(prepared);this.setVideoFrameRate(rate);}
+        catch(error){prepared?.producer?.close();throw error;}
+        finally{options.signal?.removeEventListener('abort',abort);if(this.hdrRequest===request)this.hdrRequest=null;}
+    }
+    // An independent background can reuse the current static lighting without
+    // owning or rebuilding its cube. The combined legacy API remains unchanged.
+    async loadBackgroundVideo(source,options={}){
+        if(this.preparedHDR?.videoSource!==undefined)throw Error('Select static lighting before an independent video background');
+        const rate=options.frameRate??0;if(!Number.isInteger(rate)||rate<0||rate>60)throw Error('Invalid video frame rate');
+        this.backgroundRequest?.abort();const request=new AbortController();this.backgroundRequest=request;
+        const abort=()=>request.abort(options.signal.reason);options.signal?.addEventListener('abort',abort,{once:true});if(options.signal?.aborted)abort();
+        let prepared;
+        try{
+            prepared=await this.prepareVideo(source,{...options,dynamic:false,signal:request.signal});request.signal.throwIfAborted();
+            if(this.r.disposed||this.backgroundRequest!==request)throw Error('Background request superseded');
+            this.setSources(prepared,this.preparedHDR);this.background=true;this.backgroundOnly=true;
+            this.setVideoFrameRate(rate);
+        }catch(error){prepared?.producer?.close();throw error;}
+        finally{options.signal?.removeEventListener('abort',abort);if(this.backgroundRequest===request)this.backgroundRequest=null;}
+    }
+    closeVideo(p){
+        if(p?.videoSource===undefined)return;
+        p.videoRequest?.abort();p.videoRequest=null;
+        p.producer?.close();p.producer=null;
+    }
+    releaseVideo(){this.closeVideo(this.preparedHDR);this.video=null;}
+    reopenVideo(prepared){
+        if(prepared.videoRequest||prepared.videoError)return;
+        const request=prepared.videoRequest=new AbortController();
+        void this.prepareVideo(prepared.videoSource,{...prepared.videoOptions,dynamic:false,signal:request.signal}).then(next=>{
+            if(request.signal.aborted||this.preparedHDR!==prepared&&this.skyPrepared!==prepared||this.r.disposed){next.producer.close();return;}
+            Object.assign(next.producer.options,prepared.videoOptions);next.producer.media.video.loop=prepared.videoOptions.loop;prepared.producer=next.producer;
+        }).catch(error=>{if(!request.signal.aborted){prepared.videoError=String(error.message??error);console.error('Video environment reload failed',error);}}).finally(()=>{if(prepared.videoRequest===request)prepared.videoRequest=null;});
+    }
+    get skyPrepared(){return this.backgroundPrepared===undefined?this.preparedHDR:this.backgroundPrepared;}
+    get skyVideo(){return this.skyPrepared?.producer??null;}
+    setVideoFrameRate(rate){if(!Number.isInteger(rate)||rate<0||rate>60)throw Error('Invalid video frame rate');this.videoFrameRate=rate;}
+    setSources(background,lighting){
+        const oldSky=this.skyPrepared,oldLighting=this.preparedHDR;
+        if(background!==oldSky){this.discardReloadableSky();this.releaseIndependentSky();if(oldSky!==lighting){this.closeVideo(oldSky);if(oldSky!==oldLighting)releaseEnvironmentIBL(oldSky);}}
+        // Assign the explicit sky before replacing lighting, preserving a video
+        // shared by the old lighting source and the new background.
+        this.backgroundPrepared=background===lighting?undefined:background;
+        if(lighting!==oldLighting){
+            if(oldLighting!==background)this.closeVideo(oldLighting);else oldLighting?.producer?.releaseScratch();
+            if(this.directHDR&&this.directHDR!==background&&this.directHDR!==lighting)this.releaseDirectHDR();
+            this.replaceEnvironmentSource(lighting??this.proceduralSource,lighting?.dominant,lighting?.iblProfileSize??lighting?.size??32,lighting,true);
+            if(lighting?.videoSource!==undefined){this.video=lighting.producer;this.data.fill(0,0,36);this.allocate(()=>[0,0,0],1);}
+        }
+    }
+    releaseIndependentSky(){
+        this.independentSkyRequest?.abort();this.independentSkyAttempt=null;
+        if(this.independentSky){this.resources.releaseAfterQueue(this.independentSky.texture,console.error);this.independentSky=null;}
+    }
+    // A separate static background cannot fall back to the lighting cube:
+    // that cube represents a different source. Reuse the static bake/upload
+    // on the existing budget path, only on admission/visibility transitions.
+    updateIndependentSky(prepared){
+        if(this.independentSky||this.independentSkyTask||this.independentSkyAttempt?.prepared===prepared)return;
+        const status=prepared.background?.status;
+        if(!['tracked-budget','device-limit'].includes(status)&&!(status===undefined&&prepared.cube))return;
+        const request=this.independentSkyRequest=new AbortController(),attempt=this.independentSkyAttempt={prepared,status:'loading'},next={};
+        const size=prepared.iblProfileSize??Math.min(prepared.size,32);
+        const current=()=>!request.signal.aborted&&!this.r.disposed&&this.skyVisible&&this.backgroundPrepared===prepared&&this.preparedHDR!==prepared;
+        const task=Promise.resolve().then(async()=>{
+            await this.resources.waitForRetirements();if(!current())return;
+            const source=prepared.cube||prepared.compressedCubes?.[size]?prepared:await prepared.reopenIBL(size,request.signal);
+            if(!current())return;
+            if(source!==prepared&&!sameEnvironmentSource(prepared,source))throw Error('Independent background source changed');
+            await checkedGPU(this.device,'Independent background fallback',()=>this.stageCube(next,source,size,source,false));
+            if(!current())return;
+            const policy=this.r.resourcePolicy;if(policy&&this.resources.bytes+(policy.pendingLODBytes??0)>policy.plan.trackedTarget)throw Error('Independent background exceeds tracked GPU budget');
+            this.independentSky=next;attempt.status='reduced';
+        }).catch(error=>{if(current()){attempt.status='failed';attempt.error=String(error.message??error);console.error('Independent background fallback failed',error);}}).finally(()=>{
+            if(next.texture&&this.independentSky!==next)this.resources.releaseAfterQueue(next.texture,console.error);
+            if(this.preparedHDR!==prepared)releaseEnvironmentIBL(prepared);
+            if(this.independentSkyRequest===request)this.independentSkyRequest=null;
+            if(this.independentSkyTask===task)this.independentSkyTask=null;
+        });this.independentSkyTask=task;
+    }
+    prepareVideos(encoder,time){
+        const sky=this.skyVideo,lighting=this.video;
+        if(lighting)lighting.prepare(encoder,time,{lighting:this.enabled,sky:sky===lighting&&this.skyVisible,frameRate:this.videoFrameRate??0});
+        if(sky&&sky!==lighting)sky.prepare(encoder,time,{lighting:false,sky:this.skyVisible,frameRate:this.videoFrameRate??0});
+    }
+    finishVideos(){if(this.video)this.video.external=null;if(this.skyVideo)this.skyVideo.external=null;}
+    pauseVideos(){this.video?.pause();if(this.skyVideo!==this.video)this.skyVideo?.pause();}
+    async loadHDR(url,{size=32,signal,target='combined'}={}){
         const read=async(signal,includeIBL,includeSky=true,profileSize=size)=>{
             const response=await fetch(url,{signal,cache:'no-store'});if(!response.ok||!response.body){await response.body?.cancel();throw Error(`HDR HTTP ${response.status}`);}
             return prepareEnvironmentHDRStream(response.body,size,{maxSourceBytes:ASSET_LIMIT,work:new CooperativeWork({renderer:this.r}),signal,renderer:this.r,includeIBL,includeSky,profileSize});
         };
-        return this.#loadEnvironmentSource(read,signal);
+        return this.#loadEnvironmentSource(read,signal,target);
     }
     // URL/Blob panorama or six named URL/Blob faces. Reopening is lazy and
     // follows the existing source/profile/visibility lifecycle.
-    async loadEnvironment(source,{size=32,signal}={}){
+    async loadEnvironment(source,{size=32,signal,target='combined'}={}){
+        if((typeof source==='string'||source instanceof URL)&&/\.(mp4|webm)(?:[?#]|$)/i.test(String(source))||source instanceof Blob&&/^video\/(mp4|webm)$/i.test(source.type)){if(target!=='combined')throw Error('Use loadBackgroundVideo for an independent video');return this.loadVideo(source,{size,signal});}
         const valid=value=>typeof value==='string'||value instanceof URL||value instanceof Blob;
         const faces=valid(source)?null:validateEnvironmentFaces(source,valid);
-        if(!faces&&((typeof source==='string'||source instanceof URL)&&/\.hdr(?:[?#]|$)/i.test(String(source))))return this.loadHDR(source,{size,signal});
+        if(!faces&&((typeof source==='string'||source instanceof URL)&&/\.hdr(?:[?#]|$)/i.test(String(source))))return this.loadHDR(source,{size,signal,target});
         const read=(signal,includeIBL,includeSky=true,profileSize=size)=>prepareEnvironmentImages(name=>faces?faces[name]:source,size,{projection:faces?'cube':'panorama',work:new CooperativeWork({renderer:this.r}),signal,renderer:this.r,includeIBL,includeSky,profileSize});
-        return this.#loadEnvironmentSource(read,signal);
+        return this.#loadEnvironmentSource(read,signal,target);
     }
-    async #loadEnvironmentSource(read,signal){
+    async #loadEnvironmentSource(read,signal,target){
+        if(!['combined','lighting'].includes(target))throw Error('Invalid environment target');
+        if(target==='combined')this.backgroundRequest?.abort();
         this.hdrRequest?.abort();const request=new AbortController();this.hdrRequest=request;
         const abort=()=>request.abort(signal.reason);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
-        try{request.signal.throwIfAborted();const prepared=await read(request.signal,true,this.background);prepared.reopenSky=signal=>read(signal,false);prepared.reopenIBL=(profile,signal)=>read(signal,true,false,profile);prepared.reopenCombined=(profile,signal)=>read(signal,true,true,profile);
+        try{request.signal.throwIfAborted();const prepared=await read(request.signal,true,target==='combined'&&this.background);prepared.reopenSky=signal=>read(signal,false);prepared.reopenIBL=(profile,signal)=>read(signal,true,false,profile);prepared.reopenCombined=(profile,signal)=>read(signal,true,true,profile);
         if(this.hdrRequest!==request||this.r.disposed||request.signal.aborted){releaseEnvironmentSky(this.r,prepared);request.signal.throwIfAborted();throw Error('HDR request superseded');}
-        this.hdrRequest=null;this.usePreparedHDR(prepared);this.directHDR=prepared;
+        this.hdrRequest=null;if(target==='lighting')this.setSources(this.skyPrepared,prepared);else this.usePreparedHDR(prepared);this.directHDR=prepared;
         }finally{signal?.removeEventListener('abort',abort);if(this.hdrRequest===request)this.hdrRequest=null;}
     }
     releaseDirectHDR(){this.hdrRequest?.abort();this.hdrRequest=null;if(this.directHDR){releaseEnvironmentSky(this.r,this.directHDR);this.directHDR=null;}}
     configureLightingQuality(preset,manual=IBL_SIZES[1]){this.qualityPreset=preset;this.manualSize=manual;this.refreshLightingQuality();}
-    refreshLightingQuality(){if(!this.qualityPreset)return;const requested=iblSize(this.qualityPreset,this.r.resourcePolicy,this.manualSize);const size=Math.min(requested,this.preparedHDR?.size??(this.source===this.proceduralSource?32:requested));if(this.size!==size)this.size=size;}
+    refreshLightingQuality(){if(!this.qualityPreset)return;const requested=iblSize(this.qualityPreset,this.r.resourcePolicy,this.manualSize);const size=Math.min(requested,this.preparedHDR?.size??(this.source===this.proceduralSource?32:requested));if(this.size!==size)this.size=size;
+        const p=this.preparedHDR;if(p?.videoSource!==undefined&&p.authoredVideoHz!==undefined){const preset=resolveQualityPreset(this.qualityPreset,this.r.resourcePolicy),hz=p.authoredVideoHz||({performance:2,balanced:10,realistic:30,manual:10}[preset]??2);p.videoOptions.updateHz=hz;if(this.video)this.video.options.updateHz=hz;}
+    }
     get skyVisible(){return this.background&&(this.enabled||this.backgroundOnly);}
     get hdrSourceCPUBytes(){return this.source?.hdrSourceBytes??0;}
     get iblCPUBytes(){return this.preparedHDR?.iblCPUBytes??this.preparedHDR?.cube?.reduce((n,l)=>n+l.faces.reduce((sum,f)=>sum+f.byteLength,0),0)??0;}
-    get skyView(){const p=this.preparedHDR;return p?.background?.projection==='cube'||p?.background?.format&&p.background.format!=='rgba8uint'?this.skyFallback:p?.skyView??this.skyFallback;}
-    get skyFloatView(){const p=this.preparedHDR;return p?.background?.projection!=='cube'&&['bc6h-rgb-ufloat','rgba8unorm-srgb','rgba16float'].includes(p?.background?.format)?p.skyView??this.skyFloatFallback:this.skyFloatFallback;}
-    get skyCubeView(){return this.preparedHDR?.background?.projection==='cube'&&this.preparedHDR.skyView||this.view;}
-    usePreparedHDR(prepared){this.replaceEnvironmentSource(prepared,prepared.dominant,prepared.iblProfileSize??prepared.size,prepared);}
-    useProcedural(){this.replaceEnvironmentSource(this.proceduralSource,null,this.size);}
+    get skyView(){const p=this.skyPrepared;return p?.background?.projection==='cube'||p?.background?.format&&p.background.format!=='rgba8uint'?this.skyFallback:p?.skyView??this.skyFallback;}
+    get skyFloatView(){const p=this.skyPrepared;return p?.background?.projection!=='cube'&&['bc6h-rgb-ufloat','rgba8unorm-srgb','rgba16float'].includes(p?.background?.format)?p.skyView??this.skyFloatFallback:this.skyFloatFallback;}
+    get skyCubeView(){return this.skyPrepared?.background?.projection==='cube'&&this.skyPrepared.skyView||this.independentSky?.view||this.view;}
+    get skyDrawable(){return this.skyVisible&&(this.backgroundPrepared===undefined||!!this.skyPrepared?.skyView||!!this.independentSky);}
+    get backgroundReport(){
+        const p=this.skyPrepared,b=p?.background;if(!b||this.backgroundPrepared===undefined||p.videoSource!==undefined||!this.skyVisible||p.skyView)return b??null;
+        if(this.independentSky)return {...b,status:'reduced',bytes:this.independentSky.bytes,reason:b.status};
+        const attempt=this.independentSkyAttempt;
+        return attempt?.status==='loading'?{...b,status:'loading'}:['loading','not-required'].includes(b.status)?b:{...b,status:'independent-sky-unavailable',reason:b.status,error:attempt?.error};
+    }
+
+    usePreparedHDR(prepared){
+        if(this.backgroundPrepared!==undefined){this.closeVideo(this.skyPrepared);this.discardReloadableSky();this.releaseIndependentSky();this.backgroundPrepared=undefined;}
+        this.replaceEnvironmentSource(prepared,prepared.dominant,prepared.iblProfileSize??prepared.size,prepared);
+        if(prepared.videoSource!==undefined){this.video=prepared.producer;prepared.videoError=null;this.data.fill(0,0,36);this.allocate(()=>[0,0,0],1);}
+
+    }
+    useProcedural(){this.backgroundRequest?.abort();this.replaceEnvironmentSource(this.proceduralSource,null,this.size);}
     // Only recoverable panoramas may be evicted; callers supplying one-shot data
     // retain their existing ownership. The IBL is independent of sky residency.
     discardReloadableSky(){
-        const prepared=this.preparedHDR;if(!prepared?.reopenSky)return;
+        const prepared=this.skyPrepared;if(!prepared?.reopenSky)return;
         releaseEnvironmentSky(this.r,prepared);
         prepared.background={...prepared.background,bytes:0,status:'not-required'};
     }
     updateHDRSky(){
-        const prepared=this.preparedHDR;if(!prepared?.reopenSky||!prepared.background)return;
+        const prepared=this.skyPrepared;if(!prepared?.reopenSky||!prepared.background)return;
         if(!this.skyVisible){if(prepared.background.status!=='not-required')this.discardReloadableSky();return;}
         if(prepared.background.status!=='not-required'||prepared.skyTask)return;
         // Both consumers need the same source now: let the IBL job decode it once.
-        if(prepared.reopenCombined&&this.enabled&&(this.dirty||this.residentSize!==this.size)&&prepared.iblProfileSize!==this.size&&!this.iblTask&&!(this.iblAttempt?.prepared===prepared&&this.iblAttempt.size===this.size)){
+        if(prepared===this.preparedHDR&&prepared.reopenCombined&&this.enabled&&(this.dirty||this.residentSize!==this.size)&&prepared.iblProfileSize!==this.size&&!this.iblTask&&!(this.iblAttempt?.prepared===prepared&&this.iblAttempt.size===this.size)){
             this.updateHDRIBL(prepared,this.size,true);return;
         }
         const request=new AbortController();prepared.skyRequest=request;
         prepared.background={...prepared.background,status:'loading'};
         // One attempt per visibility transition. Failure is observable, not retried per frame.
         const task=Promise.resolve().then(async()=>{await this.resources.waitForRetirements();request.signal.throwIfAborted();return prepared.reopenSky(request.signal);}).then(next=>{
-            if(request.signal.aborted||this.r.disposed||this.preparedHDR!==prepared||!this.skyVisible){releaseEnvironmentSky(this.r,next);if(prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'not-required'};return;}
+            if(request.signal.aborted||this.r.disposed||this.skyPrepared!==prepared||!this.skyVisible){releaseEnvironmentSky(this.r,next);if(prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'not-required'};return;}
             if(!sameEnvironmentSource(prepared,next)){releaseEnvironmentSky(this.r,next);throw Error('HDR dimensions changed; reload the environment asset');}
             prepared.background=next.background;prepared.sky=next.sky;prepared.skyView=next.skyView;
         }).catch(error=>{
@@ -592,18 +720,19 @@ export class EnvironmentManager {
     setProbes(probes,{baked=false}={}){
         const next=prepareLocalProbes(probes);
         if(baked&&next.some(p=>p.reflection))throw Error('Baked probe guard currently supports SH only');
+        if(baked&&next.length&&this.preparedHDR?.videoSource!==undefined)throw Error('Baked probes cannot capture a dynamic video environment');
         if(baked&&next.length&&!this.enabled)throw Error('Enable environment before installing baked probes');
         const lighting=baked&&next.length?captureBakeLighting(this.r):null;
         if(this.probes.some(p=>p.reflection)||next.some(p=>p.reflection))this.dirty=true;this.probeLayers=new Array(next.length).fill(0);
         this.probes=next;this.bakedProbeLighting=lighting;this.bakedProbesValid=lighting?this.enabled&&this.r.bakingLights!=='off':undefined;this.probeOrigin=null;
     }
-    stageCube(next,sample,size,prepared){
+    stageCube(next,sample,size,prepared,includeProbes=true){
         const precompressed=prepared?.compressedCubes?.[size],baked=precompressed??(prepared?selectIBLCube(prepared.cube,size):bakeCube(sample,size)),compressed=!!prepared&&supportsBC6H(this.device,size,size),cubeBytes=baked.reduce((n,l)=>n+6*(compressed?bc6hBytes(l.size,l.size):l.size*l.size*8),0),cubes=[baked],layers=[];
-        const limit=this.device.limits?.maxTextureArrayLayers??256,target=this.r.resourcePolicy?.plan.trackedTarget??Infinity,pending=prepared?.reopenIBL?(this.r.resourcePolicy?.pendingLODBytes??0):0;
-        const probes=this.enabled?this.probes:[];
+        const limit=this.device.limits?.maxTextureArrayLayers??256,target=this.r.resourcePolicy?.plan.trackedTarget??Infinity,constrained=!!prepared?.reopenIBL||!includeProbes,pending=constrained?(this.r.resourcePolicy?.pendingLODBytes??0):0;
+        const probes=includeProbes&&this.enabled?this.probes:[];
         for(const p of probes){if(p.reflection?.[0].size===size&&(cubes.length+1)*6<=limit&&this.resources.bytes+pending+(cubes.length+1)*cubeBytes<=target){layers.push(cubes.length);cubes.push(p.reflection);}else layers.push(0);}
         const bytes=cubeBytes*cubes.length;
-        if(prepared?.reopenIBL&&this.resources.bytes+pending+bytes>target)throw Error('HDR IBL exceeds tracked GPU budget');
+        if(constrained&&this.resources.bytes+pending+bytes>target)throw Error('Environment cube exceeds tracked GPU budget');
         const tex=next.texture=this.resources.texture('environment cube',{size:[size,size,6*cubes.length],mipLevelCount:baked.length,format:compressed?'bc6h-rgb-ufloat':'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},bytes);
         const encodeNeeded=compressed&&(!precompressed||cubes.length>1),encoder=encodeNeeded?createBC6HEncoder():null,blocks=encodeNeeded?new Uint8Array(bc6hBytes(size,size)):null;
         for(let layer=0;layer<cubes.length;layer++)for(let mip=0;mip<baked.length;mip++){const l=cubes[layer][mip];for(let face=0;face<6;face++){
@@ -627,7 +756,7 @@ export class EnvironmentManager {
         if(this.iblTask)return;
         const request=new AbortController(),attempt={prepared,size,status:'uploading'},next={},source=this.source,probes=this.probes,enabled=this.enabled;
         this.iblRequest=request;this.iblAttempt=attempt;
-        const current=()=>!request.signal.aborted&&!this.r.disposed&&this.preparedHDR===prepared&&this.size===size&&this.source===source&&this.probes===probes&&this.enabled===enabled&&(this.enabled||this.skyVisible&&!prepared.skyView);
+        const current=()=>!request.signal.aborted&&!this.r.disposed&&this.preparedHDR===prepared&&this.size===size&&this.source===source&&this.probes===probes&&this.enabled===enabled&&(this.enabled||this.skyVisible&&this.skyPrepared===prepared&&!prepared.skyView);
         const task=Promise.resolve().then(async()=>{
             if(!current())return;
             await checkedGPU(this.device,'HDR IBL upload',()=>{
@@ -650,22 +779,47 @@ export class EnvironmentManager {
         this.iblTask=task;
     }
     prepare(){
-        if(this.preparedHDR?.reopenSky)this.updateHDRSky();
+        if(this.skyPrepared?.reopenSky)this.updateHDRSky();
+        const sky=this.skyPrepared;
+        if(this.backgroundPrepared===null&&this.skyVisible){
+            if(!this.independentSky){const next={};try{this.stageCube(next,this.proceduralSource,32,null,false);this.independentSky=next;}catch(error){if(next.texture)this.resources.releaseAfterQueue(next.texture,console.error);throw error;}}
+        }else if(this.backgroundPrepared!==undefined&&sky&&sky.videoSource===undefined&&this.skyVisible&&!sky.skyView)this.updateIndependentSky(sky);
+        else if(this.independentSky||this.independentSkyAttempt)this.releaseIndependentSky();
+        if(sky&&sky!==this.preparedHDR&&sky.skyView)releaseEnvironmentIBL(sky);
+        if(sky?.videoSource!==undefined&&sky!==this.preparedHDR){
+            if(!this.skyVisible)this.closeVideo(sky);else if(!sky.producer)this.reopenVideo(sky);
+        }
         let lighting;
         // Baked SH uses the same live lighting signature as imported lightmaps,
         // excluding probe identity itself. Only transitions rewrite the existing uniform.
         if(this.bakedProbeLighting){
-            const valid=this.enabled&&this.r.bakingLights!=='off'&&matchesBakeLighting(this.bakedProbeLighting,lighting=captureBakeLighting(this.r),true);
+            const valid=this.enabled&&this.preparedHDR?.videoSource===undefined&&this.r.bakingLights!=='off'&&matchesBakeLighting(this.bakedProbeLighting,lighting=captureBakeLighting(this.r),true);
             if(valid!==this.bakedProbesValid){this.bakedProbesValid=valid;this.probeOrigin=null;}
         }
-        const needsCube=this.enabled||this.skyVisible&&!this.preparedHDR?.skyView;
+        const dynamic=this.preparedHDR?.videoSource!==undefined;
+        if(dynamic){
+            const p=this.preparedHDR;
+            this.video=p.producer;
+            if(!this.enabled&&!(this.skyVisible&&sky===p)){this.releaseVideo();}
+            else if(!this.video)this.reopenVideo(p);
+            if(this.video&&this.enabled){
+                if(!this.video.ggx)this.video.ensureFilter();
+                if(this.video.ggx&&this.video.size!==this.size&&this.video.failedSize!==this.size){
+                    try{this.video.allocate(this.size);this.video.failedSize=null;}
+                    catch(error){this.video.failedSize=this.size;this.video.status='error';this.video.error=String(error.message??error);console.error('Video IBL allocation failed',error);if(!this.video.size)this.allocate(()=>[0,0,0],1);}
+                }
+            }else if(this.residentSize!==1||this.residentReloadable){this.video?.releaseScratch();this.allocate(()=>[0,0,0],1);}
+            this.dirty=false;
+        }
+        const needsCube=this.enabled||this.skyVisible&&this.backgroundPrepared===undefined&&!this.preparedHDR?.skyView;
         const prepared=this.preparedHDR;
         if(prepared?.reopenIBL&&this.iblAttempt&&(this.iblAttempt.prepared!==prepared||this.iblAttempt.size!==this.size)){
             this.iblRequest?.abort();this.iblAttempt=null;
             if(prepared.iblProfileSize!==this.size)releaseEnvironmentIBL(prepared);
         }
-        const waitingForSky=!this.enabled&&this.skyVisible&&prepared?.reopenIBL&&prepared.background?.status==='loading';
-        if(waitingForSky){
+        const waitingForSky=!this.enabled&&this.skyVisible&&this.backgroundPrepared===undefined&&prepared?.reopenIBL&&prepared.background?.status==='loading';
+        if(dynamic){/* Dynamic producer encodes before the render graph. */}
+        else if(waitingForSky){
             if(this.iblAttempt||prepared.iblProfileSize!==undefined){this.discardReloadableIBL();this.iblAttempt=null;}
         }else if(!needsCube){
             if(prepared?.reopenIBL&&(this.iblAttempt||prepared.iblProfileSize!==undefined)){this.discardReloadableIBL();this.iblAttempt=null;}
@@ -686,7 +840,7 @@ export class EnvironmentManager {
         this.data[31] = this.weather.processing?.cloudOctaves ?? 2;
         // Periodic water waves are world-anchored across Floating Origin changes.
         const origin=this.r?.world?.origin;this.data[23]=(origin?.[0]??0)%16;this.data[27]=(origin?.[2]??0)%16;
-        this.data[36]=this.enabled?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[37]=this.levels-1;this.data[38]=this.skyVisible?(this.backgroundIntensity??this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[39]=Number(this.enabled);
+        this.data[36]=this.enabled&&(!dynamic||!!this.video)?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[37]=this.levels-1;this.data[38]=this.skyVisible?(this.backgroundIntensity??this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[39]=Number(this.enabled);
         // Original environment parameters remain the only recurring upload when static.
         if(this.probes){const origin=this.r.world.origin;if(this.probeOrigin!==origin||this.probesEnabled!==this.enabled){this.data.fill(0,40);const probes=this.enabled&&this.bakedProbesValid!==false?this.probes:[];this.data[40]=probes.length;
             for(let i=0;i<probes.length;i++){const p=probes[i],j=44+i*PROBE_WORDS;const local=p.center.map((v,k)=>v-origin[k]);if(!local.every(v=>Number.isFinite(Math.fround(v))))continue;this.data.set(local,j);this.data[j+3]=p.blendDistance;this.data.set(p.halfExtent,j+4);if(p.sh)this.data.set(p.sh,j+8);this.data[j+44]=Number(!!p.sh);this.data[j+45]=this.probeLayers[i]??0;}
@@ -745,9 +899,16 @@ fn cloudNoise(p:vec2f)->f32 {
  if(fogCamera.fogParams.x==1.0||fogCamera.fogParams.x==3.0){let amount=fogAmount(c.projection.w*length(ray),c.projection.w,fogCamera.fog,fogCamera.fogParams);color=mix(color,fogCamera.fog.rgb,amount);}return vec4f(color,1.0);}
 `;
 
-export const backgroundFields=freezeSchema({type:choice('solid',['solid','procedural','hdr']),color:color([.035,.055,.09,1]),asset:{value:'',assetKind:'environmentHDR'},intensity:number(1,0,64)});
+export const videoSkyWGSL=videoRadianceWGSL.replaceAll('@group(0)','@group(1)')+skyWGSL.replace(
+    'if(textureDimensions(compressedSky).x>1u){color=hdrBackground(dir,true);}else if(textureDimensions(hdrSky).x>1u){color=hdrBackground(dir,false);}else{color=textureSampleLevel(sky,smp,dir,0,0.0).rgb;}',
+    'color=videoRadiance(dir);');
+
+export const backgroundFields=freezeSchema({type:choice('solid',['solid','procedural','hdr','video']),color:color([.035,.055,.09,1]),asset:{value:'',assetKind:'environmentHDR'},intensity:number(1,0,64),videoLoop:{value:true},videoFrameRate:integer(0,0,60)});
 export const lightingFields=freezeSchema({
     mode:choice('ambient',['none','ambient','ibl']),
+    source:choice('background',['background','asset','procedural']),
+    asset:{value:'',assetKind:'environmentHDR'},
+    videoUpdateHz:integer(0,0,60),
     color:color([.12,.14,.19]),
     intensity:number(1,0,64),
     qualityPreset:subsystemQualityField,
@@ -764,11 +925,18 @@ export const weatherFields=freezeSchema({
 
 export function applyEnvironmentSettings(r,settings,assets){
     const {background:b,lighting:l,fog,weather,wind}=settings,e=r.environment;
-    const source=b.asset?assets.get(b.asset):null;
-    if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();
+    const background=b.asset?assets.get(b.asset):null;
+    const source=l.source==='asset'?assets.get(l.asset):l.source==='procedural'?null:background;
+    if(e.setSources){if(!source&&!e.preparedHDR&&e.source!==e.proceduralSource)e.useProcedural();e.setSources(background,source);}else if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();
+    e.setVideoFrameRate?.(b.videoFrameRate);
     if(e.enabled!==(l.mode==='ibl')&&e.probes?.some(p=>p.reflection))e.dirty=true;
     e.enabled=l.mode==='ibl';e.background=b.type!=='solid';e.backgroundOnly=e.background;e.backgroundIntensity=b.intensity;
     e.configureLightingQuality?.(l.qualityPreset,l.cubeSize);
+    if(source?.videoSource!==undefined){
+        source.authoredVideoHz=l.videoUpdateHz;source.videoOptions.loop=b.videoLoop;
+        if(e.video){e.video.media.video.loop=b.videoLoop;e.video.options.loop=b.videoLoop;}e.refreshLightingQuality();
+    }
+    if(background?.videoSource!==undefined){background.videoOptions.loop=b.videoLoop;if(background.producer){background.producer.options.loop=b.videoLoop;background.producer.media.video.loop=b.videoLoop;}}
     e.ambient.color=l.color;e.ambient.intensity=l.mode==='ambient'?l.intensity:0;e.intensity=l.intensity;
     r.clearColor=b.color;r.fog=fog;
     e.weather.configureQuality(weather.qualityPreset,r.resourcePolicy,{rainCount:weather.rainCount,snowCount:weather.snowCount,cloudOctaves:weather.cloudOctaves});

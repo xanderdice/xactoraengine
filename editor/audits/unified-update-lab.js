@@ -1,3 +1,4 @@
+import {auditPackagedRuntime} from './packaged-runtime-audit.js';
 import {auditDeviceLifecycle} from './frame-timing-audit.js';
 import { projectRequest } from '../projects.js';
 import {auditPhysicsAB} from './physics-ab-audit.js';
@@ -44,7 +45,7 @@ const paint=()=>new Promise(resolve=>{
     const frame=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
 });
 function summarize(r){
-    return {version:r.version,mode:r.mode,passed:r.passed,product:r.product??null,productCertification:r.productCertification??null,checkpoint:r.checkpoint??null,lowEndEvidence:r.lowEndEvidence??null,hostMemory:r.hostMemory??null,deviceLifecycle:r.deviceLifecycle??null,error:r.error,restoreError:r.restoreError,auditEnvironment:r.auditEnvironment??null,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,renderWork:r.renderWork??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null,memoryRelease:r.memoryRelease??null,physicsAB:r.physicsAB??null,physicsIslands:r.physicsIslands??null,adaptivePhysics:r.adaptivePhysics??null};
+    return {version:r.version,mode:r.mode,passed:r.passed,product:r.product??null,productCertification:r.productCertification??null,checkpoint:r.checkpoint??null,lowEndEvidence:r.lowEndEvidence??null,hostMemory:r.hostMemory??null,deviceLifecycle:r.deviceLifecycle??null,packagedRuntime:r.packagedRuntime??null,error:r.error,restoreError:r.restoreError,auditEnvironment:r.auditEnvironment??null,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,renderWork:r.renderWork??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null,memoryRelease:r.memoryRelease??null,physicsAB:r.physicsAB??null,physicsIslands:r.physicsIslands??null,adaptivePhysics:r.adaptivePhysics??null};
 }
 function showReport(r){
     report=r;$('result').textContent=JSON.stringify(r,null,2);$('downloadAuditReport').disabled=false;
@@ -59,6 +60,7 @@ function showReport(r){
     if(r.workerScene?.soak){const s=r.workerScene.soak;rows.push(['Estabilidad sostenida',s.passed?`${s.seconds.toFixed(1)} s · liberación exacta`:s.error??s.reason??'No aprobado']);}
     if(r.workerScene?.concurrentPhysicsAB){const a=r.workerScene.concurrentPhysicsAB;rows.push(['Comparación concurrente A/B',a.passed?'Completada · mismo Main y GPU · ambos órdenes':a.error??a.reason??'No aprobada']);}
     if(r.physicsAB)rows.push(['Comparación física A/B',r.physicsAB.passed?'Aprobada · ambos órdenes · paridad exacta':r.physicsAB.error??'No aprobada']);
+    if(r.packagedRuntime)rows.push(['Juego empaquetado · canvas y cierre',r.packagedRuntime.passed?'Aprobado · 2 ciclos':r.packagedRuntime.error??'No aprobado']);
     if(r.deviceLifecycle)rows.push(['Pérdida y recreación WebGPU',r.deviceLifecycle.passed?'Aprobada · dispositivo aislado':r.deviceLifecycle.error??'No aprobada']);
     if(r.hostMemory)rows.push(['RAM del sistema (no atribución GPU)',`${r.hostMemory.samples.filter(x=>x.status==='measured').length}/${r.hostMemory.samples.length} muestras`]);
     if(r.product)rows.push(['Producto · pruebas de regresión',r.product.passed?`${r.product.successful}/${r.product.tests} aprobadas`:`${r.product.successful??0}/${r.product.tests??'?'} · ${r.product.failures?.map(f=>f.name).join('; ')||r.product.error||'No aprobadas'}`]);
@@ -79,7 +81,7 @@ async function runAll(){
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.250',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.259',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
     r.hostMemory={scope:'System-wide OS memory snapshots, outside timed windows; not browser/Worker/GPU attribution, not peak',samples:[]};
     const markHost=async phase=>{
         try{const sample=await projectRequest('auditHostMemory',{},AbortSignal.timeout(2000));if(![sample.totalBytes,sample.freeBytes,sample.usedBytes,sample.timestamp].every(Number.isSafeInteger)||sample.totalBytes<=0||sample.freeBytes<0||sample.freeBytes>sample.totalBytes||sample.usedBytes!==sample.totalBytes-sample.freeBytes)throw Error('Invalid host memory sample');r.hostMemory.samples.push({phase,status:'measured',...sample});}
@@ -528,6 +530,8 @@ async function runAll(){
             await recordAudit(r,'deviceLifecycle',()=>auditDeviceLifecycle(()=>xactoraengine.create(document.createElement('canvas'),{quality:'manual',memoryHint:4})));
         }
         if(!r.deviceLifecycle)r.deviceLifecycle={passed:false,status:'not-run',error:'Native device audit skipped (hidden tab)'};
+        if(!document.hidden){progress('Runtime empaquetado · presentación real y cierre…');await paint();await recordAudit(r,'packagedRuntime',auditPackagedRuntime);}
+        if(!r.packagedRuntime)r.packagedRuntime={passed:false,status:'not-run',error:'Native runtime audit skipped (hidden tab)'};
         await markHost('end');
         if(restricted){r.auditEnvironment.referencePassed=matchesReference(engine);if(!r.auditEnvironment.referencePassed)throw Error('El perfil de referencia cambió durante la auditoría');}
 
@@ -552,7 +556,7 @@ $('runProductAudit').onclick=async()=>{
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine?.running,r={version:'0.9.250',mode:'product-only',passed:false};
+    const wasRunning=engine?.running,r={version:'0.9.259',mode:'product-only',passed:false};
     try{
         if(wasRunning)engine.stop();
         progress('Producto · ejecutando pruebas de proyectos, scripts, exportación y API…');
@@ -565,7 +569,7 @@ $('runProductAudit').onclick=async()=>{
 };
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.250',mode:'cpu-only',passed:false};
+    const r={version:'0.9.259',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };

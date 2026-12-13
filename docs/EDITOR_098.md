@@ -1,5 +1,8 @@
 # 0.9.8 — Workspace, assets, jerarquía y reglas universales
 
+> Registro histórico, no contrato actual. Reglas vigentes: únicamente `../AGENTS.md`; `CODING_RULES.md` fue retirado. Desde .255 Play es exclusivamente independiente; ver `CONTINUITY_09255.md`.
+
+
 ## Contrato
 
 `AGENTS.md` contiene íntegramente las once secciones universales aportadas por el operador y un apéndice breve específico del motor. `CODING_RULES.md` complementa, no reemplaza, esta fuente de verdad. No se incorporan dependencias, servicios, cambios de tecnología, reescrituras masivas ni patrones extraordinarios. El editor continúa en `editor/`; las reglas se aplican también a shaders, ejemplos y pruebas. No se declara compatibilidad con todos los navegadores o hardware: el runtime requiere WebGPU nativo en contexto seguro (localhost/HTTPS) y un adaptador compatible. Se emplean HTML/CSS/JS estándar, fuentes locales Arial/Helvetica/sans-serif y stack monospace para código, sin fuentes remotas, fallbacks CSS y prefijo de máscara SVG donde corresponde. No hay WebGL alternativo.

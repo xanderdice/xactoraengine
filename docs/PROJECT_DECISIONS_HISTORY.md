@@ -289,3 +289,7 @@ El operador solicita resaltar llaves como VS Code y permitir edición de JSON, H
 ## 0.9.159 — Native Texture Pipeline
 
 Operador autoriza fase 1: fuentes nativas intactas; residencia limitada por hardware y restaurable, generación GPU, miniaturas directas, límite efectivo WebGPU. Prohíbe codificación Basis CPU/WASM en importación en vivo. Evaluación BC1/BC4/BC7 nativa sólo como diseño, sin codec ni dependencia nueva. Fase paginada/virtual posterior. Ver TEXTURES_09159.md.
+
+## 0.9.257 — Destino de Play
+
+El operador solicita pestaña del mismo navegador, no ventana popup. Se conserva una instancia independiente de juego, origen de solo lectura y empaquetado compartido con exportación. Vista rápida en mismo motor sigue pospuesta.

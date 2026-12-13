@@ -1,4 +1,5 @@
-import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset} from '../src/assets/environment-document.js';
+import {serveFile,mediaType} from './media-stream.js';
+import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from '../src/assets/environment-document.js';
 import {pipeline} from 'node:stream/promises';
 import {sceneSettings} from '../src/core/scene-settings.js';
 import {serveGamePreview} from './game-preview.js';
@@ -6,7 +7,7 @@ import {scriptBindings} from '../src/core/scripts.js';
 import { mkdir, readdir, readFile, writeFile, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
 import { homedir, tmpdir, totalmem, freemem } from 'node:os';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { createReadStream } from 'node:fs';
 import { texturePageLayout, texturePageRange } from '../src/assets/texture-pages.js';
@@ -37,7 +38,7 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
 const textureCacheFolder='.xactora-textures';
 const cacheRecipe=/^bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}$/;
-const importable=/\.(glb|wglm|hdr|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
+const importable=/\.(glb|wglm|hdr|mp4|webm|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
     const registry=new Map(),paths=new Map();
@@ -158,6 +159,19 @@ async function validateExportScripts(target,entries,scripts){
 }
 
 export class EditorProjects {
+    #mediaKey=randomBytes(32);
+    mediaURL(project,id){const payload=Buffer.from(JSON.stringify([project,id])).toString('base64url');const tag=createHmac('sha256',this.#mediaKey).update(payload).digest('hex');return '/__editor/media?key='+payload+'.'+tag;}
+    async serveAsset(req,res,url){
+        const host=req.headers.host??'',origin=req.headers.origin,site=req.headers['sec-fetch-site'];
+        if(!/^127\.0\.0\.1:\d+$|^localhost:\d+$/.test(host)||origin&&origin!==`http://${host}`||site!=='same-origin')throw Error('Invalid media origin');
+        const key=url.searchParams.get('key')??'',m=/^([A-Za-z0-9_-]{1,12000})\.([a-f0-9]{64})$/.exec(key);
+        if(!m||!timingSafeEqual(Buffer.from(m[2],'hex'),createHmac('sha256',this.#mediaKey).update(m[1]).digest()))throw Error('Invalid media key');
+        const [project,id]=JSON.parse(Buffer.from(m[1],'base64url').toString());
+        if(!this.opened.has(project))throw Error('Project not open');const p=await this.project(project);
+        if(p.root!==project)throw Error('Project path changed');const path=registeredPath(p.registry,id);
+        if(!isEnvironmentVideoAsset(path)&&!/\.glb$/i.test(path))throw Error('Expected seekable asset');
+        await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isEnvironmentVideoAsset(path)?mediaType(path):'model/gltf-binary'});
+    }
     constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
     run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
     requireOutsideEngine(path){if(!this.protectedRoot)return;const rel=relative(this.protectedRoot,path);if(!rel||!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep))throw Error('Project folders must be outside the engine source directory');}
@@ -204,7 +218,8 @@ export class EditorProjects {
     async sceneDocument(p,registry,document,override=null,verifyBakes=false){
         checkScene(document);
         const ids=referencedAssets(document),models=new Set();
-        const hdr=document.settings?.environment?.background?.asset;if(hdr&&!isEnvironmentAsset(registeredPath(registry,hdr)))throw Error('Expected HDR or image environment asset');
+        const background=document.settings?.environment?.background,hdr=background?.asset;if(hdr){const path=registeredPath(registry,hdr);if(!isEnvironmentAsset(path))throw Error('Expected HDR, image or video environment asset');if(background.type!=='solid'&&(background.type==='video')!==isEnvironmentVideoAsset(path))throw Error('Environment source type mismatch');}
+        const ibl=document.settings?.environment?.lighting?.asset;if(ibl){const path=registeredPath(registry,ibl);if(!isEnvironmentAsset(path)||isEnvironmentVideoAsset(path))throw Error('Independent IBL requires a static environment asset');}
         for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         const bakes=new Map();
@@ -504,7 +519,7 @@ export class EditorProjects {
             }
             const modelLinks=Object.fromEntries([...models].map(id=>[id,[]]));
             if(models.size)for(const mesh of await this.modelLinks(p,p.registry,models))modelLinks[mesh.source].push(mesh.id);
-            const copy=async(source,path)=>{const file=join(target,path);await mkdir(dirname(file),{recursive:true});await copyFile(source,file,constants.COPYFILE_EXCL);fileCount++;};
+            const copy=async(source,path)=>{const file=join(target,path);await mkdir(dirname(file),{recursive:true});await copyFile(source,file,constants.COPYFILE_EXCL|(previewTarget?constants.COPYFILE_FICLONE:0));fileCount++;};
             // Relative ES module imports may depend on any registered JS module.
             // Include those files once, preserving their paths; only bound entrypoints are imported.
             if(scripts.size)for(const [id,path] of p.registry)if(/\.js$/i.test(path))assets.set(id,path);
@@ -577,7 +592,7 @@ export class EditorProjects {
             try{
                 const target=join(directory,'game');
                 await this.exportGame(p,{...data,name:'Preview'},target);
-                const preview=await serveGamePreview(directory,target,this.previewOrigins);
+                const preview=await serveGamePreview(directory,target);
                 this.preview=preview;return {id:preview.id,url:preview.url};
             }catch(error){await rm(directory,{recursive:true,force:true});throw error;}
         }
@@ -782,6 +797,8 @@ export class EditorProjects {
         if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
             if(op==='assetRead'){
+                if(data.seekableGLB===true&&/\.glb$/i.test(path)){const size=(await lstat(file)).size;if(!Number.isSafeInteger(data.maxBytes)||data.maxBytes<1||size>Math.min(data.maxBytes,ASSET_LIMIT))throw Error('GLB exceeds asset file limit');return {id:data.id,path,assetURL:this.mediaURL(p.root,data.id)};}
+                if(data.streamHDR===true&&isEnvironmentVideoAsset(path))return {id:data.id,path,videoURL:this.mediaURL(p.root,data.id)};
                 if(data.binary&&data.streamHDR===true&&/\.hdr$/i.test(path)){
                     const handle=await open(file,'r');try{const {size}=await handle.stat();if(!size||size>ASSET_LIMIT)throw Error('HDR source exceeds file limit');return {id:data.id,path,size,stream:handle.createReadStream({end:size-1,signal})};}catch(error){await handle.close();throw error;}
                 }
@@ -898,6 +915,13 @@ export class EditorProjects {
             if(paths.has(path)){
                 if(data.replace===true&&textureMime(name)){const result=await this.execute('textureReplace',{...data,id:paths.get(path)},upload,signal);return {...result,name,reimported:true};}
                 throw Error('EEXIST: asset path already registered');
+            }
+            if(upload&&isEnvironmentVideoAsset(name)){
+                const length=Number(upload.headers['content-length']);if(!Number.isSafeInteger(length)||length<1||length>ASSET_LIMIT)throw Error('Invalid video upload length');
+                const handle=await open(file,'wx');let count=0;
+                try{try{for await(const chunk of upload){signal?.throwIfAborted();count+=chunk.length;if(count>length)throw Error('Invalid upload length');await handle.writeFile(chunk);}if(count!==length||!upload.complete)throw Error('Incomplete video upload');}finally{await handle.close();}
+                    const id=register(path);await this.saveRegistry(p,registry);return {name,id};
+                }catch(error){await unlink(file);throw error;}
             }
             const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);
             if(/\.wglm$/i.test(name))await decodeGLBLightmapPackage(bytes);

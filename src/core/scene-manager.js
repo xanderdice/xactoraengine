@@ -26,7 +26,7 @@ export class SceneManager {
     configureSettings(input){
         this.#requireIdle();const root=this.current;if(!root)throw Error('No managed scene');
         const next=sceneSettings(input),previous=this.#settings.get(root);
-        if(!this.engine.renderer?.environment&&next.environment.background.asset&&next.environment.background.asset!==previous.environment.background.asset)throw Error('Worker cannot load a new HDR asset');
+        if(!this.engine.renderer?.environment&&['background','lighting'].some(key=>next.environment[key].asset&&next.environment[key].asset!==previous.environment[key].asset))throw Error('Worker cannot load a new HDR asset');
         if(JSON.stringify(next)===JSON.stringify(previous))return this.settings;
         applyValidatedSceneSettings(this.engine,next,this.#assets.get(root));this.#settings.set(root,next);this.#settingsRevision++;return this.settings;
     }

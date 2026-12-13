@@ -2,6 +2,7 @@ import {applySceneSettings,applyValidatedSceneSettings,sceneSettings,validateSce
 import {SimulationWorker} from './simulation-worker.js';
 import {createWorkerScenePresentation} from './scene.js';
 import {validGuid} from './world.js';
+import {preparePresentation,submitPresentation,updateUnscaledSystems,needsPresentationRetirement} from './frame-presentation.js';
 
 // Gameplay execution of a compatible scene. The Worker is the only simulation
 // owner; rAF schedules input/presentation, never advances a simulation Clock.
@@ -30,7 +31,7 @@ export class WorkerSceneSession {
     constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
         this.engine=engine;this.runtimePolicy=engine.clock.runtimePolicy??'continuity';this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
         this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
-        this.timing=null;this.observedDebtMax=0;this.recoveryLevel=0;this.lastCaptureAt=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.wireSnapshotBytes=0;this.deltaSnapshots=0;this.fullSnapshots=0;this.deltaWorkerBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.combinedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
+        this.lastOpportunity=null;this.lastPresentedFixedTime=0;this.lastPresentedUnscaledTime=0;this.timing=null;this.observedDebtMax=0;this.recoveryLevel=0;this.lastCaptureAt=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.wireSnapshotBytes=0;this.deltaSnapshots=0;this.fullSnapshots=0;this.deltaWorkerBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.combinedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
         this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
@@ -149,22 +150,30 @@ export class WorkerSceneSession {
         this.published++;
         const now=performance.now();this.snapshotApplyTotalMs+=now-receivedAt;
         if(!this.camera||!admit||globalThis.document?.hidden)return;
-        const serial=engine.renderer.renderSerial;
-        engine.frameTimeMs=this.lastSubmit===null?null:now-this.lastSubmit;
-        // Main-thread cost only, excluding the async transport wait and worker CPU.
-        engine.cpuGameMs=null;
+        // Worker reports contain cumulative Clock times, not presentation deltas.
+        // Polls and skipped frames must not consume elapsed presentation time.
+        const {fixedTime,unscaledTime}=state.timing;
+        if(!Number.isFinite(fixedTime)||!Number.isFinite(unscaledTime)||fixedTime<this.lastPresentedFixedTime||unscaledTime<this.lastPresentedUnscaledTime)throw Error('Invalid Worker presentation time');
+        const fixedHz=state.timing.fixedHz??this.client.fixedHz;
+        const timing={...state.timing,time:fixedTime,deltaTime:fixedTime-this.lastPresentedFixedTime,unscaledDeltaTime:unscaledTime-this.lastPresentedUnscaledTime,
+            fixedDeltaTime:1/fixedHz,isFixed:false,alpha:state.visual?state.alpha:Math.min(1,Math.max(0,(state.timing.physicsDebt??0)*fixedHz))};
+        const frameTimeMs=this.lastSubmit===null?null:now-this.lastSubmit;
         const streaming=engine.visualStreaming?.enabled||engine.staticStreaming?.sources?.size>0;
         const render=()=>{
+            preparePresentation(engine,timing);
             // The accepted simulation camera drives the existing shared visual
             // planner; its cells and all GPU resources remain main-owned.
             if(streaming)engine.updateStreaming(this.camera);
-            engine.quality.render(this.camera,{now,frameTimeMs:engine.frameTimeMs,fps,timing:{...state.timing,time:state.timing.fixedTime}});
+            // Transport wait and Worker CPU are not Main-thread game CPU cost.
+            if(submitPresentation(engine,this.camera,timing,now,frameTimeMs,null)){
+                this.lastPresentedFixedTime=fixedTime;this.lastPresentedUnscaledTime=unscaledTime;this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;this.snapshotSubmitAgeTotalMs+=Math.max(0,performance.timeOrigin+performance.now()-state.capturedAt);this.submitted++;
+            }
+            if(!this.running)engine.renderer.environment?.pauseVideos?.();
         };
         // Enabling a freshly published mirror may grow an existing batch. Keep
         // replaced buffers alive through the submitted work, just as for removals.
-        if(streaming||(this.renderedTopologyRevision!==this.topologyRevisions||(engine.renderer.batches?.size||engine.renderer.shadows?.texture)&&engine.renderer.revision!==engine.world.revision))engine.renderer.resources.deferReleases(render,error=>this.fault(error));
+        if(needsPresentationRetirement(engine,this.renderedTopologyRevision!==this.topologyRevisions))engine.renderer.resources.deferReleases(render,error=>this.fault(error));
         else render();
-        if(engine.renderer.renderSerial!==serial){this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;this.snapshotSubmitAgeTotalMs+=Math.max(0,performance.timeOrigin+performance.now()-state.capturedAt);engine.trackFrameSubmission();engine.frameCount++;this.submitted++;}
     }
     schedule(){
         if(!this.running||this.closed||this.closing)return;
@@ -177,6 +186,10 @@ export class WorkerSceneSession {
             // Keep observing refresh opportunities even while transport is busy.
             // No new exchange, input consumption or queued snapshot until it settles.
             this.schedule();
+            const previous=this.lastOpportunity;this.lastOpportunity=timestamp;
+            try{if(previous!==null)updateUnscaledSystems(this.engine,Math.max(0,timestamp-previous)/1000);}
+            catch(error){this.fault(error);return;}
+            if(!this.running||this.closed||this.closing)return;
             if(this.inFlight){this.busyCallbacks++;return;}
             const work=this.inspection?this.capture(true,false,timestamp).then(()=>this.flushInspection()):this.capture(true,false,timestamp);this.inFlight=work;
             work.then(()=>{if(this.inFlight===work)this.inFlight=null;},error=>{if(this.inFlight===work)this.inFlight=null;this.fault(error);});
@@ -220,7 +233,7 @@ export class WorkerSceneSession {
         if(this.closed||this.closing)return;
         if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
         if(this.projection.applyAudio)this.audioAbort=new AbortController();
-        this.lastSubmit=null;this.nextCaptureAt=null;this.lastCaptureAt=null;this.recoveryLevel=0;this.observedDebtMax=0;this.engine.quality.resetSampling();this.running=true;this.schedule();
+        this.lastOpportunity=null;this.lastSubmit=null;this.nextCaptureAt=null;this.lastCaptureAt=null;this.recoveryLevel=0;this.observedDebtMax=0;this.engine.quality.resetSampling();this.running=true;this.schedule();
     });}
     async suspendAudio(){
         if(this.projection.applyAudio&&this.engine.audio.context?.state==='running')await this.engine.audio.context.suspend();
@@ -270,7 +283,7 @@ export class WorkerSceneSession {
             this.prefabCleanup=Promise.allSettled([this.busy,this.inFlight]).then(()=>this.cancelPrefabLoad());
             this.prefabCleanup.catch(error=>{if(!this.engine.deviceLoss&&!this.engine.disposed)this.engine.onError(error);});
         }
-        this.cancelFrame();globalThis.document?.removeEventListener('visibilitychange',this.visibility);
+        this.cancelFrame();this.engine.renderer.environment?.pauseVideos?.();globalThis.document?.removeEventListener('visibilitychange',this.visibility);
         try{this.clearInput();this.client.dispose();}finally{
             try{
                 try{

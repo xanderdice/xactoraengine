@@ -17,7 +17,7 @@ export {boxGeometry,sphereGeometry} from './renderer/geometry.js';
 export {Gizmos} from './renderer/gizmos.js';
 export {serializeScene,instantiateScene,sceneNodeDocument,sceneComponentSchemas,sceneComponentOptions,sceneLimits,validateSceneComponent,validateSceneComponents,captureSceneComponent,sceneModelRoot,sceneActantCount,sceneModelAnimation,setSceneModelClip,controlSceneModelAnimation,seekSceneModelAnimation} from './core/scene.js';
 export class xactoraengine {
- static async create(canvas,options){const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
+ static async create(canvas,options){if(globalThis.__testBootWait)await new Promise(resolve=>setTimeout(resolve,100));const e=new xactoraengine(canvas,options);globalThis.__testEngine=e;return e;}
  constructor(canvas,options={}){this.clock=new Clock();this.world=new World();this.root=this.world.root;this.physics=new Physics(this.world);this.scripts=new ScriptSystem(this);this.frameSystems=new Set();this.unscaledSystems=new Set();this.input=new Input(canvas);this.device={createShaderModule:()=>({}),createRenderPipelineAsync:async()=>({})};
  this.renderer={canvas,device:this.device,format:'rgba8unorm',meshes:new Set(),materials:new Set(),stats:{},cameraF:new Float32Array(20),createMesh(g){const m={firstVertex:g.vertices[0],radius:g.radius,solidBox:isSolidBoxGeometry(g),vertex:{size:g.vertices.byteLength},index:{size:g.indices.byteLength},vertexCount:g.vertices.length/8,indexCount:g.indices.length};this.meshes.add(m);return m;},createMaterial(){const m={buffer:{size:80},data:[1,1,1,1,0,.65],alphaMode:"opaque"};this.materials.add(m);return m;}};}
  createActant(n){return this.world.createActant(n);}
@@ -40,7 +40,7 @@ mock=mock.replace('this.materials.add(m);return m;}};}', '''this.materials.add(m
 # Simulated GPU readback for 3D preview orchestration only; not a visual test.
 mock=mock.replace('globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};','globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,RENDER_ATTACHMENT:4,COPY_SRC:8};globalThis.GPUBufferUsage={COPY_DST:1,MAP_READ:2};globalThis.GPUMapMode={READ:1};')
 mock=mock.replace('r.textureManager=new TextureManager(this.device,r.resources);','''r.textureManager=new TextureManager(this.device,r.resources);
- r.postprocessing={enabled:true};r.environment={background:true,weather:{enabled:false}};r.fog={enabled:false};r.clearColor=[0,0,0,1];r.tonemap='neutral';r.exposure=1;r.lod={debug:false};
+ r.postprocessing={enabled:true};Object.assign(r.postprocessing,Object.fromEntries(['ao','bloom','streak','flare','vignette','autoExposure','grading','lut','aa','sharpen'].map(k=>[k,{}])));r.environment={background:true,ambient:{},weather:{enabled:false,configureQuality(){},disable(){},transitionTo(){}},wind:{configure(){}}};r.shadows={};r.setResolutionScale=()=>{};this.quality={policy:{level:0},configure(){},report(){return {effectiveScale:1}}};this.setFPS=fps=>{this.clock.fps=fps;};this.setQuality=()=>{};r.fog={enabled:false};r.clearColor=[0,0,0,1];r.tonemap='neutral';r.exposure=1;r.lod={debug:false};
  Object.assign(this.device,{pushErrorScope(){},async popErrorScope(){return null;},createBuffer({size}){return {async mapAsync(){},getMappedRange(){const bytes=new Uint8Array(size),id=this.captureId??0;bytes[0]=id&255;bytes[1]=(id>>>8)&255;bytes[2]=(id>>>16)&255;return bytes.buffer;},unmap(){},destroy(){}};},createCommandEncoder:()=>({copyTextureToBuffer:(_,{buffer})=>{buffer.captureId=this.__previewCaptures.length;},finish(){return {};}})});this.device.queue.submit=()=>{};
  r.render=(camera,timing,target)=>{if(target){this.__previewCapture={size:target.width,subjects:[...this.world.query('render')].map(c=>c.actant.name)};(this.__previewCaptures??=[]).push(this.__previewCapture);}};
  ''')
@@ -65,16 +65,16 @@ def png():
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,6,0,0,0))+chunk(b'IDAT',zlib.compress((b'\x00'+bytes([255,0,0,255,0,255,0,255]))*2))+chunk(b'IEND',b'')
 with tempfile.TemporaryDirectory() as tmp:
     base=Path(tmp)/'projects webgpu'
-    code="""import {createServer} from 'node:http';import {EditorProjects,editorRequest} from './tools/editor-projects.js';const projects=new EditorProjects(process.argv[1]);createServer((req,res)=>editorRequest(req,res,projects)).listen(0,'127.0.0.1',function(){const port=this.address().port;projects.previewOrigins=[`http://127.0.0.1:${port}`];console.log(port)});"""
+    code="""import {createServer} from 'node:http';import {EditorProjects,editorRequest} from './tools/editor-projects.js';const projects=new EditorProjects(process.argv[1]);createServer((req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname==='/__editor/media')projects.serveAsset(req,res,url).catch(()=>{if(!res.headersSent)res.writeHead(404);res.end()});else editorRequest(req,res,projects)}).listen(0,'127.0.0.1',function(){const port=this.address().port;projects.previewOrigins=[`http://127.0.0.1:${port}`];console.log(port)});"""
     server=subprocess.Popen(['node','--input-type=module','-e',code,str(base)],cwd=root,stdout=subprocess.PIPE,text=True)
     try:
         port=int(server.stdout.readline())
         def rpc(source,body,headers,binary):
             data=base64.b64decode(body) if binary else body.encode()
-            request=urllib.request.Request(f'http://127.0.0.1:{port}',data=data,headers=headers)
+            request=urllib.request.Request(f'http://127.0.0.1:{port}'+(body if body.startswith('/__editor/media?') else ''),data=None if body.startswith('/__editor/media?') else data,headers={**headers,**({'Sec-Fetch-Site':'same-origin'} if body.startswith('/__editor/media?') else {})})
             try:
                 with urllib.request.urlopen(request,timeout=30) as r:
-                    raw=r.read();kind=r.headers.get('Content-Type');is_binary=kind=='application/octet-stream'
+                    raw=r.read();kind=r.headers.get('Content-Type');is_binary=kind in ['application/octet-stream','model/gltf-binary','video/mp4','video/webm']
                     return {'status':r.status,'body':base64.b64encode(raw).decode() if is_binary else raw.decode(),'binary':is_binary,'headers':dict(r.headers.items())}
             except urllib.error.HTTPError as e:return {'status':e.code,'body':e.read().decode(),'binary':False,'headers':dict(e.headers.items())}
         # Map each real module exactly once, avoiding recursively embedded data URLs.
@@ -98,11 +98,27 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.set_content(html)
                 # Browser navigation to network origins is restricted in the test environment.
                 # Use the real DOM/dialogs and a test-only storage implementation on about:blank.
-                page.evaluate("""saved=>{const values={...saved};Object.defineProperty(window,'localStorage',{value:{getItem:k=>Object.hasOwn(values,k)?values[k]:null,setItem:(k,v)=>{values[k]=String(v)},removeItem:k=>{delete values[k]}}});window.__storageSnapshot=()=>({...values});window.fetch=async(url,options)=>{if(url!=='/__editor/project')throw Error('Unexpected fetch');const binary=options.body instanceof Blob;let body=options.body;if(binary){const bytes=new Uint8Array(await body.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=32768)raw+=String.fromCharCode(...bytes.subarray(i,i+32768));body=btoa(raw);}const result=await __rpc(body,options.headers,binary);return new Response(result.binary?Uint8Array.from(atob(result.body),c=>c.charCodeAt(0)):result.body,{status:result.status,headers:result.headers});};}""",saved or {})
+                page.evaluate("""saved=>{const values={...saved};Object.defineProperty(window,'localStorage',{value:{getItem:k=>Object.hasOwn(values,k)?values[k]:null,setItem:(k,v)=>{values[k]=String(v)},removeItem:k=>{delete values[k]}}});window.__storageSnapshot=()=>({...values});window.fetch=async(url,options)=>{if(String(url).startsWith('/__editor/media?')){const r=await __rpc(String(url),options?.headers??{},false);return new Response(r.binary?Uint8Array.from(atob(r.body),c=>c.charCodeAt(0)):r.body,{status:r.status,headers:r.headers});}if(url!=='/__editor/project')throw Error('Unexpected fetch '+url);const binary=options.body instanceof Blob;let body=options.body;if(binary){const bytes=new Uint8Array(await body.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=32768)raw+=String.fromCharCode(...bytes.subarray(i,i+32768));body=btoa(raw);}const result=await __rpc(body,options.headers,binary);return new Response(result.binary?Uint8Array.from(atob(result.body),c=>c.charCodeAt(0)):result.body,{status:result.status,headers:result.headers});};}""",saved or {})
                 # Data URLs cannot resolve relative Worker entry URLs; this DOM
                 # harness exercises the native main-thread fallback only.
-                page.evaluate("Object.defineProperty(window,'Worker',{configurable:true,value:undefined})")
+                page.evaluate("Object.defineProperty(window,'Worker',{configurable:true,value:undefined});window.open=(url,target,...features)=>{if(url!=='about:blank'||target!=='_blank'||features.length)throw Error('Expected normal new tab without popup features');window.__previewTabURL=null;const popup={closed:false,opener:{},location:{replace:url=>{if(popup.opener!==null)throw Error('Opener not isolated');window.__previewTabURL=url}},close(){this.closed=true}};return popup};void 0")
+                if os.environ.get('XE_PACKAGED_PLAY_ONLY')=='1':
+                    assert page.locator('#viewportNotice').is_visible()
+                    page.evaluate("()=>{window.__testBootWait=true;window.__bootPaints=0;function tick(){if(!document.querySelector('#viewportNotice').hidden){__bootPaints++;requestAnimationFrame(tick);}}requestAnimationFrame(tick);}")
                 page.evaluate('(entry)=>{import(entry).catch(e=>{document.getElementById("status").textContent=e.message;console.error(e)})}',entry);return page
+            from urllib.parse import urljoin,urlsplit
+            def open_preview(page):
+                page.evaluate('window.__previewTabURL=null');page.locator('#gamePlay').click();page.wait_for_function('!!window.__previewTabURL');page.wait_for_function("!document.querySelector('#gamePlay').disabled")
+                url=page.evaluate('__previewTabURL');assert url.endswith('?preview=1') and page.evaluate('__testEngine.running');assert page.locator('#gamePreviewFrame').count()==0
+                return url
+            def close_preview(url):
+                parts=urlsplit(url);origin=f'{parts.scheme}://{parts.netloc}'
+                with urllib.request.urlopen(urllib.request.Request(origin+'/__preview/close',data=b'',headers={'Origin':origin}),timeout=10) as response:assert response.status==204
+                # The service shuts down after flushing its response.
+                for _ in range(100):
+                    try:urllib.request.urlopen(origin,timeout=.1).close()
+                    except (OSError,urllib.error.URLError):break
+                    __import__('time').sleep(.02)
             def restart(page,saved=None):
                 if saved is None:saved=page.evaluate('__storageSnapshot()')
                 # Stop speculative rendering before destroying the test-only RPC bridge.
@@ -114,7 +130,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 data=page.evaluate("""kind=>{const root=document.querySelector('#viewport'),form=document.querySelector('#inspector'),body=form.parentElement,old=root.style.getPropertyValue('--right'),results=[];try{for(const w of [180,220,320,460]){root.style.setProperty('--right',w+'px');const rows=[...form.querySelectorAll('.component-body label:not(.vector label),.optional')].filter(r=>r.getClientRects().length),dt=[...form.querySelectorAll('dt')];const aligned=rows.every(r=>{const a=r.children[0].getBoundingClientRect(),b=r.children[1].getBoundingClientRect();return Math.abs(a.top-b.top)<1;})&&dt.every(r=>Math.abs(r.getBoundingClientRect().top-r.nextElementSibling.getBoundingClientRect().top)<1);const bounds=form.getBoundingClientRect();const contained=[...form.querySelectorAll('button,select,input,fieldset,canvas,h3,dt,dd')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=bounds.left-1&&r.right<=bounds.right+1;});results.push({kind,width:w,panel:body.clientWidth,form:form.clientWidth,scroll:body.scrollWidth,aligned,contained,maxRow:Math.max(0,...rows.map(r=>r.getBoundingClientRect().height))});}}finally{if(old)root.style.setProperty('--right',old);else root.style.removeProperty('--right');}return results;}""",kind)
                 assert all(r['aligned'] and r['contained'] and r['scroll']<=r['panel']+1 for r in data),data
                 layouts.extend(data)
-            page=boot();page.locator('#projectDialog').wait_for(state='visible')
+            page=boot();
+            try:page.locator('#projectDialog').wait_for(state='visible')
+            except Exception:
+                print('BOOT STATUS',page.locator('#status').inner_text(),'NOTICE',page.locator('#viewportNoticeText').inner_text(),'ERRORS',errors,flush=True);raise
             # Startup gate: keyboard, menu and picker cannot bypass the modal.
             assert page.locator('header').evaluate('el=>el.inert') and page.locator('main').evaluate('el=>el.inert')
             assert not page.locator('#projectCancel').is_visible();page.keyboard.press('Escape');assert page.locator('#projectDialog').is_visible()
@@ -490,15 +509,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 page.locator('#expandView').click();page.wait_for_timeout(100);assert stats_inside();page.locator('#expandView').click()
                 page.locator('#closeStats').click();stats.wait_for(state='hidden');page.locator('#toggleStats').evaluate('el=>el.click()');stats.wait_for(state='visible');assert stats_inside()
                 print('Viewport memory, drag, clamp, collapse PASS',flush=True)
-                assert page.locator('#gamePlay').evaluate("el=>el.nextElementSibling.id==='gameDestination'&&!!el.closest('#toolbarEdit')")
-                assert page.locator('#gameProfiler, #gameAspect').count()==0 and not page.locator('#toolbargame').is_visible()
-                menu=page.locator('#gameDestinationMenu');page.locator('#gameDestination').click();menu.wait_for()
-                assert menu.locator('input:checked').input_value()=='viewport' and menu.locator('.destination-check:visible').count()==1
-                menu.locator('label').filter(has_text='Play en nueva pestaña').click();menu.wait_for(state='hidden')
-                assert menu.locator('input:checked').input_value()=='tab' and page.locator('#gamePreviewFrame').count()==0
-                page.locator('#gameDestination').click();menu.wait_for();assert menu.locator('.destination-check:visible').count()==1
-                menu.locator('label').filter(has_text='Play en viewport').click();assert menu.locator('input:checked').input_value()=='viewport'
-                print('Destination menu PASS',flush=True)
+                assert page.locator('#gamePlay').evaluate("el=>!!el.closest('#toolbarEdit')")
+                assert page.locator('#gameDestination, #gameDestinationMenu, #toolbargame, #gamePreviewFrame, #gameProfiler, #gameAspect').count()==0
+                print('Independent Play toolbar PASS',flush=True)
                 page.evaluate("()=>{window.__profileReads=0;__testEngine.renderer.measureGeometry=async()=>{__profileReads++;return {registeredInstances:17,visibleInstances:12,submittedTriangles:1234};};}")
                 page.locator('#menubar summary').nth(2).click();page.locator('#profiler').click();dialog=page.locator('#profilerDialog');dialog.wait_for()
                 assert not dialog.evaluate("el=>el.matches(':modal')") and '1234' in dialog.inner_text()
@@ -513,72 +526,27 @@ with tempfile.TemporaryDirectory() as tmp:
                 browser.close();raise SystemExit(0)
 
             if os.environ.get('XE_PACKAGED_PLAY_ONLY')=='1':
-                # Browser network navigation is blocked by the harness; test the
-                # real editor DOM and real project HTTP service, not the child load.
-                page.locator('#savingIndicator').wait_for(state='hidden')
-                authored=(project/'scenes/Main.json').read_bytes()
-                assert page.locator('#gameDestinationMenu input:checked').input_value()=='viewport'
-                assert page.locator('#gameExecution, #gameDestinationMenu input[value=registered], #gameExportForm [name=execution]').count()==0
-                assert page.locator('#gameProfiler, #gameAspect').count()==0 and not page.locator('#toolbargame').is_visible()
+                assert page.evaluate('__bootPaints')>1 and not page.locator('#viewportNotice').is_visible()
+                assert page.locator('.canvas-container').get_attribute('aria-busy')=='false'
+                page.locator('#savingIndicator').wait_for(state='hidden');authored=(project/'scenes/Main.json').read_bytes()
+                assert page.locator('#gameDestinationMenu, #gameExecution, #gameProfiler, #gameAspect, #toolbargame').count()==0
                 page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click()
-                page.locator('[name=gameResolution]').select_option('640x360')
-                assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).gameResolution==='640x360'")
-                page.locator('.workspaces [data-layer=viewport]').click()
-                page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('360x640');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
-                page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
-                url=frame.get_attribute('src');assert url.startswith('http://127.0.0.1:') and url.endswith('?preview=1&embedded=1')
-                assert frame.get_attribute('sandbox')=='allow-scripts allow-same-origin allow-pointer-lock'
-                from urllib.parse import urljoin
-                with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response: manifest=json.load(response)
+                page.locator('[name=gameResolution]').select_option('640x360');assert page.evaluate("JSON.parse(localStorage.getItem('xePreferences')).gameResolution==='640x360'")
+                page.locator('.workspaces [data-layer=viewport]').click();page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('360x640');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
+                page.evaluate("()=>{const fetchOriginal=window.fetch;window.fetch=async(url,options)=>{if(url==='/__editor/project'&&typeof options?.body==='string'&&JSON.parse(options.body).op==='gamePreview')await new Promise(resolve=>setTimeout(resolve,500));return fetchOriginal(url,options);};}")
+                page.locator('#gamePlay').click();assert page.locator('#viewportNotice').is_visible() and page.locator('#gamePlay').is_disabled();assert page.locator('#viewportNoticeText').inner_text()=='Preparando juego…'
+                page.wait_for_function('!!window.__previewTabURL');page.wait_for_function("!document.querySelector('#gamePlay').disabled");url=page.evaluate('__previewTabURL')
+                with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response:manifest=json.load(response)
                 assert manifest['version']==2 and 'execution' not in manifest['settings'] and manifest['settings']['resolution']==[360,640]
-                assert not page.evaluate('__testEngine.running');assert page.locator('#gamePlay').is_disabled();assert not page.locator('#gameStop').is_disabled()
-                assert page.locator('#sceneCanvas').evaluate("el=>getComputedStyle(el).visibility")=='hidden'
-                assert page.locator('#toolbargame').is_visible() and not page.locator('#toolbarEdit').is_visible()
-                assert page.locator('#viewport').get_attribute('data-game')=='loading'
-                assert page.locator('#gameResume').is_disabled() and page.locator('#gameStep').is_disabled() and page.locator('#gameInspect').is_disabled()
-                page.locator('#profiler').evaluate('el=>el.click()');assert not page.locator('#profilerDialog').is_visible()
-                assert page.evaluate("()=>['header','#panelactant','#panelatributes','#assetPanel','#toolbarEdit'].every(s=>document.querySelector(s).inert)")
-                assert page.evaluate("()=>['#splitLeft','#splitRight','#splitAssets'].every(s=>!document.querySelector(s).inert)")
-                # Resize the isolated iframe without activating authored controls.
-                before=frame.bounding_box()
-                for selector,dx,dy in [('#splitLeft',-60,0),('#splitRight',60,0),('#splitAssets',0,60)]:
-                    box=page.locator(selector).bounding_box();x=box['x']+box['width']/2;y=box['y']+box['height']/2
-                    page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+dx,y+dy,steps=5);page.mouse.up()
-                after=frame.bounding_box();assert after['width']>before['width'] and after['height']>before['height'],(before,after)
-                assert frame.get_attribute('src')==url and not page.evaluate('__testEngine.running')
-                assert page.locator('header').evaluate("el=>getComputedStyle(el).filter==='grayscale(1)'&&Number(getComputedStyle(el).opacity)<1")
-                assert page.locator('#panelvieport').evaluate("el=>parseFloat(getComputedStyle(el).borderTopWidth)===3")
-                before=frame.bounding_box();page.locator('#expandGameView').click();assert page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
-                assert frame.bounding_box()['width']>before['width'] and page.locator('#gameStop').is_visible() and page.locator('#expandGameView').get_attribute('aria-pressed')=='true'
-                page.locator('#expandGameView').click();assert not page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
-                assert frame.get_attribute('src')==url and not page.evaluate('__testEngine.running')
-                # Synthetic messages exercise the allowlist only; they do not
-                # certify cross-origin browser transport or WebGPU.
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:'https://wrong.invalid',source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
-                assert page.locator('#gamePause').is_disabled()
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'playing'}}))}")
-                assert not page.locator('#gamePause').is_disabled();assert frame.evaluate('el=>document.activeElement===el')
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'paused'}}))}")
-                assert page.locator('#gameResume').is_enabled() and page.locator('#gameStep').is_enabled() and page.locator('#gameInspect').is_enabled() and page.locator('#gamePause').is_disabled()
-                assert page.locator('#viewport').get_attribute('data-game')=='paused'
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'invalid'}}))}")
-                assert page.locator('#viewport').get_attribute('data-game')=='paused'
-                page.evaluate("()=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state:'error',error:'Fixture runtime error'}}))}")
-                assert page.locator('#status').inner_text().endswith('Fixture runtime error')
-                assert page.locator('#viewport').get_attribute('data-game')=='error'
-                assert page.locator('#gameResume').is_disabled() and page.locator('#gamePause').is_disabled() and page.locator('#gameStep').is_disabled() and page.locator('#gameInspect').is_disabled() and page.locator('#gameStop').is_enabled()
-                page.locator('#expandGameView').click();page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert (project/'scenes/Main.json').read_bytes()==authored
-                assert not page.locator('#toolbargame').is_visible() and page.locator('#toolbarEdit').is_visible() and page.locator('#expandView').get_attribute('aria-pressed')=='true'
-                assert page.evaluate("()=>['header','#panelactant','#panelatributes','#assetPanel','#splitLeft','#splitRight','#splitAssets','#toolbarEdit'].every(s=>!document.querySelector(s).inert)")
-                page.locator('#expandView').click();assert not page.locator('#viewport').evaluate("el=>el.classList.contains('expanded')")
-                page.evaluate("()=>{window.open=()=>({closed:false,opener:{},location:{replace:url=>window.__previewTabURL=url},close(){}})}")
-                page.locator('#gameDestination').click();page.locator('#gameDestinationMenu label').filter(has_text='Play en nueva pestaña').click();assert page.locator('#gameDestinationMenu input:checked').input_value()=='tab';page.locator('#gamePlay').click();page.wait_for_function('!!window.__previewTabURL')
-                tab_url=page.evaluate('__previewTabURL');assert tab_url.endswith('?preview=1') and page.evaluate('__testEngine.running')
-                from urllib.parse import urlsplit
-                parts=urlsplit(tab_url);origin=f'{parts.scheme}://{parts.netloc}'
-                with urllib.request.urlopen(urllib.request.Request(origin+'/__preview/close',data=b'',headers={'Origin':origin}),timeout=10) as response:assert response.status==204
+                assert page.evaluate('__testEngine.running') and not page.locator('#viewportNotice').is_visible()
+                assert page.locator('#gamePreviewFrame, #toolbargame').count()==0 and page.locator('#toolbarEdit').is_visible()
+                assert page.evaluate("()=>['header','#panelactant','#panelatributes','#assetPanel','#toolbarEdit'].every(s=>!document.querySelector(s).inert)")
+                close_preview(url)
+                for _ in range(2):close_preview(open_preview(page))
                 assert (project/'scenes/Main.json').read_bytes()==authored;assert not errors,errors
-                print('Packaged Play DOM: real package RPC, settings resolution, toolbar swap, inert panels, game border, three panel splitters, maximize/restore, message allowlist, Stop, restored editor, tab destination and unchanged authored file passed; navigation simulated',flush=True)
+                page.evaluate("window.open=()=>null");page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('bloqueó')")
+                assert page.evaluate('__testEngine.running') and page.locator('#gamePlay').is_enabled()
+                print('Independent Play DOM: preparation, real package RPC, portrait resolution, opener isolation, 3 close cycles, blocked popup and authoring unchanged; navigation simulated',flush=True)
                 browser.close();raise SystemExit(0)
             if os.environ.get('XE_COMPONENT_CLIPBOARD_ONLY')=='1':
                 page.locator('#newAsset').click();page.locator('#assetForm [name=kind]').select_option('material');page.locator('#assetForm [name=name]').fill('Clipboard');page.locator('#assetForm [type=submit]').click();page.locator('#assetDialog').wait_for(state='hidden')
@@ -780,9 +748,9 @@ with tempfile.TemporaryDirectory() as tmp:
             viewport_command(floor,'contextLock');assert child.locator('..').get_attribute('data-view-locked')==''
             assert page.evaluate("id=>!__testEngine.renderer.gizmos.pickFilter(__testEngine.world.guids.get(id))",child_id)
             assert (project/'scenes/Main.json').read_bytes()==branch_before
-            page.locator('#gamePlay').click();page.locator('#gamePreviewFrame').wait_for()
-            assert not page.evaluate('__testEngine.running');assert page.evaluate("id=>__testEngine.world.guids.get(id).active",child_id)
-            page.locator('#gameStop').click();page.locator('#gamePreviewFrame').wait_for(state='detached');page.wait_for_function('__testEngine.running')
+            url=open_preview(page)
+            assert page.evaluate('__testEngine.running');assert page.evaluate("id=>__testEngine.world.guids.get(id).active",child_id)
+            close_preview(url)
             assert page.evaluate("id=>{const r=__testEngine.renderer,c=__testEngine.world.guids.get(id);return !r.renderFilter(c)&&!r.gizmos.pickFilter(c)}",child_id)
             viewport_command(floor,'contextHide');assert child.locator('..').get_attribute('data-view-hidden') is None and child.locator('..').get_attribute('data-view-locked')==''
             viewport_command(floor,'contextClearView');assert child.locator('..').get_attribute('data-view-locked') is None
@@ -1090,31 +1058,25 @@ with tempfile.TemporaryDirectory() as tmp:
             # Play stages an isolated package. Child execution is covered by the real Worker tests.
             scene_path=project/'scenes/Main.json';authored=scene_path.read_bytes()
             camera_guid=next(k for k,v in saved['entities'].items() if 'camera' in v['components'])
-            assert page.locator('#gameStep').is_disabled()
+            assert page.locator('#gameStep').count()==0
             page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click();page.locator('[name=gameResolution]').select_option('640x360');page.locator('.workspaces [data-layer=viewport]').click()
             page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('360x640');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
-            def preview_state(state):
-                page.evaluate("state=>{const f=document.querySelector('#gamePreviewFrame');dispatchEvent(new MessageEvent('message',{origin:new URL(f.src).origin,source:f.contentWindow,data:{type:'xe-preview-state',state}}));}",state)
-            page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
-            from urllib.parse import urljoin
-            with urllib.request.urlopen(urljoin(frame.get_attribute('src'),'game.json'),timeout=10) as response: manifest=json.load(response)
+            url=open_preview(page)
+            with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response: manifest=json.load(response)
             assert manifest['settings']['resolution']==[360,640] and manifest['version']==2 and 'execution' not in manifest['settings']
-            assert not page.evaluate('__testEngine.running');assert page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
-            preview_state('playing');assert not page.locator('#gamePause').is_disabled();page.locator('#gamePause').click();preview_state('paused');assert not page.locator('#gameStep').is_disabled()
-            page.locator('#gameStep').click();preview_state('paused');page.locator('#gameResume').click();preview_state('playing')
-            page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running')
-            assert scene_path.read_bytes()==authored;assert not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
-            assert not page.locator('#undo').is_disabled();assert page.locator('#gameStop').is_disabled();assert page.locator('#gameStep').is_disabled()
+            assert page.evaluate('__testEngine.running') and not page.locator('#inspector').evaluate("el=>el.closest('#panelatributes').inert")
+            close_preview(url)
+            assert scene_path.read_bytes()==authored;assert not page.locator('#undo').is_disabled()
             assert page.evaluate("id=>__testEngine.world.guids.get(id).name==='Cube'&&__testEngine.world.guids.get(id).transform.position[0]===2",guid)
             page.locator('.workspaces [data-layer=settings]').click();page.locator('#settingsGroups button').get_by_text('Viewport',exact=True).click();page.locator('[name=gameResolution]').select_option('auto');page.locator('.workspaces [data-layer=viewport]').click()
             page.locator('[data-tree-tab=scenes]').click();page.locator('#sceneList [data-project-node]').click();page.locator('[data-project-setting=resolution]').select_option('auto');page.locator('#savingIndicator').wait_for(state='hidden');page.locator('[data-tree-tab=hierarchy]').click()
-            print('Packaged Play: portrait manifest, simulated child state, authoring locked, Stop byte-identical',flush=True)
+            print('Packaged Play: portrait manifest, authoring active, independent close byte-identical',flush=True)
             if os.environ.get('XE_PLAY_STRESS')=='1':
                 before=scene_path.read_bytes();start=__import__('time').monotonic()
                 counts=lambda:page.evaluate('()=>[__testEngine.world.actants.size,__testEngine.world.guids.size,__testEngine.renderer.meshes.size,__testEngine.renderer.materials.size,__testEngine.scripts.records.size]')
                 expected=counts()
                 for i in range(100):
-                    page.locator('#gamePlay').click();frame.wait_for();page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert counts()==expected
+                    close_preview(open_preview(page));assert counts()==expected
                 assert scene_path.read_bytes()==before;print('Packaged Play/Stop stress JSON '+json.dumps({'cycles':100,'counts':expected,'ms':(__import__('time').monotonic()-start)*1000}),flush=True)
             # Component authoring, actual HTTP/disk persistence. Worker gameplay is covered separately.
             def add_gameplay(kind):
@@ -1129,7 +1091,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert page.evaluate("id=>__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
             authored=scene_path.read_bytes();y=page.evaluate('id=>__testEngine.world.guids.get(id).transform.position[1]',guid)
             page.wait_for_timeout(100);assert page.evaluate('id=>__testEngine.world.guids.get(id).transform.position[1]',guid)==y
-            page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
+            close_preview(open_preview(page));assert scene_path.read_bytes()==authored
             assert page.evaluate("id=>__testEngine.world.guids.get(id).transform.position[1]===0&&__testEngine.world.guids.get(id).getComponent('rigidbody').velocity===undefined",guid)
             rb.locator('summary button[data-icon=trash]').click();page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('rigidbody') is None
             add_gameplay('character');assert saved_component('character')['height']==1.8;cc=page.locator('#inspector details[data-section="character"]');speed=cc.locator('label').filter(has_text='speed').filter(has_not_text='jump').locator('input');speed.fill('3');speed.press('Tab');page.locator('#savingIndicator').wait_for(state='hidden');assert saved_component('character')['speed']==3
@@ -1143,7 +1105,7 @@ with tempfile.TemporaryDirectory() as tmp:
             follow.locator('label').filter(has_text='target').locator('button').click();page.locator('#materialDialog').wait_for(state='visible')
             page.locator('#materialFilter').fill(guid);page.locator(f'#materialChoices button[data-id="{guid}"]').click();page.locator('#applyMaterial').click();page.locator('#savingIndicator').wait_for(state='hidden')
             authored=scene_path.read_bytes();config=json.loads(authored)['entities'][camera_guid];assert config['components']['cameraController']['target']==guid and config['components']['cameraController']['mode']=='thirdPerson'
-            page.locator('#gamePlay').click();frame.wait_for();assert not page.evaluate('__testEngine.running');page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running');assert scene_path.read_bytes()==authored
+            close_preview(open_preview(page));assert scene_path.read_bytes()==authored
             assert page.evaluate("([id,p])=>__testEngine.world.guids.get(id).transform.position.every((v,i)=>Math.abs(v-p[i])<.001)",[camera_guid,config['position']])
             follow.locator('label').filter(has_text='mode').locator('select').select_option('wasdFly');page.locator('#savingIndicator').wait_for(state='hidden')
             follow.locator('label').filter(has_text='mode').locator('select').select_option('fixed');page.locator('#savingIndicator').wait_for(state='hidden')
@@ -1529,7 +1491,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert empty_pose!=default_pose and json.loads((project/'scenes/Empty.json').read_text())['editorViewport']==empty_pose
             # No camera in the empty scene: Play must leave editing intact.
             page.locator('#gamePlay').click();page.wait_for_function("document.querySelector('#status').textContent.includes('necesita una cámara')")
-            assert page.evaluate("()=>__testEngine.running&&document.querySelector('#viewport').dataset.game==='editing'")
+            assert page.evaluate("()=>__testEngine.running&&!document.querySelector('#viewport').hasAttribute('data-game')")
             # Both project properties autosave without changing the currently edited scene.
             page.locator('#sceneList [data-project-node]').click();startup=page.locator('#inspector [data-project-setting=startScene]');startup.select_option('Empty.json');page.locator('#savingIndicator').wait_for(state='hidden')
             assert json.loads((project/'Test.xac').read_text())['startScene']=='Empty.json';assert page.evaluate("localStorage.getItem('xeProjectScene')")=='Empty.json'
@@ -1611,11 +1573,11 @@ with tempfile.TemporaryDirectory() as tmp:
             assert script_path.read_bytes()==authored
             # The top-level throw is intentional: preflight must link but never evaluate.
             (project/'assets/Movement.js').write_text('globalThis.__assetExecuted=true; throw Error("unexpected asset execution"); export default class Movement {}')
-            page.locator('#gamePlay').click();frame=page.locator('#gamePreviewFrame');frame.wait_for()
-            assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0&&!__testEngine.running')
-            with urllib.request.urlopen(urljoin(frame.get_attribute('src'),'game.json'),timeout=10) as response: manifest=json.load(response)
+            url=open_preview(page)
+            assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0&&__testEngine.running')
+            with urllib.request.urlopen(urljoin(url,'game.json'),timeout=10) as response: manifest=json.load(response)
             assert script_id in manifest['scripts'] and 'execution' not in manifest['settings']
-            page.locator('#gameStop').click();frame.wait_for(state='detached');page.wait_for_function('__testEngine.running')
+            close_preview(url)
             assert page.evaluate('()=>!window.__assetExecuted&&__testEngine.scripts.records.size===0');assert script_path.read_bytes()==authored;assert not errors
             print('Script DOM: asset never executed in editor, picker, manifest, Undo/Redo, reopen and isolated Play',flush=True)
             # Persistent independent prefab template, real binary HTTP and codec.

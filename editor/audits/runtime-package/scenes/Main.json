@@ -1,0 +1,210 @@
+{
+  "version": 2,
+  "coordinates": "LH-Y-up-Z-forward",
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "root": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+  "entities": {
+    "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d": {
+      "resource_id": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+      "name": "Runtime fixture",
+      "enabled": true,
+      "parent": null,
+      "children": [
+        "e990806e-d168-4f0e-9e9e-5b64bae2ed09",
+        "3fa0d268-2391-4b5b-a93c-acdd9015de94",
+        "12331a88-774b-4118-aeed-c2af2f2854b7",
+        "e9e40e18-8c71-4ea2-8c3c-ff94267deafd"
+      ],
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {}
+    },
+    "e990806e-d168-4f0e-9e9e-5b64bae2ed09": {
+      "resource_id": "e990806e-d168-4f0e-9e9e-5b64bae2ed09",
+      "name": "Game camera",
+      "enabled": true,
+      "parent": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+      "children": [],
+      "position": [
+        0,
+        0,
+        -4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "camera": {
+          "enabled": true
+        }
+      }
+    },
+    "3fa0d268-2391-4b5b-a93c-acdd9015de94": {
+      "resource_id": "3fa0d268-2391-4b5b-a93c-acdd9015de94",
+      "name": "Green cube",
+      "enabled": true,
+      "parent": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+      "children": [],
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "render": {
+          "mesh": "box",
+          "material": "asset-fb01bd21-3e9e-43be-9857-b74a4967525e",
+          "enabled": true
+        }
+      }
+    },
+    "12331a88-774b-4118-aeed-c2af2f2854b7": {
+      "resource_id": "12331a88-774b-4118-aeed-c2af2f2854b7",
+      "name": "Script actor",
+      "enabled": true,
+      "parent": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+      "children": [],
+      "position": [
+        10,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "script": {
+          "asset": "asset-c1e9b0a2-44d8-40d0-9964-3f2c2a12ff40",
+          "enabled": true
+        }
+      }
+    },
+    "e9e40e18-8c71-4ea2-8c3c-ff94267deafd": {
+      "resource_id": "e9e40e18-8c71-4ea2-8c3c-ff94267deafd",
+      "name": "Volumetric test light",
+      "enabled": true,
+      "parent": "a2a45c7e-e229-4bfd-a8ff-f8e5f496064d",
+      "children": [],
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "light": {
+          "enabled": true,
+          "type": "directional",
+          "direction": [
+            0,
+            -1,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "intensity": 0.2,
+          "volumetric": true,
+          "volumetricIntensity": 0.2,
+          "castShadows": false
+        }
+      }
+    }
+  },
+  "settings": {
+    "environment": {
+      "background": {
+        "type": "solid",
+        "color": [
+          1,
+          0,
+          0,
+          1
+        ]
+      },
+      "lighting": {
+        "mode": "ambient"
+      }
+    },
+    "rendering": {
+      "tonemap": "none"
+    },
+    "shadows": {
+      "enabled": false
+    }
+  },
+  "assets": [
+    {
+      "id": "asset-c1e9b0a2-44d8-40d0-9964-3f2c2a12ff40",
+      "path": "Motion.js"
+    },
+    {
+      "id": "asset-fb01bd21-3e9e-43be-9857-b74a4967525e",
+      "path": "Green.mat",
+      "document": {
+        "version": 1,
+        "baseColor": [
+          0,
+          1,
+          0,
+          1
+        ],
+        "roughness": 0.65,
+        "metallic": 0,
+        "unlit": true
+      }
+    }
+  ]
+}

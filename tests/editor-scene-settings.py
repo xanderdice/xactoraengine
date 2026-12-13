@@ -24,6 +24,8 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':800,'height':900})
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content('<style>'+css+'</style><script type="importmap">'+json.dumps({'imports':modules})+'</script><form id="inspector"></form>');page.evaluate(script,entries)
+    order=page.locator('#inspector > details.component:first-of-type > .component-body > details.component > summary').all_text_contents()
+    assert order[:3]==['background','lighting','shadows'],order
     picker=page.locator('#inspector input[type=color]');assert picker.count()==3
     assert picker.first.input_value()=='#ffbc59'
     picker.first.evaluate("e=>{e.value='#ff0059';e.dispatchEvent(new Event('change',{bubbles:true}))}")
@@ -49,8 +51,8 @@ with sync_playwright() as p:
     assert page.evaluate('window.changes.at(-1).value')==123
     quality.select_option('global');assert weather.locator('input[type=number]').count()==0
     lighting=page.locator('details.component').filter(has=page.locator('summary',has_text=re.compile('^lighting$'))).last
-    lighting.locator('select').nth(1).select_option('manual')
-    lighting.locator('select').nth(2).select_option('128');assert page.evaluate('window.changes.at(-1).value')==128
+    lighting.locator('label').filter(has=page.get_by_text('qualityPreset',exact=True)).locator('select').select_option('manual')
+    lighting.locator('label').filter(has=page.get_by_text('cubeSize',exact=True)).locator('select').select_option('128');assert page.evaluate('window.changes.at(-1)')=={'path':['environment','lighting','cubeSize'],'value':128}
     shadows=page.locator('details.component').filter(has=page.locator('summary',has_text=re.compile('^shadows$'))).last
     shadows.locator('select').first.select_option('manual');shadows.locator('select').nth(1).select_option('2048')
     assert page.evaluate('window.changes.at(-1).path')==['shadows','resolution']
@@ -73,14 +75,14 @@ with sync_playwright() as p:
     assert page.locator('[data-project-setting=quality] option').evaluate_all('es=>es.map(e=>e.value)')==['performance','balanced','realistic','auto','manual']
     page.locator('[data-project-setting=fps]').fill('45');page.locator('[data-project-setting=fps]').press('Tab');assert page.evaluate('projectChanges.at(-1)')=={'key':'fps','value':45}
     page.evaluate('''async ([editor,core])=>{const {renderSceneSettings}=await import(editor),{sceneSettings}=await import(core);window.cubeChanges=[];window.cubeCreated=null;let i=0;const ids=Array.from({length:6},(_,n)=>'asset-00000000-0000-0000-0000-000000000b0'+n);renderSceneSettings(document.querySelector('#inspector'),'Cube',sceneSettings({}),(path,value)=>cubeChanges.push({path,value}),async()=>[],null,{choose:cb=>{const n=i++;cb(ids[n],['right','left','up','down','front','back'][n]+'.png');},create:async(name,faces)=>{window.cubeCreated={name,faces:{...faces}};return {id:'asset-00000000-0000-0000-0000-000000000c00'};}});}''',entries)
-    page.get_by_role('button',name=re.compile(r'Crear cubemap|Create cubemap')).click()
-    apply=page.get_by_role('button',name=re.compile(r'Crear y aplicar cubemap|Create and apply cubemap'))
+    bg.get_by_role('button',name=re.compile(r'Crear cubemap|Create cubemap')).click()
+    apply=bg.get_by_role('button',name=re.compile(r'Crear y aplicar cubemap|Create and apply cubemap'))
     assert apply.is_disabled()
     for i in range(6):
-        page.locator('button').filter(has_text=re.compile(r'Elegir imagen|Choose image')).first.click()
+        bg.locator('button').filter(has_text=re.compile(r'Elegir imagen|Choose image')).first.click()
         assert apply.is_disabled()==(i<5)
     apply.click();page.wait_for_function('window.cubeChanges.length===1')
     assert page.evaluate('Object.keys(cubeCreated.faces)')==['right','left','up','down','front','back']
     change=page.evaluate('cubeChanges[0]');assert change['path']==['environment','background'] and change['value']['type']=='hdr' and change['value']['asset'].endswith('c00')
     assert not errors,errors
-    print(json.dumps({'passed':True,'paletteCount':3,'hdrAtomic':True,'widths':[180,220,320,460],'hdrAlphaPreserved':True,'cubeAtomic':True}));browser.close()
+    print(json.dumps({'passed':True,'paletteCount':3,'hdrAtomic':True,'widths':[180,220,320,460],'hdrAlphaPreserved':True,'cubeAtomic':True,'environmentOrder':order}));browser.close()

@@ -13,7 +13,7 @@ El núcleo .184 permanece congelado. Editor y herramientas consumen los codecs y
 
 > Contrato espacial vigente desde 0.9.2: `COORDINATES.md`. Mundo LH como Unity; vista GPU privada -Z; importación GLB y audio convierten solo en sus fronteras.
 
-> Registro histórico incremental. Para responsabilidades, ABI actual y reglas obligatorias de la 0.8.1, consultar `STABILITY_081.md` y `CODING_RULES.md`. Los estados iniciales de 0.0.5 de abajo no describen el runtime actual.
+> Registro histórico incremental. Para responsabilidades, ABI actual y reglas obligatorias de la 0.8.1, consultar `STABILITY_081.md` como registro histórico. Las reglas vigentes están exclusivamente en `../AGENTS.md`; `CODING_RULES.md` se retiró el 11/12/2026. Los estados iniciales de 0.0.5 de abajo no describen el runtime actual.
 
 # Arquitectura de 0.0.5
 

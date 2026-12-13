@@ -1,5 +1,8 @@
 # 0.9.214 — Low-End Certification Alignment
 
+> Registro histórico, no contrato actual. Reglas vigentes: únicamente `../AGENTS.md`; `CODING_RULES.md` fue retirado. Desde .255 Play es exclusivamente independiente; ver `CONTINUITY_09255.md`.
+
+
 - Un módulo src modificado: FrameDiagnostics, modo diferido opcional para LoAF del import audit. 114 módulos src, 1,294,998→1,295,659 bytes raw (+661), gzip9 408,673→408,869 (+196). Sin cambios al Clock, física, protocolos, renderer o presupuestos. No nuevo Worker, dependencia o loop. Buffer browser bounded, atribución no garantiza cobertura completa.
 - Gate autorizado por política, validador Best-Effort único compartido y continuidad histórica explícita. Soak recrea targets existentes antes de baseline, no excluye recursos. GPU nativa pendiente. Ver CONTINUITY_09214.md.
 

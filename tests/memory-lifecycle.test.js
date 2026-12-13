@@ -287,3 +287,19 @@ test('LOD activity counts pending jobs on completion, failed transfer and close'
         const worker=jobs.worker,rejection=assert.rejects(second,/LOD worker cerrado/);jobs.close();await rejection;assert.equal(jobs.active,0);assert.equal(worker.terminated,true);
     }finally{jobs.close();if(previous===undefined)delete globalThis.Worker;else globalThis.Worker=previous;}
 });
+
+test('production file streaming admits the same GLB importer without whole-source reservation',async t=>{
+ const {createServer}=await import('node:http'),{mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{serveFile}=await import('../tools/media-stream.js'),{loadGLB}=await import('../src/assets/glb.js');
+ const {out,image}=rangedFixture(1048576),dir=await mkdtemp(join(tmpdir(),'xe-file-range-')),file=join(dir,'fixture.glb');await writeFile(file,out);
+ const server=createServer((req,res)=>serveFile(req,res,file,{'Content-Type':'model/gltf-binary'}).catch(error=>res.destroy(error)));
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url=new URL(`http://127.0.0.1:${server.address().port}/fixture.glb`);
+ t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});});
+ const a=await rangeEngine(image),b=await rangeEngine(image),baseline=await loadGLB(a.engine,out,{autoLOD:false}),candidate=await loadGLB(b.engine,url,{autoLOD:false});
+ try{
+  assert.deepEqual(candidate.meshes,baseline.meshes);assert.deepEqual(candidate.materials,baseline.materials);assert.equal(candidate.importPerformance.input.mode,'http-ranges');assert.equal(candidate.importPerformance.input.peakInputReserved,image.length);assert.ok(baseline.importPerformance.input.peakInputReserved>2*image.length);assert.equal(b.policy.pendingImportBytes,0);assert.equal(b.policy.pendingDecodedBytes,0);
+  const head=await fetch(url,{method:'HEAD'});assert.equal(Number(head.headers.get('content-length')),out.length);const tag=head.headers.get('etag');
+  const suffix=await fetch(url,{headers:{Range:'bytes=-16','If-Range':tag}});assert.equal(suffix.status,206);assert.deepEqual(new Uint8Array(await suffix.arrayBuffer()),out.slice(-16));
+  const invalid=await fetch(url,{headers:{Range:'bytes=999999999-'}});assert.equal(invalid.status,416);
+  const fallback=await fetch(url,{headers:{Range:'bytes=0-11','If-Range':'"stale"'}});assert.equal(fallback.status,200);assert.deepEqual(new Uint8Array(await fallback.arrayBuffer()),out);
+ }finally{baseline.destroy();candidate.destroy();}
+});

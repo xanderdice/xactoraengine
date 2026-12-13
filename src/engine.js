@@ -34,6 +34,7 @@ export { serializeScene, instantiateScene, createWorkerScenePresentation, sceneN
 import { inspectBakeLights, captureBakeDependencies, validateBakeDependencies } from './renderer/mobility.js';
 import { inspectBakeCoverage } from './renderer/material-policy.js';
 import { FrameDiagnostics } from './core/frame-diagnostics.js';
+import {preparePresentation,submitPresentation,updateUnscaledSystems,needsPresentationRetirement} from './core/frame-presentation.js';
 const BAKE_METHODS=Object.freeze(['normal','raytracing','pathtracing']);
 const BAKE_QUALITIES=Object.freeze(['preview','balanced','high','production']);
 import { openGPU } from './gpu/resources.js';
@@ -258,7 +259,7 @@ export class xactoraengine {
         if(!globalThis.document?.hidden)diagnostics?.start();
         let previousRender=null,gameMs=0;
         const unscaledTick=real=>{
-            const t=performance.now();for(const f of this.unscaledSystems)f(real);gameMs+=performance.now()-t;
+            const t=performance.now();updateUnscaledSystems(this,real);gameMs+=performance.now()-t;
             const cpu=this.renderer.cpuProfiler;if(cpu?.enabled&&!this.quality.suspended)cpu.gameMark('frameSystems',t);
         };
         this.renderer.cpuProfiler?.clearGame();
@@ -273,9 +274,8 @@ export class xactoraengine {
                 if(!cpu&&profile?.enabled)profile.clearGame();
                 diagnostics?.begin(now,start);let audioUpdated=false;
                 const present=()=>this.clock.tick(now,()=>{},(dt,alpha,gameDt,timing)=>{
-                    if(this._activeGLBImports?.size)for(const work of this._activeGLBImports)work.observeFrame(timing.unscaledDeltaTime);
                     const t=performance.now();let stage=t;
-                    for(const f of this.frameSystems)f(dt,alpha,timing.unscaledDeltaTime,timing);
+                    preparePresentation(this,timing);
                     if(cpu)stage=cpu.gameMark('frameSystems',stage);
                     const preset=this.animation.preset;
                     if(this.quality.enabled&&!this.quality.suspended&&!globalThis.document?.hidden&&this.quality.policy.level>=3)this.animation.preset='performance';
@@ -286,15 +286,11 @@ export class xactoraengine {
                     this.updateStreaming();if(diagnostics)diagnostics.streaming(performance.now()-streamingStart);if(cpu)stage=cpu.gameMark('streaming',stage);
                     this.audio.update();audioUpdated=true;if(cpu)cpu.gameMark('audio',stage);gameMs+=performance.now()-t;
                     if(this.camera?.active&&this.camera.getComponent('camera')?.enabled){
-                        this.frameTimeMs=previousRender===null?null:now-previousRender;previousRender=now;
-                        this.cpuGameMs=gameMs;gameMs=0;const serial=this.renderer.renderSerial;
-                        this.quality.render(this.camera,{now:performance.now(),frameTimeMs:this.frameTimeMs,cpuGameMs:this.cpuGameMs,fps:this.clock.fps,timing,hidden:false});
-                        if(this.renderer.renderSerial!==serial)this.trackFrameSubmission();
-                        if(cpu&&(this.quality.suspended||!cpu.record(this.renderer.renderSerial,this.frameTimeMs,this.cpuGameMs,this.renderer.stats,this.renderer.batches.size,timing,this.clock.fps)))cpu.clearGame();
-                        diagnostics?.rendered(this.camera,this.clock.fps,this.renderer.stats,this.renderer.renderSerial);this.frameCount++;
+                        const frameTimeMs=previousRender===null?null:now-previousRender;
+                        if(submitPresentation(this,this.camera,timing,performance.now(),frameTimeMs,gameMs)){previousRender=now;gameMs=0;}
                     }
                 },{onTick:this.unscaledSystems.size?unscaledTick:undefined,canPresent:()=>this.canSubmitFrame()});
-                if(this.visualStreaming?.enabled||this.staticStreaming?.sources?.size)this.renderer.resources.deferReleases(present,error=>{this.stop();this.onError(error);});else present();
+                if(needsPresentationRetirement(this))this.renderer.resources.deferReleases(present,error=>{this.stop();this.onError(error);});else present();
                 if(!audioUpdated&&(this.audio.needsUpdate??!!this.audio.context)){const t=performance.now();this.audio.update();gameMs+=performance.now()-t;if(cpu)cpu.gameMark('audio',t);}
                 diagnostics?.end(performance.now());
             }catch(error){this.stop();this.onError(error);return;}
@@ -337,6 +333,7 @@ export class xactoraengine {
         // Publish the stopped state and cancel the frame before callbacks that
         // can fail while releasing a Worker projection or an audio command.
         this.running = false;
+        this.renderer?.environment?.pauseVideos?.();
         if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
         this.frameDiagnostics?.stop();
         globalThis.document?.removeEventListener?.('visibilitychange',this._visibilityReset);

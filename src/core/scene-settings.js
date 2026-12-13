@@ -37,16 +37,28 @@ export function sceneSettings(input={}){
         const {shadows,...rendering}=input.rendering;if(typeof shadows!=='boolean')throw Error('Invalid legacy shadow setting');
         input={...input,rendering,shadows:input.shadows??{enabled:shadows}};
     }
+    const env=input?.environment;
+    if(plain(env?.background)&&Object.hasOwn(env.background,'videoUpdateHz')){
+        const {videoUpdateHz,...background}=env.background;
+        if(!plain(env)||Object.hasOwn(env,'lighting')&&!plain(env.lighting)||!fieldValid(lightingFields.videoUpdateHz,videoUpdateHz))throw Error('Invalid legacy video update frequency');
+        input={...input,environment:{...env,background,lighting:{videoUpdateHz,...env.lighting}}};
+    }
     const out=read(sceneSettingsSchema,input,'settings');
     if(out.rendering.autoExposure.max<out.rendering.autoExposure.min)throw Error('Invalid auto exposure interval');
     if(out.environment.fog.end<=out.environment.fog.start)throw Error('Invalid fog interval');
     if(out.environment.background.type==='procedural'&&out.environment.background.asset)throw Error('Procedural background cannot use an HDR asset');
-    if(out.environment.background.type==='hdr'&&!out.environment.background.asset)throw Error('HDR background requires an asset');
+    if(['hdr','video'].includes(out.environment.background.type)&&!out.environment.background.asset)throw Error('HDR background requires an asset');
+    const l=out.environment.lighting;
+    if(l.source==='asset'&&!l.asset)throw Error('Independent IBL requires an asset');
+    if(l.source!=='asset'&&l.asset)throw Error('Unexpected independent IBL asset');
     return out;
 }
 export function validateSceneSettingsAssets(settings,assets){
     const id=settings.environment.background.asset;
     if(id&&assets?.get(id)?.kind!=='environmentHDR')throw Error('Missing HDR environment asset '+id);
+    if(id&&settings.environment.background.type!=='solid'&&((settings.environment.background.type==='video')!==(assets.get(id).videoSource!==undefined)))throw Error('Environment source type mismatch');
+    const lighting=settings.environment.lighting.asset;
+    if(lighting&&(assets?.get(lighting)?.kind!=='environmentHDR'||assets.get(lighting).videoSource!==undefined))throw Error('Independent IBL requires a static environment asset');
 }
 // Main owns GPU settings; the headless Worker only consumes physics.
 export function applySceneSettings(engine,input={},assets=new Map()){

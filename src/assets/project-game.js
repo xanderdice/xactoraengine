@@ -1,5 +1,7 @@
+import {isEnvironmentVideoAsset} from './environment-document.js';
 import {adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
 import {sceneSettings} from '../core/scene-settings.js';
+import {cameraViewTarget} from '../core/camera.js';
 import {readTextureBytes} from './texture-transfer.js';
 import { xactoraengine } from '../engine.js';
 import { ProjectResources, createBuiltinAssets, hudImage } from './project-resources.js';
@@ -60,9 +62,11 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     if(engine.quality){engine.renderer.resolutionScale=runtimeFieldValue(settings,'resolutionScale');engine.quality.configure({enabled:runtimeFieldValue(settings,'adaptiveQuality'),targetFPS:adaptiveTargetFPS(settings.fps),adaptResolution:runtimeFieldValue(settings,'adaptResolution'),adaptShadows:runtimeFieldValue(settings,'adaptShadows'),adaptLOD:runtimeFieldValue(settings,'adaptLOD'),adaptPost:runtimeFieldValue(settings,'adaptPost'),minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),lightStart:(engine.quality.policy?.level??0)>=3});}
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
-    async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false}={}){
+    async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false,seekableGLB=false}={}){
         if(!Object.hasOwn(manifest.assets,id))throw Error('Unknown packaged asset: '+id);
         const path=manifest.assets[id];
+        if(seekableGLB&&/\.glb$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
+        if(streamHDR&&isEnvironmentVideoAsset(path))return {path,videoURL:new URL(safePath('assets/'+path),base).href};
         if(streamHDR&&/\.hdr$/i.test(path)){
             const response=await fetch(new URL(safePath('assets/'+path),base),{signal});
             if(!response.ok||!response.body){await response.body?.cancel();throw Error('HDR HTTP '+response.status);}
@@ -84,6 +88,32 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     }
     function isRunning(){return !!worker?.running;}
     async function pause(){if(worker?.running)await worker.pause();}
+    // The simulation acknowledgement alone does not establish presentation.
+    // Only a successful submission from this scene and its GPU fence can do so.
+    function presentation(){
+        const r=engine.renderer,camera=worker?.camera,c=camera?.getComponent('camera'),matrix=camera?.transform.update(),stats=r.stats;
+        return {submitted:worker?.submitted??0,camera:camera?.guid??null,running:isRunning(),canvas:[canvas.width??null,canvas.height??null],render:[r.width??null,r.height??null],pipeline:engine.framePipelineReport?.()??null,
+            cameraView:camera&&matrix?{name:camera.name,active:camera.active,enabled:c?.enabled??null,eye:Array.from(matrix.subarray(12,15)),target:Array.from(cameraViewTarget(camera,matrix)),fov:c?.fov??60,near:c?.near??.1,far:c?.far??1000}:null,
+            renderState:{serial:r.renderSerial??null,actants:engine.world.actants.size,instances:stats?.instances??null,drawCalls:stats?.drawCalls??null,postFlags:stats?.postFlags??null,tonemap:r.tonemap??null,clearColor:r.clearColor?Array.from(r.clearColor):null,skyVisible:r.environment?.skyVisible??null,iblEnabled:r.environment?.enabled??null,localLights:stats?.localLights??null,ambient:r.environment?.ambient?{color:Array.from(r.environment.ambient.color),intensity:r.environment.ambient.intensity}:null}};
+    }
+    async function waitForPresentation({after=0,timeoutMs=15000,signal}={}){
+        if(!Number.isSafeInteger(after)||after<0||!Number.isFinite(timeoutMs)||timeoutMs<=0)throw Error('Invalid presentation wait');
+        const session=requireWorker(),queue=engine.device?.queue;
+        if(typeof queue?.onSubmittedWorkDone!=='function')throw Error('WebGPU presentation fence unavailable');
+        const abort=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
+        const check=()=>{abort.throwIfAborted();if(requireWorker()!==session)throw Error('Scene changed before presentation');};
+        // Bounded, startup-only wait; no ongoing polling or extra game Clock.
+        try{
+            while(session.submitted<=after){check();await new Promise(resolve=>setTimeout(resolve,50));}
+            check();
+            await new Promise((resolve,reject)=>{
+                const cancel=()=>reject(abort.reason);abort.addEventListener('abort',cancel,{once:true});
+                queue.onSubmittedWorkDone().then(resolve,reject).finally(()=>abort.removeEventListener('abort',cancel));
+                if(abort.aborted)cancel();
+            });
+            check();return presentation();
+        }catch(error){throw new Error('Game presentation not confirmed: '+(error.message??error)+' · '+JSON.stringify(presentation()),{cause:error});}
+    }
     function requireWorker(){if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');if(!worker||worker.closed)throw Error('No worker scene loaded');return worker;}
     async function play(){await requireWorker().resume();}
     async function step(){return requireWorker().step();}
@@ -178,7 +208,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
             }
         }
         await load(manifest.startScene);
-        return {engine,manifest,load,dispose,play,pause,step,get running(){return isRunning();},
+        return {engine,manifest,load,dispose,play,pause,step,presentation,waitForPresentation,get running(){return isRunning();},
             get inspectorTargets(){return worker&&!worker.closed&&!pending&&!disposed?worker.client.targets.map(({guid,name})=>({guid,name})):[];},
             inspectActant(guid){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.inspectActant(guid);},
             editActant(guid,patch){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.editActant(guid,patch);},

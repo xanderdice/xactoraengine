@@ -58,6 +58,24 @@ async function packageHarness(t,packagePath){
     const open=allowProjectScripts=>openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>engine,allowProjectScripts});
     return {engine,open,get session(){return session;}};
 }
+test('native packaged-runtime fixture is admitted by the actual runtime and moves its script actor',async t=>{
+    const {fileURLToPath}=await import('node:url');
+    const h=await packageHarness(t,fileURLToPath(new URL('../editor/audits/runtime-package/',import.meta.url)));
+    // GPU allocations are simulated; scene validation and simulation use the real runtime.
+    const game=await h.open(true);
+    try{
+        const actor=game.inspectorTargets.find(a=>a.name==='Script actor');assert.ok(actor);
+        assert.ok(game.inspectorTargets.some(a=>a.name==='Green cube'));
+        assert.equal(h.session.camera.name,'Game camera');
+        const report=game.presentation();assert.equal(report.camera,h.session.camera.guid);assert.deepEqual(report.cameraView.eye,[0,0,-4]);assert.ok(report.cameraView.target[2]>-4);assert.equal(report.renderState.actants,h.engine.world.actants.size);
+        const before=(await game.inspectActant(actor.guid)).actant.transform.position[0];
+        await game.step();
+        const after=(await game.inspectActant(actor.guid)).actant.transform.position[0];
+        assert.ok(after>before,`${before} -> ${after}`);
+    }finally{await game.dispose();await h.engine.audio.dispose();}
+    assert.equal(h.engine.world.actants.size,1);
+});
+
 test('standalone package loads and transitions 100 times, rejects invalid scene and disposes',async t=>{
     const {call,settings}=await fixture(t),result=await call('gameExport',settings);
     const h=await packageHarness(t,result.path),{engine}=h,game=await h.open(false);
@@ -137,7 +155,7 @@ test('preview uses the export package on a separate read-only origin; stop remov
     const preview=await previewCall('gamePreview',{...settings,trustedScripts:true,settings:{...settings.settings}});
     await assert.rejects(previewCall('gamePreview',{...settings,trustedScripts:true}),/vista previa anterior/);
     assert.notEqual(new URL(preview.url).origin,service.previewOrigins[0]);
-    const home=await fetch(preview.url);assert.equal(home.status,200);assert.match(home.headers.get('content-security-policy'),/connect-src 'self'/);assert.match(home.headers.get('content-security-policy'),/frame-ancestors http:\/\/127\.0\.0\.1:8918/);assert.equal(home.headers.get('cross-origin-resource-policy'),'cross-origin');assert.match(await home.text(),/game\.js/);
+    const home=await fetch(preview.url);assert.equal(home.status,200);assert.match(home.headers.get('content-security-policy'),/connect-src 'self'/);assert.match(home.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.equal(home.headers.get('cross-origin-resource-policy'),'same-origin');assert.match(await home.text(),/game\.js/);
     const manifest=await (await fetch(new URL('game.json',preview.url))).json();assert.deepEqual(manifest.scripts,[script.id]);assert.equal(Object.hasOwn(manifest.settings,'execution'),false);assert.match(await (await fetch(new URL('game-scripts.js',preview.url))).text(),/registerSimulationScripts/);
     const module=await fetch(new URL('src/engine.js',preview.url));assert.equal(module.status,200);assert.equal(module.headers.get('cross-origin-resource-policy'),'same-origin');assert.deepEqual(Buffer.from(await module.arrayBuffer()),await readFile(new URL('../src/engine.js',import.meta.url)));
     for(const path of ['__editor/project','AGENTS.md','../README.md','assets/%2e%2e%2f%2e%2e%2fREADME.md'])assert.equal((await fetch(new URL(path,preview.url))).status,404);
@@ -372,4 +390,16 @@ test('project runtime settings persist independently and are inherited by packag
     const result=await call('gameExport',{name:'ProjectDefaults',startScene:'Main.json',scenes:['Main.json']});
     assert.deepEqual(JSON.parse(await readFile(join(result.path,'game.json'))).settings,saved.gameSettings);
     assert.deepEqual(JSON.parse(await readFile(join(p.path,'Game.xac'))).gameSettings,saved.gameSettings);
+});
+
+test('signed editor and independent package expose the same GLB through conditional ranges',async t=>{
+ const {createServer}=await import('node:http'),{loadGLBAnimationClips}=await import('../src/assets/glb-data.js');
+ const base=await mkdtemp(join(tmpdir(),'xe-seekable-'));t.after(()=>rm(base,{recursive:true,force:true}));
+ const service=new EditorProjects(base),doc=scene('Main'),p=await service.run('create',{base,name:'Seekable',document:doc});const call=(op,data={})=>service.run(op,{project:p.path,...data});
+ const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));const model=await call('assetImport',{name:'Robot.glb',base64:bytes.toString('base64')});
+ const input=await call('assetRead',{id:model.id,maxBytes:bytes.length,seekableGLB:true});assert.equal(typeof input.assetURL,'string');assert.equal(input.bytes,undefined);assert.equal(input.base64,undefined);
+ const server=createServer((req,res)=>service.serveAsset(req,res,new URL(req.url,'http://localhost')).catch(()=>{if(!res.headersSent)res.writeHead(404);res.end();}));await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;service.previewOrigins=[origin];t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+ const url=new URL(input.assetURL,origin);assert.equal((await fetch(url)).status,404);const response=await fetch(url,{headers:{'Sec-Fetch-Site':'same-origin',Range:'bytes=0-11'}});assert.equal(response.status,206);assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes.subarray(0,12));
+ doc.entities[doc.root].model={asset:model.id};await call('sceneSave',{name:'Main.json',document:doc});const preview=await call('gamePreview',{startScene:'Main.json',scenes:['Main.json']});
+ try{const manifest=await (await fetch(new URL('game.json',preview.url))).json(),path=manifest.assets[model.id];assert.ok(path);const actual=new URL('assets/'+path,preview.url);const probe=await fetch(actual,{headers:{Range:'bytes=0-11'}});assert.equal(probe.status,206);assert.deepEqual(Buffer.from(await probe.arrayBuffer()),bytes.subarray(0,12));assert.deepEqual(await loadGLBAnimationClips(actual),await loadGLBAnimationClips(bytes));}finally{await call('gamePreviewClose',{id:preview.id});}
 });

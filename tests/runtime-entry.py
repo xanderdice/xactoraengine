@@ -107,7 +107,7 @@ with sync_playwright() as p:
             const {ResourcePolicy}=await import('@project/src/gpu/resource-policy.js');
             const resources={bytes:0,optionalLODBytes:0};
             e.device={features:new Set()};e.quality={configure(o){Object.assign(this,o);},report(){return {enabled:this.enabled};}};
-            e.renderer={canvas,resourcePolicy:new ResourcePolicy(resources,options.memoryHint),textureManager:{budgetBytes:96*1048576},resolutionScale:1,setCanvasResolution(w,h){this.canvasResolution=[w,h];},resize(){[canvas.width,canvas.height]=this.canvasResolution;this.width=canvas.width;this.height=canvas.height;},createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
+            e.renderer={canvas,environment:{ambient:{}},resourcePolicy:new ResourcePolicy(resources,options.memoryHint),textureManager:{budgetBytes:96*1048576},resolutionScale:1,setCanvasResolution(w,h){this.canvasResolution=[w,h];},resize(){[canvas.width,canvas.height]=this.canvasResolution;this.width=canvas.width;this.height=canvas.height;},createMesh:()=>({}),createMaterial:()=>({}),skinning:{createAsset:()=>({}),createMesh:()=>({})}};
             e.stop=()=>{e.running=false;};e.dispose=()=>{e.scripts.dispose();return Promise.resolve()};
             window.labEngine=e;return e;
         };
@@ -161,10 +161,12 @@ with sync_playwright() as p:
     page=browser.new_page();errors=[];page.on('pageerror',lambda error:errors.append(str(error)))
     html=(root/'tools/game-export/index.html').read_text()
     code=(root/'tools/game-export/game.js').read_text()
-    code=code.replace("import { openProjectGame } from './src/assets/project-game.js';",'''async function openProjectGame(){
-        let running=false;const state={fixedFrame:7,actant:{guid:'editable',name:'Box',enabled:true,active:true,editable:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:{render:{mesh:'box'}}}};
-        return {manifest:{name:'Preview test',scenes:['Main'],startScene:'Main',settings:{},hud:[]},engine:{world:{components:new Map()},audio:{},input:{}},get running(){return running;},play:async()=>{running=true},pause:async()=>{running=false},dispose:async()=>{},inspectorTargets:[{guid:'editable',name:'Box'},{guid:'readonly',name:'Rig'}],inspectActant:async guid=>guid==='editable'?state:{fixedFrame:7,actant:{...state.actant,guid,editable:false}},editActant:async(guid,patch)=>{window.lastPatch=patch;state.actant.enabled=patch.enabled;Object.assign(state.actant.transform,patch);return state;}};
-    }''').replace("import { mountGameHUD } from './src/core/game-ui.js';",'const mountGameHUD=()=>{};')
+    dynamic_import="const [{openProjectGame},{mountGameHUD}]=await Promise.all([import('./src/assets/project-game.js'),import('./src/core/game-ui.js')]);"
+    assert dynamic_import in code
+    code=code.replace(dynamic_import,'''const mountGameHUD=()=>{};async function openProjectGame(){
+        let running=false,submitted=0;const state={fixedFrame:7,actant:{guid:'editable',name:'Box',enabled:true,active:true,editable:true,transform:{position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]},components:{render:{mesh:'box'}}}};
+        return {manifest:{name:'Preview test',scenes:['Main'],startScene:'Main',settings:{},hud:[]},engine:{world:{components:new Map()},audio:{},input:{},renderer:{resourcePolicy:{plan:{profile:'balanced'}},shadows:{views:[]}},quality:{report:()=>({effectiveScale:1})}},get running(){return running;},presentation:()=>({submitted}),waitForPresentation:async()=>({submitted:++submitted}),play:async()=>{running=true},pause:async()=>{running=false},dispose:async()=>{},inspectorTargets:[{guid:'editable',name:'Box'},{guid:'readonly',name:'Rig'}],inspectActant:async guid=>guid==='editable'?state:{fixedFrame:7,actant:{...state.actant,guid,editable:false}},editActant:async(guid,patch)=>{window.lastPatch=patch;state.actant.enabled=patch.enabled;Object.assign(state.actant.transform,patch);return state;}};
+    }''')
     # Browser navigation is restricted; run the real form/module in the test document.
     code=code.replace('location.search',"'?preview=1'").replace('import.meta.url',"'https://preview.invalid/game.js'")
     page.set_content(html.replace('<script type="module" src="game.js"></script>',''))
@@ -179,26 +181,6 @@ with sync_playwright() as p:
     page.click('#runtimeClose');assert not page.locator('#runtimeInspector').is_visible()
     assert not errors,errors
     print('Preview runtime inspector: pause guard, selection, edited TRS and read-only state passed (session double).')
-    # Embedded Play uses only the host toolbar. Exercise its origin/source
-    # guard with the real child module and an isolated test frame.
-    page.set_content('<iframe id="embedded"></iframe>')
-    child=page.frame_locator('#embedded')
-    frame=page.frames[-1]
-    embedded_html=html.replace('<link rel="stylesheet" href="game.css">','<style>'+(root/'tools/game-export/game.css').read_text()+'</style>').replace('<script type="module" src="game.js"></script>','')
-    frame.set_content(embedded_html)
-    frame.evaluate("Object.defineProperty(document,'referrer',{value:'https://editor.invalid/'})")
-    frame.add_script_tag(content=code.replace("'?preview=1'","'?preview=1&embedded=1'"),type='module')
-    frame.wait_for_function("!document.querySelector('#pause').disabled")
-    assert not child.locator('nav').is_visible() and not child.locator('#status').is_visible()
-    assert frame.evaluate("document.body.hasAttribute('data-embedded')")
-    def command(origin,cmd):
-        frame.evaluate("([origin,command])=>dispatchEvent(new MessageEvent('message',{origin,source:parent,data:{type:'xe-preview-command',command}}))",[origin,cmd])
-    command('https://wrong.invalid','pause');assert child.locator('#inspect').is_disabled()
-    command('https://editor.invalid','pause');frame.wait_for_function("!document.querySelector('#inspect').disabled")
-    command('https://wrong.invalid','inspect');assert not child.locator('#runtimeInspector').is_visible()
-    command('https://editor.invalid','inspect');child.locator('#runtimeInspector').wait_for();frame.wait_for_function("!document.querySelector('#runtimeApply').disabled")
-    child.locator('#runtimeClose').click();command('https://editor.invalid','play');frame.wait_for_function("!document.querySelector('#pause').disabled")
-    assert not child.locator('nav').is_visible() and not child.locator('#runtimeInspector').is_visible()
-    assert not errors,errors
-    print('Embedded Play: child controls hidden, host pause/resume/inspector commands and origin guard passed (session double).')
+    assert page.locator('nav').is_visible() and page.locator('#status').is_visible()
+    print('Independent runtime: controls owned by game window, no host delegation.')
     browser.close()

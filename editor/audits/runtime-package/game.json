@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "name": "RuntimeFixture",
+  "startScene": "Main.json",
+  "scenes": [
+    "Main.json"
+  ],
+  "assets": {
+    "asset-c1e9b0a2-44d8-40d0-9964-3f2c2a12ff40": "Motion.js",
+    "asset-fb01bd21-3e9e-43be-9857-b74a4967525e": "Green.mat"
+  },
+  "modelLinks": {},
+  "settings": {
+    "quality": "performance",
+    "fps": 30,
+    "resolution": [
+      320,
+      180
+    ],
+    "touch": true,
+    "adaptiveQuality": false
+  },
+  "hud": [],
+  "touchLayout": {
+    "moveEnd": 0.5,
+    "jumpStart": 0.75,
+    "jumpTop": 0.75,
+    "radius": 64
+  },
+  "scripts": [
+    "asset-c1e9b0a2-44d8-40d0-9964-3f2c2a12ff40"
+  ]
+}

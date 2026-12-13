@@ -128,7 +128,7 @@ export function completeAuditPassed(report){
     const passed=key=>report[key]?.passed===true;
     const feasible=key=>report[key]?.status==='not-admitted'||(report[key]?.status==='completed'&&passed(key));
     return report.mode==='complete'&&!report.error&&!report.restoreError&&
-        ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle'].every(passed)&&
+        ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle','packagedRuntime'].every(passed)&&
         report.gpu?.status==='completed'&&feasible('adaptivePhysics')&&feasible('physicsIslands')&&
         (passed('localTextureGLB')||report.localTextureGLB?.status==='not-selected');
 }

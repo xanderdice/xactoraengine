@@ -108,6 +108,7 @@ export class PostProcessing {
   const useLut=active&&this.lut.enabled&&this.lut.intensity>0;const lut=this.available?this.lut.prepare(useLut):null;
   const now=performance.now(),reset=adapt&&(this.lastAdaptTime===null||this.lastAdaptCamera!==camera);
   const dt=adapt?(timing?timing.deltaTime:(reset?1/60:clamp((now-this.lastAdaptTime)/1000,0,.1))):0;
+  if(!Number.isFinite(dt)||dt<0)throw Error('Invalid auto-exposure presentation delta');
   if(reset)d.queue.writeBuffer(this.eye,0,new Float32Array([1,1,.18,0]));
   this.lastAdaptTime=adapt?now:null;this.lastAdaptCamera=adapt?camera:null;
   this.flags=Number(ao)|Number(bloom)*2|Number(streak)*4|Number(!!source)*8|Number(vignette)*16|Number(adapt)*32|Number(grading)*64|Number(useLut)*128|Number(gi)*GI_FLAG|Number(volume)*VOLUME_FLAG|screenFlags(this.aa,this.sharpen,active&&this.screenSupported&&this.debug==='none'&&!(gi&&this.gi.debug));this.drawCalls=0;this.dispatches=0;

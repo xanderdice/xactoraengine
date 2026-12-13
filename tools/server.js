@@ -1,3 +1,5 @@
+import {serveFile,mediaType} from './media-stream.js';
+import {isEnvironmentVideoAsset} from '../src/assets/environment-document.js';
 import { EditorProjects, editorRequest } from './editor-projects.js';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -8,7 +10,7 @@ import { resolve, sep, extname } from 'node:path';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const canonicalRoot=await realpath(root);
 const projects = new EditorProjects(undefined,canonicalRoot);
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm':'application/wasm', '.ktx2':'image/ktx2', '.webp':'image/webp', '.cube':'text/plain; charset=utf-8' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.md': 'text/plain; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm':'application/wasm', '.ktx2':'image/ktx2', '.webp':'image/webp', '.cube':'text/plain; charset=utf-8', '.glb':'model/gltf-binary' };
 const {version} = JSON.parse(await readFile(resolve(root,'package.json'),'utf8'));
 const launch = process.argv.includes('--open');
 const port = Number(process.env.PORT ?? (launch ? 8918 : 8080));
@@ -17,6 +19,7 @@ const server = createServer(async (req, res) => {
     try {
         const url = new URL(req.url, 'http://localhost');
         const pathname = decodeURIComponent(url.pathname);
+        if(pathname === '/__editor/media'){await projects.serveAsset(req,res,url);return;}
         if(pathname === '/__editor/project') { await editorRequest(req,res,projects); return; }
         if (pathname === '/__engine/version') { res.writeHead(200, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify({version})); return; }
         if (pathname === '/favicon.ico') { res.writeHead(302, {Location:'/editor/xactoraengine.webp','Cache-Control':'no-store'}); res.end(); return; }
@@ -37,10 +40,10 @@ const server = createServer(async (req, res) => {
         }
         const canonical=await realpath(file);
         if(!canonical.startsWith(canonicalRoot+sep))throw Error('Forbidden');
-        const body = await readFile(canonical);
         // The Unified Update audit cancels an actual in-flight GLB response.
         // Only this bundled fixture supports controlled delivery; no arbitrary paths or delays.
         if(pathname==='/editor/audits/assets/static-world.glb'&&url.searchParams.get('auditSlow')==='1'){
+            const body=await readFile(canonical);
             res.writeHead(200,{'Content-Type':'model/gltf-binary','Content-Length':body.byteLength,'Cache-Control':'no-store','Cross-Origin-Resource-Policy':'same-origin'});
             res.write(body.subarray(0,4096));
             const timer=setTimeout(()=>res.end(body.subarray(4096)),1500);
@@ -49,6 +52,7 @@ const server = createServer(async (req, res) => {
         // Exercise conditional range transport only on the bundled small audit
         // fixture. Hash the exact response bytes, not filesystem timestamps.
         if(pathname==='/editor/audits/assets/animated-robot.glb'&&url.searchParams.get('auditRanges')==='1'){
+            const body=await readFile(canonical);
             const tag='"'+createHash('sha256').update(body).digest('hex')+'"',headers={'Content-Type':'model/gltf-binary','Cache-Control':'no-store','Accept-Ranges':'bytes',ETag:tag,'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'};
             const range=req.headers.range;
             if(range&&(!req.headers['if-range']||req.headers['if-range']===tag)){
@@ -58,11 +62,10 @@ const server = createServer(async (req, res) => {
             }
             res.writeHead(200,{...headers,'Content-Length':body.length});res.end(body);return;
         }
-        res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
-        res.end(body);
+        await serveFile(req,res,canonical,{'Content-Type':isEnvironmentVideoAsset(canonical)?mediaType(canonical):types[extname(file)]||'application/octet-stream','Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'});
     }
     catch {
-        res.writeHead(404);
+        if(!res.headersSent)res.writeHead(404);
         res.end('Not found');
     }
 });

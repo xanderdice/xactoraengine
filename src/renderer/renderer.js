@@ -1,3 +1,4 @@
+import {yieldToTask} from '../core/cooperative-work.js';
 import {vertexLayouts,vertexStride,packVertices,VERTEX_CHUNK,PACK_MIN_VERTICES,createVertexVariants,meshPipeline} from '../gpu/vertex-layout.js';
 import { cameraViewTarget } from '../core/camera.js';
 import {ParticleSystem} from './particles.js';
@@ -15,12 +16,12 @@ import { ImpostorManager } from './impostors.js';
 import { LODJobs } from '../assets/lod-jobs.js';
 import { LODManager } from './lod.js';
 import { TextureManager, textureFormat, packLightmapRGB9E5, parseKTX2 } from '../gpu/textures.js';
-import { EnvironmentManager, skyWGSL, half, backgroundFields } from './environment.js';
+import { EnvironmentManager, skyWGSL, videoSkyWGSL, half, backgroundFields } from './environment.js';
 import { GPUProfiler, CPUFrameProfiler } from '../gpu/profiler.js';
 import { ClusterManager } from './clusters.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { ResourcePolicy, staticLODBytes } from '../gpu/resource-policy.js';
-import { Resources, releaseStaticMesh, materialUsesTexture } from '../gpu/resources.js';
+import { Resources, checkedGPU, releaseStaticMesh, materialUsesTexture } from '../gpu/resources.js';
 import { perspective, lookAt, multiply, frustumPlanes, normalize, sphereVisible } from '../core/math.js';
 import { RenderGraph } from './graph.js';
 import { cullingWGSL, orderedCullingWGSL, renderWGSL, pbrShader, shadowWGSL, maskedShadowWGSL } from './shaders.js';
@@ -149,6 +150,11 @@ export class Renderer {
     }
     async init() {
         const d = this.device, u = bufferUsage(), r = this.resources;
+        // WebGPU compilation is asynchronous, but its surrounding native calls
+        // and JS continuations can run in a single task. Give a visible UI
+        // opportunities to paint without changing pipeline dependencies.
+        const checkpoint=()=>globalThis.document&&!globalThis.document.hidden?yieldToTask():undefined;
+        await checkpoint();
         this.cameraBuffer = r.buffer('camera', CAMERA_BYTES, u.UNIFORM | u.COPY_DST);
         this.lightBuffer = r.buffer('lights', this.lightData.byteLength, u.STORAGE | u.COPY_DST);
         this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', maxAnisotropy: 4 });
@@ -211,6 +217,7 @@ export class Renderer {
             depthStencil:descriptor.depthStencil
         })
         ]);
+        await checkpoint();
         await this.skinning.init(module);
         this.environment = new EnvironmentManager(this);
         this.clusters = new ClusterManager(this);
@@ -222,6 +229,7 @@ export class Renderer {
             fragment:{module:skyModule,entryPoint:'fs',targets:[{format:'rgba16float'}]},
             depthStencil:{format:'depth32float',depthWriteEnabled:false,depthCompare:'equal'}
         });
+        await checkpoint();
         this.shadows = new ShadowManager(this);
         this.occlusion = new OcclusionManager(this);
         this.lod = new LODManager(this);
@@ -230,6 +238,7 @@ export class Renderer {
         await this.impostors.init(module);
         await this.occlusion.init(c,module);
         if(this.stableVisibility)await this.prepareOrderedVisibility();
+        await checkpoint();
         this.postprocessing=new PostProcessing(this);
         await this.postprocessing.init(module);
         this.graph = new RenderGraph().add('skinning',{enabled:()=>this.skinning.pending.length>0,run:ctx=>this.skinning.render(ctx.encoder)}).add('shadows',{after:['skinning'],run:ctx=>this.shadows.render(ctx.encoder),enabled:()=>this.shadows.views.length>0}).add('occluderDepth',{after:['shadows'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.renderDepth(ctx.encoder)}).add('hiZ',{after:['occluderDepth'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.build(ctx.encoder)}).add('visibility', { after:['hiZ'],run: ctx => this.cull(ctx.encoder), enabled: () => this.batches.size > 0 }).add('lod',{after:['visibility'],run:ctx=>this.lod.render(ctx.encoder)}).add('clusters', {after:['visibility'],enabled:()=>this.clusters.active,run:ctx=>this.clusters.render(ctx.encoder)}).add('opaque', { after: ['lod','visibility','shadows','clusters'], run: ctx => this.opaque(ctx.encoder) }).add('postprocessing',{after:['opaque'],enabled:()=>this.postprocessing.hasPasses,run:ctx=>this.postprocessing.render(ctx.encoder)}).add('present', { after: ['postprocessing'], run: ctx => this.postprocessing.present(ctx.encoder,ctx.outputView) });
@@ -1110,6 +1119,16 @@ export class Renderer {
         this.clusters?.prepare(count,c.near??.1,c.far??1000);return lighting;
     }
     // Explicit fast mode skips ordered pipeline preparation until requested.
+    async prepareVideoSky(){
+        if(this.videoSkyPipeline)return;
+        this.videoSkyTask??=(async()=>{
+            const module=await this.compileModule(videoSkyWGSL,'Video sky');
+            const pipeline=await this.device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format:'rgba16float'}]},depthStencil:{format:'depth32float',depthWriteEnabled:false,depthCompare:'equal'}});
+            const group=await checkedGPU(this.device,'Video sky bindings',()=>this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:buf(this.clusters.uniform)},{binding:1,resource:buf(this.environment.uniform)},{binding:4,resource:buf(this.cameraBuffer)}]}));
+            if(this.disposed)throw Error('Renderer disposed');this.videoSkyGroup=group;this.videoSkyPipeline=pipeline;
+        })().finally(()=>{this.videoSkyTask=null;});
+        await this.videoSkyTask;
+    }
     async prepareOrderedVisibility(){
         if(this.disposed)throw Error('Renderer disposed');
         if(this.orderedCompute)return;
@@ -1189,11 +1208,16 @@ export class Renderer {
             else currentPipeline=null;
         }
         if(this.environment.skyVisible){
+            const video=this.environment.skyVideo;
+            if(video?.external){
+                pass.setPipeline(this.videoSkyPipeline);pass.setBindGroup(0,this.videoSkyGroup);pass.setBindGroup(1,video.heldFrame?(video.skyBindGroup??=makeGroup(this.device,this.videoSkyPipeline,1,[video.external,video.sampler])):makeGroup(this.device,this.videoSkyPipeline,1,[video.external,video.sampler]));pass.draw(3);
+            }else if(this.environment.skyPrepared?.videoSource===undefined&&this.environment.skyDrawable){
             if(this.skyRevision!==this.environment.revision||this.boundSkyView!==this.environment.skyView||this.boundSkyFloatView!==this.environment.skyFloatView||this.boundSkyCubeView!==this.environment.skyCubeView){
                 this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(true),buf(this.cameraBuffer),this.environment.skyView,this.environment.skyFloatView,this.environment.skySampler]);
                 this.skyRevision=this.environment.revision;this.boundSkyView=this.environment.skyView;this.boundSkyFloatView=this.environment.skyFloatView;this.boundSkyCubeView=this.environment.skyCubeView;
             }
             pass.setPipeline(this.skyPipeline);pass.setBindGroup(0,this.skyGroup);pass.draw(3);
+            }
         }
         if(this.transparentBatches.length){
             pass.setPipeline(this.blendPipeline);pass.setBindGroup(2,this.shadows.group);pass.setBindGroup(3,this.clusters.renderGroup);
@@ -1273,10 +1297,12 @@ export class Renderer {
         cpu?.mark();
         const encoder = this.device.createCommandEncoder();
         const gpuTiming=target?null:this.profiler.begin(encoder,this.renderSerial,begin);
+        this.environment.prepareVideos(gpuTiming?.encoder??encoder,(timing?.unscaledTime??performance.now()/1000));
         this.graph.execute({ encoder:gpuTiming?.encoder??encoder,outputView:target?.view });
         this.profiler.encode(encoder,gpuTiming);
         cpu?.mark();
         this.device.queue.submit([encoder.finish()]);
+        this.environment.finishVideos();
         this.lod.submitted();this.visibilitySubmittedFrame=this.renderSerial;
         this.shadows.submitted();this.occlusion.submitted();this.clusters.submitted();
         this.profiler.submitted(gpuTiming);
@@ -1302,7 +1328,7 @@ export class Renderer {
             gpuMs: this.profiler.sample?.gpuMs??null,
             gpuTiming:this.profiler.sample,
             gpuTimingSupported:this.profiler.supported,
-            environmentBytes:this.environment.bytes,environmentCubeSize:this.environment.residentSize,environmentCubeFormat:this.environment.cubeFormat,environmentIBLCPUBytes:this.environment.iblCPUBytes,environmentHDRSourceCPUBytes:this.environment.hdrSourceCPUBytes,environmentIBLResidency:this.environment.iblResidency,environmentBackground:this.environment.preparedHDR?.background??null,
+            environmentBytes:this.environment.bytes,environmentCubeSize:this.environment.residentSize,environmentCubeFormat:this.environment.cubeFormat,environmentIBLCPUBytes:this.environment.iblCPUBytes,environmentHDRSourceCPUBytes:this.environment.hdrSourceCPUBytes,environmentIBLResidency:this.environment.iblResidency,environmentBackground:this.environment.backgroundReport,environmentVideo:(this.environment.skyVideo??this.environment.video)?.report()??null,
             environmentEnabled:this.environment.enabled,
             ...this.shadows.stats(),
             ...this.occlusion.stats(),
@@ -1388,12 +1414,13 @@ export class Renderer {
         finally { this.resources.release(staging); }
     }
     // Diagnostic only: copy HDR pixels from the completed primary pass.
-    async readHDR() {
-        const width=this.width,height=this.height,row=Math.ceil(width*8/256)*256;
+    async readHDR({x=0,y=0,width=this.width-x,height=this.height-y}={}) {
+        if(![x,y,width,height].every(Number.isInteger)||x<0||y<0||width<1||height<1||x+width>this.width||y+height>this.height)throw Error('Invalid HDR readback region');
+        const row=Math.ceil(width*8/256)*256;
         const staging=this.resources.buffer('HDR audit staging',row*height,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
         try{
             const encoder=this.device.createCommandEncoder();
-            encoder.copyTextureToBuffer({texture:this.hdr},{buffer:staging,bytesPerRow:row,rowsPerImage:height},[width,height]);
+            encoder.copyTextureToBuffer({texture:this.hdr,origin:[x,y,0]},{buffer:staging,bytesPerRow:row,rowsPerImage:height},[width,height]);
             this.device.queue.submit([encoder.finish()]);
             await staging.mapAsync(GPUMapMode.READ);const raw=new Uint16Array(staging.getMappedRange()),pixels=new Uint16Array(width*height*4);
             for(let y=0;y<height;y++)pixels.set(raw.subarray(y*row/2,y*row/2+width*4),y*width*4);

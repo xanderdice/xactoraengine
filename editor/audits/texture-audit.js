@@ -1,3 +1,4 @@
+import {videoRadianceWGSL,videoCubeBytes} from '../../src/renderer/environment-video.js';
 import {readTextureBytes,RGBA_BAND_BYTES} from '../../src/assets/texture-transfer.js';
 import {openKTXWriter} from '../projects.js';
 import {CooperativeWork} from '../../src/core/cooperative-work.js';
@@ -8,7 +9,7 @@ import {memoryTrace,inventorySignature} from '../memory-trace.js';
 import {nativeMipFixture} from './native-mip-fixture.js';
 import {resourcePlan} from '../../src/gpu/resource-policy.js';
 import {Resources,checkedGPU} from '../../src/gpu/resources.js';
-import {EnvironmentManager,prepareEnvironmentHDRStream,releaseEnvironmentSky,cubeDirection,cubeSampler,bakeCube} from '../../src/renderer/environment.js';
+import {EnvironmentManager,prepareEnvironmentHDRStream,releaseEnvironmentSky,cubeDirection,cubeSampler,bakeCube,diffuseSH} from '../../src/renderer/environment.js';
 
 // Readback belongs to audits only; padding is not part of the image.
 const MAX_IMPORT_RAF_GAP_MS=100;
@@ -339,6 +340,77 @@ export async function auditEnvironmentSources(engine){
         return {passed:true,results,scope:'native browser image decode, sky orientation, linear GPU samples, GGX mip parity, independent sky restore'};
     }finally{env.useProcedural();await resources.waitForRetirements();resources.dispose();canvas.width=canvas.height=0;if(resources.bytes!==0)throw Error('Environment source audit leaked resources');}
 }
+// A real two-segment video; the decoded Canvas color is the independent
+// reference, and native GPU readback checks every cube face/mip and all SH RGB.
+export async function auditVideoEnvironment(engine){
+    const r=engine.renderer,device=r.device,resources=new Resources(device),renderer={device,resources,world:engine.world,compileModule:r.compileModule,prepareVideoSky:()=>r.prepareVideoSky()},env=new EnvironmentManager(renderer),canvas=document.createElement('canvas'),results=[];
+    env.enabled=true;canvas.width=64;canvas.height=32;
+    let output,readback;
+    try{
+        const module=await r.compileModule(videoRadianceWGSL+`@group(0) @binding(2) var cube:texture_cube_array<f32>;
+        @group(0) @binding(3) var<storage,read_write> out:array<vec4f>;
+        @compute @workgroup_size(1) fn main(){
+         let dirs=array<vec3f,6>(vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,1,0),vec3f(0,-1,0),vec3f(0,0,1),vec3f(0,0,-1));
+         out[0]=vec4f(videoRadiance(vec3f(0,0,1)),1.0);
+         for(var m=0u;m<6u;m++){for(var f=0u;f<6u;f++){out[1u+m*6u+f]=textureSampleLevel(cube,videoSampler,dirs[f],0,f32(m));}}
+        }`,'Native video environment samples'),pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}}),bytes=37*16;
+        output=resources.buffer('video audit samples',bytes,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC);
+        readback=resources.buffer('video audit readback',bytes+144,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
+        const linear=n=>{const x=n/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;};
+        async function seek(video,time){await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{video.removeEventListener('seeked',done);reject(Error('Video seek timeout'));},5000);function done(){clearTimeout(timer);resolve();}video.addEventListener('seeked',done,{once:true});video.currentTime=time;});}
+        async function measure(time,expected,expectedUpdates){
+            const video=env.video;
+            await checkedGPU(device,'Video IBL native sample',()=>{
+                env.prepare();const encoder=device.createCommandEncoder();video.prepare(encoder,time);
+                const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:video.external},{binding:1,resource:video.sampler},{binding:2,resource:env.view},{binding:3,resource:{buffer:output}}]}));pass.dispatchWorkgroups(1);pass.end();encoder.copyBufferToBuffer(output,0,readback,0,bytes);encoder.copyBufferToBuffer(video.sh,0,readback,bytes,144);device.queue.submit([encoder.finish()]);video.external=null;
+            });
+            await readback.mapAsync(GPUMapMode.READ);let skyError=0,iblError=0,shError=0;
+            try{const data=new Float32Array(readback.getMappedRange()),sh=diffuseSH(()=>expected);for(let i=0;i<37;i++)for(let c=0;c<3;c++){const v=data[i*4+c];if(!Number.isFinite(v))throw Error('Nonfinite video radiance');const error=Math.abs(v-expected[c]);if(i===0)skyError=Math.max(skyError,error);else iblError=Math.max(iblError,error);}for(let i=0;i<36;i++)if(i%4!==3){const v=data[37*4+i];if(!Number.isFinite(v))throw Error('Nonfinite video SH');shError=Math.max(shError,Math.abs(v-sh[i]));}}finally{readback.unmap();}
+            if(skyError>.045||iblError>.045||shError>.16||video.updates!==expectedUpdates)throw Error('Video radiance/cadence mismatch '+JSON.stringify({skyError,iblError,shError,updates:video.updates,expectedUpdates}));
+            return {skyError,iblError,shError,updates:video.updates};
+        }
+        // Hybrid uses an independent static PNG, and samples the original
+        // panorama at a capped cadence without any dynamic IBL work.
+        const staticRGB=[80,145,210],staticLinear=staticRGB.map(linear);
+        canvas.width=8;canvas.height=4;const ctx=canvas.getContext('2d');ctx.fillStyle=`rgb(${staticRGB.join(',')})`;ctx.fillRect(0,0,8,4);
+        const staticImage=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+        await env.loadEnvironment(staticImage,{size:32,target:'lighting'});
+        await env.loadBackgroundVideo(new URL('assets/environment-video.webm',import.meta.url),{frameRate:2,loop:false});
+        env.prepare();await env.iblTask;await resources.waitForRetirements();
+        const hybridProducer=env.skyVideo,hybridVideo=hybridProducer.media.video,staticCube=env.texture,staticSH=Array.from(env.data.slice(0,36));
+        env.prepare();hybridProducer.playRequested=true;canvas.width=64;canvas.height=32;
+        const color=()=>{const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(hybridVideo,0,0);return Array.from(ctx.getImageData(16,16,1,1).data.subarray(0,3),linear);};
+        async function hybridSample(time,skyExpected,updates){
+            await checkedGPU(device,'Independent video sky native sample',()=>{
+                env.prepare();const encoder=device.createCommandEncoder();env.prepareVideos(encoder,time);
+                const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:hybridProducer.external},{binding:1,resource:hybridProducer.sampler},{binding:2,resource:env.view},{binding:3,resource:{buffer:output}}]}));pass.dispatchWorkgroups(1);pass.end();encoder.copyBufferToBuffer(output,0,readback,0,bytes);device.queue.submit([encoder.finish()]);env.finishVideos();
+            });
+            await readback.mapAsync(GPUMapMode.READ);let skyError=0,iblError=0;
+            try{const data=new Float32Array(readback.getMappedRange());for(let i=0;i<37;i++)for(let c=0;c<3;c++){const v=data[i*4+c],error=Math.abs(v-(i?staticLinear:skyExpected)[c]);if(!Number.isFinite(v))throw Error('Nonfinite hybrid radiance');if(i)iblError=Math.max(iblError,error);else skyError=Math.max(skyError,error);}}finally{readback.unmap();}
+            if(skyError>.045||iblError>.045||env.texture!==staticCube||hybridProducer.updates!==0||hybridProducer.ggx||hybridProducer.sh||hybridProducer.skyUpdates!==updates||hybridProducer.report().heldFrames!==1||Array.from(env.data.slice(0,36)).some((v,i)=>i%4!==3&&v!==staticSH[i]))throw Error('Hybrid source/cadence mismatch '+JSON.stringify({skyError,iblError,updates,report:hybridProducer.report()}));
+            return {skyError,iblError,skyUpdates:updates,dynamicUpdates:hybridProducer.updates};
+        }
+        await seek(hybridVideo,.3);const hybridA=color(),hybridFirst=await hybridSample(0,hybridA,1);
+        await seek(hybridVideo,1.3);const hybridB=color();if(Math.max(...hybridA.map((v,i)=>Math.abs(v-hybridB[i])))<.2)throw Error('Hybrid fixture did not change');
+        const hybridHeld=await hybridSample(.1,hybridA,1),hybridNext=await hybridSample(.6,hybridB,2),hybridFormat=env.cubeFormat;
+        env.useProcedural();env.enabled=false;env.background=false;env.prepare();await resources.waitForRetirements();env.enabled=true;env.background=true;
+        if(hybridProducer.status!=='closed'||hybridProducer.heldFrame||resources.live.has(staticCube))throw Error('Hybrid resource retirement failed');
+        const hybrid={passed:true,first:hybridFirst,held:hybridHeld,next:hybridNext,staticFormat:hybridFormat,sameCube:true,closed:true,dynamicUpdates:0};
+        for(const [ext,mime] of [['webm','video/webm; codecs="vp8"'],['mp4','video/mp4; codecs="avc1.64000a"']]){
+            if(ext==='mp4'&&!document.createElement('video').canPlayType(mime)){results.push({ext,status:'unsupported',reason:'Browser does not advertise H.264'});continue;}
+            await env.loadVideo(new URL('assets/environment-video.'+ext,import.meta.url),{size:32,updateHz:2,loop:false});
+            const producer=env.video,video=producer.media.video;producer.playRequested=true; // deterministic seek, not wall-time playback
+            const expected=()=>{const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0);return Array.from(ctx.getImageData(16,16,1,1).data.subarray(0,3),linear);};
+            await seek(video,.3);const a=expected(),first=await measure(0,a,1),cube=env.texture;
+            const repeated=await measure(.1,a,1);await seek(video,1.3);const b=expected();if(Math.max(...a.map((v,i)=>Math.abs(v-b[i])))<.2)throw Error('Video fixture did not change radiance');
+            // Next eligible frame is coalesced, not queued. No cube allocation on revision.
+            const second=await measure(.6,b,2);if(env.texture!==cube||env.bytes!==videoCubeBytes(32))throw Error('Video IBL unexpectedly replaced cube');
+            env.useProcedural();env.enabled=false;env.background=false;env.prepare();await resources.waitForRetirements();env.enabled=true;env.background=true;if(resources.live.has(cube)||producer.status!=='closed'||producer.sh||producer.external)throw Error('Video producer not released');
+            results.push({ext,status:'measured',first,repeated,second,facesAndMips:36,cubeBytes:videoCubeBytes(32),sameCube:true,closed:true});
+        }
+        return {passed:true,results,hybrid,scope:'Native media decode, external texture, 36 cube face/mip samples and SH readback, frame cadence, hybrid static radiance and held frame, source retirement; sky pipeline compilation'};
+    }finally{env.useProcedural();await resources.waitForRetirements();if(output)resources.release(output);if(readback)resources.release(readback);resources.dispose();canvas.width=canvas.height=0;if(resources.bytes)throw Error('Video audit leaked tracked GPU resources');}
+}
 export async function auditNativeTextures(engine){
     const r=engine.renderer,tm=r.textureManager,before=tm.report(),resourcesBefore=r.resources.bytes,results=[];
     const canvas=document.createElement('canvas');
@@ -385,11 +457,11 @@ export async function auditNativeTextures(engine){
         }
         // A failed mip fixture must not suppress the independent BC7 checks.
         const run=async fn=>{try{return await fn(engine,canvas);}catch(error){return {passed:false,error:String(error.message??error)};}};
-        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands),hdrCompression=await run(auditHDRCompression),environmentSources=await run(auditEnvironmentSources);
+        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands),hdrCompression=await run(auditHDRCompression),environmentSources=await run(auditEnvironmentSources),videoEnvironment=await run(auditVideoEnvironment);
         const after=tm.report(),released=after.sourceBytes===before.sourceBytes&&after.residentBytes===before.residentBytes&&r.resources.bytes===resourcesBefore;
         const accepted=x=>x.passed===true||x.status==='unsupported';
-        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression)&&hdrCompression.passed===true&&hdrCompression.released===true&&environmentSources.passed===true;
-        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,hdrCompression,environmentSources,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
+        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression)&&hdrCompression.passed===true&&hdrCompression.released===true&&environmentSources.passed===true&&videoEnvironment.passed===true;
+        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,hdrCompression,environmentSources,videoEnvironment,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
     }finally{canvas.width=0;canvas.height=0;}
 }
 

@@ -1,3 +1,5 @@
+// A real browser task boundary, shared by cooperative loading and startup.
+export const yieldToTask=()=>globalThis.scheduler?.postTask?globalThis.scheduler.postTask(()=>{}):new Promise(resolve=>setTimeout(resolve,0));
 // Import transfers use the same feedback; alignment and limits remain caller-owned.
 export function adaptTransferBand(band,ms,budget,min,max){
     const before=band.bytes;
@@ -9,7 +11,7 @@ export function adaptTransferBand(band,ms,budget,min,max){
 // Import work runs in bounded cooperative slices when the engine is presenting.
 // Yield to a real task (not just a resolved Promise, which can starve rAF).
 export class CooperativeWork {
-    constructor(engine, {now=()=>performance.now(), yieldTask=()=>globalThis.scheduler?.yield?globalThis.scheduler.yield():new Promise(resolve=>setTimeout(resolve,0)), normalYieldTask=()=>globalThis.scheduler?.postTask?globalThis.scheduler.postTask(()=>{}):new Promise(resolve=>setTimeout(resolve,0))}={}) {
+    constructor(engine, {now=()=>performance.now(), yieldTask=()=>globalThis.scheduler?.yield?globalThis.scheduler.yield():new Promise(resolve=>setTimeout(resolve,0)), normalYieldTask=yieldToTask}={}) {
         this.engine=engine;this.controller=new AbortController();this.signal=this.controller.signal;this.now=now;this.yieldTask=yieldTask;this.normalYieldTask=normalYieldTask;this.geometryPreparation={sourceBytes:0,viewBytes:0,copiedBytes:0,maxCopyBytes:0,decodedAllocationBytes:0,decodedAvoidedBytes:0,reductions:0,growths:0,uploadWrites:0,uploadMaxWriteBytes:0,uploadMinWriteBytes:0,uploadReductions:0,uploadGrowths:0,uploadMaxWriteMs:0};
         this.inputReserved=0;this.peakInputReserved=0;this.decodedBytes=0;this.decodedReserved=0;this.peakDecodedReserved=0;this.started=now();this.sliceMs=0;this.maxSliceMs=0;this.yields=0;this.stages={};this.waits={};this.activeWait=null;this.slowOperations=[];this.slowOperationsDropped=0;this.frameIntervals=0;this.maxFrameIntervalMs=0;this.framesOverBudget=0;this.textureTransfers={rgbaWrites:0,rgbaMaxWriteBytes:0,rgbaMinWriteBytes:0,rgbaReductions:0,rgbaGrowths:0,rasterScratchBytes:0,rasterScratchReads:0,diskScratchBytes:0,diskScratchReads:0,diskWrites:0,diskMaxWriteBytes:0,diskMinWriteBytes:0,diskReductions:0,diskGrowths:0,ktxWrites:0,ktxMaxWriteBytes:0,ktxMinWriteBytes:0,ktxReductions:0,ktxGrowths:0};this.texturePreparation={rasterSlowHandoffs:0,rasterHandoffMs:0,workerReceiveMaxMs:0,workerLifetimePostMessageMaxMs:0,workerLifetimeCreateMaxMs:0,hashWorkerJobs:0,hashDirectJobs:0,hashBudgetFallbacks:0,hashCopyBytes:0,reusedSources:0,workerJobs:0,workerFailures:0,cooperativeJobs:0,workerMs:0,waitMs:0,transferredBytes:0};
     }

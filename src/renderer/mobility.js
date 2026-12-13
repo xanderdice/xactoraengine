@@ -79,10 +79,10 @@ export function captureBakeLighting(r){
         const mode=lightBakeMode(l);
         if(l.type==='directional'||mode!=='dynamic'&&['spot','point'].includes(l.type))lights.push(l.actant.id,lightSignature(w,l,mode,true));
     }
-    return [...lights,...(e?.ambient?.color??[.12,.14,.19]),e?.ambient?.intensity??1,!!e?.enabled,e?.enabled?lightingIdentity(e.source):null,e?.enabled?e.intensity:0,weather?.sunScale??1,weather?.ambientScale??1,weather?.environmentScale??1,r.shadows?.strength,e?.enabled?lightingIdentity(e.probes):null];
+    return [...lights,...(e?.ambient?.color??[.12,.14,.19]),e?.ambient?.intensity??1,!!e?.enabled,e?.enabled?(e.preparedHDR?.videoSource!==undefined?'dynamic-video':lightingIdentity(e.source)):null,e?.enabled?e.intensity:0,weather?.sunScale??1,weather?.ambientScale??1,weather?.environmentScale??1,r.shadows?.strength,e?.enabled?lightingIdentity(e.probes):null];
 }
 // Probe guards ignore the final probe-set identity, not the lighting itself.
-export const matchesBakeLighting=(saved,current,ignoreProbeSet=false)=>sameValues(saved,current,Number(ignoreProbeSet));
+export const matchesBakeLighting=(saved,current,ignoreProbeSet=false)=>!current?.includes('dynamic-video')&&sameValues(saved,current,Number(ignoreProbeSet));
 const whiteColor=Object.freeze([1,1,1,1]);
 function geometryRecord(c,expected){
     const m=c.material,mesh=c.mesh;
@@ -125,6 +125,7 @@ function dependencyState(r,referenceIds,saved=null){
 }
 function sameRows(a,b){return a.length===b.length&&a.every((row,i)=>sameValues(row,b[i]));}
 export function captureBakeDependencies(r,{referenceLights=[]}={}){
+    if(r.environment?.enabled&&r.environment.preparedHDR?.videoSource!==undefined)throw Error('Cannot bake a dynamic video environment');
     if(!Array.isArray(referenceLights)||referenceLights.some(l=>l?.actant?.world!==r.world||l.actant.getComponent('light')!==l||!l.enabled||!l.actant.active))throw Error('Bake references must be active light components in this world');
     const ids=[...new Set(referenceLights.map(l=>l.actant.id))],state=dependencyState(r,ids);
     const snapshot=Object.freeze({schema:1,geometry:state.geometry.length,lights:state.lights.length,referenceLights:ids.length});

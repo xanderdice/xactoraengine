@@ -341,7 +341,7 @@ test('low-end evidence never certifies hardware from a budget profile or browser
 
 function completeFixture(){
     const r=checkpointFixture();r.mode='complete';
-    for(const key of ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle','localTextureGLB'])r[key]={...r[key],passed:true};
+    for(const key of ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle','packagedRuntime','localTextureGLB'])r[key]={...r[key],passed:true};
     r.gpu={status:'completed'};r.physicsIslands={status:'completed',passed:true};r.adaptivePhysics={status:'completed',passed:true};
     return r;
 }
@@ -358,7 +358,7 @@ test('complete audit cannot approve failed or missing device recovery or final r
 
 test('complete audit requires every mandatory suite and accepts only explicit optional nonadmission',()=>{
     const r=completeFixture();
-    for(const key of ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle','gpu','localTextureGLB','adaptivePhysics','physicsIslands']){
+    for(const key of ['cpu','worker','workerScene','renderWork','nativeVertexPacking','nativeTextures','physicsAB','product','deviceLifecycle','packagedRuntime','gpu','localTextureGLB','adaptivePhysics','physicsIslands']){
         assert.equal(completeAuditPassed({...r,[key]:undefined}),false,key);
     }
     for(const key of ['adaptivePhysics','physicsIslands']){

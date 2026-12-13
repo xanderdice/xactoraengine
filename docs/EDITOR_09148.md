@@ -1,5 +1,8 @@
 # Checkpoint 0.9.148 — Worker-only Gameplay (candidata)
 
+> Registro histórico, no contrato actual. Reglas vigentes: únicamente `../AGENTS.md`; `CODING_RULES.md` fue retirado. Desde .255 Play es exclusivamente independiente; ver `CONTINUITY_09255.md`.
+
+
 Base .147 SHA-256 `e814b9ce51a2554bf19dfef3ae3c0c479a9948e5da8e6a8fda6a223706c8b1a4`; último checkpoint físico aprobado .146. Autorización explícita del operador: eliminar ejecución convencional de juegos, incluido editor, Play, exportación y API, y adoptar multihilo como único estándar. No rollback ni fallback local.
 
 ## Contrato de producción

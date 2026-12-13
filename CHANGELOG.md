@@ -1,4 +1,61 @@
-# Xactora Engine 0.9.250 — Unified Environment & IBL (candidata)
+# Xactora Engine 0.9.259 — Shared Presentation Boundary (candidata parcial)
+
+- Frontera de presentación común para datos temporales, callbacks, observación de importaciones, contabilidad de frames, perfil CPU y retiro diferido. Conserva los deltas Worker y la corrección de pantalla negra confirmada en .258.
+- Captura de píxeles del laboratorio en la misma tarea de envío del canvas, con los mismos oráculos. No se declara validación física de esta corrección.
+- No migra todavía la escena de autoría ni elimina su coordinador. Conserva APIs, edición, carga, compresión y políticas existentes. [Continuidad y pendientes](docs/CONTINUITY_09259.md).
+
+# Xactora Engine 0.9.258 — Worker Presentation Timing (candidata)
+
+- Completa los deltas temporal y no escalado de la presentación Worker a partir de los tiempos acumulados autoritativos; sólo consume tiempo al enviar una presentación. Conserva el Clock único, cadencia, física, scripts y contratos de transporte.
+- Evita introducir NaN en el uniforme de exposición automática; deltas inválidos producen error explícito. Sin cambios en shaders, efectos, escena, calidad, assets, IBL ni apertura en pestaña.
+- Pruebas de deltas con GPU rechazada, pausas, pasos y cambio de escena; validación nativa de exposición y píxeles con gameplay activo. [Continuidad](docs/CONTINUITY_09258.md).
+
+# Xactora Engine 0.9.257 — Browser Tab & Optical Isolation (candidata)
+
+- Play solicita pestaña normal sin característica popup; mantiene aislamiento y navegación síncrona ante el gesto del usuario. El navegador conserva la decisión final sobre pestaña/ventana. Favicon vacío declarado para evitar petición inexistente.
+- Diagnóstico gráfico manual en preview: pausa y espera GPU, compara HDR regional y canvas con parámetros authored y composición básica; restaura ajustes, sin persistir datos ni añadir trabajo por frame. `readHDR` admite región validada y conserva contrato completo anterior.
+- Auditoría nativa amplía los dos ciclos originales con la combinación bloom, streak, autoexposición, grading, LUT y volumen (según soporte), IBL procedural y fondo sólido con alpha cero. No afirma reproducir el proyecto real ni resolver el negro.
+- .256 físico 16/16, Windows 425/425, runtime nativo 2/2 con píxeles y cierre correctos. [Continuidad](docs/CONTINUITY_09257.md).
+
+# Xactora Engine 0.9.256 — Runtime Evidence Repair (candidata)
+
+- .255 físico FAIL 15/16: fixture empaquetado inválido en dos componentes. Se corrige el documento, no se modifica el validador. Prueba Node del mismo paquete y Worker real con GPU simulada.
+- Diagnóstico puntual de cámara/estado de render y geometría en preview; diagnóstico HDR en fixture nativo, sin eliminar la comprobación de píxeles del canvas. Pantalla negra del operador sigue pendiente de reproducción.
+- Focalizadas 5/5, sintaxis de cambios PASS; regresión y producto completos no concluidos, GPU nativa pendiente. [Continuidad](docs/CONTINUITY_09256.md).
+
+# Xactora Engine 0.9.255 — Runtime Consolidation & Code Cleanup (candidata)
+
+- Play independiente, sin iframe, selector, mensajes de control ni duplicación de toolbar. Editor sigue activo. Runtime espera envío real y fence, con timeout y error explícito; no se declara resuelto el canvas negro del operador.
+- Editor y juego pasan al importador GLB una fuente seekable; mantiene selección automática de rango/total, fallback legítimo y hash completo de bake. Servidores comparten streaming condicional, sin readFile de archivos ordinarios; copia de preview COW si soportada, snapshot independiente conservado.
+- Unified Update Lab agrega runtime empaquetado nativo, píxeles del canvas, script y dos ciclos de cierre dentro de gate functional; mantiene 16 gates históricos. 1267/1267 Node, 424/424 producto Linux, pendiente físico. Ver continuidad.
+
+# Xactora Engine 0.9.254 — Cooperative Viewport Startup & Play Diagnostics (candidata)
+
+- Arranque del renderer con límites de tarea cooperativos, reutilizando trabajo existente; overlay de carga y errores dentro del viewport, sin modificar Clock, Worker ni dependencias de editor.
+- Play informa preparación del paquete y espera del juego, evita solicitud duplicada, mantiene origen aislado y captura fallos de import del runtime exportado. Stop y foco conservan contratos.
+- Auditoría estática de código activo y pruebas de carga, errores, paquete y controles; 1265/1265 regresión, 422/422 producto, 392/392 sintaxis. No certifica arranque sin tareas largas ni Play WebGPU nativo. [Continuidad](docs/CONTINUITY_09254.md).
+
+# Xactora Engine 0.9.253 — Scene Inspector Layout
+
+- Inspector de escena: background, lighting y shadows consecutivos como secciones hermanas en Environment; GI, volumetricLighting y lightmapping a continuación, seguidos de fog, weather y wind. Rendering y physics conservan sus grupos.
+- Sin cambios de campos, persistencia, API ni código del motor. Prueba DOM Chromium verifica orden y rutas de edición.
+
+# Xactora Engine 0.9.252 — Independent Environment Sources (checkpoint físico aprobado)
+
+- Separación de fuentes, cadencias, residencia y retiro de fondo/IBL en el motor; IBL híbrido estático sin compute SH/GGX periódico ni recursos de filtrado de video.
+- `loadBackgroundVideo`, `loadEnvironment(...,{target:'lighting'})`, `setVideoFrameRate`; compatibilidad de las APIs combinadas y migración de frecuencia de escenas .251.
+- VideoFrame acotado a una referencia retenida; reutilización de textura externa y bind group hasta nueva muestra. Sin reducción de resolución ni caché persistente. No garantiza reducción de trabajo de decodificación nativa.
+- Selector de IBL independiente, fuente compartida o procedural, dos referencias GUID y exportación sin editor. Fallback de fondo estático separado nunca usa por error el cubemap de otro origen.
+- Unified Update Lab añade oráculo nativo híbrido y mantiene gates históricos; validación física .252: 16/16, producto Windows 422/422, modo híbrido PASS; certificación low-end/móvil/producto pendiente.
+
+# Xactora Engine 0.9.251 — Dynamic Environment & IBL (candidata)
+
+- Video panorámico SDR MP4/WebM 2:1: decodificación nativa, textura externa efímera, cielo a resolución original y SH/GGX compute WGSL sobre el mismo contrato PBR. Cadencia configurable y coalescing de revisiones, sin recompresión BC6H por frame.
+- Mismo Clock, presentación Main y simulación Worker; control de pausa, presupuesto, retiro diferido, restauración por fuente y cierre del decodificador. Probes horneados y lightmaps sensibles al entorno dinámico no se declaran válidos.
+- Importación binaria directa a disco, URL autenticada de asset GUID, rangos HTTP y exportación standalone; inspector con tipo video, loop, frecuencia y calidad existentes. Sin segundo asset estático simultáneo ni día/noche procedural nuevo.
+- Unified Update: fixture MP4/WebM, comprobación nativa de radiancia, SH/GGX, cadencia y retiro, dentro de nativeTextures; mantiene los 16 gates. Evidencia física pendiente. [Continuidad](docs/CONTINUITY_09251.md).
+
+# Xactora Engine 0.9.250 — Unified Environment & IBL (checkpoint físico aprobado)
 
 - Motor: `loadEnvironment` para panorámica HDR/PNG/JPEG/WebP o seis caras con nombres canónicos; convierte LDR a lineal, procesa caras secuenciales y reutiliza SH/GGX, BC6H, publicación transaccional y residencia selectiva. Fondo cúbico separado sin nuevo pase ni modificación WGSL.
 - Editor/servicio/exportador: lista entornos, crea `.env.json` v1 por GUID, resuelve y verifica dependencias, protege fuentes cargadas contra reemplazo, copia originales sin editor en el juego. Sin nuevas cachés persistentes.

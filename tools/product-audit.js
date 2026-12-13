@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
-const files=['editor','editor-projects','editor-resources','editor-inspector','editor-library','editor-preview','script-editor','scripts','worker-scene','physics-ab','game-export','scene-settings','hdr-compression','api-contract','engine-independence','lightmap-baker','lightmaps','animation','animation-blending','memory-lifecycle','asset-input','native-compression','product-audit'].map(name=>'tests/'+name+'.test.js');
+const files=['editor','editor-projects','editor-resources','editor-inspector','editor-library','editor-preview','script-editor','scripts','worker-scene','physics-ab','game-export','scene-settings','hdr-compression','api-contract','engine-independence','lightmap-baker','lightmaps','animation','animation-blending','memory-lifecycle','asset-input','native-compression','environment-video','product-audit'].map(name=>'tests/'+name+'.test.js');
 export async function auditProduct(signal){
     const started=performance.now(),failures=[],protocolErrors=[];
     let summary=null,stderr='',error=null,timedOut=false;
