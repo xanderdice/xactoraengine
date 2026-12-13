@@ -6,7 +6,7 @@
 
 Xactora is a dependency-free 3D engine and scene editor for the web, written in JavaScript ES modules and native WGSL. It is designed to deliver modern graphics and responsive simulation while keeping CPU, GPU, JavaScript heap and GPU resource residency under control. Lightweight devices are a first-class optimization target, not a separate runtime.
 
-**Release:** 0.10.3 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
+**Release:** 0.10.4 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
 
 > The 0.10 series uses a unified Worker-based simulation and presentation architecture. Advanced editor parity with 0.9.259 and the complete historical performance certification are still in progress. See [Roadmap](docs/ROADMAP.md) for the exact remaining work.
 
@@ -191,4 +191,4 @@ tools/      local project service and standalone exporter
 docs/       current technical contracts; historical archive separated
 ```
 
-Start with [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [assets](docs/ASSETS.md), [performance](docs/PERFORMANCE.md) and [roadmap](docs/ROADMAP.md). For contributors, read the root `AGENTS.md` in full; it is the operator's protected source of development rules. [Continuity](docs/REBUILD.md) records the latest validated state, and the [changelog](CHANGELOG.md) preserves available release history.
+Start with [architecture](docs/ARCHITECTURE.md), [Manual](src/manual.md) · [API](docs/API.md), [assets](docs/ASSETS.md), [performance](docs/PERFORMANCE.md) and [roadmap](docs/ROADMAP.md). For contributors, read the root `AGENTS.md` in full; it is the operator's protected source of development rules. [Continuity](docs/REBUILD.md) records the latest validated state, and the [changelog](CHANGELOG.md) preserves available release history.

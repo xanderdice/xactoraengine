@@ -748,7 +748,7 @@ export class EditorProjects {
                     if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(indexCount)||indexCount<0)throw Error('Invalid mesh accessor count');
                     vertices+=count;primitives++;if((primitive.mode??4)===4)triangles+=Math.floor(indexCount/3);else if([5,6].includes(primitive.mode))triangles+=Math.max(0,indexCount-2);
                 }
-                result.model={vertices,triangles,primitives,meshes:json.meshes?.length??0,materials:json.materials?.length??0,nodes:json.nodes?.length??0,skins:json.skins?.length??0,animations:(json.animations??[]).map((a,i)=>a.name??`Animation ${i+1}`),metadataBytes:metadataBytes};
+                result.model={vertices,triangles,primitives,meshes:json.meshes?.length??0,materials:json.materials?.length??0,nodes:json.nodes?.length??0,skins:json.skins?.length??0,animations:(json.animations??[]).map((a,i)=>a.name??`Animation ${i+1}`),metadataBytes:metadataBytes,hierarchyTruncated:(json.nodes?.length??0)>1000,hierarchy:(json.nodes??[]).slice(0,1000).map((node,index)=>({index,name:node.name??`Node ${index}`,children:(node.children??[]).slice(0,1000)}))};
             }else if(/\.ktx2$/i.test(path)){
                 const handle=await open(file,'r');try{const bytes=Buffer.alloc(80),{bytesRead}=await handle.read(bytes,0,80,0);
                     if(bytesRead!==80||!bytes.subarray(0,12).equals(Buffer.from([171,75,84,88,32,50,48,187,13,10,26,10])))throw Error('Invalid KTX2 header');

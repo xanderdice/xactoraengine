@@ -1,8 +1,9 @@
+import {t} from './i18n.js';
 import {toLinear,toSRGB} from '../src/gpu/textures.js';
 // Shared DOM construction; callers retain validation, translation and commits.
 export function labelControl(parent,label,control){
     const doc=parent.ownerDocument,wrap=doc.createElement('label'),name=doc.createElement('span');
-    name.textContent=label;wrap.append(name,control);parent.append(wrap);return wrap;
+    name.textContent=t(label);wrap.append(name,control);parent.append(wrap);return wrap;
 }
 export function selectControl(doc,items,value){
     const input=doc.createElement('select');
@@ -13,7 +14,7 @@ export function selectControl(doc,items,value){
 export function componentSection(parent,title,open=true,collapsible=true){
     const doc=parent.ownerDocument,section=doc.createElement(collapsible?'details':'section'),heading=doc.createElement(collapsible?'summary':'h3'),body=doc.createElement('div');
     section.className='component';if(collapsible)section.open=open;
-    heading.className='component-heading';heading.textContent=title;body.className='component-body';section.append(heading,body);parent.append(section);return body;
+    heading.className='component-heading';heading.textContent=t(title);body.className='component-body';section.append(heading,body);parent.append(section);return body;
 }
 
 // Presentation only: authoring owns commits, validation and the inherited value.

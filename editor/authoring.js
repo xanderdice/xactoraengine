@@ -21,12 +21,12 @@ export function newDocument(name='Main'){
 }
 // Authoring uses a detached scene recipe, never a second simulated World.
 // The private viewport camera is an ordinary camera configured through the same API.
-export function viewportDocument(document,view,id){
+export function viewportDocument(document,view,id,preferences={}){
     const copy=structuredClone(document),root=copy.entities[copy.root];
     if(!root||Object.hasOwn(copy.entities,id))throw Error('Identidad de cámara de edición inválida');
     // The first enabled camera is selected by the shared scene loader. The
     // editor's camera has precedence, without modifying authored camera fields.
-    const helper=nodeDocument('Viewport',copy.root,{camera:{enabled:true,near:.1,far:10000,fov:60},cameraController:{enabled:true,mode:'wasdFly',speed:6,sensitivity:.003,collision:false}}, {position:[...view.position],rotation:[...view.rotation]},id);
+    const helper=nodeDocument('Viewport',copy.root,{camera:{enabled:true,near:.1,far:10000,fov:60},cameraController:{enabled:true,mode:'wasdFly',speed:preferences.speed??6,sensitivity:.003*(preferences.sensitivity??1),collision:false}}, {position:[...view.position],rotation:[...view.rotation]},id);
     const wrapper=nodeDocument('Viewport scene',null,{}, {},id+'-root');
     if(Object.hasOwn(copy.entities,wrapper.resource_id))throw Error('Identidad de escena de edición inválida');
     helper.parent=wrapper.resource_id;root.parent=wrapper.resource_id;
@@ -95,3 +95,11 @@ export function insertPrefab(document,recipe,parent){
     for(const node of staged)document.entities[node.resource_id]=node;
     document.entities[parent].children.push(ids[0]);return ids[0];
 }
+
+// Editor-only sibling ordering; the authored child array remains the single source.
+export function reorderSibling(document,id,offset){
+    const node=document.entities[id],parent=document.entities[node?.parent];if(!parent||![-1,1].includes(offset))throw Error('Orden de jerarquía inválido');
+    const i=parent.children.indexOf(id),j=i+offset;if(i<0||j<0||j>=parent.children.length)return false;
+    [parent.children[i],parent.children[j]]=[parent.children[j],parent.children[i]];return true;
+}
+export function branchMarked(document,id,marks){for(let key=id;key!=null;key=document.entities[key]?.parent??null)if(marks.has(key))return true;return false;}

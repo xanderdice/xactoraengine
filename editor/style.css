@@ -952,3 +952,7 @@ button:not(:disabled):active,.button:active { background-color:rgba(var(--ice),.
 #inspector audio { width:100%; } .asset-report { white-space:pre-wrap;overflow:auto;max-height:55vh;overflow-wrap:anywhere; }
 #backupList button { display:block;width:100%; } .asset-item.selected { outline:1px solid rgba(var(--ice),.9);background:rgba(var(--ice),.15); }
 #searchFields { max-width:7rem; } #exportScenes { max-height:40vh;overflow:auto; }
+
+.hud-authoring-preview{position:relative;aspect-ratio:16/9;background:#101820;border:1px solid var(--line,#456);width:min(100%,480px);overflow:hidden;margin:.5rem 0}.hud-authoring-preview::before,.hud-authoring-preview::after{content:"";position:absolute;pointer-events:none;border:1px dashed #91b6cb55;bottom:0;top:0;left:0;width:var(--move-end,50%)}.hud-authoring-preview::after{top:var(--jump-top,75%);left:var(--jump-start,75%);right:0;width:auto}.gpu-preview{max-width:100%;height:auto} .workspaces{display:flex;gap:.25rem} #deviceRecovery{max-width:40rem}
+
+.tree-row[data-view-hidden] .tree-label{opacity:.45}.tree-row[data-view-locked] .tree-label::after{content:" 🔒";font-size:.8em}

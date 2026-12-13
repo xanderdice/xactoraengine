@@ -1,9 +1,9 @@
-# Remaining work — 0.10.3
+# Remaining work — 0.10.4
 
-Priority is completion and verification of the common architecture and the .259 editor's visual/management feature set, without adding a second simulation path.
+The editor and games must use the same engine. The operator requires editor-only adaptation for authoring functionality; engine API extensions are not part of this release.
 
-1. Incremental topology, reparenting, native model and component edits with identity/resource retention, and automatic floating origin in Worker. Test invalid transactions and large-scene cost.
-2. Complete editor parity: isolated on-demand 3D/KTX2 previews without legacy local simulation, native subactants, animation controls, prefab updates, HUD/touch settings, full preferences, hierarchy lock/hide/reorder and device-loss recovery.
-3. Migrate remaining historical test files and the complete single-action 16-gate Unified Update Lab, including .184 A/B, sustained load, environment, import and resource checks. Preserve reference oracles and thresholds. Do not count unexecuted tests.
-4. Native verification of the current editor panels and example; comparative scene tests with .259, including texture and video IBL, large GLBs and long-running memory. Repeat on physical low-end/mobile when available.
-5. Add the real repository screenshots; restore the separate pre-0.9.183 archive when supplied. The 0.9.259 changelog and available historical docs have been retained for context.
+1. Native verification of new panels, HUD, temporary previews, device recovery, and examples; compare memory peaks with 0.9.259, particularly on physical low-end/mobile devices.
+2. Remaining editor-only polish: complete localization and preferences, richer preview controls where the current API permits, usability verification of hierarchy and prefab workflows. See [EDITOR.md](EDITOR.md).
+3. API limitations to report, not bypass: incremental topology/component/native-model commands, live animation control, hot resource replacement, automatic floating origin. Future engine changes require operator direction.
+4. Migrate remaining historical tests and the single-action 16-gate Unified Update Lab, including .184 A/B, long soak, environment, import and resource checks without weakening oracles. Repeat physical comparative measurements.
+5. Add actual repository screenshots when supplied. The consolidated available changelog remains; redundant historical documents are omitted by operator request.
