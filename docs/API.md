@@ -1,0 +1,46 @@
+# Public integration API — 0.10
+
+For a real website use the [runnable sample](../examples/web/) or an exported project's `game.json` and module tree. The standard consumer entry point is `openProjectGame` from `src/assets/project-game.js`. It owns the engine, prepares referenced resources, opens the authoritative scene and returns the session. Do not construct a second local World to implement gameplay.
+
+```js
+import { openProjectGame } from './src/assets/project-game.js';
+const game = await openProjectGame(canvas, new URL('./game.json', import.meta.url), {
+    allowProjectScripts: true
+});
+try {
+    await game.play();
+    await game.waitForPresentation();
+    console.log(game.presentation());
+    await game.pause();
+    await game.step();
+    await game.load(game.manifest.startScene);
+} finally {
+    await game.dispose();
+}
+```
+
+The manifest must be a valid v2 package. The loader accepts `systems` (`scripts`, `physics`, `animation`, `camera`, `audio` booleans), `allowProjectScripts`, `onError`, and the optional custom `source` for script-disabled authoring. All systems default to enabled, but packaged scripts require explicit trust. The package controls simulation and presentation frequencies, quality, touch, resolution and optional prefab/HUD configuration.
+
+| Method | Meaning |
+|---|---|
+| `play()` / `pause()` | Resume or pause authoritative simulation/presentation. |
+| `step()` | Request one fixed step through the paused session. |
+| `load(name)` | Load an included scene; release previous scene resources as applicable. |
+| `presentation()` | Current presentation and pipeline counters. |
+| `waitForPresentation({after})` | Wait for a completed submission newer than the supplied counter; without `after`, wait for initial presentation. |
+| `inspectorTargets` | List of currently available authoritative GUID/name records. |
+| `inspectActant(guid)` | Query the Worker for the current state of an admitted target. |
+| `editActants(entries)` | Validated grouped edits, while paused, for supported Actants and TRS/enabled fields. |
+| `dispose()` | End the session and release its resources; safe to await. |
+
+### Procedural scene without project files
+
+The custom source path is the same one used by the editor. A valid scene has a v2 root, entity map, coordinate convention and settings. The built-in handles `box`, `sphere` and `matte` are supplied by the common project loader. See the runnable [procedural recipe](../examples/web/scene.js). No project scripts execute through this source. The editor's detached documents are not a second simulated World.
+
+### Native engine services
+
+`Engine` (also `xactoraengine`) is exported by `src/engine.js`. `Engine.create(canvas, options)` initializes WebGPU; `engine.openScene(scene, options)` opens the authoritative Worker session with an asset map when using the lower-level API. `engine.loadGLB(urlOrBlob, options)` uses the common importer and returns the prepared model; callers must keep its resource lifetime consistent with scene consumers. Prefer `openProjectGame` for ownership and disposal of package assets. Never add active Main Actants as a substitute for `openScene`. See `src/engine.js` and `src/core/scene.js` for validated options, not archived 0.9 calls.
+
+### Script and component contract
+
+Project scripts extend `Script`, using `this.actant` and `this.dt`. Lifecycle callbacks: `onInitialize`, `onEnable`, `onUpdate()`, `onDisable`, `onDestroy`. The `sceneComponentSchemas` and `sceneComponentOptions` exports define authored fields; `validateSceneComponent` validates them. `materialDocument()` defines material records; `.mat` remains authoritative. Coordinates are left-handed, Y up, +Z forward. GUIDs identify authored records; do not reuse destroyed runtime identities. See [assets](ASSETS.md).

@@ -1,3 +1,6 @@
+import {auditPanels} from './panel-audit.js';
+import {proceduralSource} from '../examples/web/scene.js';
+import {auditInspector} from './inspector-audit.js';
 import {auditPackagedRuntime} from './packaged-runtime-audit.js';
 import {projectRequest} from '../editor/projects.js';
 import {openProjectGame} from '../src/assets/project-game.js';
@@ -23,4 +26,27 @@ async function parity(){
   return {scope:'Same actual packaged scene and render settings; fixed 320x180; two fresh Worker sessions; only scripts and physics differ',cycles,maxDifference,passed:cycles.every(x=>x.passed&&x.released)&&maxDifference!==null&&maxDifference<=2};
  }finally{canvas.remove();image.width=image.height=1;}
 }
-button.onclick=async()=>{button.disabled=true;output.textContent='Ejecutando pruebas nativas…';const report={version:'0.10.0',scope:'0.10.0: packaged runtime, common rendering and restored Node suite; not the historical 16-gate Unified Update Lab',checks:{}};try{for(const [name,fn] of [['packagedRuntime',auditPackagedRuntime],['parity',parity],['product',()=>projectRequest('productAudit')]]){try{report.checks[name]=await fn();}catch(e){report.checks[name]={passed:false,error:String(e.message??e)};}output.textContent=JSON.stringify(report,null,2);}report.passed=Object.values(report.checks).every(x=>x.passed===true);const text=JSON.stringify(report,null,2);output.textContent=text;const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download='xactora-native-0.10.0.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{button.disabled=false;}};
+// Exercise the same authoritative command used by group gizmos. The test owns
+// its canvas and game; neither the real project nor its settings are touched.
+async function authoringBatch(){
+ const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);let game;
+ let row={scope:'Native GPU, same packaged fixture, paused Worker, atomic TRS batch and fresh presentation'};
+ try{
+  game=await openProjectGame(canvas,new URL('./runtime-package/game.json',import.meta.url),{systems:{scripts:false,physics:false,audio:false}});
+  const cube=game.inspectorTargets.find(a=>a.name==='Green cube'),actor=game.inspectorTargets.find(a=>a.name==='Script actor'),session=game.engine._workerScene;
+  const previous=await game.inspectActant(cube.guid),before=game.presentation().submitted;
+  const result=await game.editActants([{guid:cube.guid,patch:{position:[.2,0,0]}},{guid:actor.guid,patch:{position:[11,0,0]}}]);await game.waitForPresentation({after:before});
+  const rejected=await game.editActants([{guid:cube.guid,patch:{position:[9,0,0]}},{guid:actor.guid,patch:{position:[NaN,0,0]}}]).then(()=>false,()=>true);
+  const final=await game.inspectActant(cube.guid),other=await game.inspectActant(actor.guid);
+  row={...row,initial:previous.actant.transform.position,final:final.actant.transform.position,other:other.actant.transform.position,rejected,fixedFrame:result.fixedFrame,sameFrame:result.fixedFrame===previous.fixedFrame,sameSession:game.engine._workerScene===session,submitted:game.presentation().submitted-before};
+  row.passed=row.sameFrame&&row.sameSession&&row.rejected&&Math.abs(row.final[0]-.2)<1e-6&&row.other[0]===11&&row.submitted>=1;
+ }catch(error){row.passed=false;row.error=String(error.message??error);}
+ finally{try{await game?.dispose();row.released=!!game&&game.engine._workerScene===null&&game.engine.renderer.resources.bytes===0;}catch(error){row.cleanup=String(error.message??error);row.released=false;}canvas.remove();}
+ row.passed=row.passed&&row.released;return row;
+}
+async function auditWebExample(){
+    const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);let game,row={scope:'Actual procedural website recipe through the shared runtime, native WebGPU'};
+    try{game=await openProjectGame(canvas,null,{source:proceduralSource(),systems:{scripts:false,physics:false,audio:false}});const before=game.presentation().submitted;await game.step();await game.waitForPresentation({after:before});const report=game.presentation();row={...row,presentation:report,passed:report.camera==='camera'&&report.renderState.instances===1&&report.renderState.drawCalls>0&&game.engine.clock===undefined};}
+    catch(error){row.passed=false;row.error=String(error.message??error);}finally{try{await game?.dispose();row.released=!!game&&game.engine.renderer.resources.bytes===0;}catch(error){row.released=false;row.cleanup=String(error.message??error);}canvas.remove();}row.passed=row.passed&&row.released;return row;
+}
+button.onclick=async()=>{button.disabled=true;output.textContent='Ejecutando pruebas nativas…';const report={version:'0.10.3',scope:'0.10.3: packaged runtime, common rendering, authoritative editing, management panels, web example and expanded Node suite; not the historical 16-gate Unified Update Lab',checks:{}};try{for(const [name,fn] of [['packagedRuntime',auditPackagedRuntime],['parity',parity],['authoringBatch',authoringBatch],['inspector',auditInspector],['panels',auditPanels],['webExample',auditWebExample],['product',()=>projectRequest('productAudit')]]){try{report.checks[name]=await fn();}catch(e){report.checks[name]={passed:false,error:String(e.message??e)};}output.textContent=JSON.stringify(report,null,2);}report.passed=Object.values(report.checks).every(x=>x.passed===true);const text=JSON.stringify(report,null,2);output.textContent=text;const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download='xactora-native-0.10.3.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{button.disabled=false;}};

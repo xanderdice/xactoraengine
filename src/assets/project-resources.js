@@ -41,9 +41,9 @@ export class ProjectResources {
         try{
             if(session)for(const {id,document:recipe} of document.assets??[]){
                 const item=this.loaded.get(id);if(item?.kind!=='material'||!recipe||JSON.stringify(item.document)===JSON.stringify(recipe))continue;
-                const file=await this.read(id),next=materialSnapshot(JSON.parse(new TextDecoder().decode(assetBytes(file))));
+                const file=await this.read(id,LEGACY_ASSET_LIMIT,signal),next=materialSnapshot(JSON.parse(new TextDecoder().decode(assetBytes(file))));
                 if(JSON.stringify(next)!==JSON.stringify(recipe))throw Error('Material changed during scene load; reopen scene');
-                staged.push([id,item,await this.buildMaterial(next,item)]);
+                staged.push([id,item,await this.buildMaterial(next,item,key=>this.read(key,Infinity,signal),signal)]);
             }
             const nodes=document.version===2?Object.values(document.entities??{}):document.nodes??[];
             const models=new Set(nodes.filter(n=>n.model).map(n=>n.model.asset)),bakes=new Map();

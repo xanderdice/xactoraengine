@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>Xactora — Web integration</title>
+ <style>body{font:16px system-ui,sans-serif;margin:1rem;background:#101820;color:#e7f3ff}canvas{display:block;width:100%;height:min(65vh,600px);background:#111}button{margin:.5rem .4rem .5rem 0;padding:.5rem 1rem}</style>
+</head>
+<body>
+ <h1>Embed Xactora in a web page</h1>
+ <p>Same engine as the editor, without loading editor code. This demo executes only the included trusted sample.</p>
+ <canvas id="game" aria-label="3D sample" tabindex="0"></canvas>
+ <label>Scene <select id="sample"><option value="package">Packaged demo</option><option value="procedural">Procedural cube</option></select></label><button id="start">Start</button><button id="pause" disabled>Pause</button><button id="close" disabled>Dispose</button>
+ <p id="status" role="status">Ready</p>
+ <script type="module" src="main.js"></script>
+</body>
+</html>

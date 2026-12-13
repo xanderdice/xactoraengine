@@ -26,11 +26,13 @@ import {runtimeSettingKey} from '../src/assets/project-settings.js';
 import { gameSettings, validateGameManifest } from '../src/assets/project-game.js';
 import { touchLayout } from '../src/core/input.js';
 import { gameHUD } from '../src/core/game-ui.js';
-import { parseKTX2, textureCacheRangeLimit } from '../src/gpu/textures.js';
+import { parseKTX2, textureCacheRangeLimit, textureFormat } from '../src/gpu/textures.js';
 import { readTextureRange } from './texture-cache-range.js';
 import {bc7KTX2Header} from '../src/gpu/bc7.js';
 import { decodeGLBLightmapPackage } from '../src/assets/glb-lightmap-package.js';
 import { parseGLB } from '../src/assets/glb.js';
+import {parseGLBRanges} from '../src/assets/glb-data.js';
+import {CooperativeWork} from '../src/core/cooperative-work.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 
 
@@ -158,6 +160,21 @@ async function validateExportScripts(target,entries,scripts){
     }catch(error){throw Error('Script export preflight: '+(error.stderr?.trim().slice(-4000)||error.message));}
 }
 
+// Metadata-only inspector reads use the engine parser and a pinned open handle.
+async function modelMetadata(file){
+    const handle=await open(file,'r'),work=new CooperativeWork({});
+    try{
+        const initial=await handle.stat(),source={size:initial.size,read:async(start,end)=>{
+            if(end-start>JSON_LIMIT)throw Error('GLB metadata exceeds inspector budget');
+            const bytes=Buffer.alloc(end-start),{bytesRead}=await handle.read(bytes,0,bytes.length,start);
+            if(bytesRead!==bytes.length)throw Error('GLB metadata truncated');return bytes;
+        }};
+        const {json}=await parseGLBRanges(source,ASSET_LIMIT,work),final=await handle.stat();
+        if(final.size!==initial.size||final.mtimeMs!==initial.mtimeMs||final.ctimeMs!==initial.ctimeMs)throw Error('GLB metadata source changed');
+        return {json,metadataBytes:work.peakInputReserved};
+    }finally{work.releaseInput();await handle.close();}
+}
+
 export class EditorProjects {
     #mediaKey=randomBytes(32);
     mediaURL(project,id){const payload=Buffer.from(JSON.stringify([project,id])).toString('base64url');const tag=createHmac('sha256',this.#mediaKey).update(payload).digest('hex');return '/__editor/media?key='+payload+'.'+tag;}
@@ -169,8 +186,8 @@ export class EditorProjects {
         const [project,id]=JSON.parse(Buffer.from(m[1],'base64url').toString());
         if(!this.opened.has(project))throw Error('Project not open');const p=await this.project(project);
         if(p.root!==project)throw Error('Project path changed');const path=registeredPath(p.registry,id);
-        if(!isEnvironmentVideoAsset(path)&&!/\.glb$/i.test(path))throw Error('Expected seekable asset');
-        await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isEnvironmentVideoAsset(path)?mediaType(path):'model/gltf-binary'});
+        if(!isEnvironmentVideoAsset(path)&&!isAudioAsset(path)&&!/\.glb$/i.test(path))throw Error('Expected seekable asset');
+        await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isAudioAsset(path)?({'wav':'audio/wav','mp3':'audio/mpeg','ogg':'audio/ogg','m4a':'audio/mp4','flac':'audio/flac','aac':'audio/aac'}[extname(path).slice(1).toLowerCase()]):isEnvironmentVideoAsset(path)?mediaType(path):'model/gltf-binary'});
     }
     constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
     run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
@@ -720,11 +737,33 @@ export class EditorProjects {
             return items.sort((a,b)=>a.path.localeCompare(b.path));
         }
         if(op==='modelLinks'){if(!/\.glb$/i.test(registeredPath(registry,data.id)))throw Error('Expected model asset');return this.modelLinks(p,registry,data.id);}
+        if(op==='assetInfo'){
+            const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false),stat=await lstat(file);
+            const result={path,bytes:stat.size,modified:stat.mtime.toISOString()};
+            if(/\.glb$/i.test(path)){
+                const {json,metadataBytes}=await modelMetadata(file);
+                let vertices=0,triangles=0,primitives=0;
+                for(const mesh of json.meshes??[])for(const primitive of mesh.primitives??[]){
+                    const count=json.accessors?.[primitive.attributes?.POSITION]?.count,indexCount=primitive.indices===undefined?count:json.accessors?.[primitive.indices]?.count;
+                    if(!Number.isSafeInteger(count)||count<0||!Number.isSafeInteger(indexCount)||indexCount<0)throw Error('Invalid mesh accessor count');
+                    vertices+=count;primitives++;if((primitive.mode??4)===4)triangles+=Math.floor(indexCount/3);else if([5,6].includes(primitive.mode))triangles+=Math.max(0,indexCount-2);
+                }
+                result.model={vertices,triangles,primitives,meshes:json.meshes?.length??0,materials:json.materials?.length??0,nodes:json.nodes?.length??0,skins:json.skins?.length??0,animations:(json.animations??[]).map((a,i)=>a.name??`Animation ${i+1}`),metadataBytes:metadataBytes};
+            }else if(/\.ktx2$/i.test(path)){
+                const handle=await open(file,'r');try{const bytes=Buffer.alloc(80),{bytesRead}=await handle.read(bytes,0,80,0);
+                    if(bytesRead!==80||!bytes.subarray(0,12).equals(Buffer.from([171,75,84,88,32,50,48,187,13,10,26,10])))throw Error('Invalid KTX2 header');
+                    const vk=bytes.readUInt32LE(12),width=bytes.readUInt32LE(20),height=bytes.readUInt32LE(24),levels=bytes.readUInt32LE(40);
+                    if(!width||!height||!levels||levels>1+Math.floor(Math.log2(Math.max(width,height))))throw Error('Invalid KTX2 dimensions');
+                    result.texture={width,height,levels,format:textureFormat(vk)?.name??`VkFormat ${vk}`,supercompression:bytes.readUInt32LE(44)};
+                }finally{await handle.close();}
+            }else if(isAudioAsset(path))result.mediaURL=this.mediaURL(p.root,data.id);
+            return result;
+        }
         if(op==='meshInfo'){
             const path=registeredPath(registry,data.id);if(!/\.mesh\.json$/i.test(path))throw Error('Expected mesh descriptor');
             const doc=await readJSON(await inside(p.assets,path,false)),source=registeredPath(registry,doc.source);
             if(doc.version!==1||!Number.isInteger(doc.index)||doc.index<0||!/\.glb$/i.test(source))throw Error('Invalid mesh descriptor');
-            const {json}=parseGLB(await readBinaryAsset(await inside(p.assets,source,false))),mesh=json.meshes?.[doc.index];
+            const {json}=await modelMetadata(await inside(p.assets,source,false)),mesh=json.meshes?.[doc.index];
             if(!mesh?.primitives?.length)throw Error('Invalid mesh index');
             let vertices=0,triangles=0;const attributes=new Set();
             for(const primitive of mesh.primitives){const count=json.accessors?.[primitive.attributes?.POSITION]?.count,indexCount=primitive.indices===undefined?count:json.accessors?.[primitive.indices]?.count;

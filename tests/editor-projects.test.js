@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { EditorProjects, editorRequest } from '../tools/editor-projects.js';
-import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, ProjectSession, absoluteProjectInput, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
+import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, JSON_LIMIT, ProjectSession, absoluteProjectInput, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
 import { t, setLanguage } from '../editor/i18n.js';
 import { World } from '../src/core/world.js';
 import { serializeScene } from '../src/core/scene.js';
@@ -858,4 +858,21 @@ test('product audit rejects caller supplied parameters',async t=>{
     await assert.rejects(service.run('productAudit',{command:'invalid'}),/Invalid product audit parameters/);
     await assert.rejects(service.run('auditHostMemory',{command:'invalid'}),/Invalid host memory audit parameters/);
     const sample=await service.run('auditHostMemory',{});assert.ok(Number.isSafeInteger(sample.totalBytes)&&sample.totalBytes>0&&sample.freeBytes>=0&&sample.freeBytes<=sample.totalBytes);assert.equal(sample.usedBytes,sample.totalBytes-sample.freeBytes);assert.ok(Number.isSafeInteger(sample.timestamp));
+});
+
+test('asset inspector reads GLB metadata without retaining BIN and preserves registered identity',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Metadata',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const result=await request('assetImport',{folder:'',name:'Robot.glb',base64:bytes.toString('base64')});
+    const info=await request('assetInfo',{id:result.id});assert.equal(info.bytes,bytes.length);assert.equal(info.path,result.path);assert.ok(info.model.vertices>0);assert.ok(info.model.triangles>0);assert.ok(info.model.animations.length>0);assert.ok(info.model.metadataBytes<bytes.length);assert.ok(info.model.metadataBytes<=JSON_LIMIT);
+    await assert.rejects(request('assetInfo',{id:'asset-00000000-0000-4000-8000-000000000001'}),/Unknown asset/);
+});
+test('asset inspector exposes KTX2 header and signed audio preview, not binary payload',async t=>{
+    const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Media',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
+    const {writeBC7KTX2}=await import('../src/gpu/bc7.js');
+    const bytes=writeBC7KTX2({width:4,height:4,format:{name:'bc7-rgba-unorm'},levels:[{width:4,height:4,data:new Uint8Array(16)}]});
+    const tex=await request('assetImport',{folder:'',name:'T.ktx2',base64:Buffer.from(bytes).toString('base64')});const info=await request('assetInfo',{id:tex.id});assert.deepEqual(info.texture,{width:4,height:4,levels:1,format:'bc7-rgba-unorm',supercompression:0});
+    const audio=await request('assetImport',{folder:'',name:'sound.wav',base64:Buffer.from('WAVE').toString('base64')});const clip=await request('assetInfo',{id:audio.id});assert.ok(clip.mediaURL.startsWith('/__editor/media?key='));assert.equal(clip.bytes,4);assert.equal(clip.data,undefined);
+    const server=createServer((req,res)=>service.serveAsset(req,res,new URL(req.url,'http://localhost')).catch(()=>{res.statusCode=400;res.end();}));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+    const url=`http://127.0.0.1:${server.address().port}${clip.mediaURL}`;const response=await fetch(url,{headers:{'sec-fetch-site':'same-origin',Range:'bytes=0-1'}});assert.equal(response.status,206);assert.equal(response.headers.get('content-type'),'audio/wav');assert.equal(await response.text(),'WA');assert.equal((await fetch(url)).status,400);
 });

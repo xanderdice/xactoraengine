@@ -97,6 +97,7 @@ export class SimulationWorker {
     }
     inspectActant(guid){if(!validGuid(guid))return Promise.reject(Error('Invalid actant GUID'));return this.request('inspect',{guid}).then(state=>state.inspection);}
     editActant(guid,patch){if(!validGuid(guid))return Promise.reject(Error('Invalid actant GUID'));return this.request('editActant',{guid,patch}).then(state=>state.inspection);}
+    editActants(entries){return this.request('editActants',{entries}).then(state=>state.inspections);}
     pause(){return this.request('pause');}
     resume(){return this.request('resume');}
     step(){return this.request('step');}

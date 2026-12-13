@@ -1,18 +1,19 @@
-# Continuidad — 0.10.0
+# Continuidad de desarrollo — 0.10.3
 
-Referencia intacta: 0.9.259. Base reconstruida 0.1.0 renumerada 0.10.0 por decisión del operador. No crear una nueva serie de versiones sin su siguiente orden. AGENTS.md es de edición exclusiva del operador.
+Base de trabajo 0.10.2; referencia funcional y comparativa 0.9.259. `AGENTS.md` exclusivamente del operador, SHA-256 esperado `b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b`. Leer completo y verificar antes/después. No cambiar arquitectura sin autorización. Motor único, JavaScript ES Modules/WGSL nativos, Clock en Worker, GPU en Main, recursos con retiro por fence, sin cachés adicionales ni downscale de fuentes. El editor consume la misma API; no ejecutar scripts del proyecto en editor. Play pestaña aislada. Mantener N5030/UHD 605/4 GB y móviles como objetivo físico, no como resultado implícito de un perfil.
 
-## Integración de autoría
+## Informe del operador
 
-El adaptador de editor prepara documentos v2 y un helper de cámara con un padre temporal, utiliza `openProjectGame(...,{source,systems})`, modifica TRS por el protocolo Worker y serializa únicamente documentos de proyecto. El gesto usa un TRS temporal no renderizable; no crea un World ni un Clock. Los cambios estructurales reutilizan `load()` del runtime y los recursos que permanezcan válidos. El servidor, scripts editor, estilos y exportador proceden de .259. El preview conserva la separación de origen, sin iframe y sin confiar en WindowProxy.closed después de COOP. No ejecutar scripts externos en el origen del editor.
+0.10.2 PASS: 920/920 Windows Node 24.16.0, dos ciclos runtime GPU, postprocesamiento y exposición válidos, paridad de píxeles muestreados 0, edición agrupada con sesión y paso fijo conservados, GPU contabilizada 0 al cerrar, 7/7 comprobaciones DOM. Escena 320×180 y 12 triángulos. No equivale a 16 gates ni certificación de gama baja. Ver PERFORMANCE.md. Informe original fuera del ZIP.
 
-## Pendientes
+## 0.10.3
 
-- Completar comandos autoritativos incrementales, preservar identidades de runtime, probar modificaciones frecuentes y recuperación de errores con GPU real.
-- Recuperar todas las funciones restantes del editor y biblioteca listadas en README; adaptar consumidores, nunca crear un pipeline especial.
-- Verificar admisión de escenas .259 avanzadas, animación nativa, streaming, lightmaps, material y recursos en la nueva arquitectura.
-- Migrar todos los archivos de prueba que figuran en tests/MIGRATION.md. Conservar referencia histórica .184 y sus 16 criterios en la rama original; portar auditoría sin relajar criterios.
-- Ejecutar comparación física de calidad, CPU, heap/RAM/VRAM, continuidad y carga, Windows y hardware de referencia (4 GB, UHD605, móvil). El perfil presupuestario de 4 GB no es una certificación física low-end.
-- Probar interfaz completa, edición gráfica, Play/exportación real y ciclo de vida antes de aprobar reemplazo de .259.
+Recupera información y gestión de paneles, jerarquía y preferencias parciales, metadatos GLB/KTX2, preescucha audio, referencias y gestión de assets, backups y selección de escenas exportadas. README en inglés técnico, ejemplos ejecutables y guías actuales; histórico 0.9 copiado desde el changelog disponible y documentos históricos separados. Las capturas originales y archivo histórico separado anterior a .183 no fueron suministrados. Se conservan todos los módulos del motor de 0.10.2. No se restauró la arquitectura antigua de preview.
 
-No se afirma finalización del editor ni equivalencia física. No se modificó el ZIP de referencia.
+## Validación local
+
+924/924 pruebas de regresión y producto (Node 22.16.0, Linux); 303/303 sintaxis JS. Los 124 archivos de src y AGENTS.md son idénticos a 0.10.2. Se comprobó el servicio HTTP de ejemplos y la lectura acotada de metadatos; no se ejecutó WebGPU nativo ni la nueva auditoría DOM en este entorno.
+
+## Pendientes y criterios
+
+Ver ROADMAP.md y tests/MIGRATION.md. Las ediciones estructurales aún recargan la sesión; no es edición incremental total. No declarar paridad completa de paneles, memoria, rendimiento ni laboratorio histórico. No abrir otra versión sin orden del operador. Pruebas físicas nuevas pendientes. Mantener las referencias sin modificar. El estado actual prevalece sobre docs/history, que es archivo no normativo.

@@ -6,7 +6,7 @@ import {clockConfiguration,Clock} from '../src/core/clock.js';
 import {simulationSystems} from '../src/core/simulation-step.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 import {openProjectGame} from '../src/assets/project-game.js';
-import {newDocument,viewportDocument,nodeDocument,insertNode,duplicateBranch,reparent,removeBranch,gestureTarget} from '../editor/authoring.js';
+import {newDocument,viewportDocument,nodeDocument,insertNode,duplicateBranch,reparent,removeBranch,gestureTarget,branchPrefab,insertPrefab} from '../editor/authoring.js';
 import {compose} from '../src/core/math.js';
 const root=new URL('../',import.meta.url),scene=JSON.parse(await readFile(new URL('projects/demo/scenes/Main.json',root),'utf8'));
 const moduleURL=new URL('projects/demo/game-scripts.js',root).href;
@@ -26,6 +26,9 @@ test('same real Worker, scene and protocol: authoring keeps scripts and dynamics
    const before=await client.snapshot(),state=await client.editActant('cube',{position:[2,1,3]});assert.deepEqual(state.actant.transform.position,[2,1,3]);const after=await client.snapshot(before.buffer);assert.equal(after.timing.fixedFrame,before.timing.fixedFrame);const index=ready.targets.findIndex(a=>a.guid==='cube');assert.equal(new Float32Array(after.buffer)[index*17+13],2);
    assert.equal((await client.editActant('camera',{position:[0,3,-4]})).actant.transform.position[1],3);
    await assert.rejects(client.editActant('cube',{position:[NaN,0,0]}),/Invalid/);assert.deepEqual((await client.inspectActant('cube')).actant.transform.position,[2,1,3]);
+   const batch=await client.editActants([{guid:'cube',patch:{position:[3,1,3]}},{guid:'camera',patch:{position:[0,4,-4]}}]);assert.deepEqual(batch.actants.map(a=>a.transform.position),[[3,1,3],[0,4,-4]]);
+   await assert.rejects(client.editActants([{guid:'cube',patch:{position:[9,1,3]}},{guid:'camera',patch:{position:[0,NaN,0]}}]),/Invalid/);assert.deepEqual((await client.inspectActant('cube')).actant.transform.position,[3,1,3]);
+   await assert.rejects(client.editActants([{guid:'cube',patch:{enabled:false}},{guid:'cube',patch:{enabled:true}}]),/identity/);assert.equal((await client.inspectActant('cube')).actant.enabled,true);
    await client.close();assert.equal(client.closed,true);
   }finally{client.dispose();}
  }
@@ -66,9 +69,13 @@ test('both consumers open the exact project loader and Engine scene session with
   const edit=await game.editActant(id,{position:[3,2,4]});assert.deepEqual(edit.actant.transform.position,[3,2,4]);doc.entities[id].position=edit.actant.transform.position;
   assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],3);
   const detached=gestureTarget(doc.entities[id],game.engine.world.guids.get(id));detached.transform.setPosition(4,2,4);assert.equal(detached.transform.update()[12],4);assert.equal(game.engine.world.guids.get(id).transform.update()[12],3);
+  const result=await game.editActants([{guid:id,patch:{position:[4,2,4]}},{guid:child,patch:{position:[1,0,0]}}]);assert.equal(result.actants.length,2);assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],5);
   const copy=duplicateBranch(doc,id);reparent(doc,child,doc.root);removeBranch(doc,id);await game.load('authoring.json');assert.equal(old.closed,true);assert.ok(game.inspectorTargets.some(a=>a.guid===copy));assert.ok(game.inspectorTargets.some(a=>a.guid===child));assert.ok(!game.inspectorTargets.some(a=>a.guid===id));assert.equal(game.presentation().camera,'viewport');assert.equal(Object.hasOwn(doc.entities,'viewport'),false);
  }finally{await game.dispose();}
- assert.equal(threads.length,4);
+ const {proceduralSource}=await import('../examples/web/scene.js');
+ const example=await openProjectGame({},null,{source:proceduralSource(),createEngine:make,systems:{scripts:false,physics:false,audio:false}});
+ try{assert.equal(example.presentation().camera,'camera');assert.ok(example.inspectorTargets.some(a=>a.guid==='cube'));await example.step();assert.ok(example.presentation().submitted>=1);}finally{await example.dispose();}
+ assert.equal(threads.length,5);
 });
 
 test('authoring scene preserves authored content and rejects cyclic hierarchy; detached gestures never mutate a mirror',()=>{
@@ -76,3 +83,8 @@ test('authoring scene preserves authored content and rejects cyclic hierarchy; d
  assert.throws(()=>reparent(d,a,b),/circular/);assert.deepEqual(d,before);const projected=viewportDocument(d,{position:[2,3,4],rotation:[0,0,0]},'view');assert.deepEqual(d,before);assert.equal(projected.entities[projected.root].children[0],'view');assert.equal(projected.entities[d.root].parent,projected.root);
  const mirror={parent:{transform:{update:()=>compose([3,0,0],[0,0,0],[1,1,1])}},active:true,destroyed:false};const target=gestureTarget(d.entities[a],mirror);target.transform.setPosition(2,0,0);assert.equal(target.transform.update()[12],5);assert.deepEqual(d.entities[a].position,[0,0,0]);
 });
+
+ test('prefab round-trip preserves hierarchy and remaps internal references with fresh GUIDs',()=>{
+ const doc=newDocument(),a=insertNode(doc,nodeDocument('Parent',doc.root)),b=insertNode(doc,nodeDocument('Camera',a,{camera:{enabled:true},cameraController:{enabled:true,mode:'lookAt',target:a}}));
+ const recipe=branchPrefab(doc,a);assert.equal(recipe.nodes[1].components.find(c=>c.type==='cameraController').data.target,0);const one=insertPrefab(doc,recipe,doc.root),two=insertPrefab(doc,recipe,doc.root);assert.notEqual(one,two);assert.notEqual(one,a);const child=doc.entities[one].children[0];assert.notEqual(child,b);assert.equal(doc.entities[child].components.cameraController.target,one);assert.equal(doc.entities[child].parent,one);const before=structuredClone(doc);assert.throws(()=>insertPrefab(doc,{...recipe,nodes:[...recipe.nodes,{parent:99}]},doc.root),/inválido/);assert.deepEqual(doc,before);
+ });

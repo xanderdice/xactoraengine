@@ -1,0 +1,16 @@
+# 0.9.152 — Script Workspace (candidata)
+
+Base .151. Último informe físico aprobado .146. El gameplay sigue exclusivamente en Worker, sin cambios de núcleo.
+
+## Contrato
+
+- `editor/script-editor.js`: implementación específica de árbol, editor, resaltado, sugerencias, firmas, pares/indentación, corrección sugerida al aceptar, apertura/guardado, navegación y ciclo de vida. CSS e i18n compartidos y `VirtualRows` existente con desmontaje explícito. Importación diferida del módulo. No dependencias nuevas.
+- Árbol de proyecto real bajo su raíz autorizada, carpetas bajo demanda, hasta 10.000 entradas cargadas y filas virtualizadas; sin enlaces simbólicos ni archivos ocultos. Se editan `.js` registrados en assets; el resto aparece como referencia. Apertura de JS suelto y descarga conservadas. Un documento/borrador activo. Confirmación antes de sustituir cambios locales; guardado Ctrl+S/toolbar con SHA-256 esperado y escritura atómica existente. BOM/CRLF comunes conservados; mezcla de finales de línea puede normalizarse al editar. Límite de archivo 2 MiB.
+- La asistencia usa miembros del API headless real (firmas de métodos de implementaciones de confianza y mapa pequeño de tipos/retornos). Reconoce cadenas `this.engine`, `this.actant`, alias simples, componentes literales y algunos retornos; no importa ni ejecuta módulos authored. Ctrl+Space, punto, parámetros activos, correcciones explícitas de nombres; no reescritura especulativa. Análisis/resaltado interactivo hasta 64 Ki caracteres y número acotado de nodos coloreados; archivos mayores en texto plano. No AST semántico completo, resolución entre archivos, verificación de tipos ni todas las expresiones/ámbitos JS. No afirmar paridad VS Code. La comprobación manual utiliza `node --check --input-type=module` vía stdin, sin shell ni ejecución de script, con límite y timeout.
+- Escena, Scripts y Configuración tienen un único espacio activo (hidden/inert para los demás). Al salir de Escena se detiene la previsualización y el audio de autoría, se cierra diagnóstico y no se reanuda la cola de previews en otro espacio. Al salir de Scripts se desmonta su DOM, observadores y temporizadores; se conserva texto/borrador, selección y scroll, no el historial de undo nativo tras desmontaje. Los recursos authored y DOM de Escena/Configuración se conservan para restauración; no es descarga total de memoria ni medición física de heap. Sólo se reinicia preview al volver a Escena. El bloqueo de Play permanece.
+
+## Validación
+
+- Node: 1.006/1.006 en regresión, incluyendo pruebas de asistencia y servidor de archivos/sintaxis; 302 archivos JavaScript verificados. Chromium focalizado Scripts con proyecto real en disco y GPU simulada: árbol, firmas, corrección, pares/indentación, comprobación de sintaxis, guardado y conflicto externo, BOM/CRLF, 1.000 archivos con menos de 120 filas montadas, espacios excluyentes, suspensión y desmontaje repetido, borrador y escena preservados. No nueva certificación WebGPU física ni medición de heap; no se ejecutó toda la auditoría DOM extensa.
+- `src/`, Clock y AGENTS.md idénticos a la base. Sin nueva arquitectura de runtime, ni dependencias.
+- Chromium focalizado Viewport y Packaged Play también aprobados sobre el candidato final (GPU y navegación de juego simuladas); 1.006 Node y 302 JS reconfirmados.

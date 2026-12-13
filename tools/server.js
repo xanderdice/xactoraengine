@@ -23,7 +23,7 @@ const server=createServer(async(req,res)=>{
   if(path==='/__engine/version'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({version}));return;}
   if(path==='/'){res.writeHead(302,{Location:'/editor/'});res.end();return;}
   if(path.startsWith('/projects/')&&!path.startsWith('/projects/demo/'))throw Error('Forbidden');
-  if(!/^\/(src|editor|game|projects|lab|vendor)\//.test(path)||path.includes('\\')||path.split('/').some(s=>s==='..'||s.startsWith('.')&&s!=='.xactora-textures'))throw Error('Forbidden');
+  if(!/^\/(src|editor|game|projects|lab|vendor|examples)\//.test(path)||path.includes('\\')||path.split('/').some(s=>s==='..'||s.startsWith('.')&&s!=='.xactora-textures'))throw Error('Forbidden');
   let file=resolve(root,'.'+path);if(!file.startsWith(root+sep))throw Error('Forbidden');
   if((await stat(file)).isDirectory())file=resolve(file,'index.html');
   const canonical=await realpath(file),area=path.split('/')[1];

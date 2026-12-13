@@ -222,19 +222,39 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         return !!a&&!a.destroyed&&a!==engine.scenes.current&&a!==engine.world.root&&!getGLBSourceIdentity(a)&&!a.transform.matrixOverride&&
             (engine.systems?.scripts===false&&engine.systems?.physics===false||!a.children.size&&[...a.components.keys()].every(type=>['npc','render','light','audioSource','audioListener','camera','cameraController'].includes(type)));
     }
-    function editActant(a,patch){
+    function validateActantPatch(a,patch){
         if(!paused||!editableActant(a))throw Error('Worker edit requires a paused, editable Actant');
         if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||!Object.keys(patch).length||Object.keys(patch).some(key=>!['enabled','position','rotation','scale'].includes(key)))throw Error('Invalid worker actant patch');
         if(Object.hasOwn(patch,'enabled')&&typeof patch.enabled!=='boolean')throw Error('Invalid worker enabled');
         for(const key of ['position','rotation','scale'])if(Object.hasOwn(patch,key)&&(!Array.isArray(patch[key])||patch[key].length!==3||!Array.from(patch[key]).every(v=>typeof v==='number'&&Number.isFinite(Math.fround(v)))))throw Error('Invalid worker transform');
-        // Validate the entire patch before mutating the authoritative transform.
+    }
+    function applyActantPatch(a,patch){
         const t=a.transform;
         if(patch.position)t.setPosition(...patch.position);
         if(patch.rotation)t.setRotation(...patch.rotation);
         if(patch.scale)t.setScale(...patch.scale);
         if(Object.hasOwn(patch,'enabled')&&a.enabled!==patch.enabled)a.setEnabled(patch.enabled);
+    }
+    function editActants(entries){
+        if(!paused||!Array.isArray(entries)||!entries.length||entries.length>sceneLimits.maxActants)throw Error('Invalid Worker edit batch');
+        const seen=new Set(),staged=[];
+        for(const entry of entries){if(!entry||!validGuid(entry.guid)||seen.has(entry.guid))throw Error('Invalid Worker edit identity');seen.add(entry.guid);const a=engine.world.guids.get(entry.guid);validateActantPatch(a,entry.patch);staged.push([a,entry.patch]);}
+        // Validate the entire batch first; publish exactly once.
+        for(const [a,patch] of staged)applyActantPatch(a,patch);
         engine.physicsPresentation?.reset();if(interpolatePoses)poseEpoch++;
         validateSceneTopology();if(audioActors.length)trackAudio();
+        return staged.map(([a])=>a);
+    }
+    function inspection(a){
+        if(!a||a===engine.world.root||a.destroyed)return null;
+        const {world}=engine,t=a.transform,source=getGLBSourceIdentity(a),components=[];
+        for(const [type,c] of a.components){
+            const entry={type,enabled:c.enabled};
+            if(type==='render')entry.data=captureWorkerRender(c,engine.workerRenderAssets,sceneShape.get(a)?.render);
+            else if(type!=='render'&&type!=='script'&&Object.hasOwn(sceneComponentSchemas,type))entry.data=captureSceneComponent(type,c,new Map());
+            components.push(entry);
+        }
+        return {guid:a.guid,name:a.name,parent:a.parent===world.root?null:a.parent?.guid??null,enabled:a.enabled,active:a.active,editable:editableActant(a),transform:t.matrixOverride?{matrix:Array.from(t.matrixOverride)}:{position:Array.from(t.position),rotation:Array.from(t.rotation),scale:Array.from(t.scale)},worldMatrix:Array.from(t.updateSimulation()),components,...(source?{source}:{})};
     }
     // Coalesce voice invalidations, not playback requests. A disable/re-enable
     // or clip change between polls must not resurrect the previous voice.
@@ -467,27 +487,18 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                 if(fault&&type!=='close')throw Error(fault);
                 if(type==='input'){
                     acceptInput(message.sample);post({id,ok:true,acceptedAtFrame:engine.clock.fixedFrame});
-                }else if(type==='inspect'||type==='editActant'){
-                    if(!sceneShape||!validGuid(message.guid))throw Error('Invalid authored worker inspection');
-                    validateSceneTopology();
-                    const {world,clock}=engine,a=world.guids.get(message.guid);
-                    if(type==='editActant')editActant(a,message.patch);
-                    let actant=null;
-                    if(a&&a!==world.root&&!a.destroyed){
-                        const t=a.transform,source=getGLBSourceIdentity(a),components=[];
-                        for(const [type,c] of a.components){
-                            const entry={type,enabled:c.enabled};
-                            // The authored schema is the boundary; no script instances,
-                            // mutable engine objects or native GPU resources are exposed.
-                            if(type==='render')entry.data=captureWorkerRender(c,engine.workerRenderAssets,sceneShape.get(a)?.render);
-                            else if(type!=='render'&&type!=='script'&&Object.hasOwn(sceneComponentSchemas,type))entry.data=captureSceneComponent(type,c,new Map());
-                            components.push(entry);
-                        }
-                        actant={guid:a.guid,name:a.name,parent:a.parent===world.root?null:a.parent?.guid??null,enabled:a.enabled,active:a.active,editable:editableActant(a),
-                            transform:t.matrixOverride?{matrix:Array.from(t.matrixOverride)}:{position:Array.from(t.position),rotation:Array.from(t.rotation),scale:Array.from(t.scale)},
-                            worldMatrix:Array.from(t.updateSimulation()),components,...(source?{source}:{})};
+                }else if(type==='inspect'||type==='editActant'||type==='editActants'){
+                    if(!sceneShape)throw Error('Invalid authored worker inspection');
+                    validateSceneTopology();const {world,clock}=engine;
+                    if(type==='editActants'){
+                        const actors=editActants(message.entries);
+                        post({id,ok:true,inspections:{fixedFrame:clock.fixedFrame,actants:actors.map(inspection)}});
+                    }else{
+                        if(!validGuid(message.guid))throw Error('Invalid authored worker inspection');
+                        const a=world.guids.get(message.guid);
+                        if(type==='editActant')editActants([{guid:message.guid,patch:message.patch}]);
+                        post({id,ok:true,inspection:{fixedFrame:clock.fixedFrame,actant:inspection(a)}});
                     }
-                    post({id,ok:true,inspection:{fixedFrame:clock.fixedFrame,actant}});
                 }else if(type==='registerPrefab'){
                     if(!sceneShape)throw Error('Deferred worker prefab unavailable');
                     const assets=engine.workerRenderAssets,stage=stageAssets(assets,message.renderAssets,message.models);

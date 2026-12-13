@@ -1,5 +1,5 @@
 import {sceneSettings} from '../src/core/scene-settings.js';
-import {sceneLimits} from '../src/core/scene.js';
+import {sceneLimits,prefabDocument,sceneComponentSchemas} from '../src/core/scene.js';
 import {compose,multiply} from '../src/core/math.js';
 
 export const transformKeys=Object.freeze(['position','rotation','scale']);
@@ -61,4 +61,37 @@ export function gestureTarget(node,mirror){
     t.update=()=>{compose(t.position,t.rotation,t.scale,local);return mirror.parent?multiply(mirror.parent.transform.update(),local,matrix):local;};
     for(const key of transformKeys)t['set'+key[0].toUpperCase()+key.slice(1)]=(...v)=>{t[key]=v;return t;};
     return {transform:t,get parent(){return mirror.parent;},get active(){return mirror.active;},get destroyed(){return mirror.destroyed;}};
+}
+
+// Portable subtree: reuse the v1 prefab format. Local camera targets become
+// indexes; external references retain their persistent GUIDs.
+export function branchPrefab(document,id){
+    if(id===document.root||!document.entities[id])throw Error('Prefab requiere un Actante no raíz');
+    const queue=[[id,-1]],indices=new Map(),nodes=[];
+    for(let i=0;i<queue.length;i++){
+        const [key,parent]=queue[i],node=document.entities[key];indices.set(key,i);
+        const transform=node.matrix?{matrix:node.matrix}:Object.fromEntries(transformKeys.map(k=>[k,node[k]]));
+        nodes.push(structuredClone({parent,name:node.name,enabled:node.enabled,transform,components:Object.entries(node.components).map(([type,data])=>({type,data})),...(node.model?{model:node.model}:{}),...(node.tags?{tags:node.tags}:{})}));
+        for(const child of node.children)queue.push([child,i]);
+    }
+    for(const node of nodes)for(const {type,data} of node.components)if(type==='cameraController'&&indices.has(data.target))data.target=indices.get(data.target);
+    return prefabDocument({version:1,coordinates:document.coordinates,origin:[...document.origin],nodes});
+}
+export function insertPrefab(document,recipe,parent){
+    const {nodes}=prefabDocument(recipe);
+    if(!document.entities[parent]||document.entities[parent].model)throw Error('Padre de prefab inválido');
+    if(Object.keys(document.entities).length+nodes.length>sceneLimits.maxActants)throw Error('Límite de Actantes');
+    const ids=nodes.map(()=>crypto.randomUUID()),staged=[];
+    for(const [i,node] of nodes.entries()){
+        if(!node||!Number.isInteger(node.parent)||(i===0?node.parent!==-1:node.parent<0||node.parent>=i)||typeof node.name!=='string'||typeof node.enabled!=='boolean'||!Array.isArray(node.components)||!node.transform)throw Error('Nodo de prefab inválido');
+        const components={};for(const {type,data} of node.components){if(!Object.hasOwn(sceneComponentSchemas,type)||Object.hasOwn(components,type)||!data||typeof data!=='object')throw Error('Componente de prefab inválido');components[type]=structuredClone(data);}
+        const controller=components.cameraController;if(typeof controller?.target==='number'){if(!Number.isInteger(controller.target)||!ids[controller.target])throw Error('Referencia de prefab inválida');controller.target=ids[controller.target];}
+        const transform=structuredClone(node.transform);
+        if(Object.keys(transform).some(k=>!['matrix',...transformKeys].includes(k)))throw Error('Transform de prefab inválido');
+        const entry={resource_id:ids[i],name:node.name,enabled:node.enabled,parent:i===0?parent:ids[node.parent],children:[],...transform,components,...(node.model?{model:structuredClone(node.model)}:{}),...(node.tags?{tags:structuredClone(node.tags)}:{})};
+        staged.push(entry);if(i)staged[node.parent].children.push(ids[i]);
+    }
+    // Full component/asset validation remains in the common scene loader.
+    for(const node of staged)document.entities[node.resource_id]=node;
+    document.entities[parent].children.push(ids[0]);return ids[0];
 }

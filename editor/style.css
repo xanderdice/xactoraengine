@@ -944,3 +944,11 @@ button:not(:disabled):active,.button:active { background-color:rgba(var(--ice),.
 @supports not selector(:focus-visible) {
     button:focus, summary:focus, a:focus, input:focus, select:focus, textarea:focus { outline:2px solid var(--accent); outline-offset:-2px; }
 }
+
+/* Inspector and management panels, shared editor palette. */
+.asset-properties { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:.35rem;margin:.2rem 0; }
+.asset-properties dt { color:var(--text-muted); } .asset-properties dd { margin:0;overflow-wrap:anywhere;user-select:text; }
+.inspector-raster { display:block;max-width:100%;height:auto;margin:.5rem auto; }
+#inspector audio { width:100%; } .asset-report { white-space:pre-wrap;overflow:auto;max-height:55vh;overflow-wrap:anywhere; }
+#backupList button { display:block;width:100%; } .asset-item.selected { outline:1px solid rgba(var(--ice),.9);background:rgba(var(--ice),.15); }
+#searchFields { max-width:7rem; } #exportScenes { max-height:40vh;overflow:auto; }

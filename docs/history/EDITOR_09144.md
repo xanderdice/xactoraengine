@@ -1,0 +1,19 @@
+# Checkpoint 0.9.144 — Deferred Prefabs & Runtime Inspector
+
+Base .143 SHA-256 `daa3caef7b6b330cfc1fee92617d074f535c292392e79b7988d6cdbeef7af68d`; aprobada por informe físico completo. Comparación main/Worker: envíos/s 59.990/60.234, pasos/s 59.740/60.234, P95 intervalos 17.295/17.190 ms, CPU de envío P50 .3175/.2525 ms (-20.47%), primer envío 14.6275/37.195 ms, GPU contabilizada 20777244 B en ambos. Worker transfiere aproximadamente 3.11 MB por ventana de 2 s. No mide CPU total, energía, RAM total o teléfono. Mantener elección explícita, main por defecto.
+
+## Contrato
+
+- Archivo → Exportar juego → Cargar recursos de prefabs bajo demanda; guardar selección/ajuste para Play. Por defecto anticipada compatible. En `onUpdate()` llamar `requestPrefab(guid)` y sólo si true instanciar. Una preparación pendiente; otras solicitudes reintentan. Error explícito si falla la preparación; no hay fallback. Documentos y scripts declarados se cargan antes de ejecutar. Recursos preparados por ProjectResources, registro lógico atómico Worker y proyección visual, sin geometría/PCM transferida. Se usan presupuesto fuente/decodificado existente y comprobación del target GPU después de preparar. Retención por escena y limpieza al cambiar de escena/cerrar. No presupone expulsión automática, importación remota arbitraria, streaming espacial, garantía de tiempo máximo ni límite estricto de pico de VRAM.
+- Play en Worker → Pausa → Inspector de ejecución. Lista publicada de GUID y estado autoritativo; edición transitoria de TRS/enable para hojas rígidas seguras, excluye física, scripts, cámaras, rigs, raíz, matrices override y componentes no permitidos. Validar toda la entrada antes de mutar. Captura exacta sin avanzar Clock aunque se rechace render. Componentes sólo lectura. Sin cambios authored ni interfaz de edición en el juego final.
+- Retirar etiqueta experimental del selector, no declarar compatibilidad universal. Main permanece útil. GUID por sesión y retiro de recursos tras trabajo encolado intactos. No cambiar Clock, AGENTS.md o dependencias.
+
+## Pruebas realizadas
+
+998/998 Node y 299/299 sintaxis. Chromium Runtime Entry PASS, incluida interfaz de Inspector con doble de sesión (validación Worker real separada). `inspectorEdit`: edición exacta en pausa, siete entradas inválidas rechazadas, edición live rechazada, sin avance de Clock. `deferredPrefabs`: propietario demora tres pasos, una solicitud, seis muestras de deformación exactas, 36 GUID nuevos, nueve buffers retirados, pico 11944 bytes de retirada, dos layouts rechazados, recursos liberados. Se prueba admisión retrasada de plantilla GLB ya importada, no lectura/decodificación física de GLB bajo demanda. Prueba de juego exportado con Worker Node real y renderer simulado: lectura material bloqueada, tres pasos sin presentación, una lectura al solicitar, liberación y segunda lectura tras cambio de escena, GUID distinto; fallo de lectura explícito y cancelación; ruta main misma API. No se certifica WebGPU físico de las nuevas rutas.
+
+Benchmark aislado `tests/worker-exchange-benchmark.mjs --audio`, tres ejecuciones intercaladas por versión, 12 ventanas/modo de 300 intercambios, medianas P50/P95 ms: poll .060980/.269048 → .051785/.229359; combinado .063298/.340474 → .059510/.285748; separado .116668/.596485 → .101328/.516146. Worker Node pausado y layout fijo; no medir FPS, causalidad ni cargas diferidas con este ensayo.
+
+## Aceptación
+
+Ayuda → Laboratorio Unified Update → Ejecutar todas las pruebas → Descargar informe JSON. Nuevos `workerScene.inspectorEdit` y `deferredPrefabs`. Verificación visual de Play y del ajuste de exportación. No repetir .143. Pendientes reales: streaming espacial/expulsión dentro de escena, paridad fuera del contrato probado, edición de componentes complejos, política adaptativa si evidencia suficiente, audio audible, estabilidad prolongada y móviles. No abrir ramas ajenas al cierre.

@@ -205,11 +205,13 @@ export class WorkerSceneSession {
         if(!this.running)return this.exclusive(()=>this.client.inspectActant(guid));
         return new Promise((resolve,reject)=>{this.inspection={guid,resolve,reject};});
     }
-    editActant(guid,patch){return this.exclusive(async()=>{
-        if(this.running||!validGuid(guid))throw Error('Pause worker scene before editing a valid Actant');
-        const state=await this.client.editActant(guid,patch);
-        // Refresh the existing projection without advancing the simulation.
-        // If the GPU rejects presentation, the exact mirror is still updated.
+    async editActant(guid,patch){
+        const result=await this.editActants([{guid,patch}]);return {fixedFrame:result.fixedFrame,actant:result.actants[0]};
+    }
+    editActants(entries){return this.exclusive(async()=>{
+        if(this.running)throw Error('Pause worker scene before editing a valid Actant');
+        const state=await this.client.editActants(entries);
+        // One authoritative transaction and one projection, no simulation step.
         try{await this.capture(false,true);}catch(error){this.fault(error);throw error;}
         return state;
     });}

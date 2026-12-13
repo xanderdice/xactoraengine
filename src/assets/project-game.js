@@ -134,7 +134,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                 if(previousWorker)await previousWorker.finishPrefabLoad({cancelPending:true});
                 retained=new Set(resources.loaded.keys());signal.throwIfAborted();
                 document=source?await source.readScene(name,signal):decode(await read('scenes/'+name,8*1024*1024,signal));
-                await resources.prepare(document,null,signal);signal.throwIfAborted();
+                await resources.prepare(document,previousWorker?{root:engine.root}:null,signal);signal.throwIfAborted();
                 // ProjectResources has resolved the visual assets. The derived
                 // authoring manifest is not part of the simulation document.
                 if(document.assets!==undefined&&!Array.isArray(document.assets))throw Error('Invalid scene assets');
@@ -215,6 +215,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
             get inspectorTargets(){return worker&&!worker.closed&&!pending&&!disposed?worker.client.targets.map(({guid,name})=>({guid,name})):[];},
             inspectActant(guid){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.inspectActant(guid);},
             editActant(guid,patch){if(!worker||pending||disposed)throw Error('Worker inspector unavailable');return worker.editActant(guid,patch);},
+            editActants(entries){return requireWorker().editActants(entries);},
             playAudio:async actant=>{
             if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');
             if(!worker?.running||!worker.audioAbort||!worker.projection.audioMatrices?.has(actant))throw Error('Worker audio requires a running scene and its audio target');
