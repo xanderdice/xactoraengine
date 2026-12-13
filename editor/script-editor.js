@@ -6,7 +6,7 @@ import { SimulationInput } from '../src/core/input.js';
 import { AnimationSystem } from '../src/animation/animator.js';
 import { AudioClipCommands } from '../src/audio/audio.js';
 import { sceneComponentSchemas } from '../src/core/scene.js';
-import { assetBytes } from './project-resources.js';
+import { assetBytes } from '../src/assets/project-resources.js';
 import { JSON_LIMIT } from './projects.js';
 import { t } from './i18n.js';
 import { VirtualRows } from './virtual-rows.js';

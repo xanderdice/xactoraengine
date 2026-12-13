@@ -109,7 +109,7 @@ export class SceneManager {
             const instance=instantiateScene(this.engine,document,{assets:this.#assets.get(root),parent,maxActants,runtimePrefab:true});
             try{
                 this.engine.physics.validateGameplay(instance);
-                this.engine.scripts.prepare(instance);
+                if(this.engine.systems?.scripts!==false)this.engine.scripts.prepare(instance);
             }catch(error){instance.destroy();throw error;}
             return instance;
         }finally{this.#busy=false;}

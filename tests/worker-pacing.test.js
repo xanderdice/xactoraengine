@@ -12,7 +12,7 @@ async function run({refresh=60,fps=60,latencies=[0],seconds=2,deny=()=>false,ski
     Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now,timeOrigin:0}});
     globalThis.requestAnimationFrame=fn=>{callbacks.set(++serial,fn);return serial;};
     globalThis.cancelAnimationFrame=id=>callbacks.delete(id);
-    const engine={frameSystems:new Set([(dt,alpha,real,timing)=>frameUpdates.push({dt,alpha,real,timing})]),unscaledSystems:new Set([dt=>{toolTicks++;toolElapsed+=dt;}]),_activeGLBImports:new Set([{observeFrame(dt){importDeltas.push(dt);}}]),clock:{fps,runtimePolicy},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(camera,{timing}){engine.renderer.renderSerial++;submissions.push(now);presentationTimes.push(timing);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
+    const engine={frameSystems:new Set([(dt,alpha,real,timing)=>frameUpdates.push({dt,alpha,real,timing})]),unscaledSystems:new Set([dt=>{toolTicks++;toolElapsed+=dt;}]),_activeGLBImports:new Set([{observeFrame(dt){importDeltas.push(dt);}}]),presentationFPS:fps,simulationConfig:{runtimePolicy},renderer:{renderSerial:0},canSubmitFrame:()=>!deny(now),quality:{render(camera,{timing}){engine.renderer.renderSerial++;submissions.push(now);presentationTimes.push(timing);}},trackFrameSubmission(){},frameCount:0,onError:error=>{throw error;}};
     const client={fixedHz:60,exchange(buffer,{capture}){
         assert.equal(pending,null,'overlapping exchange');
         const delay=latencies[exchanges++%latencies.length];if(!capture)polls++;

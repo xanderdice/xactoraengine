@@ -8,7 +8,8 @@ import { CooperativeWork } from '../core/cooperative-work.js';
 import { materialUsesTexture } from '../gpu/resources.js';
 import { isAudioAsset } from '../audio/audio.js';
 import { assetIdValid, LEGACY_ASSET_LIMIT, ASSET_LIMIT } from './asset-input.js';
-import { serializeScene, boxGeometry, sphereGeometry } from '../engine.js';
+import {serializeScene} from '../core/scene.js';
+import {boxGeometry,sphereGeometry} from '../renderer/geometry.js';
 
 export function createBuiltinAssets(renderer){
     return new Map([['box',renderer.createMesh(boxGeometry())],['sphere',renderer.createMesh(sphereGeometry())],['matte',renderer.createMaterial({roughness:.65})]]);
@@ -29,7 +30,7 @@ export function environmentLoadOptions(settings,id){
     return {includeSky:b?.asset===id&&b.type!=='solid',lighting:l};
 }
 export class ProjectResources {
-    constructor(engine,builtins,read,modelLinks=async()=>[],{streamNativeModels=false,textureCache=null}={}){this.streamNativeModels=streamNativeModels;this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
+    constructor(engine,builtins,read,modelLinks=async()=>[],{textureCache=null}={}){this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
     async prepareEnvironmentSettings(settings,signal){
         const retained=new Set(this.loaded.keys());
         try{for(const id of new Set([settings.environment.background.asset,settings.environment.lighting.asset]))if(id)await this.load(id,{...environmentLoadOptions(settings,id),signal});}
@@ -50,10 +51,10 @@ export class ProjectResources {
                 if(bakes.has(model.asset)&&bakes.get(model.asset)!==model.bakeSource)throw Error('Conflicting baked model sources');
                 bakes.set(model.asset,model.bakeSource);
             }
-            const flat=this.streamNativeModels?new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0])):null;
+            const flat=new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0]));
             for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false,includeBakeSources:false})){
                 if(flat?.has(id)&&this.loaded.get(id)?.model?.streaming?.primitives)throw Error('Streamed GLB cannot also resolve flattened subresources: '+id);
-                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id),...environmentLoadOptions(document.settings,id)});
+                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:models.has(id)&&!flat.has(id),...environmentLoadOptions(document.settings,id)});
             }
         }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
         for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
@@ -141,7 +142,7 @@ export class ProjectResources {
             const item=this.loaded.get(id);
             if(item.bakeSource!==bakeSource)throw Error('Baked model source mismatch');
             if(item.nativeInstance&&!forPreview&&!forScene)throw Error(item.model.streaming?.primitives?'Streamed GLB requires a native model instance':'Animated GLB requires a native model instance');
-            if(forScene&&item.kind==='model'&&(item.nativeInstance||this.streamNativeModels)&&!this.assets.has(id)){this.assets.set(id,item.model);item.keys.push(id);}
+            if(forScene&&item.kind==='model'&&!this.assets.has(id)){this.assets.set(id,item.model);item.keys.push(id);}
             return item;
         }
         if(bakeSource!==undefined){
@@ -218,8 +219,8 @@ export class ProjectResources {
             for(const [kind,list] of [['mesh',model.meshes],['material',model.materials]])for(const [index,resource] of list.entries()){
                 const key=`${id}:${kind}:${index}`;if(kind==='material'&&canonical.has(resource)){aliases.set(key,canonical.get(resource));continue;}if(this.assets.has(key))throw Error('Duplicate imported resource');this.assets.set(key,resource);keys.push(key);
             }
-            const document=serializeScene(model.root,{assets:this.assets});model.root.setEnabled(false);
-            if(forScene&&this.streamNativeModels){this.assets.set(id,model);keys.push(id);}
+            const document=serializeScene(model.root,{assets:this.assets});document.nodes[0].enabled=true;model.root.setEnabled(false);
+            if(forScene){this.assets.set(id,model);keys.push(id);}
             const item={kind:'model',model,document,keys,aliases};this.loaded.set(id,item);return item;
         }catch(error){for(const key of keys)this.assets.delete(key);model.destroy();throw error;}
     }

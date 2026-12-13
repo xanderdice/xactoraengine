@@ -76,10 +76,10 @@ export class Gizmos {
         renderer.gizmos=g;return g;
     }
     constructor(renderer){
-        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.selectionGroup=null;this.pivot='center';this.hover=null;this.drag=null;Object.assign(this,gizmoSnapDefaults);
+        this.renderer=renderer;this.enabled=true;this.grid=true;this.icons=true;this.cursorVisible=true;this.mode='translate';this.space='world';this.root=null;this.cursor=null;this.selected=null;this.editTarget=null;this.selectionGroup=null;this.pivot='center';this.hover=null;this.drag=null;Object.assign(this,gizmoSnapDefaults);
         this.data=new Float32Array(MAX_VERTICES*STRIDE);this.count=0;this.handles=[];this.targets=[];this.stats={draws:0,vertices:0,uploadedBytes:0,bufferBytes:0};
     }
-    setSelection(actant,group=null){if(this.selected!==actant||this.selectionGroup!==group){this.cancel();this.selected=actant;this.selectionGroup=group;this.hover=null;this.handles.length=0;}}
+    setSelection(actant,group=null,editTarget=null){if(this.selected!==actant||this.selectionGroup!==group||this.editTarget!==editTarget){this.cancel();this.selected=actant;this.editTarget=editTarget;this.selectionGroup=group;this.hover=null;this.handles.length=0;}}
     setMode(mode){if(!['translate','rotate','scale'].includes(mode))throw Error('Invalid gizmo mode');this.cancel();this.mode=mode;this.hover=null;}
     setSpace(space){if(!['world','local'].includes(space))throw Error('Invalid gizmo space');this.cancel();this.space=space;this.hover=null;}
     setPivot(pivot){if(!['center','active'].includes(pivot))throw Error('Invalid gizmo pivot');this.cancel();this.pivot=pivot;this.hover=null;}
@@ -216,7 +216,7 @@ export class Gizmos {
             if(this.count+2400>=MAX_VERTICES)break;
             const m=e.transform.update(),p=projectPoint(this.vp,origin(m),this.w,this.h);if(p&&this.drawIcon(e,p))this.targets.push({actant:e,p,radius:15});
         }
-        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||cursorVisible)){const bounds=this.selectionGroup?this.selectionBounds(this.selectionGroup):null;this.drawSelection(this.selected,bounds);this.drawHandles(this.selected,bounds);}
+        if(this.selected&&!this.selected.destroyed&&(this.selected!==this.cursor||cursorVisible)){const bounds=this.selectionGroup?this.selectionBounds(this.selectionGroup):null;this.drawSelection(this.selected,bounds);this.drawHandles(this.editTarget??this.selected,bounds);}
     }
     hit(x,y){
         if(!this.enabled||this.selected===this.cursor&&(!this.icons||!this.cursorVisible))return null;let best=null,distance=8;
@@ -240,7 +240,7 @@ export class Gizmos {
         return best;
     }
     begin(x,y){
-        const h=this.hit(x,y),e=this.selected,group=this.selectionGroup;if(!h||!e)return false;
+        const h=this.hit(x,y),e=this.editTarget??this.selected,group=this.selectionGroup;if(!h||!e)return false;
         const entities=group??[e];if(entities.some(node=>node.destroyed||node.transform.matrixOverride))return false;
         const targets=entities.map(dragTarget),r=this.renderer,eye=Array.from(r.cameraF.subarray(16,19)),ray=rayAt(r,x,y,this.w,this.h);
         const d={...h,...targets[0],x,y,eye,group:group?targets:null};
@@ -323,5 +323,5 @@ export class Gizmos {
         const pass=encoder.beginRenderPass({label:'Gizmo overlay',colorAttachments:[{view:output,loadOp:'load',storeOp:'store'}]});pass.setPipeline(this.pipeline);pass.setBindGroup(0,this.group);pass.setVertexBuffer(0,this.buffer);pass.draw(this.count);pass.end();
         Object.assign(this.stats,{draws:1,vertices:this.count,uploadedBytes:bytes});
     }
-    dispose(){this.cancel();this.renderer.resources.release(this.buffer);this.buffer=null;this.group=null;this.depthView=null;this.pipeline=null;this.enabled=false;this.stats.bufferBytes=0;this.selected=this.root=this.cursor=this.selectionGroup=this.pickFilter=null;this.handles.length=this.targets.length=0;if(this.renderer.gizmos===this)this.renderer.gizmos=null;}
+    dispose(){this.cancel();this.renderer.resources.release(this.buffer);this.buffer=null;this.group=null;this.depthView=null;this.pipeline=null;this.enabled=false;this.stats.bufferBytes=0;this.selected=this.editTarget=this.root=this.cursor=this.selectionGroup=this.pickFilter=null;this.handles.length=this.targets.length=0;if(this.renderer.gizmos===this)this.renderer.gizmos=null;}
 }

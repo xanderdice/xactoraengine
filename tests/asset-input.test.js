@@ -78,7 +78,7 @@ test('shared reader reserves actual network bytes, declared length, and rolls ba
 
 test('decoded accessor admission is shared, cumulative and released after an actual GLB rejection',async()=>{
  const {readFile}=await import('node:fs/promises');
- const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+ const bytes=await readFile(new URL('./fixtures/animated-robot.glb',import.meta.url));
  const policy=new ResourcePolicy({bytes:0,optionalLODBytes:0},2);
  const engine={renderer:{resourcePolicy:policy},_activeGLBImports:new Set()};
  const held=policy.decodedImportBudget()-1;
@@ -126,7 +126,7 @@ test('RGBA readback reserves decoded bytes before the canvas allocation and clos
 
 test('local standalone clips read only animation ranges, preserve exact definitions and reject cancelled reads',async()=>{
  const {readFile}=await import('node:fs/promises'),{parseGLB}=await import('../src/assets/glb-data.js'),{getAnimationRigDefinition}=await import('../src/animation/pose.js');
- const {json,bin}=parseGLB(await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)));
+ const {json,bin}=parseGLB(await readFile(new URL('./fixtures/animated-robot.glb',import.meta.url)));
  // Large unused BIN tail models graphics data unrelated to clip extraction.
  const extra=8*1048576,binLength=bin.length+extra;json.buffers[0].byteLength=binLength;
  const raw=new TextEncoder().encode(JSON.stringify(json)),n=Math.ceil(raw.length/4)*4,header=new Uint8Array(28+n),d=new DataView(header.buffer);

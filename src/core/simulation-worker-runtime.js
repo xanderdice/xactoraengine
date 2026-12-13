@@ -8,7 +8,7 @@ import {Physics,physicsGridRangeBytes} from '../physics/physics.js';
 import {ParallelContacts} from '../physics/parallel-contacts.js';
 import {AnimationSystem} from '../animation/animator.js';
 import {continuousPoseClip,validLocalPose} from '../animation/pose.js';
-import {stepSimulation} from './simulation-step.js';
+import {stepSimulation,simulationSystems} from './simulation-step.js';
 import {cameraViewTarget,updateCameraController} from './camera.js';
 import {SimulationInput,cameraRelativeMove,readPlayerControls} from './input.js';
 import {PhysicsPresentation} from './physics-presentation.js';
@@ -219,11 +219,11 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     }
     // Paused debug edits do not bypass physics, animation or script contracts.
     function editableActant(a){
-        return !!a&&!a.destroyed&&a!==engine.scenes.current&&a!==engine.world.root&&!a.children.size&&!getGLBSourceIdentity(a)&&!a.transform.matrixOverride&&
-            [...a.components.keys()].every(type=>['npc','render','light','audioSource','audioListener'].includes(type));
+        return !!a&&!a.destroyed&&a!==engine.scenes.current&&a!==engine.world.root&&!getGLBSourceIdentity(a)&&!a.transform.matrixOverride&&
+            (engine.systems?.scripts===false&&engine.systems?.physics===false||!a.children.size&&[...a.components.keys()].every(type=>['npc','render','light','audioSource','audioListener','camera','cameraController'].includes(type)));
     }
     function editActant(a,patch){
-        if(!paused||!editableActant(a))throw Error('Worker edit requires a paused, editable rigid leaf');
+        if(!paused||!editableActant(a))throw Error('Worker edit requires a paused, editable Actant');
         if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||!Object.keys(patch).length||Object.keys(patch).some(key=>!['enabled','position','rotation','scale'].includes(key)))throw Error('Invalid worker actant patch');
         if(Object.hasOwn(patch,'enabled')&&typeof patch.enabled!=='boolean')throw Error('Invalid worker enabled');
         for(const key of ['position','rotation','scale'])if(Object.hasOwn(patch,key)&&(!Array.isArray(patch[key])||patch[key].length!==3||!Array.from(patch[key]).every(v=>typeof v==='number'&&Number.isFinite(Math.fround(v)))))throw Error('Invalid worker transform');
@@ -349,13 +349,15 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                 if(interpolatePoses&&!authored)throw Error('Consumer pose interpolation requires authored scene');
                 combinedInterpolation=interpolatePoses&&message.options?.interpolatePhysics===true;
                 let poseActors=[];
-                const module=message.moduleURL===undefined?null:await import(message.moduleURL);
+                const systems=simulationSystems(message.options?.systems);
+                const module=message.moduleURL===undefined||!systems.scripts&&authored?null:await import(message.moduleURL);
                 if(closed)return;
                 if(!authored&&typeof module?.configureSimulation!=='function')throw Error('Expected trusted configureSimulation export');
                 if(authored&&module&&typeof module.registerSimulationScripts!=='function')throw Error('Expected trusted registerSimulationScripts export');
                 const world=new World({retireGuids:true}),clock=new Clock({...message.clock,fps:0});
                 engine={
                     world,
+                    systems,
                     root:world.root,
                     clock,
                     scriptHz:message.clock?.scriptHz,
@@ -368,7 +370,9 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                         return clock.current;
                     }
                 };
-                if(createContactWorker&&message.options?.parallelContactAdmission){
+                const animationPreset=message.options?.animationPreset;
+                if(animationPreset!==undefined){if(!['performance','balanced','realistic'].includes(animationPreset))throw Error('Invalid animation preset');engine.animation.preset=animationPreset;}
+                if(systems.physics&&createContactWorker&&message.options?.parallelContactAdmission){
                     engine.physics.parallelContacts=new ParallelContacts(message.options.parallelContactAdmission,createContactWorker);
                 }
                 engine.scripts=new ScriptSystem(engine);
@@ -404,7 +408,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                             prefabRequest=id;
                         }});
                     }
-                    engine.scenes.load(message.scene,{assets,prepareScripts:true,validateGameplay:true});settingsRevision=engine.scenes.settingsRevision;
+                    engine.scenes.load(message.scene,{assets,prepareScripts:systems.scripts,validateGameplay:true});settingsRevision=engine.scenes.settingsRevision;
                     targets=[...world.actants.values()].filter(a=>a!==world.root);
                     poseActors=targets.filter(a=>a.getComponent('animator'));
                     if(engine.remoteAudio){

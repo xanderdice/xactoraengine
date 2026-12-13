@@ -1,3 +1,4 @@
+import {simulationSystems} from '../core/simulation-step.js';
 import {isEnvironmentVideoAsset} from './environment-document.js';
 import {adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
 import {sceneSettings} from '../core/scene-settings.js';
@@ -48,21 +49,24 @@ export function validateGameManifest(manifest){
 
 // One runtime owner for a packaged project's resources. SceneManager remains
 // responsible for reconstruction, GUIDs, script preparation and scene lifetime.
-export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,onError=console.error}={}){
-    const url=new URL(manifestURL,globalThis.location?.href),base=new URL('./',url);
+export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,systems:systemOptions,source=null,onError=console.error}={}){
+    const systems=simulationSystems(systemOptions);
+    if(source&&(allowProjectScripts||systems.scripts))throw Error('Custom project sources require disabled project scripts');
+    const url=source?null:new URL(manifestURL,globalThis.location?.href),base=url?new URL('./',url):null;
     const read=(path,maxBytes,signal)=>readAssetBytes(new URL(safePath(path),base),{maxBytes,label:'Game package',signal});
-    const manifest=decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
+    const manifest=source?structuredClone(source.manifest):decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
     const {prefabIds,scripts,settings,layout,hud}=validateGameManifest(manifest);
     const prefabs=[],prefabAssets=new Set(),deferredDocuments=new Map();
-    if(scripts.length&&!allowProjectScripts)throw Error('Packaged scripts require explicit trust');
+    if(systems.scripts&&scripts.length&&!allowProjectScripts)throw Error('Packaged scripts require explicit trust');
     manifest.hud=hud;
-    const scriptModule=scripts.length?new URL('game-scripts.js',base):undefined;
+    const scriptModule=systems.scripts&&scripts.length?new URL('game-scripts.js',base):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
     const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
     if(engine.quality){engine.renderer.resolutionScale=runtimeFieldValue(settings,'resolutionScale');engine.quality.configure({enabled:runtimeFieldValue(settings,'adaptiveQuality'),targetFPS:adaptiveTargetFPS(settings.fps),adaptResolution:runtimeFieldValue(settings,'adaptResolution'),adaptShadows:runtimeFieldValue(settings,'adaptShadows'),adaptLOD:runtimeFieldValue(settings,'adaptLOD'),adaptPost:runtimeFieldValue(settings,'adaptPost'),minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),lightStart:(engine.quality.policy?.level??0)>=3});}
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
     async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false,seekableGLB=false}={}){
+        if(source)return source.readAsset(id,Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),signal,{streamHDR,seekableGLB});
         if(!Object.hasOwn(manifest.assets,id))throw Error('Unknown packaged asset: '+id);
         const path=manifest.assets[id];
         if(seekableGLB&&/\.glb$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
@@ -129,7 +133,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                 await pause();
                 if(previousWorker)await previousWorker.finishPrefabLoad({cancelPending:true});
                 retained=new Set(resources.loaded.keys());signal.throwIfAborted();
-                document=decode(await read('scenes/'+name,8*1024*1024,signal));
+                document=source?await source.readScene(name,signal):decode(await read('scenes/'+name,8*1024*1024,signal));
                 await resources.prepare(document,null,signal);signal.throwIfAborted();
                 // ProjectResources has resolved the visual assets. The derived
                 // authoring manifest is not part of the simulation document.
@@ -143,7 +147,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                 // different scene can acquire the same persistent GUIDs.
                 if(worker){await worker.close();worker=null;}
                 signal.throwIfAborted();
-                worker=await engine.openWorkerScene(document,{assets:resources.assets,moduleURL:scriptModule,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs,remoteAudio:true,prefabs,...(deferredDocuments.size?{deferredPrefabs:prefabIds,preparePrefab}:{})});
+                worker=await engine.openScene(document,{systems,assets:resources.assets,moduleURL:scriptModule,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs,remoteAudio:true,prefabs,...(deferredDocuments.size?{deferredPrefabs:prefabIds,preparePrefab}:{})});
                 if(!worker.camera||signal.aborted){await worker.close();worker=null;signal.throwIfAborted();throw Error('Scene requires an active camera');}
                 resources.releaseUnused(document,[prefabAssets]);return worker;
             }catch(error){
@@ -161,7 +165,6 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
             await pending?.catch(()=>{});
             const errors=[];
             try{if(worker)await worker.close();}catch(error){errors.push(error);}finally{worker=null;}
-            try{engine.scenes.clear();}catch(error){errors.push(error);}
             if(engine.audio){engine.audio.cancelClipCommands();engine.audio.clipLoader=null;}
             try{resources?.dispose();}catch(error){errors.push(error);}
             try{await engine.dispose();}catch(error){errors.push(error);}
@@ -171,10 +174,10 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     try{
         if(settings.resolution)engine.renderer.setCanvasResolution(...settings.resolution);
         engine.input.setTouchControls(settings.touch,layout);
-        resources=new ProjectResources(engine,createBuiltinAssets(engine.renderer),readAsset,async(id,signal)=>{
+        resources=new ProjectResources(engine,createBuiltinAssets(engine.renderer),readAsset,source?.modelLinks??(async(id,signal)=>{
             const links=Object.hasOwn(manifest.modelLinks,id)?manifest.modelLinks[id]:[];
             const result=[];for(const key of links)result.push(decode((await readAsset(key,2*1024*1024,signal)).bytes));return result;
-        },{streamNativeModels:true,textureCache:(id,slot)=>{
+        }),{textureCache:source?.textureCache??((id,slot)=>{
             const derivative=key=>'assets/.xactora-textures/'+id+'/'+slot+'-'+key+'.ktx2';
             const available=path=>manifest.textureDerivatives?.includes(path);
             return {read:async(key,signal,maxBytes)=>{const path=derivative(key);return available(path)?read(path,maxBytes,signal):null;},
@@ -190,7 +193,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                     const bytes=scratch?await readTextureBytes(response.body,scratch,length):new Uint8Array(await response.arrayBuffer());
                     return {bytes,totalBytes,version:etag,...(scratch?{scratchReused:true}:{})};
                 }};
-        }});
+        })});
         if(engine.audio)engine.audio.clipLoader=(actant,options)=>resources.playAudio(actant,{...options,reuseActive:true});
         let prefabBytes=0,prefabNodes=0;
         const registeredScripts=new Set(scripts);

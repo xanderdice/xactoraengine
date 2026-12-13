@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {Engine} from '../src/engine.js';
+import {clockConfiguration,Clock} from '../src/core/clock.js';
+import {simulationSystems} from '../src/core/simulation-step.js';
+import {openTestWorker} from './fixtures/simulation-worker-node.js';
+import {openProjectGame} from '../src/assets/project-game.js';
+import {newDocument,viewportDocument,nodeDocument,insertNode,duplicateBranch,reparent,removeBranch,gestureTarget} from '../editor/authoring.js';
+import {compose} from '../src/core/math.js';
+const root=new URL('../',import.meta.url),scene=JSON.parse(await readFile(new URL('projects/demo/scenes/Main.json',root),'utf8'));
+const moduleURL=new URL('projects/demo/game-scripts.js',root).href;
+const simOptions={remoteInput:true,interpolatePhysics:true,renderAssets:[['box','mesh'],['sphere','mesh'],['matte','material']]};
+
+test('single Clock configuration, plain data in Main; independent system controls',()=>{
+ const config=clockConfiguration({fps:90,fixedHz:60});assert.equal(config.fps,90);assert.equal(config.fixedHz,60);assert.equal(config instanceof Clock,false);assert.equal(new Clock(config).step,1/60);assert.throws(()=>clockConfiguration({fps:NaN}),/FPS/);assert.throws(()=>clockConfiguration({timeScale:Infinity}),/time scale/);assert.throws(()=>simulationSystems({scripts:'false'}),/Invalid/);assert.throws(()=>simulationSystems({editorMode:true}),/Invalid/);assert.deepEqual(simulationSystems({scripts:false,physics:false}),{scripts:false,physics:false,animation:true,camera:true,audio:true});assert.equal(Engine.prototype.startPreview,undefined);assert.equal(Engine.prototype.openWorkerScene,undefined);
+});
+test('same real Worker, scene and protocol: authoring keeps scripts and dynamics stopped, gameplay advances both',async()=>{
+ for(const enabled of [false,true]){
+  const {client}=openTestWorker();try{
+   const ready=await client.request('init',{scene,moduleURL:enabled?moduleURL:'file:///must-not-import.js',startPaused:true,options:{...simOptions,systems:{scripts:enabled,physics:enabled,audio:false}}});assert.equal(ready.targets.length,7);
+   const initialSpin=(await client.inspectActant('spin')).actant.transform.rotation,initialBall=(await client.inspectActant('ball')).actant.transform.position;
+   for(let i=0;i<12;i++)await client.step();
+   const spin=(await client.inspectActant('spin')).actant.transform.rotation,ball=(await client.inspectActant('ball')).actant.transform.position;
+   if(enabled){assert.ok(spin[1]>initialSpin[1]+.1);assert.ok(ball[1]<initialBall[1]-.1);}else{assert.deepEqual(spin,initialSpin);assert.deepEqual(ball,initialBall);}
+   const before=await client.snapshot(),state=await client.editActant('cube',{position:[2,1,3]});assert.deepEqual(state.actant.transform.position,[2,1,3]);const after=await client.snapshot(before.buffer);assert.equal(after.timing.fixedFrame,before.timing.fixedFrame);const index=ready.targets.findIndex(a=>a.guid==='cube');assert.equal(new Float32Array(after.buffer)[index*17+13],2);
+   assert.equal((await client.editActant('camera',{position:[0,3,-4]})).actant.transform.position[1],3);
+   await assert.rejects(client.editActant('cube',{position:[NaN,0,0]}),/Invalid/);assert.deepEqual((await client.inspectActant('cube')).actant.transform.position,[2,1,3]);
+   await client.close();assert.equal(client.closed,true);
+  }finally{client.dispose();}
+ }
+});
+// The real Engine creates presentation ownership; only the GPU drawing boundary
+// and browser Worker transport are substituted in this Node integration test.
+test('both consumers open the exact project loader and Engine scene session without a Main Clock',async t=>{
+ const keys=['navigator','devicePixelRatio','location','Worker','fetch','requestAnimationFrame','cancelAnimationFrame'],saved=keys.map(k=>Object.getOwnPropertyDescriptor(globalThis,k)),threads=[];
+ const install=(k,v)=>Object.defineProperty(globalThis,k,{configurable:true,writable:true,value:v});
+ install('navigator',{gpu:{getPreferredCanvasFormat:()=> 'rgba8unorm'}});install('devicePixelRatio',1);install('location',new URL('https://package.invalid/'));
+ install('Worker',class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(m,transfer)=>{if(m.moduleURL)m={...m,moduleURL};post(m,transfer);};return proxy;}});
+ install('fetch',async value=>{try{const path=new URL(value).pathname;return new Response(await readFile(new URL('.'+path,root)));}catch{return new Response('',{status:404});}});
+ install('requestAnimationFrame',fn=>setTimeout(()=>fn(performance.now()),16));install('cancelAnimationFrame',clearTimeout);
+ t.after(async()=>{for(let i=0;i<keys.length;i++){if(saved[i])Object.defineProperty(globalThis,keys[i],saved[i]);else delete globalThis[keys[i]];}await Promise.all(threads.map(th=>th.terminate()));});
+ const make=async()=>{
+   let lose;const device=new EventTarget();Object.assign(device,{features:new Set(),lost:new Promise(r=>{lose=r;}),destroy(){lose({reason:'destroyed'});},queue:{onSubmittedWorkDone:()=>Promise.resolve()}});
+   const engine=new Engine({getContext:()=>({configure(){},unconfigure(){}})},{device,adapter:{}},{fps:60});
+   // Use real projection/world, real Worker and real session/Clock configuration.
+   // GPU/native Input/renderer settings are mocked, never used as native evidence.
+   const r=engine.renderer;r.environment=null;r.createMesh=()=>{const m={};r.meshes.add(m);return m;};r.createMaterial=()=>{const m={};r.materials.add(m);return m;};r.renderSerial=0;r.stats={};r.dispose=()=>{};r.batches=new Map();r.shadows=null;r.resourcePolicy.openPhysicsAdmission=()=>undefined;r.resources.deferReleases=fn=>fn();r.resources.waitForRetirements=async()=>{};
+   engine.quality={configure(){},report(){return {};},resetSampling(){},render(camera,{timing}){assert.ok(camera.active);assert.ok(Number.isFinite(timing.deltaTime));r.renderSerial++;}};
+   Object.defineProperty(engine,'input',{value:{setTouchControls(){},clear(){},exitPointerLock(){},dispose(){},captureSimulationControls(){return {keys:[],pressed:[],released:[],mouse:[0,0],wheel:0};}}});
+   return engine;
+ };
+ for(const enabled of [false,true]){
+  const game=await openProjectGame({},'https://package.invalid/projects/demo/game.json',{createEngine:make,allowProjectScripts:enabled,systems:{scripts:enabled,physics:enabled,audio:false}});try{
+   assert.equal(game.engine.clock,undefined);assert.equal(game.engine.scripts,undefined);assert.equal(game.engine.animation,undefined);assert.equal(game.engine._workerScene.closed,false);assert.ok(game.presentation().submitted>=1);const first=game.presentation().submitted;await game.step();assert.ok(game.presentation().submitted>first);await game.waitForPresentation({after:first});assert.equal(game.presentation().camera,'camera');assert.equal(game.engine.framePipelineReport().submitted,game.presentation().submitted);
+  }finally{await game.dispose();assert.equal(game.engine._workerScene,null);}
+ }
+ // Authoring calls the same actual Engine and loader. Its helper is ordinary
+ // camera content, not another presentation path. Its project script is disabled.
+ let doc=newDocument();const id=insertNode(doc,nodeDocument('Parent',doc.root,{render:{enabled:true,mesh:'box',material:'matte'}},{position:[0,1,3]}));
+ const child=insertNode(doc,nodeDocument('Child',id,{render:{enabled:true,mesh:'box',material:'matte'}}));
+ const source={manifest:{version:2,scenes:['authoring.json'],startScene:'authoring.json',assets:{},modelLinks:{},settings:{fps:60}},readScene:()=>viewportDocument(doc,{position:[0,2,-5],rotation:[0,0,0]},'viewport'),readAsset(){throw Error('Unexpected asset');}};
+ const game=await openProjectGame({},null,{source,createEngine:make,systems:{scripts:false,physics:false,animation:false,audio:false}});
+ try{
+  assert.equal(game.presentation().camera,'viewport');assert.equal(game.engine.clock,undefined);const old=game.engine._workerScene;
+  const edit=await game.editActant(id,{position:[3,2,4]});assert.deepEqual(edit.actant.transform.position,[3,2,4]);doc.entities[id].position=edit.actant.transform.position;
+  assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],3);
+  const detached=gestureTarget(doc.entities[id],game.engine.world.guids.get(id));detached.transform.setPosition(4,2,4);assert.equal(detached.transform.update()[12],4);assert.equal(game.engine.world.guids.get(id).transform.update()[12],3);
+  const copy=duplicateBranch(doc,id);reparent(doc,child,doc.root);removeBranch(doc,id);await game.load('authoring.json');assert.equal(old.closed,true);assert.ok(game.inspectorTargets.some(a=>a.guid===copy));assert.ok(game.inspectorTargets.some(a=>a.guid===child));assert.ok(!game.inspectorTargets.some(a=>a.guid===id));assert.equal(game.presentation().camera,'viewport');assert.equal(Object.hasOwn(doc.entities,'viewport'),false);
+ }finally{await game.dispose();}
+ assert.equal(threads.length,4);
+});
+
+test('authoring scene preserves authored content and rejects cyclic hierarchy; detached gestures never mutate a mirror',()=>{
+ const d=newDocument(),a=insertNode(d,nodeDocument('A',d.root)),b=insertNode(d,nodeDocument('B',a)),before=structuredClone(d);
+ assert.throws(()=>reparent(d,a,b),/circular/);assert.deepEqual(d,before);const projected=viewportDocument(d,{position:[2,3,4],rotation:[0,0,0]},'view');assert.deepEqual(d,before);assert.equal(projected.entities[projected.root].children[0],'view');assert.equal(projected.entities[d.root].parent,projected.root);
+ const mirror={parent:{transform:{update:()=>compose([3,0,0],[0,0,0],[1,1,1])}},active:true,destroyed:false};const target=gestureTarget(d.entities[a],mirror);target.transform.setPosition(2,0,0);assert.equal(target.transform.update()[12],5);assert.deepEqual(d.entities[a].position,[0,0,0]);
+});

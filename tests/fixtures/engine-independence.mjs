@@ -12,7 +12,7 @@ Object.defineProperty(globalThis,'devicePixelRatio',{configurable:true,value:1})
 const device=new EventTarget();Object.assign(device,{features:new Set(),lost:new Promise(()=>{}),destroy(){}});
 const engine=new Engine({getContext:()=>({configure(){},unconfigure(){}})},{device,adapter:{}},{fps:45});
 try{
- assert.equal(engine.clock.fps,45);engine.setFPS(90);assert.equal(engine.clock.fps,90);
+ assert.equal(engine.presentationFPS,45);engine.setFPS(90);assert.equal(engine.presentationFPS,90);
  const actor=engine.createActant('Actor');actor.addComponent('light',{type:'spot'});actor.destroy();assert.equal(actor.destroyed,true);
 }finally{await engine.dispose();}
 const world=new World(),root=world.createActant('Level'),ball=world.createActant('Ball');root.addChild(ball);ball.transform.setPosition(0,10,0);ball.addComponent('collider',{type:'sphere',radius:.25});ball.addComponent('rigidbody',{type:'dynamic',mass:1});

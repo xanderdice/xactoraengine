@@ -22,7 +22,7 @@ export function preparePresentation(engine,timing){
 // Retirement is owned by the surrounding frame transaction (which may include
 // streaming and topology updates). Never open a nested retirement batch here.
 export function submitPresentation(engine,camera,timing,now,frameTimeMs,cpuGameMs){
-    const renderer=engine.renderer,fps=engine.clock.fps,cpu=renderer.cpuProfiler;
+    const renderer=engine.renderer,fps=engine.presentationFPS,cpu=renderer.cpuProfiler;
     engine.frameTimeMs=frameTimeMs;engine.cpuGameMs=cpuGameMs;
     const serial=renderer.renderSerial;
     engine.quality.render(camera,{now,frameTimeMs,cpuGameMs,fps,timing});

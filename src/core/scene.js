@@ -503,7 +503,7 @@ export function validateWorkerGameScene(engine,document,assets){
 }
 export function validateRuntimePrefab(engine,document,assets){
     const {plan}=scenePlan(engine,document,{assets,parent:engine.root??engine.world.root,maxActants:MAX_ACTANTS,runtimePrefab:true});
-    if(engine.scripts)for(const node of plan)for(const [type,data] of node.components)if(type==='script')for(const binding of scriptBindings(data)){
+    if(engine.scripts&&engine.systems?.scripts!==false)for(const node of plan)for(const [type,data] of node.components)if(type==='script')for(const binding of scriptBindings(data)){
         if(!engine.scripts.types.has(binding.asset))fail('Script no registrado: '+binding.asset);
     }
 }

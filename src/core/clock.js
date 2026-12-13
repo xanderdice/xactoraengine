@@ -13,10 +13,18 @@ const CONTINUITY_PACING_TOLERANCE_SECONDS=.002;
 const CONTINUITY_PACING_TOLERANCE_RATIO=.15;
 const LEGACY_RENDER_DELTA_LIMIT_SECONDS=.25;
 
+export const validTimeScale=scale=>Number.isFinite(scale)&&scale>=0&&scale<=MAX_TIME_SCALE;
+// Configuration is plain data. Only the simulation owner constructs a Clock.
+export function clockConfiguration({fps=DEFAULT_PRESENTATION_FPS,targetFPS=fps,maxFPS=targetFPS,fixedHz=DEFAULT_FIXED_HZ,maxSteps=CONTINUITY_MAX_STEPS,maxDebt=CONTINUITY_MAX_DEBT_SECONDS,timeScale=1,runtimePolicy='continuity'}={}){
+    if(!['continuity','best-effort'].includes(runtimePolicy))throw Error('Invalid runtime policy');
+    if(!Number.isFinite(fixedHz)||fixedHz<=0||!Number.isInteger(maxSteps)||maxSteps<1||!Number.isFinite(maxDebt)||maxDebt<1/fixedHz)throw Error('Invalid clock configuration');
+    if(!validPresentationFPS(maxFPS))throw Error('Invalid FPS');
+    if(!validTimeScale(timeScale))throw Error('Invalid time scale');
+    return {fps:maxFPS,fixedHz,maxSteps,maxDebt,timeScale,runtimePolicy};
+}
 export class Clock {
-    constructor({ fps=DEFAULT_PRESENTATION_FPS, targetFPS=fps, maxFPS=targetFPS, fixedHz=DEFAULT_FIXED_HZ, maxSteps=CONTINUITY_MAX_STEPS, maxDebt=CONTINUITY_MAX_DEBT_SECONDS, timeScale=1, runtimePolicy='continuity' }={}) {
-        if(!['continuity','best-effort'].includes(runtimePolicy))throw Error('Invalid runtime policy');
-        if(!Number.isFinite(fixedHz)||fixedHz<=0||!Number.isInteger(maxSteps)||maxSteps<1||!Number.isFinite(maxDebt)||maxDebt<1/fixedHz)throw Error('Invalid clock configuration');
+    constructor(options={}) {
+        const {fps:maxFPS,fixedHz,maxSteps,maxDebt,timeScale,runtimePolicy}=clockConfiguration(options);
         this.step=1/fixedHz;this.runtimePolicy=runtimePolicy;this.bestEffort=runtimePolicy==='best-effort';
         this.maxSteps=maxSteps;this.maxDebt=maxDebt;
         this.stepLimit=this.bestEffort?Math.min(maxSteps,BEST_EFFORT_MAX_FIXED_STEPS):maxSteps;this.maxFrameDelta=this.bestEffort?Math.min(maxDebt,BEST_EFFORT_MAX_DEBT_STEPS*this.step):null;
@@ -32,7 +40,7 @@ export class Clock {
     // Stop/background: preserve the game timeline, never simulate the inactive interval.
     rebase(){this.presentedFixedTime=this.fixedTime;this.last=null;this.renderAcc=0;this.lastSteps=0;this.frameRafTicks=this.frameRafMaxGapMs=0;}
     setFPS(fps){if(!validPresentationFPS(fps))throw Error('Invalid FPS');this.fps=fps;this.interval=fps?1/fps:0;this.renderAcc=0;}
-    setTimeScale(scale){if(!Number.isFinite(scale)||scale<0||scale>MAX_TIME_SCALE)throw Error('Invalid time scale');this.timeScale=scale;}
+    setTimeScale(scale){if(!validTimeScale(scale))throw Error('Invalid time scale');this.timeScale=scale;}
     publish(out,dt,real,fixed){
         out.time=fixed?this.fixedTime:this.time;out.deltaTime=dt;out.unscaledTime=this.unscaledTime;out.unscaledDeltaTime=real;
         out.fixedTime=this.fixedTime;out.fixedDeltaTime=this.step;out.physicsDebt=this.acc;out.droppedSimulationTime=this.droppedTime;

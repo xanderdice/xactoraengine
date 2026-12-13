@@ -53,14 +53,14 @@ async function packageHarness(t,packagePath){
     globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL)message={...message,moduleURL:pathToFileURL(join(packagePath,'game-scripts.js')).href};post(message,transfer);};return proxy;}};
     globalThis.fetch=async url=>{try{return new Response(await readFile(join(packagePath,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
     t.after(async()=>{globalThis.fetch=previousFetch;globalThis.Worker=previousWorker;if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else delete globalThis.location;await Promise.all(threads.map(thread=>thread.terminate()));});
-    const engine=fakeEngine();engine.renderer.world=engine.world;engine.clock=new Clock();engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
-    let session;engine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));
+    const engine=fakeEngine();engine.renderer.world=engine.world;engine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
+    let session;engine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));
     const open=allowProjectScripts=>openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>engine,allowProjectScripts});
     return {engine,open,get session(){return session;}};
 }
 test('native packaged-runtime fixture is admitted by the actual runtime and moves its script actor',async t=>{
     const {fileURLToPath}=await import('node:url');
-    const h=await packageHarness(t,fileURLToPath(new URL('../editor/audits/runtime-package/',import.meta.url)));
+    const h=await packageHarness(t,fileURLToPath(new URL('../lab/runtime-package/',import.meta.url)));
     // GPU allocations are simulated; scene validation and simulation use the real runtime.
     const game=await h.open(true);
     try{
@@ -203,8 +203,8 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
     globalThis.Worker=class{constructor(){const bridge=openTestWorker();threads.push(bridge.worker);const proxy=bridge.client.worker,post=proxy.postMessage;proxy.postMessage=(message,transfer)=>{if(message.moduleURL){assert.equal(message.moduleURL,'https://package.invalid/game-scripts.js');message={...message,moduleURL:pathToFileURL(join(packagePath,'game-scripts.js')).href};}post(message,transfer);};return proxy;}};
     t.after(async()=>{globalThis.Worker=previousWorker;if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else delete globalThis.location;await Promise.all(threads.map(thread=>thread.terminate()));});
     globalThis.fetch=async url=>{try{return new Response(await readFile(join(packagePath,...new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent))));}catch{return new Response('',{status:404});}};
-    const remote=fakeEngine();remote.renderer.world=remote.world;remote.clock=new Clock();remote.audio=new AudioSystem(remote.world);remote.canSubmitFrame=()=>false;
-    remote.openWorkerScene=(document,options)=>WorkerSceneSession.open(remote,document,options);
+    const remote=fakeEngine();remote.renderer.world=remote.world;remote.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};remote.audio=new AudioSystem(remote.world);remote.canSubmitFrame=()=>false;
+    remote.openScene=(document,options)=>WorkerSceneSession.open(remote,document,options);
     const remoteGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>remote,allowProjectScripts:true});
     await remoteGame.step();await remoteGame.step();
     const spawned=[...remote.world.actants.values()].find(actor=>actor.name==='Spawned');assert.ok(spawned);assert.equal(spawned.getComponent('render').material!==undefined,true);assert.ok(spawned.transform.updateSimulation()[12]>0);
@@ -216,8 +216,8 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
     const lazy=await call('gameExport',{...settings,name:'Deferred',trustedScripts:true,settings:{...settings.settings,deferPrefabs:true}});
     packagePath=lazy.path;let materialReads=0,releaseRead;const gate=new Promise(resolve=>releaseRead=resolve);
     globalThis.fetch=async (url,options)=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat'){materialReads++;await gate;options?.signal?.throwIfAborted();}try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
-    const lazyEngine=fakeEngine();lazyEngine.renderer.world=lazyEngine.world;lazyEngine.clock=new Clock();lazyEngine.audio=new AudioSystem(lazyEngine.world);lazyEngine.canSubmitFrame=()=>false;
-    let session;lazyEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(lazyEngine,doc,options));
+    const lazyEngine=fakeEngine();lazyEngine.renderer.world=lazyEngine.world;lazyEngine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};lazyEngine.audio=new AudioSystem(lazyEngine.world);lazyEngine.canSubmitFrame=()=>false;
+    let session;lazyEngine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(lazyEngine,doc,options));
     const lazyGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>lazyEngine,allowProjectScripts:true});
     assert.equal(lazyGame.manifest.settings.deferPrefabs,true);assert.equal(materialReads,0);
     await lazyGame.step();await lazyGame.step();await lazyGame.step();
@@ -242,15 +242,15 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
     await lazyGame.dispose();await lazyEngine.audio.dispose();assert.equal(lazyEngine.world.actants.size,1);assert.equal(lazyEngine.renderer.materials.size,0);
     // Owner errors are reported explicitly by the same synchronous request API.
     globalThis.fetch=async url=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat')return new Response('',{status:404});try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
-    const failedEngine=fakeEngine();failedEngine.renderer.world=failedEngine.world;failedEngine.clock=new Clock();failedEngine.audio=new AudioSystem(failedEngine.world);failedEngine.canSubmitFrame=()=>false;
-    failedEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(failedEngine,doc,options));
+    const failedEngine=fakeEngine();failedEngine.renderer.world=failedEngine.world;failedEngine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};failedEngine.audio=new AudioSystem(failedEngine.world);failedEngine.canSubmitFrame=()=>false;
+    failedEngine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(failedEngine,doc,options));
     const failedGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>failedEngine,allowProjectScripts:true});
     await failedGame.step();await session.finishPrefabLoad();await assert.rejects(failedGame.step(),/Runtime prefab preparation failed/);
     await failedGame.dispose();await failedEngine.audio.dispose();assert.equal(failedEngine.world.actants.size,1);
     let cancelled=false;
     globalThis.fetch=async (url,options)=>{const path=new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);if(path.at(-1)==='SpawnMaterial.mat')await new Promise((resolve,reject)=>{const signal=options.signal;const abort=()=>{cancelled=true;reject(signal.reason);};if(signal.aborted)abort();else signal.addEventListener('abort',abort,{once:true});});try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}};
-    const cancelEngine=fakeEngine();cancelEngine.renderer.world=cancelEngine.world;cancelEngine.clock=new Clock();cancelEngine.audio=new AudioSystem(cancelEngine.world);cancelEngine.canSubmitFrame=()=>false;
-    cancelEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(cancelEngine,doc,options));
+    const cancelEngine=fakeEngine();cancelEngine.renderer.world=cancelEngine.world;cancelEngine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};cancelEngine.audio=new AudioSystem(cancelEngine.world);cancelEngine.canSubmitFrame=()=>false;
+    cancelEngine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(cancelEngine,doc,options));
     const cancelGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>cancelEngine,allowProjectScripts:true});
     await cancelGame.step();session.abort();await cancelGame.dispose();await cancelEngine.audio.dispose();assert.equal(cancelled,true);assert.equal(cancelEngine.world.actants.size,1);assert.equal(cancelEngine.renderer.materials.size,0);
     // Graceful close must interrupt a concurrent drain of an unfinished read.
@@ -258,8 +258,8 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
     // would deadlock. Keep the immediate-abort case above independently covered.
     cancelled=false;
     const drainGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>{
-        const engine=fakeEngine();engine.renderer.world=engine.world;engine.clock=new Clock();engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
-        engine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));return engine;
+        const engine=fakeEngine();engine.renderer.world=engine.world;engine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
+        engine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));return engine;
     },allowProjectScripts:true});
     let deadline;
     try{
@@ -281,8 +281,8 @@ test('selected runtime prefabs package dependencies and register GUIDs once acro
         }
         try{return new Response(await readFile(join(packagePath,...path)));}catch{return new Response('',{status:404});}
     };
-    const transitionEngine=fakeEngine();transitionEngine.renderer.world=transitionEngine.world;transitionEngine.clock=new Clock();transitionEngine.audio=new AudioSystem(transitionEngine.world);transitionEngine.canSubmitFrame=()=>false;
-    transitionEngine.openWorkerScene=async(doc,options)=>(session=await WorkerSceneSession.open(transitionEngine,doc,options));
+    const transitionEngine=fakeEngine();transitionEngine.renderer.world=transitionEngine.world;transitionEngine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};transitionEngine.audio=new AudioSystem(transitionEngine.world);transitionEngine.canSubmitFrame=()=>false;
+    transitionEngine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(transitionEngine,doc,options));
     const transitionGame=await openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>transitionEngine,allowProjectScripts:true});
     try{
         await transitionGame.step();const previous=session;

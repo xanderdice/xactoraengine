@@ -1,3 +1,4 @@
+import {simulationSystems} from './simulation-step.js';
 import {applySceneSettings,applyValidatedSceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
 import {SimulationWorker} from './simulation-worker.js';
 import {createWorkerScenePresentation} from './scene.js';
@@ -7,17 +8,18 @@ import {preparePresentation,submitPresentation,updateUnscaledSystems,needsPresen
 // Gameplay execution of a compatible scene. The Worker is the only simulation
 // owner; rAF schedules input/presentation, never advances a simulation Clock.
 export class WorkerSceneSession {
-    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,runtimePolicy=engine.clock.runtimePolicy??'continuity'}={}){
+    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,systems:systemOptions,runtimePolicy=engine.simulationConfig.runtimePolicy}={}){
+        const systems=simulationSystems(systemOptions);
         let projection,client,session,physicsAdmission;
         const settings=sceneSettings(scene.settings);if(engine.renderer?.environment)validateSceneSettingsAssets(settings,assets);
         try{
             if(deferredPrefabs.length&&typeof preparePrefab!=='function')throw Error('Deferred prefab loader required');
             projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses,remoteAudio,prefabs,deferredPrefabs});
-            const clock=engine.clock,renderer=engine.renderer;
-            physicsAdmission=renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0));
-            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:physicsAdmission?{...projection.simulationOptions,parallelContactAdmission:physicsAdmission}:projection.simulationOptions});
+            const clock=engine.simulationConfig,renderer=engine.renderer;
+            physicsAdmission=systems.physics?renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0)):undefined;
+            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,systems,animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
-            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.settingsAssets=assets;
+            session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.systems=systems;session.settingsAssets=assets;
             if(scene.settings)applyValidatedSceneSettings(engine,settings,assets);
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
@@ -29,7 +31,7 @@ export class WorkerSceneSession {
         }
     }
     constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
-        this.engine=engine;this.runtimePolicy=engine.clock.runtimePolicy??'continuity';this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
+        this.engine=engine;this.runtimePolicy=engine.simulationConfig.runtimePolicy;this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
         this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
         this.lastOpportunity=null;this.lastPresentedFixedTime=0;this.lastPresentedUnscaledTime=0;this.timing=null;this.observedDebtMax=0;this.recoveryLevel=0;this.lastCaptureAt=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.wireSnapshotBytes=0;this.deltaSnapshots=0;this.fullSnapshots=0;this.deltaWorkerBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.combinedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
         this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
@@ -82,7 +84,7 @@ export class WorkerSceneSession {
     }
     async capture(live,force=false,opportunity=performance.now()){
         if(this.prefabLoad?.done)await this.flushPrefabLoad();
-        const engine=this.engine,fps=engine.clock.fps,interval=fps?1000/fps:0;
+        const engine=this.engine,fps=engine.presentationFPS,interval=fps?1000/fps:0;
         if(this.physicsAdmission)engine.renderer.resourcePolicy.refreshPhysicsAdmission((engine.renderer.assetJobs?.active??0)+(engine.renderer.lodJobs?.active??0));
         const input=live&&this.client.remoteInput?engine.input:null;
         // Admission precedes packing. A skipped image needs only an input/timing
@@ -132,9 +134,9 @@ export class WorkerSceneSession {
             if(state.audioCommands!==undefined){
                 const {sequence,commands}=state.audioCommands;
                 if(sequence!==this.audioSequence+1||!Array.isArray(commands)||!commands.length)throw Error('Invalid worker audio command sequence');
-                engine.audio.acceptClipCommands(commands,true);this.audioSequence=sequence;
+                if(this.systems?.audio!==false)engine.audio.acceptClipCommands(commands,true);this.audioSequence=sequence;
             }
-            engine.audio.update({allowPlayback:live&&this.running});
+            engine.audio.update({allowPlayback:live&&this.running&&this.systems?.audio!==false});
         }
         if(!capture){this.polls++;this.pollRoundTripTotalMs+=receivedAt-requestedAt;return;}
         this.snapshotRoundTripTotalMs+=receivedAt-requestedAt;
@@ -228,11 +230,11 @@ export class WorkerSceneSession {
         if(globalThis.document?.hidden)throw Error('Cannot resume a hidden worker scene');
         if(this.client.remoteInput)void this.engine.input;
         this.clearInput();
-        if(this.projection.applyAudio&&this.engine.audio.unlocked&&this.engine.audio.context?.state==='suspended')await this.engine.audio.context.resume();
+        if(this.systems?.audio!==false&&this.projection.applyAudio&&this.engine.audio.unlocked&&this.engine.audio.context?.state==='suspended')await this.engine.audio.context.resume();
         try{if(this.prefabLoad?.done)await this.flushPrefabLoad();await this.client.resume();}catch(error){await this.suspendAudio();throw error;}
         if(this.closed||this.closing)return;
         if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
-        if(this.projection.applyAudio)this.audioAbort=new AbortController();
+        if(this.systems?.audio!==false&&this.projection.applyAudio)this.audioAbort=new AbortController();
         this.lastOpportunity=null;this.lastSubmit=null;this.nextCaptureAt=null;this.lastCaptureAt=null;this.recoveryLevel=0;this.observedDebtMax=0;this.engine.quality.resetSampling();this.running=true;this.schedule();
     });}
     async suspendAudio(){

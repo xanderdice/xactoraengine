@@ -928,7 +928,7 @@ export class TextureManager {
             // Only group small levels after a fast fence and no observed long
             // presentation gap. Slow shared-memory GPUs retain one level per turn.
             let end=first+1,bytes=levelBytes(format,levels[first].width,levels[first].height);
-            while(previousFence<=work.budgetMs&&work.maxFrameIntervalMs<=1000/(work.engine.clock?.fps||60)*1.5&&end<levels.length){
+            while(previousFence<=work.budgetMs&&work.maxFrameIntervalMs<=1000/(work.engine.presentationFPS||60)*1.5&&end<levels.length){
                 const next=levelBytes(format,levels[end].width,levels[end].height);
                 if(bytes+next>RGBA_BAND_BYTES)break;
                 bytes+=next;

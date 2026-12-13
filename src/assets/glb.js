@@ -454,6 +454,7 @@ export async function loadGLB(engine,input,options={}){
 }
 async function importGLB(engine,input,{
     autoLOD=true,
+    activate=true,
     autoImpostor=true,
     lodOptions={},
     name='GLB model',
@@ -473,6 +474,7 @@ async function importGLB(engine,input,{
     forceCompression=false,
     maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576
 }={},work){
+    if(typeof activate!=='boolean')throw Error('Invalid GLB activation');
     let {inputBytes,asset}=await readGLBInput(input,maxInputBytes,work,!bakedLightmaps);
     input=null;
     const j=asset.json,r=engine.renderer,meshCache=new Map(),materials=new Map(),images=new Map(),textureOwner={},bakeOwner=bakedLightmaps?{}:null,warnings=[],impostorActants=[],streamed=new Map();
@@ -798,7 +800,7 @@ async function importGLB(engine,input,{
         }catch(error){work.check();warnings.push('GLB lightmap fallback: '+error.message);}
         geometries.clear();skinData.clear();
         for(const m of morphData.values())work.releaseDecoded(m.data.byteLength+m.radii.byteLength);morphData.clear();
-        root.setEnabled(true);
+        root.setEnabled(activate);
         if(r.impostors)for(const child of impostorActants){
             const {mesh,material}=child.getComponent('render');
             if(!material.lightmap&&mesh.indexCount/3>=r.impostors.minTriangles)r.impostors.request(mesh,material);
