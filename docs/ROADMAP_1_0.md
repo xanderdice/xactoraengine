@@ -1,8 +1,14 @@
-# Roadmap vigente — Xactora Engine 0.9.223
+# Roadmap vigente — Xactora Engine 0.9.249
 
-La versión no mide porcentaje de finalización. Núcleo .184 congelado como checkpoint funcional Low-End tras la evidencia física .184; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener el núcleo sin cambios salvo errores reproducibles o necesidades medidas. No rebajar puertas. [Continuidad vigente](CONTINUITY_09223.md), [historial original](HISTORY.md).
+La versión no mide porcentaje de finalización. Núcleo .184 congelado como referencia histórica A/B; no equivale a checkpoint físico 16/16 ni publicación 1.0. Mantener puertas de validación. [Continuidad vigente](CONTINUITY_09249.md), [historial original](HISTORY.md).
 
-## Próximas etapas (orden de trabajo)
+## Prioridad actual (.249)
+
+.248 checkpoint físico 16/16, producto 412/412, continuidad estricta y paridad BC7 PASS. .249 reduce staging BC7 regional y por mip, preserva publicación transaccional y permite restauración con backing comprimido si no hay almacenamiento escribible. Revalidar con una única corrida física completa. No equivale a certificación física de 4 GB/móvil ni publicación 1.0.
+
+Pendientes: paridad física y presupuestos/latencia de staging regional, soporte HTTP de rangos en producción, bake con hash integral (ruta completa vigente), errores GPU en restantes APIs síncronas y pérdida espontánea de dispositivo, inventario completo heap Worker/driver, diagnóstico de intermitencia temporal, certificación low-end/móvil y producto. El backing comprimido sin escritura es necesario para el contrato síncrono actual; no suprimirlo arbitrariamente ni añadir cachés persistentes. ASTC móvil, cubemap seis caras, pixelRatio, Horizon AO, GI, volumétricas, probes, editor, exportación y API permanecen en backlog.
+
+## Próximas etapas (orden histórico de trabajo)
 
 1. .217 congelada como checkpoint de desarrollo por decisión del operador: High-End 16/16, Low-End 15/16 aceptado con excepción importTiming; continuidad estricta Low-End FAIL. No certificación universal ni dos PASS consecutivos. .218 sólo modifica autoría y pruebas/versiones; `src/` idéntico. Mantener evidencia física separada y los 16 gates intactos.
 2. Mejoras del editor solicitadas por el operador: .218 edición inline de propiedades opcionales con tres estados y persistencia validada. .219 compacta Render y cabeceras, con previews bajo demanda. .220 unifica nombres y activación de componentes. .221 unifica nombres de propiedades, contrato de materiales y portapapeles de cabecera. .222 mejora foco Play, defaults y navegación a referencias. .223 independiza selección de Actantes, assets y contexto del Inspector. Continuar mejoras visuales/funcionales autorizadas y luego auditoría integral de proyectos, assets, materiales, escenas, autoría, jerarquía, scripts y Play/Stop; preservar único Worker, rollback, GUID y ownership.

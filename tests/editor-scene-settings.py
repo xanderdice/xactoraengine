@@ -71,6 +71,6 @@ with sync_playwright() as p:
     assert page.locator('[data-project-setting=fps]').input_value()=='30'
     assert page.locator('[data-project-setting=quality]').input_value()=='performance'
     assert page.locator('[data-project-setting=quality] option').evaluate_all('es=>es.map(e=>e.value)')==['performance','balanced','realistic','auto','manual']
-    page.locator('[data-project-setting=fps]').select_option('120');assert page.evaluate('projectChanges.at(-1)')=={'key':'fps','value':120}
+    page.locator('[data-project-setting=fps]').fill('45');page.locator('[data-project-setting=fps]').press('Tab');assert page.evaluate('projectChanges.at(-1)')=={'key':'fps','value':45}
     assert not errors,errors
     print(json.dumps({'passed':True,'paletteCount':3,'hdrAtomic':True,'widths':[180,220,320,460],'hdrAlphaPreserved':True}));browser.close()

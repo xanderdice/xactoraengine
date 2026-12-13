@@ -1,4 +1,4 @@
-import {applySceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
+import {applySceneSettings,applyValidatedSceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
 import { instantiateScene, sceneActantCount, sceneLimits, runtimePrefabEntries, runtimePrefabSelection, validateRuntimePrefab } from './scene.js';
 import { readAssetBytes } from '../assets/asset-input.js';
 
@@ -20,7 +20,7 @@ export class SceneManager {
     #prefabFailures=null;
     constructor(engine){this.engine=engine;}
     get current(){if(this.#current?.destroyed)this.#forget(this.#current);return this.#current;}
-    get settings(){return sceneSettings(this.#settings.get(this.current));}
+    get settings(){const current=this.#settings.get(this.current);return current?structuredClone(current):sceneSettings();}
     get settingsRevision(){return this.#settingsRevision;}
     // Settings changes are explicit, not detected by scanning properties each step.
     configureSettings(input){
@@ -28,7 +28,7 @@ export class SceneManager {
         const next=sceneSettings(input),previous=this.#settings.get(root);
         if(!this.engine.renderer?.environment&&next.environment.background.asset&&next.environment.background.asset!==previous.environment.background.asset)throw Error('Worker cannot load a new HDR asset');
         if(JSON.stringify(next)===JSON.stringify(previous))return this.settings;
-        applySceneSettings(this.engine,next,this.#assets.get(root));this.#settings.set(root,next);this.#settingsRevision++;return this.settings;
+        applyValidatedSceneSettings(this.engine,next,this.#assets.get(root));this.#settings.set(root,next);this.#settingsRevision++;return this.settings;
     }
     get loaded(){
         const live=[];
@@ -141,7 +141,7 @@ export class SceneManager {
             if(prepareScripts)engine.scripts.prepare(next);
         }
         catch(error){next.destroy();throw error;}
-        try{applySceneSettings(engine,settings,assets);}catch(error){next.destroy();throw error;}
+        try{applyValidatedSceneSettings(engine,settings,assets);}catch(error){next.destroy();throw error;}
         this.#roots.add(next);this.#assets.set(next,assets);this.#settings.set(next,settings);this.#settingsRevision++;this.#current=next;
         next.onDestroy(()=>{
             this.#forget(next);

@@ -47,13 +47,33 @@ export async function projectRequest(op,data={},signal,sceneJSON){
     if(!response.headers.get('content-type')?.includes('application/json'))throw Error('Local editor server unavailable');
     const result=await response.json();if(!response.ok){const error=Error(result.error??'Project operation failed');if(result.code==='PROJECT_EXISTS'){error.code=result.code;error.projectPath=result.projectPath;}throw error;}return result;
 }
-// A single sequential KTX2 writer. OPFS keeps the payload off the JS heap;
-// close publishes atomically, abort discards the incomplete candidate.
+// One KTX2 writer: OPFS holds payload off the JS heap. Positional writes
+// permit releasing large raw mips in generation order. Require exact,
+// nonoverlapping coverage before publishing the unchanged KTX2 layout.
 export async function openKTXWriter(handle,signal,size,publish,cleanup=async()=>{}){
-    signal.throwIfAborted();const writable=await handle.createWritable();let offset=0,closed=false;
+    if(!Number.isSafeInteger(size)||size<1)throw Error('Invalid KTX2 size');
+    signal.throwIfAborted();const writable=await handle.createWritable();let offset=0,closed=false,busy=false;const ranges=[];
+    async function write(bytes,start,positional){
+        signal.throwIfAborted();
+        if(closed||busy||!(bytes instanceof Uint8Array)||!bytes.byteLength||!Number.isSafeInteger(start)||start<0||bytes.byteLength>size-start)throw Error('Invalid KTX2 write');
+        const end=start+bytes.byteLength;let i=ranges.findIndex(r=>r[1]>=start);if(i<0)i=ranges.length;
+        const left=ranges[i],right=left?.[1]===start?ranges[i+1]:left;
+        if(right&&right[0]<end)throw Error('Overlapping KTX2 write');
+        // At most one contiguous interval per mip plus the header, even
+        // when the levels arrive in reverse file order (GLB mip limit < 32).
+        if(ranges.length>=64&&left?.[1]!==start&&right?.[0]!==end)throw Error('Too many KTX2 write ranges');
+        busy=true;
+        try{
+            await writable.write(positional?{type:'write',position:start,data:bytes}:bytes);
+            const joinLeft=left?.[1]===start,joinRight=right?.[0]===end;
+            ranges.splice(i,Number(joinLeft)+Number(joinRight),[joinLeft?left[0]:start,joinRight?right[1]:end]);
+            offset=end;
+        }finally{busy=false;}
+    }
     return {
-        async write(bytes){signal.throwIfAborted();if(closed||!(bytes instanceof Uint8Array)||!bytes.byteLength||offset+bytes.byteLength>size)throw Error('Invalid KTX2 write');await writable.write(bytes);offset+=bytes.byteLength;},
-        async commit(){signal.throwIfAborted();if(closed||offset!==size)throw Error('Incomplete KTX2 write');await writable.close();closed=true;try{signal.throwIfAborted();return await publish(await handle.getFile());}finally{await cleanup();}},
+        write:bytes=>write(bytes,offset,false),
+        writeAt:(start,bytes)=>write(bytes,start,true),
+        async commit(){signal.throwIfAborted();if(closed||busy||ranges.length!==1||ranges[0][0]!==0||ranges[0][1]!==size)throw Error('Incomplete KTX2 write');await writable.close();closed=true;try{signal.throwIfAborted();return await publish(await handle.getFile());}finally{await cleanup();}},
         async abort(){try{if(!closed){closed=true;await writable.abort();}}finally{await cleanup();}}
     };
 }

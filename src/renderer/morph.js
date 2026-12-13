@@ -2,8 +2,9 @@
 // Zero deltas are removed exactly, not thresholded. No fixed limit on active weights.
 // Shared generator: synchronous callers drain it, imports checkpoint between bounded blocks.
 export function packMorph(vertexCount,targets,options){const it=packMorphSteps(vertexCount,targets,options);for(;;){const next=it.next();if(next.done)return next.value;}}
-export function* packMorphSteps(vertexCount,targets,{maxBytes=134217728}={}){
+export function* packMorphSteps(vertexCount,targets,{maxBytes=134217728,reserve}={}){
  if(!Number.isInteger(vertexCount)||vertexCount<1||!Array.isArray(targets)||!targets.length||targets.length>1024)throw Error('Invalid morph geometry');
+ reserve?.((vertexCount+1+targets.length)*4);
  const counts=new Uint32Array(vertexCount+1),radii=new Float32Array(targets.length),block=4096;let entries=0;
  const nonzero=(p,n,i)=>!!(p?.[i]||p?.[i+1]||p?.[i+2]||n?.[i]||n?.[i+1]||n?.[i+2]);
  for(let t=0;t<targets.length;t++){
@@ -16,6 +17,7 @@ export function* packMorphSteps(vertexCount,targets,{maxBytes=134217728}={}){
  }
  if(entries>0x1fffffff||vertexCount+1+entries*7>0x3fffffff||(vertexCount+1+entries*7)*4>maxBytes)throw Error('Morph buffer too large');
  for(let base=1;base<counts.length;base+=block){for(let i=base;i<Math.min(counts.length,base+block);i++)counts[i]+=counts[i-1];yield;}
+ reserve?.((vertexCount+1+entries*7+vertexCount)*4);
  const data=new Uint32Array(vertexCount+1+entries*7),floats=new Float32Array(data.buffer),cursor=counts.slice(0,-1);data.set(counts);yield;
  for(let t=0;t<targets.length;t++){
   const {position:p,normal:n}=targets[t];for(let base=0;base<vertexCount;base+=block){for(let v=base;v<Math.min(vertexCount,base+block);v++){

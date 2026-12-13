@@ -1,6 +1,7 @@
 import { EditorProjects, editorRequest } from './editor-projects.js';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFile, stat, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve, sep, extname } from 'node:path';
@@ -44,6 +45,18 @@ const server = createServer(async (req, res) => {
             res.write(body.subarray(0,4096));
             const timer=setTimeout(()=>res.end(body.subarray(4096)),1500);
             res.once('close',()=>clearTimeout(timer));return;
+        }
+        // Exercise conditional range transport only on the bundled small audit
+        // fixture. Hash the exact response bytes, not filesystem timestamps.
+        if(pathname==='/editor/audits/assets/animated-robot.glb'&&url.searchParams.get('auditRanges')==='1'){
+            const tag='"'+createHash('sha256').update(body).digest('hex')+'"',headers={'Content-Type':'model/gltf-binary','Cache-Control':'no-store','Accept-Ranges':'bytes',ETag:tag,'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp'};
+            const range=req.headers.range;
+            if(range&&(!req.headers['if-range']||req.headers['if-range']===tag)){
+                const match=/^bytes=(\d+)-(\d+)$/.exec(range),start=Number(match?.[1]),end=Number(match?.[2]);
+                if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||end>=body.length){res.writeHead(416,{...headers,'Content-Range':`bytes */${body.length}`});res.end();return;}
+                res.writeHead(206,{...headers,'Content-Range':`bytes ${start}-${end}/${body.length}`,'Content-Length':end-start+1});res.end(body.subarray(start,end+1));return;
+            }
+            res.writeHead(200,{...headers,'Content-Length':body.length});res.end(body);return;
         }
         res.writeHead(200, { 'Content-Type': types[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' });
         res.end(body);

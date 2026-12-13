@@ -415,7 +415,7 @@ export async function auditWorkerSession(engine,document,assets,driveInput=null,
         drive(false);await session.pause();
         const end=world.guids.get('worker-npc').transform.updateSimulation(),movement=Math.hypot(end[12]-start[12],end[14]-start[14]);
         const paused=session.report(),pausedBytes=session.buffer.byteLength;
-        if(movement<.05||paused.submitted!==submitted||paused.published!==published+1||paused.samples!==snapshots+1||paused.snapshotBytes!==snapshotBytes+session.buffer.byteLength||paused.polls<3||paused.timing.droppedSimulationTime!==0||engine.clock.fixedFrame!==before||engine.time.fixedFrame!==paused.timing.fixedFrame)throw Error('Worker session input, backpressure or clock ownership');
+        if(movement<.05||paused.submitted!==submitted||paused.published!==published+1||paused.samples!==snapshots+1||paused.snapshotBytes!==snapshotBytes+session.buffer.byteLength||paused.polls<3||paused.timing.droppedSimulationTime!==0||engine.clock.fixedFrame!==before||engine.time.fixedFrame!==paused.timing.fixedFrame)throw Error('Worker session input, backpressure or clock ownership: '+JSON.stringify({movement,submitted,actualSubmitted:paused.submitted,published,actualPublished:paused.published,snapshots,actualSamples:paused.samples,snapshotBytes,actualBytes:paused.snapshotBytes,bufferBytes:session.buffer.byteLength,polls:paused.polls,dropped:paused.timing.droppedSimulationTime,before,localFixed:engine.clock.fixedFrame,exposedFixed:engine.time.fixedFrame,workerFixed:paused.timing.fixedFrame}));
         await delay(80);
         if(session.timing.fixedFrame!==paused.timing.fixedFrame||session.samples!==paused.samples)throw Error('Paused worker session advanced');
         engine.canSubmitFrame=originalAdmission;engine.setFPS(60);
@@ -1135,7 +1135,7 @@ export async function auditRuntimeComparison(engine,document,assets,moduleURL,{i
             if(mode==='worker'&&(!session.running||engine.clock.fixedFrame!==localBefore)||mode==='main'&&!engine.running)throw Error('Runtime comparison simulation ownership');
             const clockAfter=remoteAfter?.timing??engine.clock.report();
             const frames=after.submitted-before.submitted,simulation=auditSimulationWindow(clockBefore,clockAfter,seconds),{fixedSteps,droppedSimulationTime:dropped}=simulation;
-            if((!scalability&&(frames<2||fixedSteps<1))||dropped<0||frames<0||fixedSteps<0)throw Error('Runtime comparison did not advance');
+            if((!scalability&&(frames<2||fixedSteps<1))||dropped<0||frames<0||fixedSteps<0)throw Error('Runtime comparison did not advance: '+JSON.stringify({mode,seconds,frames,fixedSteps,dropped,rafCallbacks:after.rafCallbacks-before.rafCallbacks,queueSkips:after.skipped-before.skipped,workerTicks:remoteAfter?clockAfter.rafTicks-clockBefore.rafTicks:null}));
             const delta=key=>remoteAfter[key]-remoteBefore[key];
             const average=(total,count)=>delta(count)>0?delta(total)/delta(count):null;
             const workerPipeline=remoteAfter?{
@@ -1409,7 +1409,7 @@ export async function auditConcurrentPhysicsAB(engine,assets,moduleURL,{onProgre
 // The full reference keeps its normal transferable-buffer reuse.
 export async function auditSnapshotTransport(moduleURL,{steps=120,open=(doc,options)=>SimulationWorker.openScene(doc,options)}={}){
     const doc=makeSnapshotDeltaScene();
-    let a,b,reference,fullBytes=0,wireBytes=0,deltaSnapshots=0,fullSnapshots=0,fullPackMs=0,deltaPackMs=0,peakWorkerBytes=0;
+    let a,b,reference,fullBytes=0,wireBytes=0,deltaSnapshots=0,fullSnapshots=0,fullPackMs=0,deltaPackMs=0,peakWorkerBytes=0,workerTimingBufferBytes=0;
     try{
         a=await open(doc,{moduleURL,startPaused:true});b=await open(doc,{moduleURL,startPaused:true});
         for(let i=0;i<=steps;i++){
@@ -1417,16 +1417,19 @@ export async function auditSnapshotTransport(moduleURL,{steps=120,open=(doc,opti
             if(i===Math.floor(steps/2)){
                 const poll=await a.exchange(undefined,{capture:false});if(poll.buffer!==undefined)throw Error('Delta poll transferred snapshot');
                 // Explicit diagnostic full snapshot drops the acknowledged base.
-                await a.snapshot();
+                const full=await a.snapshot();
+                if(full.timing.workerSnapshotRetainedBytes!==0)throw Error('Full snapshot retained a delta base');
             }
             const [x,y]=await Promise.all([a.exchange(undefined,{delta:true}),b.snapshot(reference)]);reference=y.buffer;
             const v=new Uint32Array(x.buffer),w=new Uint32Array(y.buffer);
             if(v.length!==w.length||v.some((word,j)=>word!==w[j])||x.timing.fixedFrame!==y.timing.fixedFrame||JSON.stringify(x.camera)!==JSON.stringify(y.camera))throw Error('Snapshot delta bit parity');
+            if(x.timing.workerSnapshotRetainedBytes!==x.deltaWorkerBytes||y.timing.workerSnapshotRetainedBytes!==0||x.timing.workerTimingBufferBytes!==1920||y.timing.workerTimingBufferBytes!==1920)throw Error('Worker explicit snapshot memory accounting');
+            workerTimingBufferBytes=x.timing.workerTimingBufferBytes;
             if(x.snapshotEncoding==='delta')deltaSnapshots++;else fullSnapshots++;
             fullBytes+=y.buffer.byteLength;wireBytes+=x.wireBytes;fullPackMs+=y.packMs;deltaPackMs+=x.packMs;peakWorkerBytes=Math.max(peakWorkerBytes,x.deltaWorkerBytes);
         }
         if(deltaSnapshots<steps/2||fullSnapshots<2||wireBytes>=fullBytes||peakWorkerBytes>4*1024*1024)throw Error('Snapshot delta coverage or budget');
-        return {passed:true,scope:'two paused actual Workers; 1000 Actants, sparse changes; raw bit equality, full reference transfer reuse; timings diagnostic',steps,snapshots:steps+1,deltaSnapshots,fullSnapshots,fullBytes,wireBytes,reductionPercent:100*(1-wireBytes/fullBytes),fullPackMs,deltaPackMs,peakWorkerBytes,maxBitDifferences:0};
+        return {passed:true,scope:'two paused actual Workers; 1000 Actants, sparse changes; raw bit equality, full reference transfer reuse; timings diagnostic',steps,snapshots:steps+1,deltaSnapshots,fullSnapshots,fullBytes,wireBytes,reductionPercent:100*(1-wireBytes/fullBytes),fullPackMs,deltaPackMs,peakWorkerBytes,workerTimingBufferBytes,explicitMemoryParity:true,maxBitDifferences:0};
     }finally{await Promise.allSettled([a?.close(),b?.close()]);a?.dispose();b?.dispose();}
 }
 
@@ -1446,7 +1449,7 @@ export async function auditWorkerSoak(engine,assets,moduleURL,layout,{onProgress
             await r.resources.waitForRetirements();const before=r.resources.inventory(),cpuBefore=cpuLedger(),memory=[];
             const result=await compare(engine,workload.document,assets,moduleURL,{scalability:true,interpolatePoses:variant==='animated',windowMs,warmupMs:1000,onWindowSample:(ms,session)=>{
                 const m=engine.memoryReport(),s=session.report();
-                memory.push({ms,heapBytes:m.heap?.usedBytes??null,gpuTrackedBytes:m.gpuTrackedBytes,gpuRetiringBytes:m.gpuTrackedRetiringBytes,importSourcePendingBytes:m.importSourcePendingBytes,importDecodedPendingBytes:m.importDecodedPendingBytes,deltaWorkerBytes:s.deltaWorkerBytes,logicalSnapshotBytes:s.snapshotBytes,wireSnapshotBytes:s.wireSnapshotBytes});
+                memory.push({ms,heapBytes:m.heap?.usedBytes??null,gpuTrackedBytes:m.gpuTrackedBytes,gpuRetiringBytes:m.gpuTrackedRetiringBytes,importSourcePendingBytes:m.importSourcePendingBytes,importDecodedPendingBytes:m.importDecodedPendingBytes,deltaWorkerBytes:s.deltaWorkerBytes,workerTimingBufferBytes:m.workerTimingBufferBytes??null,workerSnapshotRetainedBytes:m.workerSnapshotRetainedBytes??null,workerPhysicsGridRangeBytes:m.workerPhysicsGridRangeBytes??null,workerAnimationFrameAssetBytes:m.workerAnimationFrameAssetBytes??null,workerAnimationFramePoseBytes:m.workerAnimationFramePoseBytes??null,workerPhysicsAuxSharedBytes:m.workerPhysicsAuxSharedBytes??null,workerPhysicsAuxScratchBytes:m.workerPhysicsAuxScratchBytes??null,logicalSnapshotBytes:s.snapshotBytes,wireSnapshotBytes:s.wireSnapshotBytes});
                 onProgress(variant,Math.min(windowMs,ms),windowMs);
             }});
             await r.resources.waitForRetirements();const after=r.resources.inventory(),cpuAfter=cpuLedger();

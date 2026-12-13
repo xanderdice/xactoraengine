@@ -1,8 +1,7 @@
-import {choice,integer,freezeSchema} from './settings-schema.js';
 // One monotonic active timeline, independently budgeted fixed simulation and presentation.
 export const DEFAULT_PRESENTATION_FPS=60;
-const DEFAULT_FIXED_HZ=60;
-export const timingFields=freezeSchema({fps:choice(DEFAULT_PRESENTATION_FPS,[30,60,120,0]),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)});
+export const DEFAULT_FIXED_HZ=60;
+export const validPresentationFPS=fps=>Number.isFinite(fps)&&fps>=0;
 const CONTINUITY_MAX_STEPS=5;
 const CONTINUITY_MAX_DEBT_SECONDS=1;
 const BEST_EFFORT_MAX_FIXED_STEPS=2;
@@ -32,7 +31,7 @@ export class Clock {
     }
     // Stop/background: preserve the game timeline, never simulate the inactive interval.
     rebase(){this.presentedFixedTime=this.fixedTime;this.last=null;this.renderAcc=0;this.lastSteps=0;this.frameRafTicks=this.frameRafMaxGapMs=0;}
-    setFPS(fps){if(!Number.isFinite(fps)||fps<0)throw Error('Invalid FPS');this.fps=fps;this.interval=fps?1/fps:0;this.renderAcc=0;}
+    setFPS(fps){if(!validPresentationFPS(fps))throw Error('Invalid FPS');this.fps=fps;this.interval=fps?1/fps:0;this.renderAcc=0;}
     setTimeScale(scale){if(!Number.isFinite(scale)||scale<0||scale>MAX_TIME_SCALE)throw Error('Invalid time scale');this.timeScale=scale;}
     publish(out,dt,real,fixed){
         out.time=fixed?this.fixedTime:this.time;out.deltaTime=dt;out.unscaledTime=this.unscaledTime;out.unscaledDeltaTime=real;

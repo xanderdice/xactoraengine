@@ -10,6 +10,80 @@ Estado: alfa avanzada en desarrollo. No es todavía una versión estable 1.0 ni 
 
 Actualización normativa del 11/12/2026 por decisión expresa del operador: [AGENTS.md](AGENTS.md) es la única fuente normativa de reglas de desarrollo; `docs/CODING_RULES.md` fue retirado por obsoleto. Los contratos técnicos vigentes siguen aplicándose. Las referencias y hashes anteriores en documentos históricos describen sus versiones originales y no constituyen instrucciones vigentes.
 
+## 0.9.249 — Regional BC7 & Memory Consolidation (candidata)
+
+Compresión BC7 con staging RGBA por bandas de base alineadas a bloques y mipmaps sucesivos; conserva shader, dimensiones, formato y orden físico de KTX2 mediante escritor posicional con cobertura completa. Ruta de compatibilidad para escritores secuenciales, y ruta sin escritura con respaldo comprimido requerido por `setMip()` síncrono. Oráculo GPU simulado 512×516: staging 1408852→919552 B, pico contabilizado 2286292→1796992 B, bloques y KTX2 exactos. Para 4096², plan RGBA 89478484→20971520 B (no medición GPU real). [Continuidad y límites](docs/CONTINUITY_09249.md).
+
+## 0.9.248 — GPU Transactional Safety (checkpoint físico aprobado)
+
+BC7 valida cada ráfaga GPU sin mantener scopes abiertos durante disco, raster, mapeos o fences. El candidato de textura permanece privado hasta validación y fence; rollback conserva ownership, libera reservas y aborta el escritor en fallo de compresión. IBL recuperable conserva el cubemap residente mientras valida el reemplazo, descarta solicitudes obsoletas y mantiene las APIs síncronas de origen no recuperable. `LODJobs.active` refleja trabajos pendientes reales. Sin cambios de shaders, filtro mip, codec, persistencia, Clock ni solver. [Continuidad, validación y límites](docs/CONTINUITY_09248.md).
+
+Validación automatizada: producto 412/412, focalizadas 141/141, sintaxis 387/387; regresión integral 1253/1254 por una ventana temporal Worker sin avance, aislada PASS en ambas versiones. Sin cambios de umbrales; no regresión íntegramente aprobada ni causa demostrada. Validación física .248: 16/16, producto 412/412, continuidad estricta y paridad BC7 PASS; auxiliares físicos no admitidos. No certificación universal.
+
+## 0.9.247 — HTTP Range & GPU Safety (checkpoint físico aprobado)
+
+GLB HTTP(S) same-origin: prueba de cabecera de 12 B y rangos condicionados a ETag fuerte, identidad y longitud exactas. Reutiliza respuesta 200; si no admite rangos verificables, mantiene descarga completa. Sin cambios de hash de bake ni de CORS. Extracción de clips y runtime comparten el lector. A/B Node con servidor HTTP real: 12308→5084 B y 8400920→5088 B de cuerpos entregados, definición exacta, 17 solicitudes en vez de una; sin atribución a latencia o heap físico. Creación/subida asíncrona de buffers de malla: scopes OOM/validación por ráfaga síncrona, rollback antes de publicar; comparte helper con panorama HDR. Rechaza chunks JSON/BIN duplicados. Laboratorio conserva los gates e incorpora evidencia HTTP en deformación existente. [Continuidad y límites](docs/CONTINUITY_09247.md).
+
+Validación automatizada: producto 409/409, focalizadas 128/128, sintaxis 387/387. Primera regresión 1250/1251 por ventana Worker `no-progress`; prueba aislada PASS en ambas versiones; segunda regresión completa con concurrencia 2: 1251/1251. Criterios intactos. Validación física .247: 16/16, producto 409/409, continuidad estricta y A/B PASS. Auxiliares físicos no admitidos; no certificación universal.
+
+## 0.9.246 — Memory & Stability Consolidation (checkpoint físico aprobado)
+
+Compila los clips TRS por animación y libera inmediatamente sus datos crudos una vez construidos todos los consumidores. Se preservan la preparación CPU pública, morph, orden y definición de rig. Se contabilizan los esqueletos y sus temporales, y los timestamps descartados dejan de ocupar la reserva de importación. El Worker comunica bytes de buffers explícitos mediante respuestas existentes; la auditoría verifica el delta retenido, el camino full y los tres canales de HDR combinado. La prueba de auxiliar física sincroniza inicialización y warmups con el control compartido, sin cambiar el runtime ni relajar oráculos. Benchmark de 64 clips largos: pico decoded 25167186→12782306 B (-49,21%), definición exacta. No se certifica ahorro de RAM física. [Continuidad y límites](docs/CONTINUITY_09246.md).
+
+Validación automatizada Linux Node v22.16.0: regresión 1245/1245, producto 403/403, focalizadas finales 93/93, sintaxis 387/387 JS y benchmark .mjs comprobado. Validación física .246: 16/16, producto 403/403, continuidad estricta y A/B PASS; HDR RGB exacto dentro de tolerancia, heap natural 18,10 MiB a 60 s.
+
+## 0.9.245 — GLB Clip and Instance Lifecycle (checkpoint físico aprobado)
+
+La extracción CPU de clips locales para retargeting reutiliza el origen por rangos y la preparación existente; límite total y cancelación preservados. Al destruir el último propietario GLB se limpian registros privados del blueprint y retargeting, sin modificar metadatos, listas públicas ni recursos de clones vivos. Comparación determinista de lecturas del robot original: 12308→5084 B; variante con 8 MiB de BIN no consumido: 8400920→5088 B; 17 lecturas frente a una, definición exacta. No equivale a heap físico ni mejora temporal. Laboratorio ampliado con extracción Blob frente a URL, sin cambios de gates. Producto 401/401, focalizadas 60/60, sintaxis 387/387. Regresión inicial 1242/1243 (admisión auxiliar física), prueba aislada PASS ambas versiones y segunda integral 1243/1243 con concurrencia de pruebas 2; causa inicial no demostrada. Validación física .245 16/16, producto 401/401, continuidad estricta PASS; clips locales exactos, GPU final 14239620 B y heap natural a 60 s 17,80 MiB. [Continuidad, pruebas y límites](docs/CONTINUITY_09245.md).
+
+## 0.9.244 — Seekable Animated GLB (checkpoint físico aprobado)
+
+Importación por rangos de GLB local sin bake, incluidos esqueletos, animaciones y morph. Misma validación y algoritmos para origen completo y seekable; los accesores de rig se leen cuando se consumen y se liberan antes de avanzar. Recuperación del fallback de partición estática tras transferencia fallida, sin duplicar geometría si permanece intacta. Comparación con los dos robots del repositorio: reservas de entrada -67,67% / -70,15%, copia CPU adicional 5880→0 B, paridad exacta de datos de simulación y geometría; latencia de estos fixtures pequeños mayor, no mejora de velocidad. El laboratorio verifica la ruta Blob animada en la prueba GPU morph ya existente, sin alterar los 16 gates. Regresión 1241/1241, producto 399/399 y pruebas focalizadas 143/143. Validación física 16/16, producto 399/399 y continuidad estricta PASS; rig/morph por rangos con error cero y reservas finales cero. [Continuidad, pruebas y límites](docs/CONTINUITY_09244.md).
+
+## 0.9.243 — Memory Architecture Consolidation (checkpoint físico aprobado)
+
+Lectura por rangos de GLB rígidos locales sin bake; geometría transferida al Worker desde rangos inmutables, sin repaquetado CPU adicional; imágenes independientes. Se preserva lectura completa para URL, bytes, animación, skin, morph y bake. Se liberan tracks TRS originales tras compilar clips, conservando morph y API. Auditoría de importación existente ampliada, sin cambios de gates. Producto 396/396, focalizadas 87/87, regresión final 1238/1238. La prueba temporal estricta ahora selecciona explícitamente continuity, sin alterar runtime ni criterios; se verifica best-effort por separado. Validación física 16/16, producto 396/396, continuidad estricta PASS. Krampus: reserva de entrada 60702300→26585856 B, sin copia JS de geometría; heap natural a 60 s 17,74 MiB. [Continuidad y límites](docs/CONTINUITY_09243.md).
+
+## 0.9.242 — Global Memory Lifecycle (checkpoint físico aprobado)
+
+Ensamblado HTTP directo cuando la longitud es conocida, liberación de reservas y referencias GLB tras el último consumidor, validación skin sin buffer descartable, contabilidad de scratch morph y copia BC7 GPU→GPU cuando el pitch lo permite. Auditoría global ampliada: muestras de heap natural a 0/1/5/10/30/60 s tras liberar GLB, contadores CPU/GPU separados. Regresión 1232/1232, producto ampliado 392/392. Base .241 aprobada físicamente; .242 física 16/16, producto 392/392 y continuidad estricta PASS. Heap natural 142,11→17,72 MiB tras liberar Krampus, entre 5 y 10 s; GPU contabilizada vuelve a 13,58 MiB. [Continuidad y mediciones](docs/CONTINUITY_09242.md).
+
+## 0.9.241 — Shared HDR Reopen (checkpoint físico aprobado)
+
+Cuando el panorama y el perfil IBL se solicitan a la vez, una única reapertura incremental del origen atiende ambos consumidores; las solicitudes individuales mantienen su ruta existente. Fixture sintético 1024×512: 2→1 lecturas y 1024→512 scanlines, pico agregado de entrada 589832→327684 B (-44,44%), decoded prácticamente igual, IBL/SH exactos, cero derivados CPU residentes. Producto 367/367, focalizadas 63/63; regresión integral 1228/1229 con intermitencia Worker sin resolver (aislada PASS en .240 y .241), no certificada. [Continuidad y límites](docs/CONTINUITY_09241.md).
+
+## 0.9.240 — Exact Selective IBL Bake (checkpoint de desarrollo aprobado)
+
+Bake selectivo del perfil solicitado: evalúa únicamente los texels fuente que consume el remapeo de rugosidad existente, con la misma cuantización FP16 y compresión BC6H. Sin reducción de resolución del panorama, cambios de API ni nueva caché. Mediana de tres corridas sintéticas: preparación inicial -40,88%, reconstrucción 64→32 -71,72%, reserva decoded máxima de reconstrucción -15,61%; paridad exacta en los perfiles ensayados. Producto 364/364, regresión 1226/1226 y sintaxis 386/386. Base .239 aprobada físicamente; .240 aprobada 16/16, continuidad estricta PASS, producto 364/364 y HDR selectivo PASS. [Continuidad y límites](docs/CONTINUITY_09240.md).
+
+## 0.9.239 — On-Demand IBL Residency (checkpoint de desarrollo aprobado)
+
+HDR recuperable (URL/identidad de proyecto) prepara un único perfil IBL y libera todos sus derivados CPU tras la subida. Calidad bajo demanda asíncrona, cubemap activo preservado hasta sustitución y retiro por fence; cancelación, presupuesto y error observable sin IO continuo. Historial conserva identidad y metadatos, no derivados recuperables. `setHDR` síncrono y entradas no reabribles mantienen su contrato. No nueva caché persistente ni dependencias. En fixture sintético BC6H: 175488→0 B CPU de derivados residentes, perfil y SH exactos; pico temporal y GPU iguales, cambio de perfil requiere reconstrucción. Producto 363/363, regresión 1225/1225 en repetición (primera 1224/1225, intermitencia Worker registrada), base .238 aprobada 16/16. Corrida física .239 aprobada: 16/16, continuidad estricta PASS, 363/363 y residencia IBL bajo demanda PASS. [Continuidad y límites](docs/CONTINUITY_09239.md).
+
+## 0.9.238 — HDR Working Set Consolidation (checkpoint de desarrollo aprobado)
+
+Deduplicación exacta de la cola BC6H entre perfiles, liberación anticipada de reservas temporales HDR y transición de ownership común para fuentes preparadas y `setHDR` síncrono. Conserva todas las variantes distintas y no añade caché persistente. Producto 356/356; regresión completa 1218/1218 en repetición (primera 1217/1218, intermitencia Worker registrada). Base .237 aprobada 16/16. Corrida física .238 aprobada: 16/16, continuidad estricta PASS y producto 356/356. [Continuidad y límites](docs/CONTINUITY_09238.md).
+
+## 0.9.237 — Selective HDR Residency (candidata)
+
+La carga de escenas con fondo sólido e IBL HDR omite la textura panorámica; ocultar o cambiar un fondo recuperable retira su textura tras la cola GPU. Reactivarlo vuelve a leer el origen incrementalmente y reconstruye exclusivamente el panorama, sin repetir SH/GGX. No hay nueva caché persistente. La auditoría física HDR comprueba retiro/reactivación y conservación del IBL. Base 0.9.236 aprobada 16/16, producto 350/350. [Continuidad](docs/CONTINUITY_09237.md).
+
+## 0.9.236 — A/B Audit Identity Recovery (candidata)
+
+Corrige el manifiesto candidato A/B desactualizado detectado por Unified Update 0.9.235 (15/16). Núcleo y referencia histórica intactos. La auditoría de producto comprueba ahora las identidades A/B y el árbol del núcleo. Producto 350/350 y paridad CPU A/B en Node en ambos órdenes; pendiente corrida física completa. [Continuidad](docs/CONTINUITY_09236.md).
+
+## 0.9.235 — Native HDR Compression (candidata)
+
+Compresión BC6H unsigned por bandas en memoria para el fondo HDR, cubemap IBL y sus mips cuando el dispositivo soporta BC. Se conserva la resolución, el origen se lee incrementalmente y no hay caché persistente nueva. Fallback RGBE/FP16 sin BC. `loadHDR` utiliza el cargador común; `setHDR` síncrono conserva su contrato. Auditoría de radiancia y mipmaps incorporada al Unified Update Lab. [Continuidad](docs/CONTINUITY_09235.md).
+
+## 0.9.234 — Native HDR Background & CSS Compatibility (candidata)
+
+Fondo RGBE original de proyectos separado de SH y GGX, carga incremental y fallback explícito si el dispositivo o presupuesto no permiten la textura completa. Compatibilidad CSS progresiva sin dependencias. EXR, seis caras y pruebas físicas específicas pendientes. [Continuidad](docs/CONTINUITY_09234.md).
+
+## 0.9.233 — Engine Independence & Configuration Cleanup (candidata)
+
+El Clock define capacidades nativas, sin listas de presentación; el manifiesto admite FPS personalizados y resolución numérica, y el editor es dueño de las sugerencias visuales. Los metadatos de escena expresan tipos y condiciones semánticas, no widgets. Se evita revalidar configuraciones ya normalizadas en consultas y aplicación interna. Auditoría de independencia con copia sin editor (102 pruebas de subsistemas y Worker real Node). Regresión y producto completos pendientes. [Continuidad](docs/CONTINUITY_09233.md).
+
 ## 0.9.232 — Configuration Architecture Refactor (candidata)
 
 Contratos de autoría propiedad de sus subsistemas, composición en `core/scene-settings.js` y `assets/project-settings.js`. Elimina `core/runtime-settings.js` y la doble implementación de `gameSettings`; conserva su export público, la estructura de `.xac`, escenas, perfiles y preferencias independientes. Controles de FPS/resolución del viewport y exportación derivados del mismo contrato. Corrección del controlador adaptativo cuando faltan módulos gráficos opcionales. [Continuidad](docs/CONTINUITY_09232.md).

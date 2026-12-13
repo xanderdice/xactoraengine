@@ -11,7 +11,7 @@ import {projectRequest} from '../editor/projects.js';
 test('adaptive RGBA upload covers every row exactly, backs off after slow calls and bounds outstanding bytes',async()=>{
     const width=4096,height=81,row=width*4,data=Uint8Array.from({length:row*height},(_,i)=>Math.floor(i/row)%251);
     let now=0,calls=0,nextRow=11,pending=0,maxPending=0;const lengths=[];
-    const device={queue:{writeTexture(target,bytes,layout,size){
+    const device={pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(target,bytes,layout,size){
         assert.equal(target.origin[1],nextRow);assert.equal(layout.bytesPerRow,row);assert.equal(size[0],width);assert.equal(bytes.length,size[1]*row);assert.equal(bytes.buffer,data.buffer);
         for(let y=0;y<size[1];y++)assert.equal(bytes[y*row],(nextRow-11+y)%251);
         nextRow+=size[1];pending+=bytes.length;maxPending=Math.max(maxPending,pending);lengths.push(bytes.length);now+=calls++===0?12:.1;
@@ -29,7 +29,7 @@ test('regional RGBA read overlaps prior GPU drain with the same scratch and pend
     async function run(deferFence){
         let now=0,ready=0,pending=0,maxPending=0,fences=0,overlaps=0;
         const scratch=new Uint8Array(RGBA_BAND_BYTES),output=new Uint8Array(scratch.length*8);
-        const device={queue:{writeTexture(target,data){
+        const device={pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(target,data){
             assert.equal(data.buffer,scratch.buffer);
             output.set(data,target.origin[1]*row);
             pending+=data.length;maxPending=Math.max(maxPending,pending);
@@ -57,7 +57,7 @@ test('regional RGBA read overlaps prior GPU drain with the same scratch and pend
 test('regional upload defers fences across small bands and drains before return',async()=>{
     const width=4096,row=width*4,rows=4,buffer=new Uint8Array(row*rows);
     let pending=0,fences=0,nextRow=0;
-    const tm=new TextureManager({queue:{writeTexture(target,data){assert.equal(target.origin[1],nextRow);nextRow+=rows;pending+=data.length;assert.ok(pending<=RGBA_BAND_BYTES);},async onSubmittedWorkDone(){pending=0;fences++;}}},{});
+    const tm=new TextureManager({pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(target,data){assert.equal(target.origin[1],nextRow);nextRow+=rows;pending+=data.length;assert.ok(pending<=RGBA_BAND_BYTES);},async onSubmittedWorkDone(){pending=0;fences++;}}},{});
     const work=new CooperativeWork({clock:{fps:60}},{now:()=>0,yieldTask:async()=>{}}),band={bytes:RGBA_BAND_BYTES/2,fast:0};
     for(let i=0;i<5;i++)await tm.uploadBC7Raster({},buffer,width,rows,work,i*rows,band,{deferFence:true});
     assert.equal(fences,1);assert.equal(pending,buffer.length);
@@ -91,7 +91,7 @@ test('BC7 regional pipeline fences before mips and retires staging after cancell
                 assert.ok(output.subarray(RGBA_BAND_BYTES).every(v=>v===29));
                 throw Error('stop after verified mip boundary');
             };
-            await assert.rejects(tm.compressedRasterAsync(width,height,Uint8Array.of(1),'image/jpeg',decode,{},work),cancel?/cancel next band/:/stop after verified mip boundary/);
+            await assert.rejects(tm.compressedRasterAsync(width,height,Uint8Array.of(1),'image/jpeg',decode,{cache:{write:async()=>assert.fail('unexpected write')}},work),cancel?/cancel next band/:/stop after verified mip boundary/);
             assert.equal(reads,2);assert.equal(mips,cancel?0:1);assert.equal(destroyed,1);assert.equal(pending,0);assert.equal(resources.bytes,0);assert.equal(work.decodedReserved,0);assert.equal(resourcePolicy.pendingDecodedBytes,0);assert.equal(tm.encodedJob,null);
         }
     }finally{globalThis.GPUTextureUsage=previous;}
@@ -99,7 +99,7 @@ test('BC7 regional pipeline fences before mips and retires staging after cancell
 
 test('adaptive upload reports an indivisible driver stall honestly and aborts before another write',async()=>{
     let now=0,calls=0;const work=new CooperativeWork({clock:{fps:60}},{now:()=>now,yieldTask:async()=>{work.abort(Error('cancelled'));}});
-    const tm=new TextureManager({queue:{writeTexture(){calls++;now+=37;},async onSubmittedWorkDone(){}}},{});
+    const tm=new TextureManager({pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(){calls++;now+=37;},async onSubmittedWorkDone(){}}},{});
     await assert.rejects(tm.uploadBC7Raster({},new Uint8Array(4096*16*4),4096,16,work),/cancelled/);
     assert.equal(calls,1);assert.equal(work.maxSliceMs,37);assert.equal(work.report().stages.textureRGBAUpload.maxMs,37);
 });
@@ -134,7 +134,7 @@ test('actual resource Worker returns ownership of the same bounded raster backin
 });
 
 test('small BC7 mip levels share a bounded command encoder without skipping or reordering levels',async()=>{
- const submissions=[],ranges=[];let fences=0,now=0;const device={createCommandEncoder(){return {finish(){return {};}};},queue:{submit(){submissions.push(1);},async onSubmittedWorkDone(){fences++;}}};
+ const submissions=[],ranges=[];let fences=0,now=0;const device={pushErrorScope(){},async popErrorScope(){return null;},createCommandEncoder(){return {finish(){return {};}};},queue:{submit(){submissions.push(1);},async onSubmittedWorkDone(){fences++;}}};
  const tm=new TextureManager(device,{});tm.generateMips=(encoder,staging,end,format,normal,first)=>{ranges.push([first,end]);now+=1;};
  const work=new CooperativeWork({clock:{fps:60}},{now:()=>now,yieldTask:async()=>{}}),levels=Array.from({length:13},(_,i)=>({width:4096>>i,height:4096>>i}));
  await tm.generateBC7Mips({},levels,{name:'rgba8unorm',bw:1,bh:1,bytes:4},false,work);
@@ -144,7 +144,7 @@ test('small BC7 mip levels share a bounded command encoder without skipping or r
 });
 
 test('BC7 mip generation backs off grouping on slow fences',async()=>{
- let now=0;const ranges=[],device={createCommandEncoder(){return {finish(){return {};}};},queue:{submit(){},async onSubmittedWorkDone(){now+=40;}}};
+ let now=0;const ranges=[],device={pushErrorScope(){},async popErrorScope(){return null;},createCommandEncoder(){return {finish(){return {};}};},queue:{submit(){},async onSubmittedWorkDone(){now+=40;}}};
  const tm=new TextureManager(device,{});tm.generateMips=(encoder,staging,end,format,normal,first)=>ranges.push([first,end]);
  const work=new CooperativeWork({clock:{fps:60}},{now:()=>now,yieldTask:async()=>{}}),levels=Array.from({length:13},(_,i)=>({width:4096>>i,height:4096>>i}));
  await tm.generateBC7Mips({},levels,{name:'rgba8unorm',bw:1,bh:1,bytes:4},false,work);
@@ -183,7 +183,7 @@ test('regional upload reuses the real Worker transfer before the previous GPU fe
     const renderer={},jobs=renderer.assetJobs=new VisualChunkJobs({module:new URL('./helpers/raster-band-fixture.js',import.meta.url),exportName:'prepareAssetTask',resolve:()=>null,workers:1,maxBytes:RGBA_BAND_BYTES,workerFactory:()=>new BrowserWorkerAdapter(new URL('../src/streaming/chunk-worker.js',import.meta.url))});
     const bytes=Uint8Array.of(255,216,255,192,0,8,8,0,19,16,0,1),width=4096,row=width*4,output=new Uint8Array(row*19);
     let pending=0,fences=0,bands=0;
-    const tm=new TextureManager({queue:{writeTexture(target,data){output.set(data,target.origin[1]*row);pending+=data.length;assert.ok(pending<=RGBA_BAND_BYTES);},async onSubmittedWorkDone(){pending=0;fences++;}}},{});
+    const tm=new TextureManager({pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(target,data){output.set(data,target.origin[1]*row);pending+=data.length;assert.ok(pending<=RGBA_BAND_BYTES);},async onSubmittedWorkDone(){pending=0;fences++;}}},{});
     const work=new CooperativeWork({renderer,running:true,clock:{fps:60}},{now:()=>0,yieldTask:async()=>{}});
     renderer.textureManager={supportsNativeMips:()=>true,supportsBC7:()=>true,async compressedRasterAsync(w,h,data,mime,decode,options,work){
         const band={bytes:RGBA_BAND_BYTES/2,fast:0};let previous;
@@ -324,7 +324,7 @@ test('BC7 band timing and mapped range lifetime survive slow maps and sink error
     try{for(const fail of [false,true]){
         let now=0,mapped=false,maps=0,unmaps=0;const live=new Set(),bands=[];let params;
         const resources={buffer(label,size){const b={label,size,async mapAsync(mode,offset,bytes){assert.equal(mapped,false);assert.ok(bytes<=size);mapped=true;now+=++maps===1?105:5;},getMappedRange(offset,bytes){assert.equal(mapped,true);now+=.5;return new Uint8Array(bytes).fill(maps).buffer;},unmap(){assert.equal(mapped,true);mapped=false;unmaps++;now+=.25;}};live.add(b);return b;},release(b){assert.equal(mapped,false);assert.ok(live.delete(b));}};
-        const device={limits:{maxBufferSize:262144,maxStorageBufferBindingSize:262144,maxComputeWorkgroupsPerDimension:65535},queue:{writeBuffer(b,o,p){params=[...p];},submit(){now+=1;},async onSubmittedWorkDone(){assert.equal(mapped,false);}},createBindGroup(){return {};},createCommandEncoder(){return {beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}};},copyBufferToBuffer(){},finish(){return {};}};}};
+        const device={pushErrorScope(){},async popErrorScope(){return null;},limits:{maxBufferSize:262144,maxStorageBufferBindingSize:262144,maxComputeWorkgroupsPerDimension:65535},queue:{writeBuffer(b,o,p){params=[...p];},submit(){now+=1;},async onSubmittedWorkDone(){assert.equal(mapped,false);}},createBindGroup(){return {};},createCommandEncoder(){return {beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}};},copyBufferToBuffer(){},finish(){return {};}};}};
         const work=new CooperativeWork({clock:{fps:60}},{now:()=>now,yieldTask:async()=>{}}),manager={device,resources,async bc7Pipeline(){return {getBindGroupLayout(){return {};}};}};
         const run=()=>compressBC7(manager,{format:'rgba8unorm',createView(){return {};}},[{width:1024,height:1024},{width:4,height:4}],work,async(i,o,data)=>{assert.ok(mapped);bands.push([i,o,data.length,params[0],params[1],data[0]]);now+=2;if(fail)throw Error('sink failure');});
         if(fail)await assert.rejects(run(),/sink failure/);else await run();
@@ -344,7 +344,7 @@ test('RGBA upload hardware ceiling preserves bytes and bounded pending data at 4
     Object.defineProperty(globalThis,'navigator',{configurable:true,value:{hardwareConcurrency:8}});
     try{for(const memoryHint of [4,16]){
         let pending=0,max=0,calls=0;const output=new Uint8Array(data.length);
-        const tm=new TextureManager({queue:{writeTexture(target,bytes){output.set(bytes,target.origin[1]*row);pending+=bytes.length;assert.ok(pending<=RGBA_BAND_BYTES);max=Math.max(max,bytes.length);calls++;},async onSubmittedWorkDone(){pending=0;}}},{});
+        const tm=new TextureManager({pushErrorScope(){},async popErrorScope(){return null;},queue:{writeTexture(target,bytes){output.set(bytes,target.origin[1]*row);pending+=bytes.length;assert.ok(pending<=RGBA_BAND_BYTES);max=Math.max(max,bytes.length);calls++;},async onSubmittedWorkDone(){pending=0;}}},{});
         const work=new CooperativeWork({renderer:{resourcePolicy:{plan:{memoryHint}}},clock:{fps:60}},{now:()=>0,yieldTask:async()=>{}});
         await tm.uploadBC7Raster({},data,width,height,work,0,{bytes:RGBA_BAND_BYTES,fast:8});
         assert.deepEqual(output,data);assert.equal(pending,0);assert.equal(max,memoryHint===4?131072:262144);assert.equal(work.textureTransfers.rgbaMaxWriteBytes,max);assert.equal(calls,memoryHint===4?9:5);

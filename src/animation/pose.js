@@ -13,10 +13,11 @@ function inverseAffine(m,out){const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=
 function modelMatrices(r,trs,out=new Float32Array(r.count*16),local=new Float32Array(16)){
     for(let j=0;j<r.count;j++){const k=j*10,a=j*16,parent=r.parents[j];matrix(trs,k,local);if(parent<0)out.set(local,a);else multiply(out,local,out,parent*16,0,a);}return out;
 }
+export const skeletonByteLength=count=>count*(Int16Array.BYTES_PER_ELEMENT+(10+16*3)*Float32Array.BYTES_PER_ELEMENT);
 export function createSkeleton(joints,{inverseBindMatrices}={}){if(!Array.isArray(joints)||!joints.length||joints.length>256)throw Error('Skeleton needs 1–256 joints');const count=joints.length,parents=new Int16Array(count),rest=new Float32Array(count*10),names=new Set();
     for(let j=0;j<count;j++){const b=joints[j],parent=b.parent??-1,name=b.name??`joint${j}`;if(!Number.isInteger(parent)||parent< -1||parent>=j||typeof name!=='string'||!name||names.has(name))throw Error('Invalid skeleton hierarchy/name');names.add(name);parents[j]=parent;rest.set(vector(b.translation??[0,0,0],3,'translation'),j*10);rest.set(unit(vector(b.rotation??[0,0,0,1],4,'rotation')),j*10+3);rest.set(vector(b.scale??[1,1,1],3,'scale'),j*10+7);}
     const r={count,parents,rest},bind=modelMatrices(r,rest),inverse=new Float32Array(count*16);for(let j=0;j<count;j++)inverseAffine(bind.subarray(j*16,j*16+16),inverse.subarray(j*16,j*16+16));if(inverseBindMatrices!==undefined){if(inverseBindMatrices.length!==count*16||!Array.from(inverseBindMatrices).every(x=>Number.isFinite(x)&&Number.isFinite(Math.fround(x))))throw Error('Invalid inverse bind matrices');inverse.set(inverseBindMatrices);}r.inverse=inverse;r.bind=bind;r.bindPalette=new Float32Array(bind.length);for(let j=0;j<count;j++){const k=j*16;multiply(bind,inverse,r.bindPalette,k,k,k);}
-    const asset=Object.freeze({jointCount:count,names:Object.freeze([...names]),byteLength:parents.byteLength+rest.byteLength+inverse.byteLength+bind.byteLength+r.bindPalette.byteLength});rigs.set(asset,r);return asset;
+    const asset=Object.freeze({jointCount:count,names:Object.freeze([...names]),byteLength:skeletonByteLength(count)});rigs.set(asset,r);return asset;
 }
 const channels={translation:[0,3],rotation:[3,4],scale:[7,3]};
 export function createAnimationClip(skeleton,{name='Clip',duration,tracks=[]}={}){const r=rigs.get(skeleton);if(!r||!Number.isFinite(duration)||duration<=0||!Array.isArray(tracks))throw Error('Invalid animation clip');const seen=new Set();let bytes=0;

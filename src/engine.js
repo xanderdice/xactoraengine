@@ -39,7 +39,7 @@ const BAKE_QUALITIES=Object.freeze(['preview','balanced','high','production']);
 import { openGPU } from './gpu/resources.js';
 import { AdaptiveQuality } from './renderer/adaptive-quality.js';
 import { Renderer } from './renderer/renderer.js';
-import { Physics } from './physics/physics.js';
+import { Physics,physicsGridRangeBytes } from './physics/physics.js';
 import { AudioSystem } from './audio/audio.js';
 export { boxGeometry, sphereGeometry, capsuleGeometry } from './renderer/geometry.js';
 export { vec3 } from './core/math.js';
@@ -348,11 +348,23 @@ export class xactoraengine {
         finally{this._input?.exitPointerLock?.();this._input?.clear();}}
     }
     memoryReport() {
-        const r=this.renderer,t=r.textureManager.report(false),heap=globalThis.performance?.memory;
+        const r=this.renderer,t=r.textureManager.report(false),heap=globalThis.performance?.memory,session=this._workerScene;
+        const snapshot=session?.buffer,delta=session?.client?.deltaBuffer;
         return {heap:heap&&Number.isFinite(heap.usedJSHeapSize)?{usedBytes:heap.usedJSHeapSize,totalBytes:heap.totalJSHeapSize,limitBytes:heap.jsHeapSizeLimit}:null,
             textureSourceBytes:t.sourceBytes,textureDiskSourceBytes:t.diskSourceBytes,textureDiskSources:t.diskSources,textureDiskReadBytes:t.diskReadBytes,textureDiskReadCalls:t.diskReadCalls,textureDiskPendingBytes:t.diskPendingBytes,textureDiskPeakPendingBytes:t.diskPeakPendingBytes,textureGPUBytes:t.residentBytes,compactTextureLevels:t.compactLevels,
             staticGeometrySourceBytes:this.staticStreaming.sourceBytes,terrainSourceBytes:this.visualStreaming.sourceBytes,
-            audioPCMBytes:this.audio.activePCMBytes,importSourcePendingBytes:r.resourcePolicy.pendingImportBytes,importDecodedPendingBytes:r.resourcePolicy.pendingDecodedBytes,
+            audioPCMBytes:this.audio.activePCMBytes,environmentIBLCPUBytes:r.environment?.iblCPUBytes??0,environmentHDRSourceCPUBytes:r.environment?.hdrSourceCPUBytes??0,
+            workerSnapshotMainBytes:(snapshot?.byteLength??0)+(delta!==snapshot?delta?.byteLength??0:0),workerDeltaLastReportedBytes:session?.deltaWorkerBytes??0,
+            animationFrameAssetBytes:this.animation?.stats?.assetBytes??0,animationFramePoseBytes:this.animation?.stats?.poseBytes??0,
+            skinPaletteScratchBytes:r.skinning?.paletteScratch?.byteLength??0,
+            physicsGridRangeBytes:physicsGridRangeBytes(this.physics),
+            workerTimingBufferBytes:session?.timing?.workerTimingBufferBytes??null,
+            workerSnapshotRetainedBytes:session?.timing?.workerSnapshotRetainedBytes??null,
+            workerPhysicsGridRangeBytes:session?.timing?.workerPhysicsGridRangeBytes??null,
+            workerAnimationFrameAssetBytes:session?.timing?.workerAnimationFrameAssetBytes??null,workerAnimationFramePoseBytes:session?.timing?.workerAnimationFramePoseBytes??null,
+            workerPhysicsAuxSharedBytes:session?.timing?.workerPhysicsAuxSharedBytes??null,workerPhysicsAuxScratchBytes:session?.timing?.workerPhysicsAuxScratchBytes??null,
+            activeGLBImports:this._activeGLBImports?.size??0,resourceWorkerJobs:r.assetJobs?.active??0,lodWorkerJobs:r.lodJobs?.active??0,
+            importSourcePendingBytes:r.resourcePolicy.pendingImportBytes,importDecodedPendingBytes:r.resourcePolicy.pendingDecodedBytes,
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak,gpuTrackedRetiringBytes:r.resources.retiringBytes??0};
     }
     audit() {

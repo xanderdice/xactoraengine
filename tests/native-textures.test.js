@@ -88,7 +88,7 @@ test('independent PNG mip fixtures contain the exact RGBA oracle without Canvas 
 
 // Exercise the existing local-GLB audit orchestration with isolated OPFS and
 // importer doubles. Native GLB/BC7 arithmetic remains the physical lab's job.
-async function withReloadFixture(run,{leakAt=0,onLoad=null}={}){
+async function withReloadFixture(run,{leakAt=0,onLoad=null,rangeCopyBytes=0}={}){
     const {auditNativeTextureGLB}=await import('../editor/audits/texture-audit.js');
     const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator'),files=new Map();let cleaned=false,loads=0,destroys=0,active=false,reads=0,readBytes=0,changedLedger=false;
     const group={label:'base',kind:'buffer',category:'other',retiring:false,count:1,bytes:4};
@@ -102,7 +102,7 @@ async function withReloadFixture(run,{leakAt=0,onLoad=null}={}){
         loads++;const slowOperations=onLoad?.(engine)??[];assert.equal(active,false);const cache=options.textureCache(0),signal=new AbortController().signal,hit=await cache.readRange('test',signal,{offset:0,length:16,maxBytes:16,scratch:new Uint8Array(16)});
         if(hit){reads++;readBytes+=16;assert.deepEqual(hit.bytes,new Uint8Array(16).fill(23));}else{const writer=await cache.openWriter('test',signal,16);await writer.write(new Uint8Array(16).fill(23));await writer.commit();}
         active=true;const h={originalWidth:4,originalHeight:4,virtualWidth:4,virtualHeight:4,width:4,height:4,baseMip:0,format:'bc7-rgba-unorm',bytes:16,compressionCacheHit:!!hit,source:{disk:{totalBytes:16},levels:[{}]}};tm.handles.add(h);
-        return {materials:[{textures:[h]}],meshes:[{vertexCount:3,vertexStride:32,vertex:{size:96},index:{size:12},indexCount:3}],importPerformance:{maxSliceMs:1,slowOperations,textureTransfers:{rgbaMaxWriteBytes:16,rasterScratchBytes:16,diskScratchReads:hit?1:0,diskScratchBytes:hit?16:0},stages:{textureRGBAUpload:{maxMs:1}}},destroy(){assert.equal(active,true);active=false;tm.handles.delete(h);destroys++;if(destroys===leakAt)changedLedger=true;}};
+        return {materials:[{textures:[h]}],meshes:[{vertexCount:3,vertexStride:32,vertex:{size:96},index:{size:12},indexCount:3}],importPerformance:{input:{mode:'blob-ranges',sourceReleasedBytes:0},geometryPreparation:{sourceBytes:36,rangeReadBytes:36,copiedBytes:rangeCopyBytes},maxSliceMs:1,slowOperations,textureTransfers:{rgbaMaxWriteBytes:16,rasterScratchBytes:16,diskScratchReads:hit?1:0,diskScratchBytes:hit?16:0},stages:{textureRGBAUpload:{maxMs:1}}},destroy(){assert.equal(active,true);active=false;tm.handles.delete(h);destroys++;if(destroys===leakAt)changedLedger=true;}};
     }};
     try{await run(()=>auditNativeTextureGLB(engine,new File([new Uint8Array(16)],'fixture.glb')));assert.equal(active,false);assert.equal(cleaned,true);assert.equal(files.size,0);assert.equal(loads,destroys);return {loads,destroys};}
     finally{if(descriptor)Object.defineProperty(globalThis,'navigator',descriptor);else delete globalThis.navigator;}
@@ -110,6 +110,9 @@ async function withReloadFixture(run,{leakAt=0,onLoad=null}={}){
 test('local GLB audit: cold and three warm cycles release exact inventory and reuse cache',async()=>{
     const counts=await withReloadFixture(async audit=>{const r=await audit();assert.equal(r.passed,true);assert.equal(r.released,true);assert.equal(r.persistentReload.cacheHits,1);assert.equal(r.reloadCycles.results.length,3);assert.ok(r.reloadCycles.results.every(x=>x.released&&x.cacheHits===1&&x.rangeBytes===16&&x.trackedBytes===4));assert.deepEqual(r.inventoryAfter,r.inventoryBefore);});
     assert.deepEqual(counts,{loads:4,destroys:4});
+});
+test('local GLB audit rejects redundant range geometry copy and rolls back',async()=>{
+    const counts=await withReloadFixture(async audit=>{await assert.rejects(audit(),/GLB local range ownership mismatch/);},{rangeCopyBytes:36});assert.deepEqual(counts,{loads:1,destroys:1});
 });
 test('local GLB audit rejects same-byte inventory drift and still removes its cache',async()=>{
     const counts=await withReloadFixture(async audit=>{await assert.rejects(audit(),/ledger differs after cold-released/);},{leakAt:1});assert.deepEqual(counts,{loads:1,destroys:1});

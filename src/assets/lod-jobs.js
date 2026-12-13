@@ -1,5 +1,6 @@
 export class LODJobs {
     constructor(){this.pending=new Map();this.next=0;this.worker=null;}
+    get active(){return this.pending.size;}
     submit(message,transfer){
         if(this.terminalError)return Promise.reject(this.terminalError);
         if(!this.worker){this.worker=new Worker(new URL('./lod-worker.js',import.meta.url),{type:'module'});this.worker.onmessage=({data})=>{const p=this.pending.get(data.id);if(!p)return;this.pending.delete(data.id);data.error?p.reject(Error(data.error)):p.resolve(data.levels);};this.worker.onerror=e=>this.close(Error(e.message||'LOD worker error'));}

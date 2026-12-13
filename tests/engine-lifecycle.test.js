@@ -190,11 +190,24 @@ test('on-demand memory report separates CPU source and GPU logical counters',()=
  const report=xactoraengine.prototype.memoryReport.call(engine);assert.equal(report.heap,null);assert.equal(report.textureSourceBytes,123);assert.equal(report.textureGPUBytes,456);assert.equal(report.staticGeometrySourceBytes,10);assert.equal(report.terrainSourceBytes,11);assert.equal(report.audioPCMBytes,12);assert.equal(report.gpuTrackedBytes,900);assert.equal(report.gpuTrackedPeakBytes,1200);assert.equal(report.importSourcePendingBytes,7);assert.equal(report.importDecodedPendingBytes,8);
 });
 
+test('Engine default best-effort and explicit continuity preserve their distinct time debt contracts',async()=>{
+ for(const [options,policy] of [[{},'best-effort'],[{runtimePolicy:'continuity'},'continuity']]){
+  const {e}=construct(fakeDevice(),options);
+  try{
+   const c=e.clock;assert.equal(c.runtimePolicy,policy);c.tick(0,()=>{},()=>{});c.tick(100,()=>{},()=>{});
+   if(policy==='best-effort'){assert.ok(c.droppedTime>0);assert.equal(c.fixedFrame,2);assert.ok(c.acc<c.step);}
+   else{assert.equal(c.droppedTime,0);assert.equal(c.fixedFrame,5);assert.ok(c.acc>=c.step-1e-9);}
+  }finally{await e.dispose();}
+ }
+});
+
 test('opt-in Engine worker scene automatically pumps controls, independent of GPU admission, and closes without a local Clock',async()=>{
  const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
  const {makeWorkerSessionScene,makeWorkerAudioScene}=await import('../editor/audits/worker-scene-fixture.js');
  const {auditWorkerSession}=await import('../editor/audits/worker-scene-audit.js');
- const {e}=construct(),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame,oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
+ // Unified Update's zero-discard reference contract is continuity, not the
+ // Engine default best-effort policy (which deliberately bounds time debt).
+ const {e}=construct(fakeDevice(),{runtimePolicy:'continuity'}),oldRAF=globalThis.requestAnimationFrame,oldCancel=globalThis.cancelAnimationFrame,oldWorker=globalThis.Worker,oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
  Object.defineProperty(globalThis,'location',{configurable:true,value:new URL('https://lab.invalid/')});
  globalThis.requestAnimationFrame=fn=>setTimeout(()=>fn(performance.now()),8);globalThis.cancelAnimationFrame=clearTimeout;
  const threads=[];
@@ -248,7 +261,7 @@ test('opt-in Engine worker scene automatically pumps controls, independent of GP
   e.renderer.render=()=>{e.renderer.renderSerial++;e.renderer.stats.cpuSubmitMs=.1;};
   const comparison=await auditRuntimeComparison(e,comparisonScene,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{windowMs:180,warmupMs:80});
   assert.equal(comparison.passed,true);assert.deepEqual(comparison.results.map(r=>r.mode),['main','worker','worker','main']);
-  assert.ok(comparison.results.every(r=>r.frames>1&&r.fixedSteps>0&&r.droppedSimulationTime===0&&r.frameIntervalsMs.samples===r.frames-1));
+  assert.ok(comparison.results.every(r=>r.frames>1&&r.fixedSteps>0&&r.droppedSimulationTime===0&&r.frameIntervalsMs.samples===r.frames-1),JSON.stringify(comparison.results.map(r=>({mode:r.mode,frames:r.frames,fixedSteps:r.fixedSteps,droppedSimulationTime:r.droppedSimulationTime,frameIntervals:r.frameIntervalsMs?.samples}))));
   assert.ok(comparison.results.filter(r=>r.mode==='worker').every(r=>{
    const p=r.workerPipeline;
    return r.snapshotBytes>0&&r.rafCallbacks>0&&r.pacingSkips>=0&&r.presentationSkips>=0&&p.busyCallbacks>=0&&p.snapshots>0&&p.polls>=0&&
@@ -266,7 +279,7 @@ test('opt-in Engine worker scene automatically pumps controls, independent of GP
   resources.release(marker);
   const workload=makeWorkerScalabilityScene(1000,'static');
   const measured=await auditRuntimeComparison(e,workload.document,assets,new URL('https://lab.invalid/worker-scene-fixture.js'),{scalability:true,windowMs:180,warmupMs:80});
-  assert.equal(measured.status,'measured');assert.equal(measured.workerTargets,1000);assert.equal(measured.snapshotPayloadMeanKiB,68000/1024);assert.ok(measured.cpuSubmitMs.samples>0);assert.equal(measured.budget.withinBudget,true);assert.equal(e.world.actants.size,1);
+  assert.equal(measured.status,'measured',JSON.stringify({frames:measured.frames,fixedSteps:measured.fixedSteps,rafCallbacks:measured.rafCallbacks,workerClockTicks:measured.workerClockTicks,seconds:measured.seconds,workerPipeline:measured.workerPipeline}));assert.equal(measured.workerTargets,1000);assert.equal(measured.snapshotPayloadMeanKiB,68000/1024);assert.ok(measured.cpuSubmitMs.samples>0);assert.equal(measured.budget.withinBudget,true);assert.equal(e.world.actants.size,1);
   // Load both actual module closures and verify the historical worker is selected.
   const {auditConcurrentPhysicsAB}=await import('../editor/audits/worker-scene-audit.js');
   const {SimulationWorker}=await import('../src/core/simulation-worker.js');

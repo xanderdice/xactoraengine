@@ -1,3 +1,4 @@
+import {checkedGPU} from './resources.js';
 // BC7 mode 6 (one subset, RGBA endpoints, 4-bit indices). No codec or CPU
 // block encoding. The mode is intentionally bounded; not a multi-mode optimizer.
 // https://registry.khronos.org/DataFormat/specs/1.4/dataformat.1.4.inline.html
@@ -100,49 +101,71 @@ export function writeBC7KTX2(source){
 // The same storage/readback pair is reused for all levels. A persistent sink
 // consumes each mapped stripe before unmap; no full compressed chain in JS.
 export const BC7_BAND_BYTES=256*1024;
-export async function compressBC7(manager,texture,levels,work,sink=null){
+export async function compressBC7(manager,texture,levels,work,sink=null,resident=null,provideMip=null){
     const {device,resources}=manager,format=texture.format.endsWith('-srgb')?'srgb':'linear';
     const pipeline=await work.wait('textureBC7Pipeline',()=>manager.bc7Pipeline(format));work.check();
     const policy=work.engine.renderer?.resourcePolicy,limit=Math.floor(Math.min(BC7_BAND_BYTES,device.limits.maxBufferSize,device.limits.maxStorageBufferBindingSize)/16)*16,maxRow=Math.ceil(levels[0].width/4)*16;
     if(maxRow>limit||Math.ceil(maxRow/128)>device.limits.maxComputeWorkgroupsPerDimension)throw Error('BC7 compression exceeds GPU limits; tiled source required');
     const capacity=Math.min(limit,bc7LevelBytes(levels[0]));
     if(policy&&resources.bytes+policy.pendingLODBytes+2*capacity+16>policy.plan.trackedTarget)throw Error('BC7 staging exceeds tracked GPU budget');
-    const result=sink?null:levels.map(l=>({...l,data:null}));let output,readback,uniform;
+    const result=sink?null:levels.map(l=>({...l,data:null}));let output,readback,uniform,resultReserved=0,completed=false;
     // Wall-clock map wait includes queue work, GPU execution, mapping and JS
     // scheduling. These counters are diagnostic, not a GPU timestamp query.
     const stats=work.textureTransfers.bc7??(work.textureTransfers.bc7={bands:0,bytes:0,maxBandBytes:0,submitMs:0,mapWaitMs:0,mapOver32Ms:0,mapOver100Ms:0,mapStartMs:0,rangeMs:0,sinkMs:0,unmapMs:0,worstMap:null});
     work.reserveDecoded(capacity);
     try{
-        output=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 blocks',capacity,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC));
-        readback=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 readback',capacity,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ));
-        uniform=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 band',16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST));
+        await checkedGPU(device,'BC7 scratch allocation',()=>{
+            output=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 blocks',capacity,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC));
+            readback=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 readback',capacity,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ));
+            uniform=work.run('textureBC7ScratchAllocate',()=>resources.buffer('BC7 band',16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST));
+        });
         const params=new Uint32Array(4);
-        // KTX2 order is smallest mip first; legacy in-memory consumers retain
-        // the same indexed chain, not a different compression algorithm.
-        for(let i=levels.length-1;i>=0;i--){
+        // Sequential writers retain smallest-first order. Positional writers can
+        // consume the exact same blocks in generation order.
+        for(let n=0;n<levels.length;n++){
+            const i=provideMip?n:levels.length-1-n;
             const l=levels[i],cols=Math.ceil(l.width/4),rows=Math.ceil(l.height/4),row=cols*16,step=Math.min(Math.floor(capacity/row),device.limits.maxComputeWorkgroupsPerDimension*8);
             if(!step)throw Error('Invalid BC7 band size');
-            if(result){work.reserveDecoded(bc7LevelBytes(l));result[i].data=new Uint8Array(bc7LevelBytes(l));}
-            const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:texture.createView({baseMipLevel:i,mipLevelCount:1})},{binding:1,resource:{buffer:output}},{binding:2,resource:{buffer:uniform}}]});
-            for(let y=0;y<rows;y+=step){
-                const h=Math.min(step,rows-y),bytes=h*row;params[0]=y;params[1]=h;
-                work.run('textureBC7BandSubmit',()=>{device.queue.writeBuffer(uniform,0,params);const encoder=device.createCommandEncoder({label:'BC7 mip '+i+' band '+y});const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(cols/8),Math.ceil(h/8));pass.end();encoder.copyBufferToBuffer(output,0,readback,0,bytes);device.queue.submit([encoder.finish()]);});
-                const submitMs=work.lastOperation.ms;stats.submitMs+=submitMs;
-                await work.wait('textureBC7MapWait',()=>readback.mapAsync(GPUMapMode.READ,0,bytes));
-                const wait=work.lastWait.ms,mapStartMs=work.lastOperation.ms;
-                stats.bands++;stats.bytes+=bytes;stats.maxBandBytes=Math.max(stats.maxBandBytes,bytes);stats.mapWaitMs+=wait;stats.mapStartMs+=mapStartMs;
-                if(wait>=32)stats.mapOver32Ms++;if(wait>=100)stats.mapOver100Ms++;
-                if(!stats.worstMap||wait>stats.worstMap.waitMs)stats.worstMap={mip:i,width:l.width,height:l.height,blockRow:y,blockRows:h,bytes,submitMs,mapStartMs,waitMs:wait};
-                try{
-                    work.check();const mapped=work.run('textureBC7Map',()=>new Uint8Array(readback.getMappedRange(0,bytes),0,bytes));
-                    stats.rangeMs+=work.lastOperation.ms;
-                    const start=work.now();
-                    try{if(sink)await sink(i,y*row,mapped);else work.run('textureBC7ReadbackCopy',()=>result[i].data.set(mapped,y*row));}
-                    finally{stats.sinkMs+=work.now()-start;}
-                }finally{const start=work.now();readback.unmap();stats.unmapMs+=work.now()-start;}
-                await work.checkpoint(true);
-            }
+            if(result){const n=bc7LevelBytes(l);work.reserveDecoded(n);resultReserved+=n;result[i].data=new Uint8Array(n);}
+            let consumed=0;
+            // Source stripes always begin at local row zero. Global block
+            // offsets address the resident mip and the unchanged KTX2 layout.
+            const consume=async(mipTexture,mipLevel,first=0,count=rows)=>{
+                work.check();if(first!==consumed||!Number.isInteger(count)||count<1||count>rows-first)throw Error('Invalid BC7 source stripe');
+                const group=await checkedGPU(device,'BC7 bind group',()=>device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:mipTexture.createView({baseMipLevel:mipLevel,mipLevelCount:1})},{binding:1,resource:{buffer:output}},{binding:2,resource:{buffer:uniform}}]}));
+                for(let local=0;local<count;local+=step){
+                    const y=first+local,h=Math.min(step,count-local),bytes=h*row;params[0]=local;params[1]=h;
+                    // Native copies require a 256-byte row pitch, except for a single block row.
+                    // Keep the unpadded encoder/KTX2 layout; odd multi-row bands use the mapped sink.
+                    const direct=!!resident&&i>=resident.baseMip&&(h===1||row%256===0);
+                    await checkedGPU(device,'BC7 band submission',()=>work.run('textureBC7BandSubmit',()=>{device.queue.writeBuffer(uniform,0,params);const encoder=device.createCommandEncoder({label:'BC7 mip '+i+' band '+y});const pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(cols/8),Math.ceil(h/8));pass.end();
+                        if(direct)encoder.copyBufferToTexture({buffer:output,...(h>1?{bytesPerRow:row}:{})},{texture:resident.texture,mipLevel:i-resident.baseMip,origin:[0,y*4,0]},[cols*4,h*4,1]);
+                        encoder.copyBufferToBuffer(output,0,readback,0,bytes);device.queue.submit([encoder.finish()]);}));
+                    if(direct){const transfers=work.textureTransfers;transfers.bc7ResidentBytes=(transfers.bc7ResidentBytes??0)+bytes;transfers.bc7GPUCopyBytes=(transfers.bc7GPUCopyBytes??0)+bytes;transfers.bc7GPUCopies=(transfers.bc7GPUCopies??0)+1;}
+                    const submitMs=work.lastOperation.ms;stats.submitMs+=submitMs;
+                    await work.wait('textureBC7MapWait',()=>readback.mapAsync(GPUMapMode.READ,0,bytes));
+                    const wait=work.lastWait.ms,mapStartMs=work.lastOperation.ms;
+                    stats.bands++;stats.bytes+=bytes;stats.maxBandBytes=Math.max(stats.maxBandBytes,bytes);stats.mapWaitMs+=wait;stats.mapStartMs+=mapStartMs;
+                    if(wait>=32)stats.mapOver32Ms++;if(wait>=100)stats.mapOver100Ms++;
+                    if(!stats.worstMap||wait>stats.worstMap.waitMs)stats.worstMap={mip:i,width:l.width,height:l.height,blockRow:y,blockRows:h,bytes,submitMs,mapStartMs,waitMs:wait};
+                    try{
+                        work.check();const mapped=work.run('textureBC7Map',()=>new Uint8Array(readback.getMappedRange(0,bytes),0,bytes));
+                        stats.rangeMs+=work.lastOperation.ms;
+                        const start=work.now();
+                        try{if(sink)await sink(i,y*row,mapped,direct);else work.run('textureBC7ReadbackCopy',()=>result[i].data.set(mapped,y*row));}
+                        finally{stats.sinkMs+=work.now()-start;}
+                    }finally{const start=work.now();readback.unmap();stats.unmapMs+=work.now()-start;}
+                    await work.checkpoint(true);
+                }
+                consumed+=count;
+            };
+            if(provideMip)await provideMip(i,consume);else await consume(texture,i);
+            if(consumed!==rows)throw Error('Incomplete BC7 mip source');
         }
-        return result;
-    }finally{try{await work.wait('textureBC7Fence',()=>device.queue.onSubmittedWorkDone(),false);}finally{if(uniform)resources.release(uniform);if(readback)resources.release(readback);if(output)resources.release(output);work.releaseDecoded(capacity);}}
+        completed=true;return result;
+    }finally{
+        try{await work.wait('textureBC7Fence',()=>device.queue.onSubmittedWorkDone(),false);}
+        catch(error){completed=false;throw error;}
+        finally{if(uniform)resources.release(uniform);if(readback)resources.release(readback);if(output)resources.release(output);work.releaseDecoded(capacity+(completed?0:resultReserved));}
+    }
 }

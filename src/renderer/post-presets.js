@@ -68,7 +68,7 @@ export function applyRenderingSettings(r,p,gi,volume){
         applyPostPreset(post,p[presetKey],key);
         effect.enabled=p[prefix];
         if(p[presetKey]==='manual')for(const [name,d] of Object.entries(renderingFields)){
-            if(d.when!==presetKey)continue;
+            if(d.manualPreset!==presetKey)continue;
             const suffix=name.slice(prefix.length);
             effect[suffix[0].toLowerCase()+suffix.slice(1)]=p[name];
         }
@@ -76,7 +76,7 @@ export function applyRenderingSettings(r,p,gi,volume){
     for(const key of Object.keys(postGroups)){
         const authored=p[key],effect=post[key];
         applyPostPreset(post,authored.preset,key);
-        for(const [name,d] of Object.entries(postGroups[key]))if(name!=='preset'&&(!d.when||authored.preset==='manual'))effect[name]=authored[name];
+        for(const [name,d] of Object.entries(postGroups[key]))if(name!=='preset'&&(!d.manualPreset||authored.preset==='manual'))effect[name]=authored[name];
     }
     post.ao.mode=p.ambientOcclusionMode;
     post.configureGI?.(gi);post.configureVolume?.(volume);

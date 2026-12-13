@@ -1,3 +1,4 @@
+import {checkedGPU} from './resources.js';
 import {CooperativeWork,adaptTransferBand} from '../core/cooperative-work.js';
 import {bc7WGSL,compressBC7,writeBC7KTX2,bc7KTX2Header,BC7_BAND_BYTES} from './bc7.js';
 import {RGBA_BAND_BYTES,LOW_END_RGBA_BAND_BYTES,rgbaUploadBandBytes} from '../assets/texture-transfer.js';
@@ -494,8 +495,15 @@ export class TextureManager {
     async bc7Pipeline(colorSpace){
         let pipeline=this.bc7Pipelines.get(colorSpace);
         if(!pipeline){
-            this.bc7Module??=this.device.createShaderModule({label:'BC7 mode 6',code:bc7WGSL});
-            pipeline=this.device.createComputePipelineAsync({label:'BC7 '+colorSpace,layout:'auto',compute:{module:this.bc7Module,entryPoint:'compress',constants:{srgb:colorSpace==='srgb'?1:0}}});
+            pipeline=(async()=>{
+                if(!this.bc7Module){
+                    let module;
+                    await checkedGPU(this.device,'BC7 shader module',()=>{module=this.device.createShaderModule({label:'BC7 mode 6',code:bc7WGSL});});
+                    if(this.closed)throw Error('Texture manager disposed');
+                    this.bc7Module??=module;
+                }
+                return this.device.createComputePipelineAsync({label:'BC7 '+colorSpace,layout:'auto',compute:{module:this.bc7Module,entryPoint:'compress',constants:{srgb:colorSpace==='srgb'?1:0}}});
+            })();
             this.bc7Pipelines.set(colorSpace,pipeline);
         }
         try{return await pipeline;}catch(error){this.bc7Pipelines.delete(colorSpace);throw error;}
@@ -538,12 +546,9 @@ export class TextureManager {
             work.reserveDecoded(capacity);
             try{scratch={data:new Uint8Array(capacity),capacity};}catch(error){work.releaseDecoded(capacity);throw error;}
             work.textureTransfers.diskScratchBytes=Math.max(work.textureTransfers.diskScratchBytes,capacity);
-            this.device.pushErrorScope('out-of-memory');this.device.pushErrorScope('validation');let validation;
-            try{
+            await checkedGPU(this.device,'Persistent BC7 allocation',()=>{
                 t=this.resources.texture('material texture '+f.name,{size:[base.width,base.height],format:f.name,mipLevelCount:source.levels.length-m,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.COPY_SRC},bytes);
-            }
-            finally{validation=Promise.all([this.device.popErrorScope(),this.device.popErrorScope()]);}
-            let error=(await validation).find(Boolean);if(error)throw Error('Persistent BC7 allocation: '+error.message);
+            });
             for(const range of bc7Ranges(source,m)){
                 check();await this.readDiskRange(source,range,work,async data=>{
                     // Preserve disk-range ownership and the single range fence;
@@ -554,15 +559,10 @@ export class TextureManager {
                         check();
                         const size=Math.min(data.byteLength-offset,Math.max(1,Math.floor(band.bytes/range.row))*range.row);
                         const chunk=size===data.byteLength?data:data.subarray(offset,offset+size);
-                        this.device.pushErrorScope('out-of-memory');
-                        this.device.pushErrorScope('validation');
-                        let validation;
-                        try{
+                        await checkedGPU(this.device,'Persistent BC7 upload',()=>{
                             work.run('textureDiskUpload',()=>this.device.queue.writeTexture({texture:t,mipLevel:range.i-m,origin:[0,range.y+offset/range.row*4,0]},chunk,{bytesPerRow:range.row},[range.width,size/range.row*4,1]));
-                        }
-                        finally{validation=Promise.all([this.device.popErrorScope(),this.device.popErrorScope()]);}
+                        });
                         const ms=work.lastOperation.ms;
-                        const error=(await validation).find(Boolean);if(error)throw Error('Persistent BC7 upload: '+error.message);
                         stats.diskWrites++;stats.diskMaxWriteBytes=Math.max(stats.diskMaxWriteBytes,size);
                         stats.diskMinWriteBytes=stats.diskMinWriteBytes?Math.min(stats.diskMinWriteBytes,size):size;
                         const change=adaptTransferBand(band,ms,work.budgetMs,range.row,textureCacheRangeLimit);
@@ -588,8 +588,14 @@ export class TextureManager {
             if(policy&&this.resources.bytes+policy.pendingLODBytes>policy.plan.trackedTarget)throw Error('Persistent texture exceeds tracked GPU budget');
             h.texture=prepared;h.baseMip=m;h.bytes=this.sizeAt(h,m);
             this.uploadedBytes+=h.bytes;
-        }else await this.uploadDisk(h,m,work);
-        this.handles.add(h);const bucket=this.cache.get(key)??[];bucket.push(h);this.cache.set(key,bucket);h.key=key;this.diskEngine=work.engine;return h;
+        }else{
+            try{
+                await this.uploadDisk(h,m,work);work.check();if(this.closed)throw Error('Texture manager disposed');
+                const policy=work.engine.renderer?.resourcePolicy;
+                if(h.bytes>this.budgetBytes-this.bytes||policy&&this.resources.bytes+policy.pendingLODBytes>policy.plan.trackedTarget)throw Error('Persistent texture budget changed during upload');
+            }catch(error){if(h.texture){try{await this.device.queue.onSubmittedWorkDone();}finally{this.resources.release(h.texture);}}throw error;}
+        }
+        this.publishCreated(h,key);this.diskEngine=work.engine;return h;
     }
     async flushBC7Raster(work,band){
         if(!band.pendingBytes)return;
@@ -604,7 +610,7 @@ export class TextureManager {
             const h=Math.min(height-y,Math.max(1,Math.floor(band.bytes/row))),n=h*row;
             if(band.pendingBytes&&band.pendingBytes+n>RGBA_BAND_BYTES)await this.flushBC7Raster(work,band);
             if(work.sliceMs>=work.budgetMs)await work.checkpoint(true);
-            work.run('textureRGBAUpload',()=>this.device.queue.writeTexture({texture:staging,origin:[0,yOffset+y,0]},data.subarray(y*row,y*row+n),{bytesPerRow:row},[width,h]));
+            await checkedGPU(this.device,'BC7 raster upload',()=>work.run('textureRGBAUpload',()=>this.device.queue.writeTexture({texture:staging,origin:[0,yOffset+y,0]},data.subarray(y*row,y*row+n),{bytesPerRow:row},[width,h])));
             const ms=work.lastOperation.ms;
             if(!stats.slowestRGBAWrite||ms>stats.slowestRGBAWrite.ms)stats.slowestRGBAWrite={ms,bytes:n,rows:h,width,y:yOffset+y};
             stats.rgbaWrites++;
@@ -618,15 +624,15 @@ export class TextureManager {
             if(y<height?band.pendingBytes>=RGBA_BAND_BYTES:!deferFence)await this.flushBC7Raster(work,band);
         }
     }
-    // Sequential, zero-copy views over the mapped BC7 band. A slow native
+    // Zero-copy views over the mapped BC7 band. A slow native
     // write start backs off future calls, without changing encoder bands or KTX offsets.
-    async writeBC7Band(writer,data,work,band){
+    async writeBC7Band(writer,data,work,band,position=null){
         const stats=work.textureTransfers;
         band.bytes=Math.min(band.bytes,BC7_KTX_WRITE_BYTES);
         for(let offset=0;offset<data.byteLength;){
             const size=Math.min(band.bytes,data.byteLength-offset);
             const chunk=offset===0&&size===data.byteLength?data:data.subarray(offset,offset+size);
-            await work.wait('textureKTXWrite',()=>writer.write(chunk));
+            await work.wait('textureKTXWrite',()=>position===null?writer.write(chunk):writer.writeAt(position+offset,chunk));
             stats.ktxWrites++;stats.ktxMaxWriteBytes=Math.max(stats.ktxMaxWriteBytes,size);stats.ktxMinWriteBytes=stats.ktxMinWriteBytes?Math.min(stats.ktxMinWriteBytes,size):size;
             const ms=work.lastOperation.ms;
             const change=adaptTransferBand(band,ms,work.budgetMs,BC7_MIN_KTX_WRITE_BYTES,BC7_KTX_WRITE_BYTES);
@@ -640,9 +646,10 @@ export class TextureManager {
         const row=Math.ceil(level.width/4)*16,step=Math.max(1,Math.floor(BC7_KTX_WRITE_BYTES/row))*row;
         for(let start=0;start<data.byteLength;start+=step){
             const chunk=data.subarray(start,Math.min(start+step,data.byteLength));
-            work.run('textureBC7ResidentUpload',()=>this.device.queue.writeTexture({texture:prepared,mipLevel:mip,origin:[0,(offset+start)/row*4,0]},chunk,{bytesPerRow:row},[row/16*4,chunk.byteLength/row*4,1]));
+            await checkedGPU(this.device,'BC7 resident upload',()=>work.run('textureBC7ResidentUpload',()=>this.device.queue.writeTexture({texture:prepared,mipLevel:mip,origin:[0,(offset+start)/row*4,0]},chunk,{bytesPerRow:row},[row/16*4,chunk.byteLength/row*4,1])));
             work.textureTransfers.bc7ResidentWrites=(work.textureTransfers.bc7ResidentWrites??0)+1;
             work.textureTransfers.bc7ResidentBytes=(work.textureTransfers.bc7ResidentBytes??0)+chunk.byteLength;
+            work.textureTransfers.bc7CPUUploadBytes=(work.textureTransfers.bc7CPUUploadBytes??0)+chunk.byteLength;
             if(work.sliceMs>=work.budgetMs)await work.checkpoint(true);
         }
     }
@@ -682,7 +689,7 @@ export class TextureManager {
             const expectedSize=resident+Math.ceil((80+count*24+44)/16)*16,expected={size:expectedSize,format:f,width,height,count};
             let diskSource=null;
             if(!options.forceCompression&&cache?.readRange)diskSource=await readBC7Index(cache,key,work,expected);
-            if(existing&&!options.forceCompression&&(!cache?.write&&!cache?.openWriter||diskSource||!cache.readRange&&!existing.source.disk)){
+            if(existing&&this.handles.has(existing)&&!options.forceCompression&&(!cache?.write&&!cache?.openWriter||diskSource||!cache.readRange&&!existing.source.disk)){
                 // A shared handle need not imply a derivative for the new asset.
                 if(cache?.write&&!cache.readRange){
                     const stored=await cache.read?.(key,work.signal,expectedSize);
@@ -697,15 +704,17 @@ export class TextureManager {
                         }
                     }
                 }
+                work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
                 if(options.owner)existing.owners.add(options.owner);else existing.manual=true;work.texturePreparation.reusedSources++;return existing;
             }
             const reuseDiskSource=()=>{
+                work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
                 const previous=existing.source;
                 for(const h of this.handles)if(h.source===previous)h.source=diskSource;
                 if(options.owner)existing.owners.add(options.owner);else existing.manual=true;
                 existing.compressionCacheHit=false;this.diskEngine=work.engine;return existing;
             };
-            const reserved=work.decodedReserved;let staging=null,validation=null,handle=null,writer=null,prepared=null;
+            const reserved=work.decodedReserved;let staging=null,handle=null,writer=null,prepared=null;const staged={handle:null,newHandle:false};
             try{
                 let source;
                 if(diskSource){handle=await this.createDisk(diskSource,options,key,work);handle.compressionRecipe=key;handle.compressionCacheHit=true;return handle;}
@@ -717,45 +726,85 @@ export class TextureManager {
                     work.reserveDecoded(cached.byteLength);
                 }else{
                     const decodedBytes=width*height*4,stream=!!(cache?.openWriter&&cache.readRange),band=Math.min(BC7_BAND_BYTES,levelBytes(f,width,height));
-                    const cpuNeed=Math.max(decodedBytes+(decode.regions?2*Math.min(decodedBytes,RGBA_BAND_BYTES):0),stream?band*2:resident*2+512+band);
+                    const rolling=stream?cache.positionalWrites===true:!cache?.write;
+                    // The base is block-aligned. A full-width stripe and its half-size
+                    // mip use the original filter without changing global texels.
+                    // Odd dimensions in subsequent mips use ordinary rolling views.
+                    const stripeRows=Math.min(height,Math.max(4,Math.floor(BC7_BAND_BYTES/(width*4))*4),Math.max(4,Math.floor(height/2/4)*4));
+                    const regional=stream&&rolling&&!!decode.regions&&height>stripeRows&&decodedBytes>=RGBA_BAND_BYTES;
+                    const firstRaw=regional?width*stripeRows*4:rolling?decodedBytes:raw;
+                    const mip1=levels[1]?levelBytes(rgba,levels[1].width,levels[1].height):0,mip2=levels[2]?levelBytes(rgba,levels[2].width,levels[2].height):0;
+                    const rawPeak=regional?Math.max(firstRaw+(mip1?firstRaw/4+mip1:0),mip1+mip2):rolling?decodedBytes+mip1:raw;
+                    // Without a writable derivative, the compressed chain is the
+                    // recoverable source; no serialization allocation is needed.
+                    const cpuNeed=Math.max(decodedBytes+(decode.regions?2*Math.min(decodedBytes,RGBA_BAND_BYTES):0)+(regional?band*(existing?.source.disk?2:1):0),stream?band*2:Math.max(resident+band,cache?.write?resident+expectedSize:0));
                     if(policy&&policy.pendingDecodedBytes+cpuNeed>policy.decodedImportBudget())throw Object.assign(Error('BC7 native decode/cache exceeds CPU budget; paged source required'),{code:'TEXTURE_PAGED_SOURCE_REQUIRED'});
-                    if(policy&&this.resources.bytes+policy.pendingLODBytes+raw+2*band+16>policy.plan.trackedTarget)throw Object.assign(Error('BC7 full-size staging exceeds GPU budget; paged source required'),{code:'TEXTURE_PAGED_SOURCE_REQUIRED'});
-                    this.device.pushErrorScope('out-of-memory');this.device.pushErrorScope('validation');
-                    try{
-                        staging=work.run('textureBC7Allocate',()=>this.resources.texture('BC7 native mip staging',{size:[width,height],format:rgba.name,mipLevelCount:count,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT},raw));
-                        await this.prepareBC7Raster(staging,width,height,bytes,mime,decode,decodedBytes,reserved,work);
-                        // Preserve the original whole-image mip filter and global BC7 block coordinates.
-                        await this.generateBC7Mips(staging,levels,rgba,normal,work);
-                        if(stream){
-                            const {header,size}=bc7KTX2Header({format:f,levels});
-                            writer=await work.wait('textureKTXOpen',()=>cache.openWriter(key,work.signal,size));
-                            await work.wait('textureKTXWrite',()=>writer.write(header));
-                            const writeBand={bytes:BC7_KTX_WRITE_BYTES,fast:0};
-                            const m=options.baseMip??0,base=levels[m],sizeAtMip=this.sizeAt({source:{format:f,levels}},m);
-                            // Use the mapped encoder band for both destinations, not an OPFS reread.
-                            // Under pressure retain the original serialized path instead of increasing the GPU cap.
-                            if(!existing&&this.validBase(f,base)&&sizeAtMip<=this.budgetBytes-this.bytes&&(!policy||this.resources.bytes+policy.pendingLODBytes+sizeAtMip+2*band+16<=policy.plan.trackedTarget)){
+                    if(policy&&this.resources.bytes+policy.pendingLODBytes+rawPeak+2*band+16>policy.plan.trackedTarget)throw Object.assign(Error('BC7 staging exceeds GPU budget; paged source required'),{code:'TEXTURE_PAGED_SOURCE_REQUIRED'});
+                    await checkedGPU(this.device,'BC7 staging allocation',()=>{
+                        staging=work.run('textureBC7Allocate',()=>this.resources.texture('BC7 native mip staging',{size:[width,regional?stripeRows:height],format:rgba.name,mipLevelCount:rolling?1:count,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT},firstRaw));
+                    });
+                    if(!regional)await this.prepareBC7Raster(staging,width,height,bytes,mime,decode,decodedBytes,reserved,work);
+                    // Preserve the original whole-image mip filter and global BC7 block coordinates.
+                    if(!rolling)await this.generateBC7Mips(staging,levels,rgba,normal,work);
+                    const transfers=work.textureTransfers;
+                    transfers.bc7RawStagingPeakBytes=Math.max(transfers.bc7RawStagingPeakBytes??0,firstRaw);
+                    if(regional)transfers.bc7RegionalJobs=(transfers.bc7RegionalJobs??0)+1;
+                    if(rolling)transfers.bc7RollingJobs=(transfers.bc7RollingJobs??0)+1;
+                    const provideMip=rolling?async(i,consume)=>{
+                        if(regional&&i===0){
+                            // The regional helper owns its output until successful
+                            // completion; the caller retains the base stripe on failure.
+                            const next=await this.compressBC7BaseRegions(staging,width,height,stripeRows,bytes,mime,decode,rgba,normal,levels[1],work,consume,policy);
+                            this.resources.release(staging);staging=next;
+                            return;
+                        }
+                        if(i&&!(regional&&i===1)){
+                            const l=levels[i],n=levelBytes(rgba,l.width,l.height),previous=staging;let next=null;
+                            if(policy&&this.resources.bytes+policy.pendingLODBytes+n>policy.plan.trackedTarget)throw Error('BC7 rolling mip exceeds tracked GPU budget');
+                            try{
+                                await this.submitBC7Mip(work,rgba.name,normal,()=>{
+                                    next=this.resources.texture('BC7 native mip staging',{size:[l.width,l.height],format:rgba.name,mipLevelCount:1,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT},n);
+                                    const encoder=this.device.createCommandEncoder({label:'BC7 native mip '+i});
+                                    this.generateMip(encoder,previous.createView(),next.createView(),rgba.name,normal,i);
+                                    this.device.queue.submit([encoder.finish()]);
+                                });
+                                transfers.bc7RawStagingPeakBytes=Math.max(transfers.bc7RawStagingPeakBytes,levelBytes(rgba,levels[i-1].width,levels[i-1].height)+n);
+                                await work.wait('textureBC7MipFence',()=>this.device.queue.onSubmittedWorkDone());work.check();
+                                this.resources.release(previous);staging=next;next=null;
+                            }finally{if(next){try{await this.device.queue.onSubmittedWorkDone();}finally{this.resources.release(next);}}}
+                        }
+                        await consume(staging,0);
+                    }:null;
+                    if(stream){
+                        const {header,size,offsets}=bc7KTX2Header({format:f,levels});
+                        writer=await work.wait('textureKTXOpen',()=>cache.openWriter(key,work.signal,size));
+                        if(rolling&&typeof writer.writeAt!=='function')throw Error('Positional BC7 writer unavailable');
+                        await work.wait('textureKTXWrite',()=>writer.write(header));
+                        const writeBand={bytes:BC7_KTX_WRITE_BYTES,fast:0};
+                        const m=options.baseMip??0,base=levels[m],sizeAtMip=this.sizeAt({source:{format:f,levels}},m);
+                        // Use the mapped encoder band for both destinations, not an OPFS reread.
+                        // Under pressure retain the original serialized path instead of increasing the GPU cap.
+                        if(!existing&&this.validBase(f,base)&&sizeAtMip<=this.budgetBytes-this.bytes&&(!policy||this.resources.bytes+policy.pendingLODBytes+sizeAtMip+2*band+16+(rawPeak-firstRaw)<=policy.plan.trackedTarget)){
+                            await checkedGPU(this.device,'BC7 resident allocation',()=>{
                                 prepared=work.run('textureBC7ResidentAllocate',()=>this.resources.texture('material texture '+f.name,{size:[base.width,base.height],format:f.name,mipLevelCount:levels.length-m,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.COPY_SRC},sizeAtMip));
-                            }
-                            await compressBC7(this,staging,levels,work,async(i,offset,data)=>{
-                                if(streamSame){const previous=existing.source,l=previous.levels[i];
-                                    const equal=previous.disk?await this.readDiskRange(previous,{offset:l.offset+offset,length:data.byteLength},work,b=>bytesEqual(b,data)):bytesEqual(l.data.subarray(offset,offset+data.byteLength),data);
-                                    if(!equal){
-                                        if(previous.disk||resident>this.budgetBytes-this.bytes||policy&&this.resources.bytes+policy.pendingLODBytes+resident>policy.plan.trackedTarget)throw Error('Recompressed texture differs from live source; release existing asset before replacement');
-                                        streamSame=false;
-                                    }
-                                }
-                                if(prepared&&i>=m){
-                                    await this.uploadBC7ResidentBand(prepared,levels[i],i-m,offset,data,work,policy);
-                                }
-                                await this.writeBC7Band(writer,data,work,writeBand);
                             });
-                        }else source={format:f,levels:await compressBC7(this,staging,levels,work)};
-                    }finally{validation=Promise.all([this.device.popErrorScope(),this.device.popErrorScope()]);}
-                    const error=(await validation).find(Boolean);
+                        }
+                        await compressBC7(this,staging,levels,work,async(i,offset,data,direct)=>{
+                            if(streamSame){if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');const previous=existing.source,l=previous.levels[i];
+                                const equal=previous.disk?await this.readDiskRange(previous,{offset:l.offset+offset,length:data.byteLength},work,b=>bytesEqual(b,data)):bytesEqual(l.data.subarray(offset,offset+data.byteLength),data);
+                                if(!equal){
+                                    if(previous.disk||resident>this.budgetBytes-this.bytes||policy&&this.resources.bytes+policy.pendingLODBytes+resident>policy.plan.trackedTarget)throw Error('Recompressed texture differs from live source; release existing asset before replacement');
+                                    streamSame=false;
+                                }
+                            }
+                            if(prepared&&i>=m&&!direct){
+                                await this.uploadBC7ResidentBand(prepared,levels[i],i-m,offset,data,work,policy);
+                            }
+                            await this.writeBC7Band(writer,data,work,writeBand,rolling?offsets[i]+offset:null);
+                        },prepared?{texture:prepared,baseMip:m}:null,provideMip);
+                    }else source={format:f,levels:await compressBC7(this,staging,levels,work,null,null,provideMip)};
                     await work.wait('textureBC7FinalFence',()=>this.device.queue.onSubmittedWorkDone());
                     work.check();
-                    if(error)throw Error('BC7 validation: '+error.message);
                     this.resources.release(staging);staging=null;
                     if(stream){
                         const stored=await work.wait('textureKTXCommit',()=>writer.commit());writer=null;work.check();
@@ -786,17 +835,27 @@ export class TextureManager {
                 // Explicit reimport of identical content regenerates the disk derivative without
                 // allocating a second full texture. Preserve the live handle until scene commit.
                 if(existing&&(same||equal(existing.source,source))){
+                    work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
                     if(options.owner)existing.owners.add(options.owner);else existing.manual=true;
                     existing.compressionCacheHit=false;
                     return existing;
                 }
                 if(existing&&(resident>this.budgetBytes-this.bytes||policy&&this.resources.bytes+policy.pendingLODBytes+resident>policy.plan.trackedTarget))throw Error('Recompressed texture differs and replacement exceeds budget');
-                checkBudget();this.device.pushErrorScope('out-of-memory');this.device.pushErrorScope('validation');
-                try{handle=this._create(source,options,key,true,work);}finally{validation=Promise.all([this.device.popErrorScope(),this.device.popErrorScope()]);}
-                const error=(await validation).find(Boolean);
+                checkBudget();
+                await checkedGPU(this.device,'BC7 upload validation',()=>{
+                    this._create(source,options,key,true,work,staged);
+                });
                 await this.device.queue.onSubmittedWorkDone();
-                work.check();
-                if(error)throw Error('BC7 upload validation: '+error.message);
+                work.check();if(this.closed)throw Error('Texture manager disposed');
+                const candidate=staged.handle;
+                if(staged.newHandle){
+                    if(candidate.bytes>this.budgetBytes-this.bytes||policy&&this.resources.bytes+policy.pendingLODBytes>policy.plan.trackedTarget)throw Error('BC7 budget changed during upload');
+                    this.publishCreated(candidate,key);
+                }else{
+                    if(!this.handles.has(candidate))throw Error('BC7 shared texture released during upload');
+                    if(options.owner)candidate.owners.add(options.owner);else candidate.manual=true;
+                }
+                handle=candidate;staged.handle=null;
                 handle.compressionRecipe=key;handle.compressionCacheHit=!!cached;return handle;
             }catch(error){if(handle){if(options.owner)handle.owners.delete(options.owner);if(handle!==existing)this.release(handle);}throw error;}
             finally{
@@ -804,18 +863,63 @@ export class TextureManager {
                     if(writer)await writer.abort();
                 }finally{
                     work.releaseDecoded(work.decodedReserved-reserved);
-                    if(validation)await validation.catch(()=>{});
-                    if(staging||prepared){
+                    if(staging||prepared||staged.newHandle&&staged.handle?.texture){
                         try{
                             await work.wait('textureBC7CleanupFence',()=>this.device.queue.onSubmittedWorkDone(),false);
                         }finally{
                             if(staging)this.resources.release(staging);
                             if(prepared)this.resources.release(prepared);
+                            if(staged.newHandle&&staged.handle?.texture)this.resources.release(staged.handle.texture);
                         }
                     }
                 }
             }
         });
+    }
+    async compressBC7BaseRegions(staging,width,height,stripeRows,bytes,mime,decode,format,normal,mip1,work,consume,policy){
+        const row=width*4,raw=width*stripeRows*4,transfers=work.textureTransfers;
+        let next=null,half=null,readRows=0,first=0,filled=0,completed=false;
+        const band={bytes:LOW_END_RGBA_BAND_BYTES,fast:0};
+        try{
+            if(mip1){
+                const n=levelBytes(format,mip1.width,mip1.height),scratchBytes=raw/4;
+                if(policy&&this.resources.bytes+policy.pendingLODBytes+n+scratchBytes>policy.plan.trackedTarget)throw Error('BC7 regional mip exceeds tracked GPU budget');
+                await checkedGPU(this.device,'BC7 regional mip allocation',()=>work.run('textureBC7Allocate',()=>{
+                    next=this.resources.texture('BC7 native mip staging',{size:[mip1.width,mip1.height],format:format.name,mipLevelCount:1,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT},n);
+                    half=this.resources.texture('BC7 native mip staging',{size:[mip1.width,stripeRows/2],format:format.name,mipLevelCount:1,usage:GPUTextureUsage.COPY_SRC|GPUTextureUsage.RENDER_ATTACHMENT},scratchBytes);
+                }));
+                transfers.bc7RawStagingPeakBytes=Math.max(transfers.bc7RawStagingPeakBytes,raw+n+scratchBytes);
+            }
+            await decode.regions(bytes,mime,{work,maxBytes:width*height*4},async(data,y,rows)=>{
+                if(y!==readRows||!Number.isInteger(rows)||rows<1||rows>height-y||data.byteLength!==rows*row)throw Error('Invalid BC7 raster stripe');
+                for(let offset=0;offset<rows;){
+                    const n=Math.min(rows-offset,stripeRows-filled);
+                    await this.uploadBC7Raster(staging,data.subarray(offset*row,(offset+n)*row),width,n,work,filled,band,DEFER_RGBA_FENCE);
+                    filled+=n;offset+=n;readRows+=n;
+                    if(filled!==stripeRows&&readRows!==height)continue;
+                    if(filled%4)throw Error('Unaligned BC7 raster stripe');
+                    if(next)await this.submitBC7Mip(work,format.name,normal,()=>{
+                        const encoder=this.device.createCommandEncoder({label:'BC7 regional mip 1'});
+                        this.generateMip(encoder,staging.createView(),half.createView(),format.name,normal,1);
+                        encoder.copyTextureToTexture({texture:half},{texture:next,origin:[0,first/2,0]},[mip1.width,filled/2,1]);
+                        this.device.queue.submit([encoder.finish()]);
+                    });
+                    await consume(staging,0,first/4,filled/4);
+                    // Mapping the compressed band drained the preceding uploads
+                    // and downsample. Reuse the same stripe without another fence.
+                    band.pendingBytes=0;transfers.bc7RasterStripes=(transfers.bc7RasterStripes??0)+1;
+                    first+=filled;filled=0;
+                }
+            });
+            if(readRows!==height||first!==height||filled)throw Error('Incomplete BC7 regional raster');
+            await work.wait('textureBC7RegionalFence',()=>this.device.queue.onSubmittedWorkDone());work.check();
+            completed=true;return next;
+        }finally{
+            if(half||next&&!completed){
+                try{if(!completed)await this.device.queue.onSubmittedWorkDone();}
+                finally{if(half)this.resources.release(half);if(next&&!completed)this.resources.release(next);}
+            }
+        }
     }
     async generateBC7Mips(staging,levels,format,normal,work){
         await work.checkpoint(true);
@@ -830,13 +934,18 @@ export class TextureManager {
                 bytes+=next;
                 end++;
             }
-            work.run('textureBC7MipSubmit',()=>{
+            await this.submitBC7Mip(work,format.name,normal,()=>{
                 const encoder=this.device.createCommandEncoder({label:'BC7 native mip '+first});
                 this.generateMips(encoder,staging,end,format.name,normal,first);
                 this.device.queue.submit([encoder.finish()]);
             });
             await work.wait('textureBC7MipFence',()=>this.device.queue.onSubmittedWorkDone());previousFence=work.lastWait.ms;work.check();await work.checkpoint(true);first=end;
         }
+    }
+    async submitBC7Mip(work,format,normal,action){
+        const key=format+':'+normal,hadPipeline=this.mipPipelines.has(key),hadModule=!!this.mipModule;
+        try{await checkedGPU(this.device,'BC7 mip generation',()=>work.run('textureBC7MipSubmit',action));}
+        catch(error){if(!hadPipeline)this.mipPipelines.delete(key);if(!hadModule)this.mipModule=null;throw error;}
     }
     mipPipeline(format,normal){
         const key=format+':'+normal;let pipeline=this.mipPipelines.get(key);
@@ -854,16 +963,16 @@ export class TextureManager {
     }
     generateMips(encoder,texture,count,format,normal,first=1){
         if(count<2)return;
-        const pipeline=this.mipPipeline(format,normal);
         for(let i=first;i<count;i++){
             const view=mip=>texture.createView({baseMipLevel:mip,mipLevelCount:1});
-            const group=this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:view(i-1)}]});
-            const pass=encoder.beginRenderPass({label:'material mip '+i,colorAttachments:[{view:view(i),loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'}]});
-            pass.setPipeline(pipeline);
-            pass.setBindGroup(0,group);
-            pass.draw(3);
-            pass.end();
+            this.generateMip(encoder,view(i-1),view(i),format,normal,i);
         }
+    }
+    generateMip(encoder,source,destination,format,normal,i){
+        const pipeline=this.mipPipeline(format,normal);
+        const group=this.device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:source}]});
+        const pass=encoder.beginRenderPass({label:'material mip '+i,colorAttachments:[{view:destination,loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'}]});
+        pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.draw(3);pass.end();
     }
     // Generate exact native-size mip footprints before discarding nonresident prefixes.
     // Very large monolithic images must wait for paged sources; never silently resize.
@@ -880,15 +989,14 @@ export class TextureManager {
             return {m,resident,staging};
         };
         check();const admission=plan();if(restore&&admission.m>=oldMip)return oldMip;
-        let t=null,scratch=null,decoded=null,validation=null;const reserved=work.decodedReserved;
+        let t=null,scratch=null,decoded=null;const reserved=work.decodedReserved;
         try{
             decoded=await e.decode(e.bytes,e.mime,{work,direct:true,maxBytes:decodedBytes});check();
             if(decoded.width!==base.width||decoded.height!==base.height)throw Error('Decoded texture dimensions differ from source');
             const {m,resident,staging}=plan();if(restore&&m>=oldMip)return oldMip;
             const l=levels[m],usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.COPY_SRC|GPUTextureUsage.RENDER_ATTACHMENT;
             this.encodedPeakStagingBytes=Math.max(this.encodedPeakStagingBytes,staging);
-            this.device.pushErrorScope('out-of-memory');this.device.pushErrorScope('validation');
-            try{
+            await checkedGPU(this.device,'Native texture validation',()=>{
                 t=this.resources.texture('material texture '+f.name,{size:[l.width,l.height],format:f.name,mipLevelCount:levels.length-m,usage},resident);
                 if(m)scratch=this.resources.texture('material mip staging '+f.name,{size:[base.width,base.height],format:f.name,mipLevelCount:m+1,usage},staging);
                 this.device.queue.writeTexture({texture:scratch??t},decoded.data,{bytesPerRow:base.width*4},[base.width,base.height]);
@@ -896,8 +1004,8 @@ export class TextureManager {
                 const encoder=this.device.createCommandEncoder({label:'native material mipmaps'});
                 if(scratch){this.generateMips(encoder,scratch,m+1,f.name,e.normal);encoder.copyTextureToTexture({texture:scratch,mipLevel:m},{texture:t},[l.width,l.height,1]);}
                 this.generateMips(encoder,t,levels.length-m,f.name,e.normal);this.device.queue.submit([encoder.finish()]);
-            }finally{validation=Promise.all([this.device.popErrorScope(),this.device.popErrorScope()]);}
-            const error=(await validation).find(Boolean);await this.device.queue.onSubmittedWorkDone();check();if(error)throw Error('Native texture validation: '+error.message);
+            });
+            await this.device.queue.onSubmittedWorkDone();check();
             if(this.bytes-oldBytes+resident>this.budgetBytes)throw Error('Texture budget changed during upload');
             if(policy&&this.resources.bytes>policy.plan.trackedTarget)throw Error('Texture tracked GPU budget changed during upload');
             if(scratch){this.resources.release(scratch);scratch=null;}
@@ -908,7 +1016,6 @@ export class TextureManager {
         }finally{
             decoded=null;work.releaseDecoded(work.decodedReserved-reserved);
             // If upload/encoding failed after submitting work, retain GPU resources until its fence.
-            if(validation)await validation.catch(()=>{});
             if(t||scratch){try{await this.device.queue.onSubmittedWorkDone();}finally{if(t)this.resources.release(t);if(scratch)this.resources.release(scratch);}}
         }
     }
@@ -954,7 +1061,7 @@ export class TextureManager {
         throw Object.assign(Error('Presupuesto o alineación de textura incompatible'),{code:'TEXTURE_BUDGET'});
     }
     create(source,options={}){return this._create(source,options);}
-    _create(source,{baseMip=0,pinned=false,owner=null}={},preparedKey,owned=false,work=null){
+    _create(source,{baseMip=0,pinned=false,owner=null}={},preparedKey,owned=false,work=null,stage=null){
         if(this.closed)throw Error('Texture manager disposed');
         const f=source.format;if(!f||!source.levels?.length)throw Error('Fuente de textura vacía');
         const base=source.levels[0];
@@ -964,17 +1071,19 @@ export class TextureManager {
         const key=preparedKey??hashSource(source),bucket=this.cache.get(key)||[];
         let shared=null;
         const lookup=()=>bucket.find(h=>{if(!equal(h.source,source))return false;shared??=h.source;return h.pinned===pinned&&h.requestedMip===baseMip;});
-        const existing=work?work.run('textureCacheLookup',lookup):lookup();if(existing){if(owner)existing.owners.add(owner);else existing.manual=true;return existing;}
+        const existing=work?work.run('textureCacheLookup',lookup):lookup();if(existing){if(stage)stage.handle=existing;else if(owner)existing.owners.add(owner);else existing.manual=true;return existing;}
         const h=textureHandle(shared??(owned?source:{format:f,levels:source.levels.map(l=>({...l,data:l.data.slice()}))}),{baseMip,pinned,owner});
         const m=this.choose(h,baseMip,this.budgetBytes-this.bytes);
-        if(work)work.run('textureUpload',()=>this.replace(h,m));else this.replace(h,m);
-        this.handles.add(h);
-        bucket.push(h);
-        this.cache.set(key,bucket);
-        h.key=key;
+        if(stage){stage.handle=h;stage.newHandle=true;}
+        if(work)work.run('textureUpload',()=>this.replace(h,m,!!stage));else this.replace(h,m);
+        if(!stage)this.publishCreated(h,key);
         return h;
     }
-    replace(h,m){
+    publishCreated(h,key){
+        const bucket=this.cache.get(key)??[];
+        this.handles.add(h);bucket.push(h);this.cache.set(key,bucket);h.key=key;
+    }
+    replace(h,m,staged=false){
         const f=h.source.format,levels=h.source.levels.slice(m),base=levels[0],bytes=this.sizeAt(h,m);
         // RGBA8 and persistent BC7 can reuse resident GPU subresources. Other
         // compressed formats keep their existing CPU backing upload path.
@@ -987,6 +1096,9 @@ export class TextureManager {
         }
         if(levels.some((l,i)=>l.archived&&!(copyable&&old&&(old.usage&GPUTextureUsage.COPY_SRC)&&m+i>=oldMip)))throw Error('Mip CPU archivado; usar setMipAsync');
         const t=this.resources.texture('material texture '+f.name,{size:[base.width,base.height],format:f.name,mipLevelCount:levels.length,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|(copyable?GPUTextureUsage.COPY_SRC:0)},bytes);
+        // A private candidate owns even a partially written allocation; its
+        // async caller retires it only after the queue has drained.
+        if(staged)h.texture=t;
         let encoder=null,uploaded=0,copied=0;
         try{
             for(let i=0;i<levels.length;i++){
@@ -997,7 +1109,7 @@ export class TextureManager {
                 }else{this.device.queue.writeTexture({texture:t,mipLevel:i},unpackMip(l),{bytesPerRow:w/f.bw*f.bytes},[w,ht]);uploaded+=n;}
             }
             if(encoder)this.device.queue.submit([encoder.finish()]);
-        }catch(err){this.resources.release(t);throw err;}
+        }catch(err){if(!staged)this.resources.release(t);throw err;}
         h.texture=t;h.baseMip=m;h.bytes=bytes;
         try{if(old)this.onChange(h);}catch(err){h.texture=old;h.baseMip=oldMip;h.bytes=oldBytes;this.resources.release(t);throw err;}
         if(old){

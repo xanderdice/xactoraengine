@@ -495,7 +495,7 @@ export class Renderer {
         try{
             if(stride===32)vertex=await this.resources.bufferAsync('mesh vertices',vertices,u.VERTEX|u.COPY_DST,work,'meshUpload');
             else{
-                vertex=work.run('meshUpload',()=>this.resources.buffer('mesh vertices',vertices.length/8*stride,u.VERTEX|u.COPY_DST));
+                vertex=await this.resources.allocateBufferAsync('mesh vertices',vertices.length/8*stride,u.VERTEX|u.COPY_DST,work,'meshUpload');
                 // One transferable scratch; its ownership returns from the resource worker per chunk.
                 const scratchBytes=VERTEX_CHUNK*32;work.reserveDecoded(scratchBytes);
                 try{
@@ -1189,9 +1189,9 @@ export class Renderer {
             else currentPipeline=null;
         }
         if(this.environment.skyVisible){
-            if(this.skyRevision!==this.environment.revision){
-                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer)]);
-                this.skyRevision=this.environment.revision;
+            if(this.skyRevision!==this.environment.revision||this.boundSkyView!==this.environment.skyView||this.boundSkyFloatView!==this.environment.skyFloatView){
+                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(),buf(this.cameraBuffer),this.environment.skyView,this.environment.skyFloatView,this.environment.skySampler]);
+                this.skyRevision=this.environment.revision;this.boundSkyView=this.environment.skyView;this.boundSkyFloatView=this.environment.skyFloatView;
             }
             pass.setPipeline(this.skyPipeline);pass.setBindGroup(0,this.skyGroup);pass.draw(3);
         }
@@ -1302,7 +1302,7 @@ export class Renderer {
             gpuMs: this.profiler.sample?.gpuMs??null,
             gpuTiming:this.profiler.sample,
             gpuTimingSupported:this.profiler.supported,
-            environmentBytes:this.environment.bytes,environmentCubeSize:this.environment.residentSize,
+            environmentBytes:this.environment.bytes,environmentCubeSize:this.environment.residentSize,environmentCubeFormat:this.environment.cubeFormat,environmentIBLCPUBytes:this.environment.iblCPUBytes,environmentHDRSourceCPUBytes:this.environment.hdrSourceCPUBytes,environmentIBLResidency:this.environment.iblResidency,environmentBackground:this.environment.preparedHDR?.background??null,
             environmentEnabled:this.environment.enabled,
             ...this.shadows.stats(),
             ...this.occlusion.stats(),
@@ -1410,6 +1410,7 @@ export class Renderer {
         this.textureIdleSince=null;
         this.particles.dispose();
         this.textureManager.dispose();
+        this.environment?.useProcedural();
         this.resources.dispose();
         this.context.unconfigure();
         this.skinning.assets.clear();this.skinning.meshes.clear();this.skinning.shared.clear();this.skinning.slots.clear();this.skinning.pending.length=0;

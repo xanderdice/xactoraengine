@@ -1,11 +1,12 @@
 import {auditDeviceLifecycle} from './frame-timing-audit.js';
 import { projectRequest } from '../projects.js';
 import {auditPhysicsAB} from './physics-ab-audit.js';
+import {assertExact} from './physics-comparison.js';
 import {auditPhysicsIslands,auditAdaptivePhysics} from './physics-islands-audit.js';
 import {auditRenderWork} from './baked-lighting-audit.js';
 import {resourcePlan} from '../../src/gpu/resource-policy.js';
 import {auditVertexPacking} from './vertex-packing-audit.js';
-import {memoryTrace} from '../memory-trace.js';
+import {memoryTrace,observeMemoryRelease} from '../memory-trace.js';
 import {auditNativeTextures,auditNativeTextureGLB} from './texture-audit.js';
 import {prepareReferenceLoop,startReferenceLoop} from './reference-loop.js';
 import {getGLBSimulationDefinition} from '../../src/assets/glb-instances.js';
@@ -43,7 +44,7 @@ const paint=()=>new Promise(resolve=>{
     const frame=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
 });
 function summarize(r){
-    return {version:r.version,mode:r.mode,passed:r.passed,product:r.product??null,productCertification:r.productCertification??null,checkpoint:r.checkpoint??null,lowEndEvidence:r.lowEndEvidence??null,hostMemory:r.hostMemory??null,deviceLifecycle:r.deviceLifecycle??null,error:r.error,restoreError:r.restoreError,auditEnvironment:r.auditEnvironment??null,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,renderWork:r.renderWork??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null,physicsAB:r.physicsAB??null,physicsIslands:r.physicsIslands??null,adaptivePhysics:r.adaptivePhysics??null};
+    return {version:r.version,mode:r.mode,passed:r.passed,product:r.product??null,productCertification:r.productCertification??null,checkpoint:r.checkpoint??null,lowEndEvidence:r.lowEndEvidence??null,hostMemory:r.hostMemory??null,deviceLifecycle:r.deviceLifecycle??null,error:r.error,restoreError:r.restoreError,auditEnvironment:r.auditEnvironment??null,cpu:r.cpu?{passed:r.cpu.passed,scenarios:r.cpu.results?.length,stress:r.cpu.stress?.passed,camera:r.cpu.camera?.passed,cameraScenarios:r.cpu.camera?.results.length,error:r.cpu.error}:null,gpu:r.gpu??null,worker:r.worker??null,workerScene:r.workerScene??null,renderWork:r.renderWork??null,nativeVertexPacking:r.nativeVertexPacking??null,runtimeMemory:r.runtimeMemory??null,nativeTextures:r.nativeTextures??null,localTextureGLB:r.localTextureGLB??null,memoryRelease:r.memoryRelease??null,physicsAB:r.physicsAB??null,physicsIslands:r.physicsIslands??null,adaptivePhysics:r.adaptivePhysics??null};
 }
 function showReport(r){
     report=r;$('result').textContent=JSON.stringify(r,null,2);$('downloadAuditReport').disabled=false;
@@ -78,7 +79,7 @@ async function runAll(){
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.232',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
+    const wasRunning=engine.running,initialFPS=engine.clock.fps,r={version:'0.9.249',mode:'complete',scope:'lab fixtures including authored v2 scene, rigid and authored GLB visual projection and transferred skin poses/morph weights, processed input, rigid producer sampling, consumer skeletal/morph interpolation and engine-owned runtime session and audio state/ordered authored commands independent of graphics (no audible playback), rigid reparenting and opt-in rigid logical/resident visual topology with GPU queue retirement and rigid resident prefab instantiation, GUID catalog and mixed rigid/native GLB layout revisions and resident native GLB prefab lifecycle, authoritative inspection and paused rigid leaf editing, deferred prefab admission and cancellation/retry, real HTTP GLB spatial streaming, TTL reentry and cell GPU retirement, dynamic audio/light/camera components and same-viewport runtime comparison with instance processing counters, dynamic stack physics stress, GPU inventory and Worker scalability, exact LOD/shadow dispatch reuse and HDR parity, single publication of interpolated snapshots, mass CPU dynamics and packed pose oracle, repeated local GLB release, lossless snapshot delta, sustained stability, mass floor/ray diagnostics and independent per-pass GPU profile, exact frustum reuse and tone output parity, incremental grid, isolated integration subphase profiling and import long-task correlation, separate checkpoint evidence and isolated browser CPU A/B and concurrent Worker/render comparison against 0.9.184; fixed product Node suite; CPU synthetic and browser Worker; GPU submission cadence, not display FPS',passed:false};
     r.hostMemory={scope:'System-wide OS memory snapshots, outside timed windows; not browser/Worker/GPU attribution, not peak',samples:[]};
     const markHost=async phase=>{
         try{const sample=await projectRequest('auditHostMemory',{},AbortSignal.timeout(2000));if(![sample.totalBytes,sample.freeBytes,sample.usedBytes,sample.timestamp].every(Number.isSafeInteger)||sample.totalBytes<=0||sample.freeBytes<0||sample.freeBytes>sample.totalBytes||sample.usedBytes!==sample.totalBytes-sample.freeBytes)throw Error('Invalid host memory sample');r.hostMemory.samples.push({phase,status:'measured',...sample});}
@@ -201,8 +202,34 @@ async function runAll(){
             r.workerScene.prefabCatalog.validationError=null;
             const url=new URL('./assets/animated-robot.glb',import.meta.url);
             const rig=await loadGLBAnimationClips(url,{strict:true});
+            // Exercise the local retarget source without changing the remote runtime fixture.
+            let localClipSource,httpClipSource;
+            const rangeURL=new URL('?auditRanges=1',url);
+            {
+                const response=await fetch(url);if(!response.ok)throw Error('GLB clip fixture HTTP '+response.status);
+                const source=await response.blob();let reads=0,readBytes=0,maxReadBytes=0;
+                class ClipBlob extends Blob{
+                    arrayBuffer(){throw Error('Unexpected whole clip source read');}
+                    slice(...args){const part=super.slice(...args);reads++;readBytes+=part.size;maxReadBytes=Math.max(maxReadBytes,part.size);return part;}
+                }
+                const localClips=await loadGLBAnimationClips(new ClipBlob([source]),{strict:true});
+                const definition=x=>getAnimationRigDefinition(x.skeleton,x.clips);
+                assertExact(definition(rig),definition(localClips),'Local clip extraction');
+                assertExact(rig.compatibility,localClips.compatibility,'Local clip compatibility');
+                assertExact(rig.skinIndex,localClips.skinIndex,'Local clip skin');
+                if(!reads||maxReadBytes>=source.size)throw Error('Local clip range admission');
+                localClipSource={passed:true,bytes:source.size,clips:localClips.clips.length,exactDefinition:true,reads,readBytes,maxReadBytes};
+                const remoteClips=await loadGLBAnimationClips(rangeURL,{strict:true});
+                assertExact(definition(rig),definition(remoteClips),'HTTP clip extraction');
+                assertExact(rig.compatibility,remoteClips.compatibility,'HTTP clip compatibility');
+                assertExact(rig.skinIndex,remoteClips.skinIndex,'HTTP clip skin');
+                httpClipSource={passed:true,bytes:source.size,clips:remoteClips.clips.length,exactDefinition:true};
+            }
             const skin=renderer.skinning,assetCount=skin.assets.size,skinCount=skin.meshes.size;
-            animatedModel=await engine.loadGLB(url,{autoLOD:false});
+            animatedModel=await engine.loadGLB(rangeURL,{autoLOD:false});
+            const httpImport=animatedModel.importPerformance;
+            if(httpImport.input.mode!=='http-ranges'||httpImport.input.sourceReleasedBytes!==0||httpImport.geometryPreparation.copiedBytes!==0||httpImport.geometryPreparation.rangeReadBytes!==httpImport.geometryPreparation.sourceBytes||!httpImport.assetRangeInput?.requests||httpImport.input.peakInputReserved>=httpImport.input.bytes)throw Error('HTTP GLB range ownership mismatch');
+            httpClipSource.modelImport={input:httpImport.input,rangeReads:httpImport.assetRangeInput,geometry:httpImport.geometryPreparation};
             const actor=animatedModel.animators[0],mesh=animatedModel.meshes[0];
             if(animatedModel.animators.length!==1||animatedModel.meshes.length!==1||mesh.skinActor!==actor||mesh.skinAsset.morph)throw Error('Unexpected remote skin fixture');
             const localRig=actor.getComponent('animator').skeleton;
@@ -234,6 +261,7 @@ async function runAll(){
             identityClone=animatedModel.instantiate({compact:true});
             const models=[{model:animatedModel,seek:0},{model:identityClone,seek:.25}];
             worker=await SimulationWorker.open(new URL('./worker-scene-fixture.js',import.meta.url),{startPaused:true,simulation:{rig:getAnimationRigDefinition(rig.skeleton,rig.clips),clipIndex:1,identityModels:models.map(({model,seek})=>({rootGuid:model.root.guid,seek})).reverse()}});
+            r.workerScene.animationAssets.localClipSource=localClipSource;r.workerScene.animationAssets.httpClipSource=httpClipSource;
             r.workerScene.animationAssets.identity=await auditWorkerGLBIdentities(worker,models,rig);
             identityClone.destroy();identityClone=null;
             await worker.close();worker=null;
@@ -267,11 +295,19 @@ async function runAll(){
             animatedModel.destroy();animatedModel=null;
             if(document.hidden)throw Error('Pestaña oculta durante la prueba');
             progress('4/5 · Morph Targets authored y deformación remota…');await paint();
-            animatedModel=await engine.loadGLB(new URL('./assets/morph-robot.glb',import.meta.url),{autoLOD:false});
+            // Exercise the seekable animated import in the existing GPU oracle.
+            // The scalability fixture below still tests the URL import path.
+            const morphResponse=await fetch(new URL('./assets/morph-robot.glb',import.meta.url));
+            if(!morphResponse.ok){morphResponse.body?.cancel().catch(()=>{});throw Error(`Morph fixture HTTP ${morphResponse.status}`);}
+            const morphPolicy=renderer.resourcePolicy,sourceBefore=morphPolicy.pendingImportBytes,decodedBefore=morphPolicy.pendingDecodedBytes;
+            animatedModel=await engine.loadGLB(await morphResponse.blob(),{autoLOD:false});
+            const morphImport=animatedModel.importPerformance,rangeInput=morphImport.input,rangeGeometry=morphImport.geometryPreparation;
+            if(rangeInput.mode!=='blob-ranges'||rangeInput.sourceReleasedBytes!==0||rangeGeometry.copiedBytes!==0||rangeGeometry.rangeReadBytes!==rangeGeometry.sourceBytes||!(morphImport.stages.rigAccessor?.calls>0)||morphPolicy.pendingImportBytes!==sourceBefore||morphPolicy.pendingDecodedBytes!==decodedBefore)throw Error('Animated GLB range ownership mismatch');
             animatedModel.root.setEnabled(false);
             const morphScene=makeWorkerMorphScene(),morphFrames=[];
             worker=await SimulationWorker.openScene(morphScene,{startPaused:true,simulation:{models:[['robot',getGLBSimulationDefinition(animatedModel,{morph:true})]]}});
             r.workerScene.morph=await auditWorkerAuthoredGLB(worker,renderer,animatedModel,morphScene,morphFrames);
+            r.workerScene.morph.localRangeImport={input:rangeInput,geometryPreparation:rangeGeometry,rigAccessorCalls:morphImport.stages.rigAccessor.calls,pendingSourceBytes:morphPolicy.pendingImportBytes-sourceBefore,pendingDecodedBytes:morphPolicy.pendingDecodedBytes-decodedBefore};
             await worker.close();worker=null;
             projection=createWorkerScenePresentation(renderer,morphScene,{assets:new Map([['robot',animatedModel]]),morph:true});
             worker=await SimulationWorker.openScene(projection.simulationDocument,{startPaused:true,simulation:projection.simulationOptions});
@@ -465,6 +501,10 @@ async function runAll(){
             }
         }
         await markHost('after-native-and-import');
+        if(healthy()&&r.localTextureGLB?.released===true){
+            engine.stop();worker?.dispose();worker=null;
+            await recordAudit(r,'memoryRelease',()=>observeMemoryRelease(engine,{onProgress:ms=>progress(`Memoria tras liberación · muestra ${ms/1000} s`),check:()=>{if(!healthy())throw Error('Memory observation interrupted');}}));
+        }else r.memoryRelease={status:'not-measured',reason:'Local GLB release or healthy GPU unavailable'};
         // Run last: do not contaminate GPU, soak or import-memory samples with reference fixtures.
         if(!document.hidden){
             worker?.dispose();worker=null;engine.stop();
@@ -512,7 +552,7 @@ $('runProductAudit').onclick=async()=>{
     runningAudit=true;report=null;$('downloadAuditReport').disabled=true;$('auditSummary').replaceChildren();
     const controls=['runAllAudits','runProductAudit','fps','scriptHz','pause','step','audit','camera','nativeTextureGLB'],previous=controls.map(id=>$(id).disabled);
     controls.forEach(id=>$(id).disabled=true);
-    const wasRunning=engine?.running,r={version:'0.9.232',mode:'product-only',passed:false};
+    const wasRunning=engine?.running,r={version:'0.9.249',mode:'product-only',passed:false};
     try{
         if(wasRunning)engine.stop();
         progress('Producto · ejecutando pruebas de proyectos, scripts, exportación y API…');
@@ -525,7 +565,7 @@ $('runProductAudit').onclick=async()=>{
 };
 $('runAllAudits').onclick=runAll;
 $('audit').onclick=()=>{
-    const r={version:'0.9.232',mode:'cpu-only',passed:false};
+    const r={version:'0.9.249',mode:'cpu-only',passed:false};
     try{r.cpu=auditUnifiedUpdate();r.passed=r.cpu.passed;}catch(error){r.error=String(error.message??error);}
     showReport(r);
 };

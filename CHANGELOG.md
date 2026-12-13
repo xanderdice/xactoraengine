@@ -1,3 +1,152 @@
+# Xactora Engine 0.9.249 — Regional BC7 & Memory Consolidation (candidata)
+
+- Staging de base por bandas alineadas y generación sucesiva de mipmaps. Conserva filtro WGSL, codec, calidad y formatos. Reutiliza scratch y escritor KTX2; acceso posicional sólo con soporte explícito. Comprueba cobertura y evita solapamientos. Mantiene escritor secuencial compatible.
+- Sin almacenamiento escribible: conserva sólo el respaldo comprimido necesario para restauración síncrona, sin serialización KTX2 innecesaria. Ajusta admisión de temporales, conserva rollback y publicación transaccional.
+- Oráculo 512×516 con GPU simulada: staging −34,73%, pico GPU contabilizado −21,40%, KTX2 y bloques idénticos; cálculo staging 4096² −76,56%, pendiente medir físicamente. Amplía laboratorio único con comparación regional sRGB/normal y restauración sin disco.
+- Diagnóstico de ventana Worker sin avance detalla contadores; no modifica condiciones temporales ni afirma causa resuelta. AGENTS.md, referencia .184 y gates intactos. [Continuidad](docs/CONTINUITY_09249.md).
+
+# Xactora Engine 0.9.248 — GPU Transactional Safety (checkpoint físico aprobado)
+
+- BC7: reutiliza scopes de error por ráfaga síncrona; no mantiene scopes sobre await de disco/raster/map/fence. Valida la subida antes de publicar el handle o agregar ownership. Limpia el candidato y sus reservas en fallo/cancelación/dispose; los errores de compresión preceden al commit KTX2. Conserva un derivado válido ya confirmado si una subida residente posterior falla.
+- IBL HDR recuperable: separa preparación/validación de publicación del cubemap; conserva el residente hasta éxito, retira el candidato obsoleto o fallido por fence, conserva estados de solicitud y ruta síncrona no recuperable. Sin retry por frame ante fallo de upload.
+- LOD Worker: contador `active` refleja el mapa de trabajos pendientes; corrige diagnóstico/admisión existente.
+- Unified Update: amplía el oráculo HDR existente con publicación transaccional y paridad; sin alterar 16 gates ni referencia histórica. Pruebas de fallo inyectado de asignación, subida, cancelación y cierre.
+- AGENTS.md intacto; sin dependencias, cachés persistentes nuevas ni reducción de calidad. [Continuidad y validación](docs/CONTINUITY_09248.md).
+
+Validación automatizada: producto 412/412, focalizadas 141/141, sintaxis 387/387; regresión integral 1253/1254 por una ventana temporal Worker sin avance, aislada PASS en ambas versiones. Sin cambios de umbrales; no regresión íntegramente aprobada ni causa demostrada. Validación física .248: 16/16, producto 412/412, continuidad estricta y paridad BC7 PASS.
+
+# Xactora Engine 0.9.247 — HTTP Range & GPU Safety (checkpoint físico aprobado)
+
+- Entrada GLB seekable por HTTP(S) same-origin con GET de cabecera de 12 B, ETag fuerte, If-Range, URL, rango y longitud verificados; no mezcla representaciones ni reintenta en lectura admitida fallida. Reutiliza 200 y conserva el camino completo si no hay identidad fuerte o el consumidor verifica el hash completo. A/B de clips con servidor real: 12308→5084 B, 8400920→5088 B, definición SHA-256 exacta. Son cuerpos de respuesta y no memoria física ni latencia certificada.
+- Geometría: llena directamente el único buffer transferible desde los rangos unidos. Reservas y rollback de importación conservados. Parser compartido rechaza JSON/BIN duplicados aun si el primero es nulo/vacío.
+- Scopes GPU por ráfaga síncrona de creación/subida de buffers de malla: validación y OOM, liberación en fallo, sin fence añadido al camino exitoso. Helper compartido con panorama HDR. No cubre todavía todo BC7/IBL, recursos síncronos ni device lost.
+- Unified Update: fixture HTTP condicional del servidor local, verificación de clips/rig y propiedad de entrada/transferencia en prueba existente. Sin cambios de gates ni de referencia histórica.
+- Base .246 física aprobada; AGENTS.md intacto, sin dependencias ni cachés persistentes nuevas. [Continuidad](docs/CONTINUITY_09247.md).
+
+Validación automatizada: producto 409/409, focalizadas 128/128, sintaxis 387/387. Primera regresión 1250/1251 por ventana Worker `no-progress`; prueba aislada PASS en ambas versiones; segunda regresión completa con concurrencia 2: 1251/1251. Criterios intactos. Validación física .247: 16/16, producto 409/409, continuidad estricta y A/B PASS; auditorías físicas auxiliares not-admitted.
+
+# Xactora Engine 0.9.246 — Memory & Stability Consolidation (checkpoint físico aprobado)
+
+- GLB runtime y extracción independiente de clips: compilan cada animación usando el constructor existente y liberan TRS crudo tras su último consumidor. Conservan la preparación CPU pública con tracks independientes, los morph tracks y el orden de los clips. Reservas del esqueleto e inverse bind temporales corregidas; el driver del generador se cierra al fallar/cancelarse. Los timestamps ignorados liberan su reserva.
+- A/B CPU sintético reproducible, 64 clips × 5 tracks × 2048 claves: pico decoded 25167186→12782306 B (-49,21%), 12582912 B de tracks crudos liberados durante la preparación, clips compilados y definición exactos. No se afirma mejora física ni temporal.
+- Worker: contadores explícitos de buffers de timing, base/scratch delta, grillas, assets/poses del último frame, auxiliar compartido y scratch. Sin solicitudes adicionales ni recorrido del mundo por frame. Memory trace y soak exponen los valores; null si no hay medición de Worker. No sumar categorías solapadas ni confundir con heap total.
+- Auditoría física: comprueba los tres canales RGB de la restauración HDR/IBL combinada, captura también errores GPU del upload del cubemap, y verifica el inventario explícito delta/full en el mismo oráculo bit a bit. No modifica los 16 gates.
+- Prueba del auxiliar físico espera el estado compartido READY/DONE durante arranque y warmup, en vez de una espera fija de 150 ms. Conserva límites de runtime, paridad y criterio de actividad; diagnóstico de intermitencia histórica, no cambio de solver.
+- Base .245 físicamente aprobada, AGENTS.md y referencia histórica intactos. [Continuidad](docs/CONTINUITY_09246.md).
+
+Validación automatizada Linux Node v22.16.0: regresión 1245/1245, producto 403/403, focalizadas finales 93/93, sintaxis 387/387 JS y benchmark .mjs comprobado. Validación física .246: 16/16, producto 403/403, continuidad estricta y A/B PASS.
+
+# Xactora Engine 0.9.245 — GLB Clip and Instance Lifecycle (checkpoint físico aprobado)
+
+- `loadGLBAnimationClips` local usa los rangos inmutables, validación y preparación CPU existentes; URL y bytes conservan lectura completa. Reserva de entrada por rangos y cancelación de cada lectura, sin cambiar el contrato público ni añadir dependencia GPU.
+- Último root GLB: libera el import compartido y vacía registros privados, incluyendo rigs, blueprint y retargeting; conserva metadata y listas públicas de objetos destruidos. Clones vivos conservan ownership.
+- A/B de lecturas reales de Blob (no RAM física): robot original 12308→5084 B, variante con 8 MiB de BIN no consumido 8400920→5088 B, definición idéntica. Más llamadas de lectura, no se afirma una mejora temporal.
+- Unified Update Lab compara definición de clips URL/Blob, exige lecturas parciales y preserva los 16 gates. Base .244 físicamente aprobada. [Continuidad](docs/CONTINUITY_09245.md).
+
+- Producto 401/401, focalizadas 60/60, sintaxis 387/387. Regresión inicial 1242/1243 (admisión auxiliar física), prueba aislada PASS en .244 y .245; segunda integral 1243/1243 con concurrencia de pruebas 2, sin cambiar oráculos. Causa inicial abierta. Validación física .245 16/16, producto 401/401, continuidad estricta y A/B PASS; definición de clips locales exacta.
+
+# Xactora Engine 0.9.244 — Seekable Animated GLB (checkpoint físico aprobado)
+
+- Extiende el origen local `Blob/File` por rangos a rigs, clips, skin y morph del importador runtime sin bake. Un único algoritmo de preparación de rig y acceso síncrono público preservado. Lee sólo el accessor efectivamente consumido y libera su reserva de origen. HTTP, buffers completos y hash de bake conservados.
+- Corrige fallback de partición estática cuando sus buffers se transfirieron antes de fallar; si permanecen intactos, se reutilizan. Recuperación por el mismo decodificador CPU y origen seekable, reserva antigua liberada antes de recuperar.
+- A/B robots reales del repositorio, Worker Node y doble GPU: pico de reserva 18188→5880 B y 19700→5880 B, decoded peak igual, geometría y definición simulación exactas, reservas finales cero. Más latencia en fixtures pequeños; no medir FPS ni RAM física a partir de este ensayo.
+- Unified Update Lab: fixture morph por Blob con ownership de rangos verificado y las mismas comprobaciones de deformación GPU y continuidad; ruta URL preservada en escalabilidad. 16 gates intactos. Regresión 1241/1241, producto 399/399, focalizadas 143/143. Validación física 16/16, producto 399/399 y continuidad estricta PASS; paridad morph y pose con error cero. Ver [continuidad](docs/CONTINUITY_09244.md).
+
+# Xactora Engine 0.9.243 — Memory Architecture Consolidation (checkpoint físico aprobado)
+
+- GLB rígido local no horneado: cabecera/JSON y rangos de bufferView bajo demanda; unión compartida con geometría Worker, transferencia de ArrayBuffer propio sin copia JS intermedia; lectura individual de imágenes, liberación de reservas y cancelación. Mismo límite total de archivo. Rutas URL/bytes, clips, skin/morph y hash de bake conservadas.
+- Runtime de animación: descartar tracks TRS de importación tras compilar, conservar metadatos y tracks morph activos. API pública de preparación intacta.
+- A/B sintético de 33555236 B: reserva entrada 41943812→8388608 B (-80,00%), copia JS de geometría 8388576→0 B, decoded peak igual, SHA-256 exacto y reservas finales cero. No medición de heap físico ni GPU real.
+- Base .242 aprobada físicamente 16/16, producto 392/392 y continuidad estricta PASS. .243 producto 396/396, focalizadas 87/87; regresión final 1238/1238. Corrige configuración de prueba temporal (continuity explícito en lugar de default best-effort), añade prueba de políticas separadas y conserva criterios. Corridas previas y límites documentados. Corrida física aprobada 16/16 y 396/396; reserva entrada Krampus 60702300→26585856 B frente a .242. Ver [continuidad](docs/CONTINUITY_09243.md), pruebas y límites pendientes.
+
+# Xactora Engine 0.9.242 — Global Memory Lifecycle (checkpoint físico aprobado)
+
+- Memoria: ensamblado HTTP de longitud conocida sin acumulación de chunks; 32 MiB fixture, pico lógico 64→32,06 MiB, bytes exactos. GLB libera referencia/reserva del BIN tras el último consumidor; skin sin segundo packed de validación y contabilización de scratch morph.
+- BC7 copia directa buffer GPU→textura para bandas alineadas, fallback original y KTX2 readback conservados; fixture GPU simulado 351792 B directos / 1344 B CPU, bytes exactos. Sin nuevos cachés ni requisitos de escritura.
+- Diagnóstico de memoria global y observación natural tras liberar GLB (0/1/5/10/30/60 s), una acción y JSON. No cambiar 16 gates. Error Worker temporal más informativo sin cambiar criterio.
+- Base .241 física 16/16, producto 367/367, continuidad estricta pass. .242 regresión 1232/1232, producto ampliado 392/392, sintaxis 387 JS. Primera regresión 1231/1232 por operación faltante en doble GPU, corregida con prueba de paridad intacta. Intermitencia Worker no reproducida, causa abierta. Validación física .242: 16/16, 392/392, continuidad estricta PASS; heap natural 142,11→17,72 MiB y copia BC7 directa 67104912 B. [Continuidad](docs/CONTINUITY_09242.md).
+
+# Xactora Engine 0.9.241 — Shared HDR Reopen (checkpoint físico aprobado)
+
+- Reapertura combinada en el núcleo para panorama e IBL solicitados simultáneamente desde URL o identidad de proyecto; mismo decodificador incremental, rutas individuales conservadas. Cancelación compartida, descarte de resultados tardíos, presupuesto y retiro por fence. No nuevo cache, dependencia ni IO por frame.
+- Fixture sintético: dos lecturas a una, scanlines 1024→512, reserva agregada input 589832→327684 B (-44,44%); decoded 5714156→5710060 B (-0,07%); mediana 210,86→208,82 ms (-0,97%, no mejora certificada). IBL/SH exactos y GPU contabilizada igual. Focalizadas 63/63, producto 367/367. Regresión completa 1228/1229, fallo intermitente Worker (aislado PASS ambas versiones); no modificar criterios. Validación física .241 pendiente.
+- Nueva comprobación de reapertura combinada dentro de auditoría HDR de Unified Update Lab. AGENTS.md y referencia .184 intactos. Base .240 aprobada 16/16.
+
+[Validación y continuidad](docs/CONTINUITY_09241.md).
+
+# Xactora Engine 0.9.240 — Exact Selective IBL Bake (checkpoint de desarrollo aprobado)
+
+- El bake incremental de un perfil IBL evalúa los texels fuente necesarios para el remapeo exacto; comparte GGX, coordenadas, cuantización FP16 y mezcla con el camino de cubemap completo. Evita reservar y cocinar el cubemap máximo descartable. Preserva ruta one-shot, SH, panorama nativo y BC6H/FP16.
+- Comparación sintética (tres corridas por versión): preparación inicial 699,51→413,58 ms (-40,88%); reconstrucción 569,73→161,13 ms (-71,72%); reservas decoded 6693100→5906668 B inicial y 6295552→5312512 B en reconstrucción. Datos IBL/SH exactos, GPU contabilizada y residencia CPU final iguales. No certificación física de estas mejoras.
+- Base .239 física 16/16, continuidad estricta PASS, producto 363/363, residencia recuperable 0 B de derivados tras upload real. Candidata .240: 364/364 producto, 1226/1226 regresión en primera ejecución, focalizadas 60/60, sintaxis 386/386. Se extiende auditoría HDR existente con filas, tiempo de prefiltrado y reserva decoded; sin alterar gates. Identidad A/B actualizada, .184 y AGENTS.md intactos.
+- No se modifica Clock, Worker, física, editor funcional, formatos, dependencias, caché persistente ni contrato síncrono setHDR. Coordinación de reaperturas simultáneas y errores asíncronos de GPU siguen pendientes. Validación física .240: 16/16, continuidad estricta PASS y producto 364/364; bake selectivo y residencia HDR PASS.
+
+[Validación y continuidad](docs/CONTINUITY_09240.md).
+
+# Xactora Engine 0.9.239 — On-Demand IBL Residency (candidata)
+
+- Perfil IBL recuperable único por carga, reconstrucción asíncrona por origen y liberación CPU tras upload. Preserva el cubemap activo, cancela solicitudes obsoletas, evita relecturas estables y retira GPU por fence; historial conserva identidad y metadatos.
+- `setHDR` síncrono con floats no recuperables permanece compatible; el núcleo comparte los algoritmos existentes. Sin nueva caché persistente, escritura obligatoria, dependencias ni cambios temporales/Worker.
+- Fixture BC6H: preparados 175488→32928 B (-81.24%); residentes 175488→0 B (-100% de derivados), GPU y pico temporal inicial iguales. Hash exacto de perfiles 64/32 y SH. Cambio de calidad requiere reapertura; no es mejora de FPS certificada.
+- Base física .238: 16/16, continuidad estricta y producto 356/356. Candidata .239: producto 363/363, focalizadas 59/59, sintaxis 386 JS y benchmark MJS, regresión 1225/1225 en repetición (primera 1224/1225 por intermitencia Worker conocida; aislada PASS en ambas versiones). Audit físico HDR existente ampliado sin modificar puertas ni acción/JSON únicos. Referencia .184 y AGENTS.md intactos. Pendiente validación física .239.
+
+[Validación, mediciones y límites](docs/CONTINUITY_09239.md).
+
+# Xactora Engine 0.9.238 — HDR Working Set Consolidation (candidata)
+
+- Cola BC6H compartida sin cambios de bytes por perfil; reservas de entrada, bandas, acumulación y rejilla se liberan al dejar de tener consumidores.
+- Transición de ownership común `setHDR`/`loadHDR`/proyecto/procedural; se preserva el contrato síncrono y los floats prestados. Diagnóstico separado del buffer fuente. No se añade caché ni dependencias.
+- Paridad SHA-256 de perfiles y SH en fixture no uniforme; 480 B menos de IBL retenido y 6.15% menos pico decoded reservado. No se elimina el resto de variantes porque soportan cambios inmediatos.
+- Producto 356/356, focalizadas 52/52, sintaxis 386 JS, regresión completa 1218/1218 en repetición; primera 1217/1218 con fallo temporal Worker, aislado PASS en ambas versiones. Unified Update conserva gates y añade diagnóstico de cola compartida al audit HDR. Identidad A/B candidata regenerada, referencia .184 y AGENTS.md intactos. Pendiente corrida física .238.
+
+[Validación y límites](docs/CONTINUITY_09238.md).
+
+# Xactora Engine 0.9.237 — Selective HDR Residency (candidata)
+
+- Carga IBL-only sin panorama GPU y retiro diferido de fondos recuperables ocultos o sustituidos. Reactivación desde el origen por identidad/URL, sin rebake SH/GGX, sin I/O por frame ni caché nueva.
+- Un único cargador por bandas con selección de panorama/IBL; las peticiones reemplazadas se cancelan y no publican texturas obsoletas. Fallback IBL mientras se recarga; errores observables sin reintentos continuos. Se preserva la propiedad de entradas no recuperables.
+- Extiende la auditoría física HDR de Unified Update y añade cuatro pruebas de producto. Producto 354/354, focalizadas 50/50, sintaxis 386 JS. Identidad A/B de candidata actualizada; referencia histórica y AGENTS.md intactos.
+- Medición aislada del HDR de 8K con GPU simulada: panorama omitido libera 32 MiB contabilizados; no se retienen reservas temporales al terminar. No se cambia la API síncrona setHDR ni se elimina el conjunto de variantes IBL de CPU. Pendiente validación WebGPU física, visual y regresión integral.
+
+[Validación y límites](docs/CONTINUITY_09237.md).
+
+# Xactora Engine 0.9.236 — A/B Audit Identity Recovery (candidata)
+
+- Corrige la identidad candidata A/B que todavía apuntaba a 0.9.234. Incluye las dos nuevas dependencias transitivas HDR; referencia histórica 0.9.184 intacta.
+- Incorpora la comprobación A/B al conjunto fijo de producto y valida el hash de todo src/ para evitar nuevas entregas con inventario desactualizado.
+- Núcleo intacto byte por byte. No se cambian criterios de checkpoint, tolerancias, formatos persistentes ni cachés. No se añaden funcionalidades gráficas.
+- Producto 350/350, focalizadas 8/8, paridad A/B en Worker Node en ambos órdenes. Nueva corrida física pendiente.
+
+[Validación y límites](docs/CONTINUITY_09236.md).
+
+# Xactora Engine 0.9.235 — Native HDR Compression (candidata)
+
+- Compresión nativa BC6H mode 11 (JavaScript puro, sin dependencias) de panoramas HDR con dimensiones alineadas y soporte BC; lectura RGBE incremental, bloques cooperativos y upload acotado. No se escribe un derivado a disco.
+- Cubemaps IBL BC6H con mips incluyendo colas 2×2 y 1×1, variantes de calidad preparadas una vez en memoria y sin retención de la cadena FP16 en el camino BC. SH no se comprime. El fondo visible usa filtrado lineal nativo.
+- Cielo HDR nativo sin IBL activo: sólo permanece el cubemap mínimo de fallback. Fondo referenciado por IBL aunque no sea visible: residencia selectiva completa pendiente (cambios síncronos desde scripts/Worker).
+- `EnvironmentManager.loadHDR` comparte el flujo incremental, cancela solicitudes reemplazadas y retira recursos propios. `setHDR` síncrono sigue siendo el camino original.
+- Pruebas de compresión, fallback, liberación y perfiles, auditoría de muestreo GPU nativo dentro de Unified Update Lab y estadísticas de formato y bytes CPU del IBL.
+- Sin modificación de caché BC7 existente, ASTC HDR, EXR, cubemap de seis caras ni devicePixelRatio. Sin certificación WebGPU física en el entorno de desarrollo.
+
+[Validación y límites](docs/CONTINUITY_09235.md).
+
+# Xactora Engine 0.9.234 — Native HDR Background & CSS Compatibility (candidata)
+
+Base preservada 0.9.233, SHA-256 `a2e53c8cf051995d7cd4911b9ef68cddddfa244dabcd4a737c2a9868c2d80cbc`. Informe del operador 0.9.233 complete PASS, checkpoint 16/16 y producto 341/341. No equivale a certificación móvil. AGENTS.md intacto SHA-256 `b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b`.
+
+- Fondo HDR nativo de proyectos y juegos publicados: se conserva la textura equirectangular original en RGBE (`rgba8uint`, 4 bytes por píxel) y se interpola radiancia decodificada en WGSL. La salida HDR del renderer sigue limitada a FP16. El IBL sigue calculando SH y GGX independientemente; perfiles de iluminación 32/64/128 no reducen el fondo. No se modifica el archivo fuente ni se añade una copia Float32 de la imagen completa al heap. La ruta directa `setHDR/loadHDR` no recibe esta mejora en esta versión.
+- Carga por scanlines y bandas de hasta 256 KiB. Admisión por límite de dimensión de dispositivo y presupuesto total contabilizado existente (incluye LOD pendiente). Si no cabe, se conserva el fondo anterior derivado del IBL y se informa `tracked-budget`/`device-limit` en Inspector, consola y estadísticas. Es un fallback explícito, no un downscale del asset. Un error de GPU durante la carga sigue siendo un fallo. Propiedad `environmentBackground` en estadísticas. Retiro de textura al liberar asset tras fence de cola. El HDR referenciado puede quedar residente aunque el fondo sea sólido, para soportar cambio de configuración desde scripts/undo; reevaluación de admisión automática y liberación más fina pendientes. Cuota global es orientativa, no VRAM física. La textura fallback de 1 píxel ocupa 4 bytes. No se modificó devicePixelRatio.
+- CSS editor, switch, laboratorio y presentación de juego: prefijos de appearance/user-select donde aplican; fallbacks vh, inset físico, word-wrap, tamaño fuente, subgrid, container query, focus y textura de transparencia. Estados de expansión, juego, script e inline label no requieren :has para esas reglas. Se conservan temas, FUI y CSS moderno; algunos selectores y APIs modernos siguen siendo necesarios. Objetivo visual razonable 2020+ con degradación, objetivo interfaz moderna 2024+ sujeto a capacidades. IE/EdgeHTML/Opera Presto no son plataformas del motor. Sólo Chromium probado; no certificación Firefox/Safari/Opera/Samsung ni versiones antiguas. Sin nuevas dependencias.
+- EXR y ensamblado de seis caras no implementados. Propuesta futura: herramienta de autoría, no una dependencia del editor en el núcleo; usar la orientación +X derecha/+Y arriba/+Z delante, validar caras cuadradas de igual resolución, conversión sRGB→lineal si LDR y prefilter automático existente. No inventar radiancia HDR desde LDR. 
+
+[Validación y límites](docs/CONTINUITY_09234.md).
+
+# Xactora Engine 0.9.233 — Engine Independence & Configuration Cleanup (candidata)
+
+- Retira las enumeraciones visuales de FPS y resolución de los contratos nativos; proyecto acepta FPS personalizados. Se conserva la política de intervalos del paquete y se acota por separado el objetivo del controlador adaptativo.
+- Metadatos semánticos de configuración y presentación a cargo del editor; evita normalizaciones repetidas de configuraciones ya validadas. Conserva la aplicación de escena en runtime y el canal Worker existente.
+- Auditoría física de distribución sin carpeta editor en Node, con GPU simulada: 102/102 pruebas de subsistemas más fixture de Engine y Worker. Focalizadas 35/35; Inspector Chromium PASS; sintaxis 384 JS. Regresión/producto completos y WebGPU físico pendientes. [Continuidad](docs/CONTINUITY_09233.md).
+
 # Xactora Engine 0.9.232 — Configuration Architecture Refactor (candidata)
 
 - Composición de contratos de escena y proyecto desde Clock, política de recursos, calidad adaptativa, entorno, niebla, viento, sombras, postprocesamiento, volumétricas, física y lightmapping. Descriptores inmutables compartidos.

@@ -500,7 +500,7 @@ export class ScriptEditor {
     }
     updateHeader(){if(!this.ui)return;this.ui.breadcrumb.classList.toggle('dirty',this.dirty);this.ui.name.value=this.doc.path;this.ui.name.title=this.doc.path+(this.doc.copyOnly?' · '+t('Copia editable; el original está protegido'):'');}
     changed(){
-        const ui=this.ui;if(!ui)return;this.doc.text=ui.textarea.value;this.updateHeader();this.clearDiagnostic();clearTimeout(ui.timer);this.closeSuggestions();ui.textarea.classList.add('script-plain');this.position();
+        const ui=this.ui;if(!ui)return;this.doc.text=ui.textarea.value;this.updateHeader();this.clearDiagnostic();clearTimeout(ui.timer);this.closeSuggestions();ui.textarea.classList.add('script-plain');ui.textarea.parentElement.classList.add('plain');this.position();
         ui.timer=setTimeout(()=>{if(this.ui===ui){this.highlight();this.assist(false);}},45);this.scheduleCheck();
     }
     highlight(){
@@ -523,7 +523,7 @@ export class ScriptEditor {
         const plain=large||count>4096;
         if(!plain){fragment.append(document.createTextNode(source.slice(last)+'\n'));ui.highlight.replaceChildren(fragment);}
         else{ui.highlight.replaceChildren();ui.bracketNodes.clear();}
-        ui.textarea.classList.toggle('script-plain',plain);this.renderLines();this.scroll();this.position();
+        ui.textarea.classList.toggle('script-plain',plain);ui.textarea.parentElement.classList.toggle('plain',plain);this.renderLines();this.scroll();this.position();
     }
     renderLines(){
         const ui=this.ui,source=ui.textarea.value;

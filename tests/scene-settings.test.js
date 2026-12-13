@@ -169,3 +169,22 @@ test('scene composes system-owned immutable authoring descriptors by identity',a
     physics.gravity[1]=0;assert.equal(sceneSettings().physics.gravity[1],-9.81);
     assert.throws(()=>sceneSettings({globalIllumination:{samples:3}}));
 });
+
+test('native HDR background preserves RGBE rows, independent of IBL quality and budget fallback',async()=>{
+    const {releaseEnvironmentSky}=await import('../src/renderer/environment.js');
+    globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};
+    const header=Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 3 +X 4\n'),pixels=Buffer.from(Array.from({length:48},(_,i)=>i%4===3?128+(i>>2)%4:(i*13)%256)),source=Buffer.concat([header,pixels]);
+    const stream=bytes=>new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=7)c.enqueue(bytes.subarray(i,i+7));c.close();}});
+    let scopes=0,created=0;const writes=[],device={limits:{maxTextureDimension2D:8192},pushErrorScope(){scopes++;},async popErrorScope(){scopes--;return null;},createTexture:d=>{created++;return {d,createView:()=>({d}),destroy(){}};},createBuffer:({size})=>({size,destroy(){}}),createSampler:()=>({}),queue:{writeTexture(dst,data,layout,extent){writes.push({dst,data:Buffer.from(data),layout,extent});},writeBuffer(){},onSubmittedWorkDone:async()=>{}}};
+    const resources=new Resources(device),policy=new ResourcePolicy(resources,4),renderer={world:new World(),device,resources,resourcePolicy:policy},work=new CooperativeWork({renderer});
+    const prepared=await prepareEnvironmentHDRStream(stream(source),4,{maxSourceBytes:source.length,renderer,work});
+    assert.deepEqual(prepared.background,{width:4,height:3,bytes:48,status:'native'});assert.deepEqual(Buffer.concat(writes.map(w=>w.data)),pixels);assert.equal(writes[0].dst.texture.d.format,'rgba8uint');assert.equal(scopes,0);assert.equal(resources.bytes,48);assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.ok(!Object.hasOwn(prepared,'pixels'));
+    const environment=new EnvironmentManager(renderer);environment.usePreparedHDR(prepared);assert.equal(environment.skyView,prepared.skyView);environment.size=2;assert.equal(environment.skyView,prepared.skyView);environment.useProcedural();assert.equal(environment.skyView,environment.skyFallback);
+    releaseEnvironmentSky(renderer,prepared);await resources.waitForRetirements();assert.equal(prepared.skyView,null);assert.ok(!resources.live.has(writes[0].dst.texture));
+    const baseline=resources.bytes;policy.plan.trackedTarget=baseline;const before=created;
+    const fallback=await prepareEnvironmentHDRStream(stream(source),4,{maxSourceBytes:source.length,renderer});assert.equal(fallback.background.status,'tracked-budget');assert.equal(fallback.background.bytes,0);assert.equal(created,before);assert.deepEqual(fallback.cube,prepared.cube);
+    device.limits.maxTextureDimension2D=2;const limited=await prepareEnvironmentHDRStream(stream(source),4,{maxSourceBytes:source.length,renderer});assert.equal(limited.background.status,'device-limit');assert.equal(created,before);
+    device.limits.maxTextureDimension2D=8192;policy.plan.trackedTarget=256*1048576;
+    await assert.rejects(prepareEnvironmentHDRStream(stream(source.subarray(0,-1)),4,{maxSourceBytes:source.length,renderer,work}),/Truncated HDR/);await resources.waitForRetirements();assert.equal(resources.bytes,baseline);assert.equal(policy.pendingImportBytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(scopes,0);
+    resources.dispose();
+});

@@ -53,11 +53,20 @@ export function createGLBInstances(engine, source, shared){
  }
  let metadata=Object.freeze(animations.map(a=>Object.freeze({name:a.name,duration:a.duration,sourceIndex:a.sourceIndex})));
  const resolve=clip=>{const index=typeof clip==='string'?animations.findIndex(a=>a.name===clip):clip;if(!Number.isInteger(index)||!animations[index]||typeof clip==='string'&&animations.filter(a=>a.name===clip).length!==1)throw Error('Unknown or ambiguous GLB clip: '+clip);return index;};
- const retargetCache=new WeakMap();
+ let retargetCache=new WeakMap();
  const morphMetadata=Object.freeze([...morphInfo].map(([node,m])=>Object.freeze({node,name:m.name,targets:m.names})));
  let materialList=Object.freeze([...materials.values()]);const warningList=Object.freeze([...new Set(warnings)]),compat=Object.freeze({...compatibility});
  const staticMeshes=[...meshCache.values()];const roots=new Set();let disposed=false;
- function dispose(){if(disposed)return;disposed=true;releaseGLBResources(r,skinAssets.values(),ownedMaterials??materialList,staticMeshes,textureOwner,bakeOwner);}
+ function dispose(){
+  if(disposed)return;disposed=true;
+  try{releaseGLBResources(r,skinAssets.values(),ownedMaterials??materialList,staticMeshes,textureOwner,bakeOwner);}
+  finally{
+   // No live instance can use the import blueprint now. Public metadata and
+   // mesh/material lists keep their existing post-destroy contract.
+   nodes.length=0;needed.clear();jointPlans.clear();actorIds.clear();morphInfo.clear();
+   rigs.clear();morphNodes.clear();meshCache.clear();skinAssets.clear();materials.clear();retargetCache=null;
+  }
+ }
  function instance(root,actors,morphStates,skinMeshes){const streams=[];try{const visit=e=>{if(e._streamAsset){const {asset,config}=e._streamAsset;streams.push(engine.staticStreaming.register(e,asset,config));}for(const c of e.children)visit(c);};visit(root);}catch(error){for(const s of streams)engine.staticStreaming.unregister(s);throw error;}roots.add(root);let controller=null;const meshes=[...staticMeshes,...skinMeshes];
   function alive(){if(root.destroyed)throw Error('GLB instance destroyed');}
   function stateFor(node){alive();const state=morphStates.get(node);if(!state)throw Error('GLB morph node inválido');return state;}

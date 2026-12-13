@@ -32,6 +32,8 @@ const DOWNGRADE_COOLDOWN_MS=3000;
 const UPGRADE_COOLDOWN_MS=8000;
 const MIN_TARGET_FPS=15;
 const MAX_TARGET_FPS=240;
+// The feedback controller has its own supported target interval, independent of Clock.
+export const adaptiveTargetFPS=fps=>Math.min(MAX_TARGET_FPS,Math.max(MIN_TARGET_FPS,fps||DEFAULT_PRESENTATION_FPS));
 const FALLBACK_MAX_FRAME_MS=250;
 const FALLBACK_CPU_HEADROOM_RATIO=.65;
 const FALLBACK_MIN_SAMPLES=4;

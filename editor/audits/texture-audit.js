@@ -7,6 +7,8 @@ import {rgbaMipChain} from '../../src/gpu/textures.js';
 import {memoryTrace,inventorySignature} from '../memory-trace.js';
 import {nativeMipFixture} from './native-mip-fixture.js';
 import {resourcePlan} from '../../src/gpu/resource-policy.js';
+import {Resources} from '../../src/gpu/resources.js';
+import {EnvironmentManager,prepareEnvironmentHDRStream,releaseEnvironmentSky} from '../../src/renderer/environment.js';
 
 // Readback belongs to audits only; padding is not part of the image.
 const MAX_IMPORT_RAF_GAP_MS=100;
@@ -71,7 +73,13 @@ async function auditBC7(engine,canvas){
             tm.setMip(disk,1);await r.resources.waitForRetirements();
             if(await tm.setMipAsync(disk,0)!==0||maxDelta(await sampleBC7(r,disk),pixels)!==error)throw Error('BC7 ranged cache restore failed');
             await r.resources.waitForRetirements();
-            results.push({passed:true,colorSpace:options.colorSpace,normal:!!options.normal,maxError:error,cacheError,bytes:disk.bytes,cacheHit:true,rangeCache:{passed:true,retainedBytes:disk.source.levels.reduce((n,l)=>n+(l.data?.byteLength??0),0),restored:true}});
+            const diskBytes=disk.bytes;tm.releaseOwner(owner);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();
+            const memory=await loadRasterTexture(r,bytes,'image/png',{...options,owner},work);
+            const retainedBytes=memory.source.levels.reduce((n,l)=>n+(l.data?.byteLength??0),0);
+            if(memory.source.disk||retainedBytes!==diskBytes||maxDelta(await sampleBC7(r,memory),pixels)!==error)throw Error('BC7 no-store source mismatch');
+            tm.setMip(memory,1);tm.setMip(memory,0);
+            if(maxDelta(await sampleBC7(r,memory),pixels)!==error)throw Error('BC7 no-store restore failed');
+            results.push({passed:true,colorSpace:options.colorSpace,normal:!!options.normal,maxError:error,cacheError,bytes:diskBytes,cacheHit:true,rangeCache:{passed:true,retainedBytes:0,restored:true},memoryBacking:{passed:true,retainedBytes,restored:true}});
         }finally{tm.releaseOwner(owner);work.releaseInput();work.releaseDecoded();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}
     }
     return {passed:true,scope:'8x8 uniform blocks, hardware BC7 sampling and in-memory KTX2 reload; not full-image quality certification',results};
@@ -95,6 +103,8 @@ async function auditBC7Bands(engine,canvas){
                 // Reference retains a small fixture only, outside the production cache path.
                 reference=await tm.compressedRasterAsync(w,h,bytes,'image/png',decodeGLBImage,{...options,owner,cache:{write:async(_,data)=>{stored=data;}}},work);
                 tm.releaseOwner(owner);await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();reference=null;
+                const fullStaging=work.textureTransfers.bc7RawStagingPeakBytes;
+                work.textureTransfers.bc7RawStagingPeakBytes=0;
                 const disk=await loadRasterTexture(r,bytes,'image/png',{...options,owner,cache:cache.cache(results.length)},work);
                 const source=disk.source;let compared=0,residentCompared=0;
                 if(!source.disk||source.levels.some(l=>l.data)||source.disk.totalBytes!==stored.byteLength)throw Error('BC7 band cache ownership mismatch');
@@ -123,7 +133,11 @@ async function auditBC7Bands(engine,canvas){
                     }finally{try{await device.queue.onSubmittedWorkDone();}finally{r.resources.release(staging);}}
                 }
                 if(compared!==disk.bytes||residentCompared!==disk.bytes||disk.baseMip!==0)throw Error('BC7 band comparison incomplete');
-                results.push({passed:true,...options,dimensions:[w,h],comparedBytes:compared,residentComparedBytes:residentCompared,levels:source.levels.length,bitExact:true,stages:work.report().stages});
+                const transfers=work.report().textureTransfers;
+                // The streamed disk path reports its direct and CPU fallback transfers.
+                if(transfers.bc7RollingJobs!==1||transfers.bc7RegionalJobs!==1||!(transfers.bc7RasterStripes>1)||!(transfers.bc7RawStagingPeakBytes<fullStaging))throw Error('BC7 rolling staging was not exercised');
+                if(!(transfers.bc7GPUCopyBytes>0&&transfers.bc7CPUUploadBytes>0)||transfers.bc7GPUCopyBytes+transfers.bc7CPUUploadBytes!==disk.bytes)throw Error('BC7 direct/fallback transfer accounting mismatch');
+                results.push({passed:true,...options,gpuCopyBytes:transfers.bc7GPUCopyBytes,cpuUploadBytes:transfers.bc7CPUUploadBytes,dimensions:[w,h],comparedBytes:compared,residentComparedBytes:residentCompared,levels:source.levels.length,bitExact:true,fullStagingBytes:fullStaging,regionalStagingBytes:transfers.bc7RawStagingPeakBytes,rasterStripes:transfers.bc7RasterStripes,stages:work.report().stages});
             }finally{tm.releaseOwner(owner);work.releaseInput();work.releaseDecoded();await r.device.queue.onSubmittedWorkDone();await r.resources.waitForRetirements();}
         }
         if(r.resources.bytes!==baseline)throw Error('BC7 band audit leaked resources');
@@ -148,6 +162,135 @@ async function canvasDiagnostic(canvas,w,h,pixels){
         if(decoded.width!==w||decoded.height!==h)throw Error('Canvas diagnostic dimensions changed');
         return {readback,decoded:pixelDifference(decoded.data,pixels,w),decoder:decoded.decoder};
     }catch(error){return {error:String(error.message??error)};}
+}
+// Verify native BC6H sampling (or full-resolution RGBE fallback) and all cube
+// mip levels, including the 2x2 and 1x1 padded blocks, on the operator's GPU.
+async function auditHDRCompression(engine){
+    const device=engine.renderer.device,resources=new Resources(device),renderer={device,resources,world:engine.world};
+    const bc=device.features.has('texture-compression-bc'),width=8,height=4;
+    const header=new TextEncoder().encode('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4 +X 8\n'),source=new Uint8Array(header.length+width*height*4);source.set(header);
+    for(let i=header.length;i<source.length;i+=4)source.set([128,64,32,131],i);
+    let prepared,validation,oom,readback,output,report;
+    device.pushErrorScope('out-of-memory');device.pushErrorScope('validation');
+    try{
+        prepared=await prepareEnvironmentHDRStream(new Blob([source]).stream(),32,{maxSourceBytes:source.length,renderer});
+        const env=new EnvironmentManager(renderer);env.usePreparedHDR(prepared);env.enabled=true;env.prepare();
+        const skyFormat=prepared.sky.format,cubeFormat=env.texture.format,expectedFormat=bc?'bc6h-rgb-ufloat':'rgba8uint';
+        if(skyFormat!==expectedFormat||cubeFormat!==(bc?'bc6h-rgb-ufloat':'rgba16float'))throw Error('HDR texture format mismatch');
+        const size=(1+env.levels*6)*16;
+        output=resources.buffer('HDR compression audit output',size,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC);
+        readback=resources.buffer('HDR compression audit readback',size,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+        const sourceType=bc?'f32':'u32',skyValue=bc?'textureSampleLevel(panorama,smp,vec2f(.5,.5),0.0).rgb':'vec3f(textureLoad(panorama,vec2i(4,2),0).rgb)*exp2(f32(textureLoad(panorama,vec2i(4,2),0).a)-136.0)';
+        const module=device.createShaderModule({code:`@group(0) @binding(0) var panorama:texture_2d<${sourceType}>;
+            @group(0) @binding(1) var cube:texture_cube_array<f32>;
+            @group(0) @binding(2) var smp:sampler;
+            @group(0) @binding(3) var<storage,read_write> samples:array<vec4f>;
+            @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id:vec3u){
+                let i=id.x;if(i==0u){samples[0]=vec4f(${skyValue},1.0);return;}
+                let j=i-1u;let dirs=array<vec3f,6>(vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,1,0),vec3f(0,-1,0),vec3f(0,0,1),vec3f(0,0,-1));
+                samples[i]=textureSampleLevel(cube,smp,dirs[j%6u],0,f32(j/6u));}`});
+        const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}}),group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:prepared.skyView},{binding:1,resource:env.view},{binding:2,resource:env.sampler},{binding:3,resource:{buffer:output}}]});
+        const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.dispatchWorkgroups(1+env.levels*6);pass.end();encoder.copyBufferToBuffer(output,0,readback,0,size);device.queue.submit([encoder.finish()]);
+        // Close error scopes before waiting for mapAsync; a failed dispatch must not pass on zeroes.
+        validation=await device.popErrorScope();oom=await device.popErrorScope();if(validation||oom)throw Error((validation??oom).message);
+        await readback.mapAsync(GPUMapMode.READ);
+        let relativeError=0;
+        try{const values=new Float32Array(readback.getMappedRange());for(let i=0;i<values.length;i+=4)for(let c=0;c<3;c++){const expected=[4,2,1][c],value=values[i+c];if(!Number.isFinite(value))throw Error('Invalid HDR sample');relativeError=Math.max(relativeError,Math.abs(value-expected)/expected);}}finally{readback.unmap();}
+        const backgroundBytes=prepared.background.bytes,cubeBytes=env.bytes;
+        if(relativeError>.035||backgroundBytes!==(bc?32:128)||cubeBytes!==(bc?8352:65520))throw Error('HDR radiance or byte accounting mismatch');
+        env.enabled=false;env.backgroundOnly=true;env.prepare();if(env.residentSize!==1)throw Error('Unneeded HDR IBL GPU cube remained resident');
+        let reads=0;prepared.reopenSky=signal=>{reads++;return prepareEnvironmentHDRStream(new Blob([source]).stream(),32,{maxSourceBytes:source.length,renderer,signal,includeIBL:false});};
+        env.enabled=true;env.prepare();const originalCube=env.texture,originalSH=prepared.sh,originalSky=prepared.sky,beforeHide=resources.bytes;
+        env.background=false;env.prepare();await resources.waitForRetirements();
+        const afterHide=resources.bytes;
+        if(beforeHide-afterHide!==backgroundBytes||prepared.skyView||resources.live.has(originalSky)||env.texture!==originalCube)throw Error('HDR sky retirement changed IBL or leaked resources');
+        env.prepare();if(reads!==0)throw Error('Hidden HDR reread');
+        env.background=true;env.prepare();const reload=prepared.skyTask;env.prepare();if(prepared.skyTask!==reload)throw Error('Duplicate HDR reload');await reload;
+        if(reads!==1||!prepared.skyView||prepared.sky===originalSky||env.texture!==originalCube||prepared.sh!==originalSH||resources.bytes!==beforeHide)throw Error('HDR sky reload mismatch');
+        const profiles=prepared.compressedCubes;
+        const sharedTail=bc?[4,8,16].every(size=>profiles[size].at(-1)===profiles[32].at(-1)):null;
+        const uniqueBytes=bc?Array.from(new Set(Object.values(profiles).flatMap(levels=>levels.flatMap(level=>level.faces.map(face=>face.buffer))))).reduce((n,buffer)=>n+buffer.byteLength,0):env.iblCPUBytes;
+        if(bc&&(!sharedTail||uniqueBytes!==env.iblCPUBytes||uniqueBytes!==11520))throw Error('HDR IBL duplicate tail or accounting mismatch');
+        const residency={passed:true,backgroundReleasedBytes:beforeHide-afterHide,backgroundRestoredBytes:resources.bytes-afterHide,reopens:reads,iblPreserved:true};
+        const legacyIBLBytes=env.iblCPUBytes;
+        // Retain the preceding all-profile checks for one-shot data. Exercise
+        // the real reopenable path as well, without another lab action or gate.
+        const selectiveBake=[];
+        const reopen=async(profileSize,signal,includeSky=false)=>{
+            const work=new CooperativeWork({renderer,clock:engine.clock});
+            const result=await prepareEnvironmentHDRStream(new Blob([source]).stream(),32,{maxSourceBytes:source.length,renderer,work,signal,includeSky,profileSize});
+            const rows=work.stages['HDR GGX prefilter row'].calls-1;
+            if(rows!==6*(2*profileSize-1)||work.decodedReserved||work.inputReserved){releaseEnvironmentSky(renderer,result);throw Error('HDR selective bake rows or temporary reservations mismatch');}
+            selectiveBake.push({profileSize,rows,peakDecodedReserved:work.peakDecodedReserved,prefilterMs:work.stages['HDR GGX prefilter row'].totalMs});
+            return result;
+        };
+        const next=await reopen(32,undefined,true);let iblReads=0;
+        next.reopenIBL=(profile,signal)=>{iblReads++;return reopen(profile,signal);};
+        next.reopenSky=signal=>prepareEnvironmentHDRStream(new Blob([source]).stream(),32,{maxSourceBytes:source.length,renderer,signal,includeIBL:false});
+        const initialCPUBytes=next.iblCPUBytes??next.cube.reduce((n,l)=>n+l.faces.reduce((a,f)=>a+f.byteLength,0),0);
+        env.usePreparedHDR(next);prepared=next;env.prepare();await env.iblTask;await resources.waitForRetirements();
+        if(env.iblCPUBytes!==0||env.iblResidency.status!=='resident'||env.residentSize!==32)throw Error('Recoverable IBL retained CPU derivatives');
+        let switchedError=0;
+        for(const profile of [16,32]){
+            const old=env.texture;env.size=profile;env.prepare();const pending=env.iblTask;env.prepare();
+            if(!pending||env.iblTask!==pending||env.texture!==old)throw Error('IBL quality transition replaced the active cube early or duplicated IO');
+            await pending;if(env.texture!==old||env.iblResidency.status!=='ready')throw Error('IBL quality preparation failed');
+            env.prepare();const upload=env.iblTask;
+            if(!upload||env.texture!==old||!resources.live.has(old)||env.iblResidency.status!=='uploading')throw Error('IBL published before GPU validation');
+            await upload;
+            device.pushErrorScope('out-of-memory');device.pushErrorScope('validation');
+            let switchErrors;
+            try{
+                env.prepare();
+                if(env.residentSize!==profile||env.iblCPUBytes!==0||env.iblResidency.status!=='resident'||env.texture===old)throw Error('IBL profile residency mismatch');
+                const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:prepared.skyView},{binding:1,resource:env.view},{binding:2,resource:env.sampler},{binding:3,resource:{buffer:output}}]});
+                const command=device.createCommandEncoder(),compute=command.beginComputePass();compute.setPipeline(pipeline);compute.setBindGroup(0,bind);compute.dispatchWorkgroups(1+env.levels*6);compute.end();command.copyBufferToBuffer(output,0,readback,0,(1+env.levels*6)*16);device.queue.submit([command.finish()]);
+            }finally{switchErrors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);}
+            if(switchErrors.some(Boolean))throw Error(switchErrors.find(Boolean).message);
+            await readback.mapAsync(GPUMapMode.READ);
+            try{const values=new Float32Array(readback.getMappedRange());for(let i=0;i<(1+env.levels*6)*4;i+=4)for(let c=0;c<3;c++){const expected=[4,2,1][c],value=values[i+c];if(!Number.isFinite(value))throw Error('Invalid switched HDR sample');switchedError=Math.max(switchedError,Math.abs(value-expected)/expected);}}finally{readback.unmap();}
+            await resources.waitForRetirements();if(resources.live.has(old)||switchedError>.035)throw Error('IBL profile parity or retirement failed');
+            env.prepare();
+        }
+        if(iblReads!==2)throw Error('Unexpected IBL reads during profile changes');
+        env.enabled=false;env.backgroundOnly=true;env.prepare();await resources.waitForRetirements();env.prepare();
+        if(env.residentSize!==1||env.iblCPUBytes!==0||iblReads!==2)throw Error('Inactive IBL was not released');
+        env.enabled=true;env.prepare();await env.iblTask;env.prepare();await env.iblTask;await resources.waitForRetirements();
+        if(env.residentSize!==32||env.iblCPUBytes!==0||iblReads!==3)throw Error('IBL activation did not restore the requested cube');
+        // Both consumers request the same source in one prepare call. Keep this
+        // within the existing physical HDR audit and check the native result.
+        let combinedReads=0,skyOnlyReads=0;
+        next.reopenCombined=(profile,signal)=>{combinedReads++;return reopen(profile,signal,true);};
+        next.reopenSky=signal=>{skyOnlyReads++;return prepareEnvironmentHDRStream(new Blob([source]).stream(),32,{maxSourceBytes:source.length,renderer,signal,includeIBL:false});};
+        env.background=false;env.prepare();await resources.waitForRetirements();
+        const oldCube=env.texture;env.background=true;env.size=16;env.prepare();const combinedTask=env.iblTask;
+        if(!combinedTask||combinedTask!==next.skyTask||env.texture!==oldCube)throw Error('Combined HDR request did not share the existing task');
+        await combinedTask;
+        env.prepare();const combinedUpload=env.iblTask;
+        if(!combinedUpload||env.texture!==oldCube||!resources.live.has(oldCube)||env.iblResidency.status!=='uploading')throw Error('Combined HDR published before GPU validation');
+        await combinedUpload;
+        device.pushErrorScope('out-of-memory');device.pushErrorScope('validation');
+        let combinedErrors;
+        try{
+            env.prepare();
+            if(env.iblResidency.status!=='resident'||env.texture===oldCube||combinedReads!==1||skyOnlyReads!==0||iblReads!==3||!next.skyView||next.background.bytes!==backgroundBytes||env.residentSize!==16||env.iblCPUBytes!==0)throw Error('Combined HDR residency mismatch');
+            const combinedBind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:next.skyView},{binding:1,resource:env.view},{binding:2,resource:env.sampler},{binding:3,resource:{buffer:output}}]});
+            const combinedCommand=device.createCommandEncoder(),combinedCompute=combinedCommand.beginComputePass();combinedCompute.setPipeline(pipeline);combinedCompute.setBindGroup(0,combinedBind);combinedCompute.dispatchWorkgroups(1+env.levels*6);combinedCompute.end();combinedCommand.copyBufferToBuffer(output,0,readback,0,(1+env.levels*6)*16);device.queue.submit([combinedCommand.finish()]);
+        }finally{combinedErrors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);}
+        if(combinedErrors.some(Boolean))throw Error(combinedErrors.find(Boolean).message);
+        await resources.waitForRetirements();if(resources.live.has(oldCube))throw Error('Combined HDR retirement mismatch');
+        env.prepare();if(combinedReads!==1||skyOnlyReads!==0||iblReads!==3)throw Error('Combined HDR idle reread');
+        await readback.mapAsync(GPUMapMode.READ);let combinedError=0;
+        try{const values=new Float32Array(readback.getMappedRange());for(let i=0;i<(1+env.levels*6)*4;i+=4)for(let c=0;c<3;c++){const expected=[4,2,1][c],value=values[i+c];if(!Number.isFinite(value))throw Error('Invalid combined HDR sample');combinedError=Math.max(combinedError,Math.abs(value-expected)/expected);}}finally{readback.unmap();}
+        if(combinedError>.035)throw Error('Combined HDR radiance mismatch');
+        const combinedReopen={passed:true,combinedReads,skyOnlyReads,iblOnlyReads:0,retainedCPUBytes:env.iblCPUBytes,profileSize:16,channels:3,facesAndMips:env.levels*6,relativeError:combinedError,retirementVerified:true};
+        report={passed:true,status:'measured',scope:'GPU native sampling, constant linear RGB HDR; six faces at every mip, no file writes',bc6h:bc,dimensions:[width,height],skyFormat,cubeFormat,backgroundBytes,cubeBytes,iblCPUBytes:legacyIBLBytes,iblProfileStorage:{sharedTail,uniqueBytes},relativeError,facesAndMips:36,residency,iblOnDemand:{passed:true,initialCPUBytes,retainedCPUBytes:env.iblCPUBytes,profiles:[32,16,32],reopens:iblReads,relativeError:switchedError,retirementVerified:true,transactionalPublication:true,selectiveBake,combinedReopen}};
+    }finally{
+        if(validation===undefined)validation=await device.popErrorScope();if(oom===undefined)oom=await device.popErrorScope();
+        await device.queue.onSubmittedWorkDone();if(prepared)releaseEnvironmentSky(renderer,prepared);await resources.waitForRetirements();resources.dispose();
+    }
+    if(validation||oom)throw Error((validation??oom).message);
+    return {...report,released:resources.bytes===0};
 }
 export async function auditNativeTextures(engine){
     const r=engine.renderer,tm=r.textureManager,before=tm.report(),resourcesBefore=r.resources.bytes,results=[];
@@ -195,11 +338,11 @@ export async function auditNativeTextures(engine){
         }
         // A failed mip fixture must not suppress the independent BC7 checks.
         const run=async fn=>{try{return await fn(engine,canvas);}catch(error){return {passed:false,error:String(error.message??error)};}};
-        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands);
+        const compression=await run(auditBC7),regionalCompression=await run(auditBC7Bands),hdrCompression=await run(auditHDRCompression);
         const after=tm.report(),released=after.sourceBytes===before.sourceBytes&&after.residentBytes===before.residentBytes&&r.resources.bytes===resourcesBefore;
         const accepted=x=>x.passed===true||x.status==='unsupported';
-        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression);
-        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
+        const passed=released&&results.every(x=>x.passed)&&accepted(compression)&&accepted(regionalCompression)&&hdrCompression.passed===true&&hdrCompression.released===true;
+        return {passed,scope:'independent RGBA8 PNG, native WGSL readback, exact decode/base/restoration; generated mip tolerance <= 2 codes; Canvas diagnostic separate',results,compression,regionalCompression,hdrCompression,released,...(!released?{error:'Native texture audit leaked resources'}:!passed?{error:'Native texture audit failed; see individual cases'}:{}),deviceLimit:r.device.limits.maxTextureDimension2D,adapterLimit:engine.adapter?.limits?.maxTextureDimension2D??null};
     }finally{canvas.width=0;canvas.height=0;}
 }
 
@@ -210,6 +353,7 @@ async function temporaryTextureCache(){
     const root=await navigator.storage.getDirectory(),name='xactora-bc7-audit-'+crypto.randomUUID(),dir=await root.getDirectoryHandle(name,{create:true});
     const versions=new Map();let writes=0,hits=0;
     return {cache:index=>({
+        positionalWrites:true,
         async readRange(key,signal,{offset,length,maxBytes,version,verification,scratch}){
             signal.throwIfAborted();const filename=index+'-'+key+'.ktx2';let file;
             try{file=await (await dir.getFileHandle(filename)).getFile();}catch(error){if(error.name==='NotFoundError')return null;throw error;}
@@ -283,7 +427,8 @@ export async function auditNativeTextureGLB(engine,file){
         if(!textures.length||report.residentBytes>profile.textureBudget||budget.overTrackedTarget||policy.pendingDecodedBytes||policy.pendingImportBytes)throw Error('GLB texture admission/ownership mismatch');
         const geometryPacking=model.meshes.map(m=>({vertexCount:m.vertexCount,stride:m.vertexStride??32,vertexBytes:m.vertex.size,indexBytes:m.index.size,fullVertexBytes:m.vertexCount*32,savedBytes:m.vertexCount*32-m.vertex.size}));
         if(referenceFixture&&!geometryPacking.some(m=>m.vertexCount===530808&&m.stride===24&&m.savedBytes===4246464))throw Error('Krampus compact geometry mismatch');
-        const transfers=model.importPerformance.textureTransfers;
+        const {input,geometryPreparation,textureTransfers:transfers}=model.importPerformance;
+        if(input.mode==='blob-ranges'&&(input.sourceReleasedBytes!==0||geometryPreparation.copiedBytes!==0||(typeof Worker==='function'&&geometryPreparation.rangeReadBytes!==geometryPreparation.sourceBytes)))throw Error('GLB local range ownership mismatch');
         if(transfers.rgbaMaxWriteBytes>RGBA_BAND_BYTES||transfers.rasterScratchBytes>RGBA_BAND_BYTES)throw Error('RGBA transfer exceeded bounded scratch');
         const triangles=model.meshes.reduce((n,m)=>n+m.indexCount/3,0);
         if(referenceFixture&&triangles!==800000)throw Error('Krampus triangle count differs from reference');

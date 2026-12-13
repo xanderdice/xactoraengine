@@ -1,3 +1,4 @@
+import {adaptiveTargetFPS} from '../src/renderer/adaptive-quality.js';
 import {runtimeSettingsSchema} from '../src/assets/project-settings.js';
 import {qualityProfiles} from '../src/gpu/resource-policy.js';
 import {sceneSettings,applySceneSettings} from '../src/core/scene-settings.js';
@@ -23,7 +24,7 @@ import { labelControl, selectControl } from './fields.js';
 import { memoryTrace } from './memory-trace.js';
 import { auditAudio } from './audits/audio-smoke.js';
 import { previewAsset3D, previewCanvas, PREVIEW_SIZE, PreviewQueue } from './preview.js';
-import { defaults, normalizePreferences, readPreferences, writePreferences } from './preferences.js';
+import {defaults, normalizePreferences, readPreferences, writePreferences,runtimeChoices} from './preferences.js';
 import { viewAngles, flyAxes, flyDelta, panelWidth, bindFloatingDrag } from './navigation.js';
 const $=id=>document.getElementById(id), canvas=$('sceneCanvas');
 // The editor owns context menus, including while WebGPU is unavailable.
@@ -284,7 +285,7 @@ async function adoptProject(result){
     const resources=oldProject?.path===result.path?previous:new ProjectResources(engine,builtinAssets,(id,maxBytes=ASSET_LIMIT,signal,{streamHDR=false}={})=>project.request('assetRead',{project:result.path,id,maxBytes:Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),...(streamHDR?{streamHDR:true}:{})},signal),(id,signal)=>project.request('modelLinks',{project:result.path,id},signal),{textureCache:(id,slot)=>({
         readRange:async(key,signal,{maxBytes,verification,scratch,...range})=>{const data=await project.request('textureCacheRead',{project:result.path,id,slot,key,maxBytes,range,scratch},signal);if(range.offset===0&&range.version===undefined)console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:data.bytes?(verification?'verified':'hit'):'miss',bytes:data.totalBytes??0,range:true}));return data.bytes?data:null;},
         write:async(key,bytes,signal)=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file:new Blob([bytes])},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:bytes.byteLength}));return resultData;},
-        ...(typeof navigator.storage?.getDirectory==='function'?{openWriter:(key,signal,size)=>openProjectKTXWriter(signal,size,async file=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:file.size,incremental:true}));return resultData;})}:{}),
+        ...(typeof navigator.storage?.getDirectory==='function'?{positionalWrites:true,openWriter:(key,signal,size)=>openProjectKTXWriter(signal,size,async file=>{const resultData=await project.request('textureCacheWrite',{project:result.path,id,slot,key,file},signal);console.info('Editor texture cache JSON '+JSON.stringify({id,slot,key,status:'written',bytes:file.size,incremental:true}));return resultData;})}:{}),
         ...(slot==='image'?{preparePages:(maxDecodedBytes,signal)=>project.request('texturePagePrepare',{project:result.path,id,maxDecodedBytes},signal)}:{})
     })});
     const document=result.document,retained=new Set(resources.loaded.keys());
@@ -1023,10 +1024,10 @@ function refreshInspector(){
         if(path.join('.')==='environment.background.type'&&value==='procedural')group.asset='';
         try{
         const validated=sceneSettings(next);
-        if(validated.environment.background.asset)await withProject(()=>projectResources.load(validated.environment.background.asset));
+        if(validated.environment.background.asset)await withProject(()=>projectResources.load(validated.environment.background.asset,{includeSky:validated.environment.background.type==='hdr',lighting:validated.environment.lighting}));
         const before=capture();session.settings=applySceneSettings(engine,validated,session.assets);record(before);historyButtons();
         }finally{refreshInspector();}
-    }),()=>project.call('hdrAssets'));return;}
+    }),()=>project.call('hdrAssets'),session.assets.get(session.settings.environment.background.asset)?.background);return;}
     if(selectedScene){transformInputs.length=0;const entry=selectedScene,form=$('inspector');renderAssetInspector(form,{id:entry.name,kind:'Escena',disk:!!project.current,bytes:entry.bytes??0,properties:{'Escena activa':entry.active?'✓':'—','Archivo de escena':project.current?'scenes/'+entry.name:undefined,'Modificado':entry.modified}});const button=document.createElement('button');button.type='button';button.dataset.icon='scene';button.textContent=t('Abrir escena');button.disabled=entry.active;button.onclick=action(()=>openSceneEntry(entry));form.append(button);return;}
     const form=$('inspector'),targets=selection;
     renderInspector(form,selected,{assets:session.assets,renderer:engine.renderer,change:action((fn,transformOnly)=>edit(fn,transformOnly,targets)),playback:action(fn=>{requireEditable(targets);fn();refreshInspector();}),onCameraChange:()=>{if(engine.camera!==viewCamera)editorView();},transformInputs,selection,clipboard:componentClipboard?.path===project.current?.path?componentClipboard:null,copyComponent:action(copyComponent),pasteComponent:action(pasteComponent),resetProperty:(wrap,input,run)=>bindPropertyReset(wrap,input,run,()=>editBlocked(targets)),cursor:session.cursor,cursorVisible:preferences.cursorVisible,cursorVisibilityEnabled:preferences.icons,onCursorVisibility:action(v=>applyPreferences({...preferences,cursorVisible:v})),inspectReference:action(inspectRenderReference),chooseModel:project.current?e=>openAssetPicker(e,null,'model'):null,chooseMesh:project.current?(e,id)=>openAssetPicker(e,id,'mesh'):null,chooseMaterial:project.current?openAssetPicker:null,chooseAudio:project.current?(e,id)=>openAssetPicker(e,id,'audio'):null,chooseScript:project.current?(e,id,index)=>openAssetPicker(e,id,'script',false,index):null,chooseActant:(e,id)=>openAssetPicker(e,id,'actant'),audioPlayback:action(async(e,command)=>{requireEditable([e]);if(command==='stop')engine.audio.stop(e);else await withProject(()=>projectResources.playAudio(e));})});
@@ -1175,6 +1176,7 @@ async function switchLayer(next){
         for(const actant of engine.audio.active?.keys()??[])engine.audio.stop(actant);
     }
     layer=next;
+    document.documentElement.classList.toggle('viewport-expanded',layer==='viewport'&&$('viewport').classList.contains('expanded'));
     for(const name of ['viewport','scripteditor','settings']){
         const root=$(name);root.hidden=root.inert=name!==layer;
     }
@@ -1204,7 +1206,7 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
     if(engine.clock.fps!==preferences.viewportFPS)engine.setFPS(preferences.viewportFPS);
     const viewportResolution=preferences.gameResolution==='auto'?null:preferences.gameResolution.split('x').map(Number);engine.renderer.setCanvasResolution(...(viewportResolution??[null,null]));
     engine.renderer.setResolutionScale(preferences.viewportScale);
-    if(profileChanged||['viewportFPS','viewportAdaptive','viewportAdaptResolution','viewportAdaptShadows','viewportAdaptLOD','viewportAdaptPost','viewportMinScale','viewportScale'].some(k=>previous[k]!==preferences[k])||!persist)engine.quality.configure({enabled:preferences.viewportAdaptive&&preferences.gameQuality==='auto',targetFPS:preferences.viewportFPS||runtimeSettingsSchema.runtime.fps.value,adaptResolution:preferences.viewportAdaptResolution,adaptShadows:preferences.viewportAdaptShadows,adaptLOD:preferences.viewportAdaptLOD,adaptPost:preferences.viewportAdaptPost,minResolutionScale:Math.min(preferences.viewportMinScale,preferences.viewportScale),lightStart:engine.quality.policy.level>=3});
+    if(profileChanged||['viewportFPS','viewportAdaptive','viewportAdaptResolution','viewportAdaptShadows','viewportAdaptLOD','viewportAdaptPost','viewportMinScale','viewportScale'].some(k=>previous[k]!==preferences[k])||!persist)engine.quality.configure({enabled:preferences.viewportAdaptive&&preferences.gameQuality==='auto',targetFPS:adaptiveTargetFPS(preferences.viewportFPS),adaptResolution:preferences.viewportAdaptResolution,adaptShadows:preferences.viewportAdaptShadows,adaptLOD:preferences.viewportAdaptLOD,adaptPost:preferences.viewportAdaptPost,minResolutionScale:Math.min(preferences.viewportMinScale,preferences.viewportScale),lightStart:engine.quality.policy.level>=3});
     document.documentElement.dataset.theme=preferences.theme;
     document.documentElement.dataset.fontScale=preferences.fontScale;
     for(const key of ['grid','icons','snap']) {
@@ -1219,7 +1221,7 @@ function applyPreferences(next, {persist=true, resetSpeed=false}={}) {
     $('toggleStats').setAttribute('aria-pressed',String(preferences.stats));
     for(const [key,value] of Object.entries(preferences)) {
         const input=$('preferences').elements.namedItem(key);
-        if(input.type==='checkbox')input.checked=value;else input.value=value;
+        if(input.type==='checkbox')input.checked=value;else {if(input.tagName==='SELECT'&&['viewportFPS','gameResolution'].includes(key)){for(const option of [...input.options])if(option.dataset.custom)option.remove();if(![...input.options].some(o=>o.value===String(value))){const option=new Option(String(value),String(value));option.dataset.custom='true';input.add(option);}}input.value=value;}
     }
     $('preferences').elements.namedItem('cursorVisible').disabled=!preferences.icons;
     if(persist&&!writePreferences(storage,preferences))reportError(Error(t('No se pudo guardar la sesión en LocalStorage.')));
@@ -1228,7 +1230,7 @@ function bindPreferences(){
     const form=$('preferences');
     const {runtime,quality}=runtimeSettingsSchema,exportFields=$('exportForm').elements;
     for(const [select,descriptor] of [[form.elements.gameQuality,quality.quality],[exportFields.quality,quality.quality],[form.elements.viewportFPS,runtime.fps],[exportFields.fps,runtime.fps],[form.elements.gameResolution,quality.resolution],[exportFields.resolution,quality.resolution]]){
-        select.replaceChildren(...descriptor.options.map(value=>{
+        select.replaceChildren(...(descriptor.options??runtimeChoices[descriptor===runtime.fps?'fps':'resolution']).map(value=>{
             const free=value===0||value==='auto'&&descriptor===quality.resolution;
             const option=new Option(free?t('Libre'):String(value).replace('x',' × '),String(value));
             if(free)option.dataset.i18n='Libre';return option;
@@ -1330,7 +1332,7 @@ function bindGameExport(){
         for(const entry of scenes){
             for(const select of [fields.startScene,fields.scenes]){const option=document.createElement('option');option.value=option.textContent=entry.name;option.selected=select===fields.scenes||entry.name===project.current.info.startScene;select.append(option);}
         }
-        fields.startScene.value=project.current.info.startScene;const resolution=project.current.info.gameSettings.resolution?.join('x')??'auto';for(const option of [...fields.resolution.options])if(option.dataset.custom)option.remove();if(![...fields.resolution.options].some(option=>option.value===resolution)){const option=new Option(resolution.replace('x',' × '),resolution);option.dataset.custom='true';fields.resolution.add(option);}fields.resolution.value=resolution;fields.quality.value=project.current.info.gameSettings.quality;fields.fps.value=String(project.current.info.gameSettings.fps);for(const field of [fields.quality,fields.fps,fields.resolution])field.disabled=true;
+        fields.startScene.value=project.current.info.startScene;const resolution=project.current.info.gameSettings.resolution?.join('x')??'auto';for(const option of [...fields.resolution.options])if(option.dataset.custom)option.remove();if(![...fields.resolution.options].some(option=>option.value===resolution)){const option=new Option(resolution.replace('x',' × '),resolution);option.dataset.custom='true';fields.resolution.add(option);}fields.resolution.value=resolution;fields.quality.value=project.current.info.gameSettings.quality;for(const option of [...fields.fps.options])if(option.dataset.custom)option.remove();const fps=String(project.current.info.gameSettings.fps);if(![...fields.fps.options].some(option=>option.value===fps)){const option=new Option(fps,fps);option.dataset.custom='true';fields.fps.add(option);}fields.fps.value=fps;for(const field of [fields.quality,fields.fps,fields.resolution])field.disabled=true;
         dialog.querySelector('.dialog-error').textContent='';dialog.showModal();
     });
     const selectedPrefabs=()=>[...selection];
@@ -1393,7 +1395,7 @@ function bindMenus(){
 function memoryReport(){
     return {...engine.memoryReport(),editor:{residentAssets:projectResources?.loaded.size??0,
         undoStates:undo.length,redoStates:redo.length,historyJSONChars:[...undo,...redo].reduce((n,state)=>n+state.json.length,0),
-        thumbnailEntries:assetBrowser.previews.size,pendingWrites:project.pendingWrites}};
+        thumbnailEntries:assetBrowser.previews.size,thumbnailRGBABytesEstimate:[...assetBrowser.previews.values()].reduce((n,c)=>n+(c?c.width*c.height*4:0),0),pendingWrites:project.pendingWrites}};
 }
 function renderCpuProfile(report){
     const panel=$('cpuProfileReport'),button=$('cpuProfileCapture'),profile=engine.renderer.cpuProfiler;panel.replaceChildren();
@@ -1452,7 +1454,7 @@ async function auditEditor(){
     finally{applyViewFilters();busy=false;}
 }
 function toggleExpand(){
-    cancelPointer();const expanded=$('viewport').classList.toggle('expanded');
+    cancelPointer();const expanded=$('viewport').classList.toggle('expanded');document.documentElement.classList.toggle('viewport-expanded',expanded&&layer==='viewport');
     for(const b of [$('expandView'),$('expandGameView')]){b.dataset.icon=expanded?'collapse':'expand';b.setAttribute('aria-pressed',String(expanded));b.title=t(expanded?'Restaurar viewport':'Expandir viewport');b.setAttribute('aria-label',b.title);}
 }
 // Disk import is explicit, sequential and independent of GPU resource creation.
@@ -1526,7 +1528,7 @@ function gameUI(){
     $('gameResume').disabled=$('gameStep').disabled=$('gameInspect').disabled=state!=='paused';
     $('gamePause').disabled=state!=='playing';
     $('gameStop').disabled=!active||state==='stopping';
-    $('viewport').dataset.game=state;
+    $('viewport').dataset.game=state;document.body.classList.toggle('game-active',active);
     $('gameState').textContent=active?t(gameStatus[state]):'';if(!active||entering)$('gameQualityStatus').textContent='';
     if(entering)$('gameStop').focus({preventScroll:true});
 }

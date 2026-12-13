@@ -22,7 +22,7 @@ export function inlineProperty(row,controls,{unset,disabled,reason,clear,label,c
     const initial=controls.map(control=>control.value);
     if(clear&&!disabled){
         const doc=row.ownerDocument,frame=doc.createElement('div');button=doc.createElement('button');
-        frame.className='inline-property';button.className='property-clear';button.type='button';button.textContent='×';button.hidden=unset||inherited;
+        frame.className=row.localName==='label'?'inline-property label-property':'inline-property';button.className='property-clear';button.type='button';button.textContent='×';button.hidden=unset||inherited;
         button.title=clearLabel+' · '+label;button.setAttribute('aria-label',button.title);
         // Resetting a draft must not commit it on blur before the clear action runs.
         button.onmousedown=event=>event.preventDefault();

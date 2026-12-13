@@ -1,4 +1,17 @@
 import {adaptTransferBand} from "../core/cooperative-work.js";
+// Scope a synchronous WebGPU operation, never an asynchronous job. Drain
+// both scopes even on a JS exception; the caller owns any staged resource.
+export async function checkedGPU(device,label,action){
+    device.pushErrorScope('out-of-memory');device.pushErrorScope('validation');
+    let result,failure,failed=false;
+    try{result=action();}catch(error){failure=error;failed=true;}
+    let errors;
+    try{errors=await Promise.all([device.popErrorScope(),device.popErrorScope()]);}
+    catch(error){if(failed)throw failure;throw error;}
+    if(failed)throw failure;
+    const error=errors.find(Boolean);if(error)throw Error(label+': '+error.message);
+    return result;
+}
 export class Resources {
     #retirementBatch;
     #retirements=new Set();
@@ -35,22 +48,36 @@ export class Resources {
         const bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength),stats=work.geometryPreparation;
         const initial=work.checkpoint(work.sliceMs>=work.budgetMs);if(initial)await initial;
         for(let offset=0;offset<bytes.length;){
-            const length=Math.min(band.bytes,bytes.length-offset),written=Math.ceil(length/4)*4;
-            work.run(stage,()=>{
-                if(length%4){const tail=new Uint8Array(written);tail.set(bytes.subarray(offset,offset+length));this.device.queue.writeBuffer(buffer,baseOffset+offset,tail);}
-                else this.device.queue.writeBuffer(buffer,baseOffset+offset,bytes,offset,length);
-            });
-            const ms=work.lastOperation.ms;stats.uploadWrites++;stats.uploadMaxWriteBytes=Math.max(stats.uploadMaxWriteBytes,written);stats.uploadMinWriteBytes=Math.min(stats.uploadMinWriteBytes||written,written);stats.uploadMaxWriteMs=Math.max(stats.uploadMaxWriteMs,ms);
-            const change=adaptTransferBand(band,ms,work.budgetMs,16*1024,256*1024);
-            if(change<0)stats.uploadReductions++;else if(change>0)stats.uploadGrowths++;
-            offset+=length;
+            // Scope only this synchronous burst. Pop before any cooperative
+            // yield; no fence is added to successful uploads.
+            await work.wait(stage+'Validation',()=>checkedGPU(this.device,stage,()=>{
+                do{
+                    const length=Math.min(band.bytes,bytes.length-offset),written=Math.ceil(length/4)*4;
+                    work.run(stage,()=>{
+                        if(length%4){const tail=new Uint8Array(written);tail.set(bytes.subarray(offset,offset+length));this.device.queue.writeBuffer(buffer,baseOffset+offset,tail);}
+                        else this.device.queue.writeBuffer(buffer,baseOffset+offset,bytes,offset,length);
+                    });
+                    const ms=work.lastOperation.ms;stats.uploadWrites++;stats.uploadMaxWriteBytes=Math.max(stats.uploadMaxWriteBytes,written);stats.uploadMinWriteBytes=Math.min(stats.uploadMinWriteBytes||written,written);stats.uploadMaxWriteMs=Math.max(stats.uploadMaxWriteMs,ms);
+                    const change=adaptTransferBand(band,ms,work.budgetMs,16*1024,256*1024);
+                    if(change<0)stats.uploadReductions++;else if(change>0)stats.uploadGrowths++;
+                    offset+=length;
+                }while(offset<bytes.length&&work.sliceMs<work.budgetMs);
+            }),false);
+            work.check();
             // Native calls cannot be preempted. Back off future writes and yield between bursts.
             const pending=work.checkpoint(work.sliceMs>=work.budgetMs);if(pending)await pending;
         }
         work.check();
     }
+    async allocateBufferAsync(label,size,usage,work,stage='bufferUpload'){
+        let buffer;
+        try{
+            await work.wait(stage+'Validation',()=>checkedGPU(this.device,stage,()=>{buffer=work.run(stage,()=>this.buffer(label,size,usage));}),false);
+            work.check();return buffer;
+        }catch(error){if(buffer)this.release(buffer);throw error;}
+    }
     async bufferAsync(label, data, usage, work, stage='bufferUpload') {
-        const buffer=work.run(stage,()=>this.buffer(label,data.byteLength,usage));
+        const buffer=await this.allocateBufferAsync(label,data.byteLength,usage,work,stage);
         try{
             await this.writeBufferAsync(buffer,0,data,work,stage);return buffer;
         }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{this.release(buffer);}throw error;}

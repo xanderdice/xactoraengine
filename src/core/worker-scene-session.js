@@ -1,4 +1,4 @@
-import {applySceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
+import {applySceneSettings,applyValidatedSceneSettings,sceneSettings,validateSceneSettingsAssets} from './scene-settings.js';
 import {SimulationWorker} from './simulation-worker.js';
 import {createWorkerScenePresentation} from './scene.js';
 import {validGuid} from './world.js';
@@ -17,7 +17,7 @@ export class WorkerSceneSession {
             client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:1/clock.step,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:physicsAdmission?{...projection.simulationOptions,parallelContactAdmission:physicsAdmission}:projection.simulationOptions});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.settingsAssets=assets;
-            if(scene.settings)applySceneSettings(engine,settings,assets);
+            if(scene.settings)applyValidatedSceneSettings(engine,settings,assets);
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             return session;

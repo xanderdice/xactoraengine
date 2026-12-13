@@ -2,13 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../src/core/world.js';
 import {Physics} from '../src/physics/physics.js';
-import {ParallelContacts,partitionContacts} from '../src/physics/parallel-contacts.js';
+import {ParallelContacts,partitionContacts,contactLaneStatus} from '../src/physics/parallel-contacts.js';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
 import {ResourcePolicy} from '../src/gpu/resource-policy.js';
 const budget=4*1048576;
 const admission=()=>new Int32Array(new SharedArrayBuffer(4));
 const createWorker=()=>new BrowserWorkerAdapter(new URL('../src/physics/contact-worker.js',import.meta.url));
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// The real helper publishes readiness through its shared control. A fixed
+// sleep followed by synchronous steps can exhaust the calibration window
+// before the helper has completed initialization or its warmup dispatch.
+async function settleLane(lane){
+    if(!lane.control)return;
+    const {READY,DONE,FAILED}=contactLaneStatus,deadline=lane.startedAt+2000;
+    let status=Atomics.load(lane.control,0);
+    while(status!==READY&&status!==DONE&&status!==FAILED&&performance.now()<deadline){await delay(5);status=Atomics.load(lane.control,0);}
+    assert.ok(status===READY||status===DONE,JSON.stringify({status,report:lane.report()}));
+}
 function fixture(count,floor){
     const world=new World(),physics=new Physics(world),actors=[];
     if(floor){const a=world.createActant('floor');a.transform.setPosition(0,-.25,0).setScale(150,.5,150);a.addComponent('collider',{type:'box'});}
@@ -70,7 +80,7 @@ test('actual compute lane preserves floor motion, contacts, joints and transform
                 reset(serial,i,floor);reset(candidate,i,floor);
                 if(floor&&i===20)for(const f of [serial,candidate]){const a=[...f.world.query('collider')].find(c=>c.actant.name==='floor').actant;a.transform.setPosition(0,-.26,0);a.getComponent('collider').mask=0xffffffff;}
                 serial.physics.step(1/60);candidate.physics.step(1/60);exact(serial,candidate);
-                if(i===0)await delay(150);
+                if(i===0||lane.warm)await settleLane(lane);
             }
             const r=lane.report();assert.ok(r.motionAttempts>0||r.attempts>0,JSON.stringify(r));
             assert.ok(r.packedComparedBytes>0&&r.packedWrittenBytes<r.packedComparedBytes,JSON.stringify(r));
@@ -94,8 +104,7 @@ test('stable contact roster reuses shared fields and partition while mutable coe
                 a.getComponent('collider').radius=i%2?.49:.5;
             }
             serial.physics.step(1/60);candidate.physics.step(1/60);exact(serial,candidate);
-            if(i===0)await delay(150);
-            if(lane.warm&&lane.control){const deadline=performance.now()+2000;while(lane.control&&Atomics.load(lane.control,0)===2&&performance.now()<deadline)await delay(5);}
+            if(i===0||lane.warm)await settleLane(lane);
         }
         const r=lane.report();assert.ok(r.partitionHits>0,r.reason);assert.ok(r.packedComparedBytes>r.packedWrittenBytes);assert.ok(r.sharedBytes+r.coordinatorScratchBytes<=budget);
         if(r.parallelSteps)assert.ok(r.helperEndpointReuses>0);

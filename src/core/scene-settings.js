@@ -27,7 +27,7 @@ function read(schema,input,path){
         const value=input[key]??d.value,name=path+'.'+key;
         if(Object.hasOwn(input,key)&&input[key]===null)throw Error('Invalid scene setting '+name);
         if(!Object.hasOwn(d,'value')){out[key]=read(d,input[key]??{},name);continue;}
-        if(d.asset?value!==''&&!assetIdValid(value):!fieldValid(d,value))throw Error('Invalid scene setting '+name);
+        if(d.assetKind?value!==''&&!assetIdValid(value):!fieldValid(d,value))throw Error('Invalid scene setting '+name);
         out[key]=Array.isArray(value)?value.slice():value;
     }return out;
 }
@@ -50,7 +50,11 @@ export function validateSceneSettingsAssets(settings,assets){
 }
 // Main owns GPU settings; the headless Worker only consumes physics.
 export function applySceneSettings(engine,input={},assets=new Map()){
-    const s=sceneSettings(input),r=engine.renderer;
+    return applyValidatedSceneSettings(engine,sceneSettings(input),assets);
+}
+// Internal consumers have already validated the document.
+export function applyValidatedSceneSettings(engine,s,assets){
+    const r=engine.renderer;
     if(r?.environment){
         validateSceneSettingsAssets(s,assets);
         applyEnvironmentSettings(r,s.environment,assets);

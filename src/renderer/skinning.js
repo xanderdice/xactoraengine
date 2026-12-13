@@ -35,11 +35,12 @@ export const morphSkinningWGSL=skinningWGSL.replace('@compute @workgroup_size',`
  for(var e=morphData[i];e<morphData[i+1u];e++){let k=offset+e*7u;let w=morphWeights[morphData[k]];if(w!=0.0){base+=w*vec3f(bitcast<f32>(morphData[k+1u]),bitcast<f32>(morphData[k+2u]),bitcast<f32>(morphData[k+3u]));n+=w*vec3f(bitcast<f32>(morphData[k+4u]),bitcast<f32>(morphData[k+5u]),bitcast<f32>(morphData[k+6u]));}}
  let p=m*vec4f(base,1);`);
 // Compact four joint indices (8 bits each) and four normalized Float32 weights.
-export function packSkin(geometry,joints,weights,skeleton){
+export function packSkin(geometry,joints,weights,skeleton,{validateOnly=false}={}){
  const {vertices,indices}=geometry,n=vertices.length/8;
  if(!(vertices instanceof Float32Array)||!Number.isInteger(n)||n<1||!vertices.every(Number.isFinite)||!(indices instanceof Uint16Array||indices instanceof Uint32Array)||!indices.length||indices.length%3||!indices.every(i=>i<n)||!skeleton||!Number.isInteger(skeleton.jointCount)||skeleton.jointCount<1||skeleton.jointCount>256||joints?.length!==n*4||weights?.length!==n*4)throw Error('Invalid skinned geometry');
- const data=new Uint32Array(n*5),f=new Float32Array(data.buffer),used=new Uint8Array(skeleton.jointCount);let radius=0;
- for(let i=0;i<n;i++){let sum=0,packed=0;for(let k=0;k<4;k++){const j=joints[i*4+k],w=weights[i*4+k];if(!Number.isInteger(j)||j<0||j>=skeleton.jointCount||!Number.isFinite(w)||w<0)throw Error('Invalid skin influence');packed|=j<<(8*k);sum+=w;}if(!Number.isFinite(sum)||sum<=0)throw Error('Skin vertex has no influence');data[i*5]=packed;for(let k=0;k<4;k++){f[i*5+1+k]=weights[i*4+k]/sum;if(f[i*5+1+k]>0)used[joints[i*4+k]]=1;}radius=Math.max(radius,Math.hypot(...vertices.subarray(i*8,i*8+3)));}
+ const data=validateOnly?null:new Uint32Array(n*5),f=data?new Float32Array(data.buffer):null,used=data?new Uint8Array(skeleton.jointCount):null;let radius=0;
+ for(let i=0;i<n;i++){let sum=0,packed=0;for(let k=0;k<4;k++){const j=joints[i*4+k],w=weights[i*4+k];if(!Number.isInteger(j)||j<0||j>=skeleton.jointCount||!Number.isFinite(w)||w<0)throw Error('Invalid skin influence');packed|=j<<(8*k);sum+=w;}if(!Number.isFinite(sum)||sum<=0)throw Error('Skin vertex has no influence');if(validateOnly)continue;data[i*5]=packed;for(let k=0;k<4;k++){f[i*5+1+k]=weights[i*4+k]/sum;if(f[i*5+1+k]>0)used[joints[i*4+k]]=1;}radius=Math.max(radius,Math.hypot(...vertices.subarray(i*8,i*8+3)));}
+ if(validateOnly)return;
  return {data,radius,vertexCount:n,usedJoints:Object.freeze(Array.from(used.keys()).filter(j=>used[j]))};
 }
 // The GPU palette only needs positively weighted joints of THIS geometry level.

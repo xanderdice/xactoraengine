@@ -16,6 +16,9 @@ import {SphereAngular} from './angular.js';
 import { PhysicsStreaming } from './streaming.js';
 export { CollisionFlags } from './character.js';
 export {cookTriangleMesh};
+export function physicsGridRangeBytes(physics){
+    return (physics?.grid?.orderedRanges?.byteLength??0)+(physics?.solver?.grid?.orderedRanges?.byteLength??0)+(physics?.rayGrid?.orderedRanges?.byteLength??0);
+}
 const triangleSurface=s=>s.heightfield||s.trimesh;
 const staticOnlyCollider=type=>type==='obb'||type==='trimesh'||type==='convex';
 const SLEEP_LINEAR_SPEED_THRESHOLD=.03;

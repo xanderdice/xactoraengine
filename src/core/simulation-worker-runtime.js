@@ -4,7 +4,7 @@ import {getGLBSourceIdentity} from '../assets/glb-identity.js';
 import {World,validGuid} from './world.js';
 import {Clock} from './clock.js';
 import {ScriptSystem} from './scripts.js';
-import {Physics} from '../physics/physics.js';
+import {Physics,physicsGridRangeBytes} from '../physics/physics.js';
 import {ParallelContacts} from '../physics/parallel-contacts.js';
 import {AnimationSystem} from '../animation/animator.js';
 import {continuousPoseClip,validLocalPose} from '../animation/pose.js';
@@ -39,7 +39,15 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             const n=Math.min(stepCount,stepSamples.length),sample=stepScratch.subarray(0,n);
             sample.set(stepSamples.subarray(0,n));sample.sort();stepP95=sample[Math.ceil(n*STEP_P95_QUANTILE)-1];stepP95At=stepCount;
         }
-        return {...engine.clock.report(),workerStepMeanMs:stepCount?stepSum/Math.min(stepCount,stepSamples.length):null,workerStepP95Ms:stepP95,workerStepSamples:Math.min(stepCount,stepSamples.length),workerSleepingBodies:engine.physics.stats.sleepingBodies??0,workerDynamicBodies:engine.physics.stats.dynamicBodies??0};
+        const helper=engine.physics.parallelContacts;
+        // Explicit backing buffers only; animation stats describe the last frame.
+        // No traversal of the world or new message on the presentation path.
+        return {workerTimingBufferBytes:stepSamples.byteLength+stepScratch.byteLength,
+            workerSnapshotRetainedBytes:(deltaBase?.byteLength??0)+(deltaScratch?.byteLength??0),
+            workerPhysicsGridRangeBytes:physicsGridRangeBytes(engine.physics),
+            workerAnimationFrameAssetBytes:engine.animation.stats.assetBytes,workerAnimationFramePoseBytes:engine.animation.stats.poseBytes,
+            workerPhysicsAuxSharedBytes:(helper?.data?.byteLength??0)+(helper?.control?.byteLength??0),workerPhysicsAuxScratchBytes:helper?.scratchBytes()??0,
+            ...engine.clock.report(),workerStepMeanMs:stepCount?stepSum/Math.min(stepCount,stepSamples.length):null,workerStepP95Ms:stepP95,workerStepSamples:Math.min(stepCount,stepSamples.length),workerSleepingBodies:engine.physics.stats.sleepingBodies??0,workerDynamicBodies:engine.physics.stats.dynamicBodies??0};
     }
     let deltaBase=null,deltaScratch=null,deltaId=null,deltaTopology=-1,deltaCooldown=0;
     // Shared admission for initial definitions and subsequently prepared assets.

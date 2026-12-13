@@ -1,9 +1,8 @@
 import {RGBA_BAND_BYTES,rgbaUploadBandBytes} from './texture-transfer.js';
 import {packVertices} from '../gpu/vertex-layout.js';
 import {registerGLBSourceActant} from './glb-identity.js';
-import {parseGLB,viewBytes,accessor,mirrorTrackX,nodeMatrix,prepareGLBSkins} from './glb-data.js';
+import {parseGLB,readGLBInput,viewRange,viewBytes,glbViewRanges,accessorViews,withGLBViews,accessor,mirrorTrackX,nodeMatrix,prepareGLBSkinsAsync} from './glb-data.js';
 export {parseGLB,viewBytes,accessor,nodeMatrix,prepareGLBSkins,loadGLBAnimationClips} from './glb-data.js';
-import {readAssetBytes} from './asset-input.js';
 import {readGLBLightmapPackage} from './glb-lightmap-package.js';
 import {validateGLBLightmaps,applyGLBLightmaps,installGLBLightmapLayouts,prepareRegionalGLBLightmaps,matchesGLBLightmapPlacement} from './glb-lightmaps.js';
 import {VisualChunkJobs} from '../streaming/chunk-jobs.js';
@@ -19,10 +18,11 @@ const SLOW_RASTER_HANDOFF_BUDGET_RATIO=5;
 // Shared embedded texture source and pixel decoder for runtime import and offline bake.
 export const materialMapColorSpace=slot=>['texture','emissiveMap','specularColorMap'].includes(slot)?'srgb':'linear';
 export const glbTextureUVSupported=info=>(info.texCoord??0)===0&&!info.extensions?.KHR_texture_transform;
-export function glbTextureSource(asset,info){
+export function glbTextureSource(asset,info,{metadataOnly=false}={}){
     if(!glbTextureUVSupported(info))throw Error('GLB requiere TEXCOORD_0 sin transform');
     const t=asset.json.textures?.[info.index],index=t?.extensions?.KHR_texture_basisu?.source??t?.source,im=asset.json.images?.[index];
     if(!im||im.uri)throw Error('GLB imagen externa o inválida');
+    if(metadataOnly){viewRange(asset,im.bufferView);return {index,image:im,texture:t};}
     return {index,image:im,texture:t,bytes:viewBytes(asset,im.bufferView)};
 }
 // The runtime and authoring importer share the same glTF PBR interpretation.
@@ -32,7 +32,7 @@ export function glbMaterialRecipe(asset,index,{metadataOnly=false}={}){
     if(spec&&sg||m.extensions?.KHR_materials_unlit&&(spec||sg))throw Error('Conflicting glTF material workflows');
     const orm=sg?undefined:p.metallicRoughnessTexture;
     const sameAO=m.occlusionTexture&&orm&&m.occlusionTexture.index===orm.index&&(!metadataOnly||glbTextureUVSupported(m.occlusionTexture)&&glbTextureUVSupported(orm));
-    if(sameAO&&!metadataOnly)glbTextureSource(asset,m.occlusionTexture);
+    if(sameAO&&!metadataOnly)glbTextureSource(asset,m.occlusionTexture,{metadataOnly:!!asset.rangeSource});
     const strength=m.extensions?.KHR_materials_emissive_strength?.emissiveStrength??1,factor=m.emissiveFactor??[0,0,0];
     if(!Number.isFinite(strength)||strength<0||!Array.isArray(factor)||factor.length!==3||!factor.every(x=>Number.isFinite(x)&&x>=0&&x<=1))throw Error('Invalid GLB emissive factor/strength');
     const properties={
@@ -328,37 +328,34 @@ async function decodeRasterInWorker(renderer,bytes,mime,{work,maxBytes=Infinity,
     }catch(error){work.releaseDecoded(size);throw error;}
     finally{if(inputReserved)work.adjustInputBytes(-bytes.byteLength);}
 }
+function geometryAccessorIndices(p,options){
+    const indices=[p.attributes?.POSITION,p.attributes?.NORMAL,p.attributes?.TEXCOORD_0,p.indices];
+    if(options.lightmapUV2&&!options.skinned&&!p.targets?.length)indices.push(p.attributes?.TEXCOORD_1);
+    return indices;
+}
+function geometryOnMain(asset,p,options,work){
+    return withGLBViews(asset,accessorViews(asset,geometryAccessorIndices(p,options)),work,()=>{
+        const before=work.decodedReserved,g=work.run('geometry',()=>primitiveGeometry(asset,p,options));
+        const retained=g.vertices.byteLength+g.indices.byteLength+(g.uv2?.byteLength??0);
+        work.releaseDecoded(work.decodedReserved-before-retained);return g;
+    });
+}
 // Transfer only the buffer views needed by this primitive. The original GLB
 // stays with its caller and the worker runs the canonical geometry algorithm.
 async function geometryInWorker(renderer,asset,p,options,work){
-    if(typeof Worker!=='function')return work.run('geometry',()=>primitiveGeometry(asset,p,options));
-    const indices=[p.attributes?.POSITION,p.attributes?.NORMAL,p.attributes?.TEXCOORD_0,p.indices];
-    if(options.lightmapUV2&&!options.skinned&&!p.targets?.length)indices.push(p.attributes?.TEXCOORD_1);
-    const accessors={},views={},selected=new Map();let sourceBytes=0,decoded=0,viewSourceBytes=0;
+    if(typeof Worker!=='function')return geometryOnMain(asset,p,options,work);
+    const indices=geometryAccessorIndices(p,options);
+    const accessors={},views={};let decoded=0,viewSourceBytes=0;
     const sizes={SCALAR:1,VEC2:2,VEC3:3,VEC4:4,MAT4:16};
     for(const index of indices){
         if(index===undefined)continue;
         const a=asset.json.accessors?.[index],n=sizes[a?.type];
         if(!a||!n||!Number.isSafeInteger(a.count)||a.count<1||a.count*n>16777216)throw Error('GLB accessor no soportado');
         decoded+=a.count*n*4;accessors[index]=a;
-        for(const v of [a.bufferView,a.sparse?.indices?.bufferView,a.sparse?.values?.bufferView])if(v!==undefined&&!selected.has(v)){
-            const data=viewBytes(asset,v);views[v]={...asset.json.bufferViews[v]};selected.set(v,data);viewSourceBytes+=data.byteLength;
-        }
     }
-    // A bufferView is a validated range, not necessarily disjoint storage.
-    // Pack its union once, preserving each view's exact length and relative offset.
-    const ranges=[];
-    for(const [v,data] of [...selected].sort((a,b)=>a[1].byteOffset-b[1].byteOffset)){
-        const start=data.byteOffset-asset.bin.byteOffset,end=start+data.byteLength;
-        let range=ranges.at(-1);
-        if(!range||start>range.end){range={start,end,offset:0,views:[]};ranges.push(range);}
-        else range.end=Math.max(range.end,end);
-        range.views.push([v,start]);
-    }
-    for(const range of ranges){
-        range.offset=sourceBytes;
-        for(const [v,start] of range.views)views[v].byteOffset=sourceBytes+start-range.start;
-        sourceBytes+=range.end-range.start;
+    const {ranges,bytes:sourceBytes}=glbViewRanges(asset,accessorViews(asset,indices));
+    for(const range of ranges)for(const [v,start] of range.views){
+        views[v]={...asset.json.bufferViews[v],byteOffset:range.offset+start-range.start};viewSourceBytes+=views[v].byteLength;
     }
     const n=asset.json.accessors?.[p.attributes?.POSITION]?.count;if(!n)throw Error('GLB POSITION inválido');
     const ix=p.indices===undefined?n:asset.json.accessors[p.indices].count;
@@ -374,20 +371,36 @@ async function geometryInWorker(renderer,asset,p,options,work){
             work.texturePreparation.workerLifetimeCreateMaxMs=Math.max(work.texturePreparation.workerLifetimeCreateMaxMs,jobs.stats.createMaxMs);
             const handoff=work.checkpoint(work.sliceMs>=work.budgetMs,true);
             if(handoff)await handoff;
-            const bin=work.run('geometrySourceAllocate',()=>new Uint8Array(sourceBytes));
+            let bin;
             const preparation=work.geometryPreparation;
             preparation.sourceBytes+=sourceBytes;preparation.viewBytes+=viewSourceBytes;
-            let band=131072,fast=0;
-            for(const range of ranges)for(let offset=range.start;offset<range.end;){
-                const end=Math.min(range.end,offset+band);
-                work.run('geometrySourceCopy',()=>bin.set(asset.bin.subarray(offset,end),range.offset+offset-range.start));
-                const ms=work.lastOperation.ms,bytes=end-offset;offset=end;
-                preparation.copiedBytes+=bytes;preparation.maxCopyBytes=Math.max(preparation.maxCopyBytes,bytes);
-                if(ms>work.budgetMs&&band>32768){band/=2;fast=0;preparation.reductions++;}
-                else if(ms<work.budgetMs/4){if(++fast===4&&band<262144){band*=2;fast=0;preparation.growths++;}}
-                else fast=0;
-                const pending=work.checkpoint(work.sliceMs>=work.budgetMs,true);
-                if(pending)await pending;
+            if(asset.rangeSource instanceof Blob){
+                // Blob parts reference immutable file ranges; the resulting owned
+                // ArrayBuffer goes straight to the worker, without a Main copy.
+                const parts=ranges.map(range=>asset.rangeSource.slice(asset.binOffset+range.start,asset.binOffset+range.end));
+                bin=new Uint8Array(await work.wait('geometrySourceRangeRead',()=>new Blob(parts).arrayBuffer()));work.check();
+                if(bin.byteLength!==sourceBytes)throw Error('GLB geometry range truncated');
+                preparation.rangeReadBytes=(preparation.rangeReadBytes??0)+sourceBytes;
+            }else if(asset.rangeSource){
+                bin=work.run('geometrySourceAllocate',()=>new Uint8Array(sourceBytes));
+                for(const range of ranges){
+                    await work.wait('geometrySourceRangeRead',()=>asset.rangeSource.read(asset.binOffset+range.start,asset.binOffset+range.end,bin.subarray(range.offset,range.offset+range.end-range.start)));work.check();
+                }
+                preparation.rangeReadBytes=(preparation.rangeReadBytes??0)+sourceBytes;
+            }else{
+                bin=work.run('geometrySourceAllocate',()=>new Uint8Array(sourceBytes));
+                let band=131072,fast=0;
+                for(const range of ranges)for(let offset=range.start;offset<range.end;){
+                    const end=Math.min(range.end,offset+band);
+                    work.run('geometrySourceCopy',()=>bin.set(asset.bin.subarray(offset,end),range.offset+offset-range.start));
+                    const ms=work.lastOperation.ms,bytes=end-offset;offset=end;
+                    preparation.copiedBytes+=bytes;preparation.maxCopyBytes=Math.max(preparation.maxCopyBytes,bytes);
+                    if(ms>work.budgetMs&&band>32768){band/=2;fast=0;preparation.reductions++;}
+                    else if(ms<work.budgetMs/4){if(++fast===4&&band<262144){band*=2;fast=0;preparation.growths++;}}
+                    else fast=0;
+                    const pending=work.checkpoint(work.sliceMs>=work.budgetMs,true);
+                    if(pending)await pending;
+                }
             }
             const result=await work.wait('geometryWorker',()=>submit({kind:'geometry',json:{accessors,bufferViews:views,buffers:[{byteLength:sourceBytes}]},bin,primitive:p,options,decodedLimit:decoded},[bin.buffer],decoded));
             if(!Number.isSafeInteger(result.reserved)||result.reserved>decoded||!(result.geometry.vertices instanceof Float32Array)||!(result.geometry.indices instanceof Uint16Array||result.geometry.indices instanceof Uint32Array))throw Error('Invalid geometry worker result');
@@ -469,30 +482,34 @@ function morphTarget(asset,t,n){
 }
 export function morphPrimitive(asset,p,geometry,options){const n=geometry.vertices.length/8;return packMorph(n,p.targets.map(t=>morphTarget(asset,t,n)),options);}
 export async function morphPrimitiveAsync(asset,p,geometry,options,work){
-    const n=geometry.vertices.length/8,targets=[];
+    const n=geometry.vertices.length/8,targets=[],before=work.decodedReserved;
     for(const t of p.targets){
-        targets.push(work.run('morphDecode',()=>morphTarget(asset,t,n)));
+        targets.push(await withGLBViews(asset,accessorViews(asset,[t.POSITION,t.NORMAL]),work,()=>work.run('morphDecode',()=>morphTarget(asset,t,n))));
         const pending=work.checkpoint();
         if(pending)await pending;
     }
-    return work.iterate('morphPack',packMorphSteps(n,targets,options));
+    const packed=await work.iterate('morphPack',packMorphSteps(n,targets,{...options,reserve:bytes=>work.reserveDecoded(bytes)}));
+    work.releaseDecoded(work.decodedReserved-before-packed.data.byteLength-packed.radii.byteLength);
+    return packed;
 }
 export function skinPrimitive(asset,p,geometry,rig){
     const a=p.attributes??{};
     if(a.JOINTS_1!==undefined||a.WEIGHTS_1!==undefined)throw Error('GLB skin admite cuatro influencias');
     const joints=accessor(asset,a.JOINTS_0),weights=accessor(asset,a.WEIGHTS_0),count=geometry.vertices.length/8;
     if(joints.size!==4||weights.size!==4||joints.count!==count||weights.count!==count||![5121,5123].includes(joints.componentType)||joints.normalized||!(weights.componentType===5126&&!weights.normalized||[5121,5123].includes(weights.componentType)&&weights.normalized))throw Error('GLB skin attributes inválidos');
+    asset.work?.reserveDecoded(joints.data.length);
     const remapped=Uint8Array.from(joints.data,i=>{
         if(!Number.isInteger(i)||i<0||i>=rig.remap.length)throw Error('GLB joint index inválido');
         return rig.remap[i];
     });
-    packSkin(geometry,remapped,weights.data,rig.skeleton);
+    packSkin(geometry,remapped,weights.data,rig.skeleton,{validateOnly:true});
+    asset.work?.releaseDecoded(joints.data.byteLength);
     return {joints:remapped,weights:weights.data};
 }
 export async function loadGLB(engine,input,options={}){
     const work=new CooperativeWork(engine);let model,success=false;const signal=options.signal,abort=()=>work.abort(signal.reason);
     if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});engine._activeGLBImports?.add(work);
-    try{model=await importGLB(engine,input,options,work);success=true;return model;}
+    try{const pending=importGLB(engine,input,options,work);input=null;model=await pending;success=true;return model;}
     finally{
         const r=engine.renderer;
         if(r&&!r.assetTask){
@@ -529,8 +546,9 @@ async function importGLB(engine,input,{
     forceCompression=false,
     maxInputBytes=engine.renderer.resourcePolicy?.streamingSourceBudget()??64*1048576
 }={},work){
-    const inputBytes=await readAssetBytes(input,{maxBytes:maxInputBytes,label:'GLB',signal:work.signal,work});work.input={bytes:inputBytes.byteLength,limit:maxInputBytes};
-    const asset=work.run('parseGLB',()=>parseGLB(inputBytes)),j=asset.json,r=engine.renderer,meshCache=new Map(),materials=new Map(),images=new Map(),textureOwner={},bakeOwner=bakedLightmaps?{}:null,warnings=[],impostorActants=[],streamed=new Map();
+    let {inputBytes,asset}=await readGLBInput(input,maxInputBytes,work,!bakedLightmaps);
+    input=null;
+    const j=asset.json,r=engine.renderer,meshCache=new Map(),materials=new Map(),images=new Map(),textureOwner={},bakeOwner=bakedLightmaps?{}:null,warnings=[],impostorActants=[],streamed=new Map();
     // Trusted authoring callers resolve borrowed materials from the admitted JSON.
     // Keep the source reservation and cancellation alive across this preparation.
     if(prepareImport!==null){
@@ -548,7 +566,15 @@ async function importGLB(engine,input,{
     await work.checkpoint();
     const scene=j.scenes?.[j.scene??0];
     if(!scene)throw Error('GLB sin escena');
-    const {rigs,order,animations,compatibility,morphNodes}=work.run('rigAndClips',()=>prepareGLBSkins(asset,scene,{strict})),geometries=new Map(),skinData=new Map(),skinAssets=new Map(),skinMeshes=new Set(),actors=new Map(),morphData=new Map(),morphStates=new Map();
+    const prepared=await prepareGLBSkinsAsync(asset,scene,{strict,releaseRawTracks:true},work);
+    const {rigs,order,animations,compatibility,morphNodes}=work.run('rigMetadata',()=>{
+        // TRS import arrays were released clip by clip. Morph nodes retain
+        // their original tracks; model metadata needs neither list.
+        prepared.animations=prepared.animations.map(({name,duration,sourceIndex})=>({name,duration,sourceIndex}));
+        work.input.animationRawTrackBytesReleased=prepared.rawTrackBytesReleased;
+        work.input.animationCompiledClipBytes=[...new Set(prepared.rigs.values())].reduce((n,rig)=>n+rig.clips.reduce((sum,clip)=>sum+clip.byteLength,0),0);
+        return prepared;
+    }),geometries=new Map(),skinData=new Map(),skinAssets=new Map(),skinMeshes=new Set(),actors=new Map(),morphData=new Map(),morphStates=new Map();
     await work.checkpoint();
     let bake=null,regional=null;
     const regionalRequested=streaming!==false&&streamingOptions.lightmaps===true&&!!engine.staticStreaming?.procedural;
@@ -560,6 +586,7 @@ async function importGLB(engine,input,{
         work.check();
         warnings.push('GLB lightmap fallback: '+error.message);
     }
+    inputBytes=null; // The BIN view is now the sole importer-owned source reference.
     // Validate every used primitive before allocating GPU resources.
     for(const i of order){
         const node=j.nodes[i];
@@ -580,7 +607,7 @@ async function importGLB(engine,input,{
             if(p.targets?.length&&!morphData.has(key))morphData.set(key,await morphPrimitiveAsync(asset,p,geometries.get(key),{maxBytes:Math.min(r.device?.limits.maxStorageBufferBindingSize??134217728,r.device?.limits.maxBufferSize??134217728)},work));
             if(skinned){
                 const sk=`${node.skin}:${key}`;
-                if(!skinData.has(sk))skinData.set(sk,work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin))));
+                if(!skinData.has(sk))skinData.set(sk,await withGLBViews(asset,accessorViews(asset,[p.attributes.JOINTS_0,p.attributes.WEIGHTS_0]),work,()=>work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin)))));
             }else if(p.attributes.JOINTS_0!==undefined||p.attributes.WEIGHTS_0!==undefined)throw Error('GLB skin attributes sin skin');
             await work.checkpoint();
         }
@@ -601,14 +628,15 @@ async function importGLB(engine,input,{
     if(rigs.size&&!r.skinning)throw Error('GLB skin requiere GPU Skinning');
     async function texture(info,colorSpace,normal=false){
         if(!info)return undefined;
-        const {texture:t,index,image:im,bytes}=glbTextureSource(asset,info),key=`${index}:${colorSpace}:${normal}`;
+        const {texture:t,index,image:im}=glbTextureSource(asset,info,{metadataOnly:true}),key=`${index}:${colorSpace}:${normal}`;
         if(images.has(key))return images.get(key);
-        let handle;
-        if(im.mimeType==='image/ktx2'){
-            await work.checkpoint();
-            handle=await r.loadKTX2(bytes,{colorSpace,owner:textureOwner});
-            work.check();
-        }else handle=await loadRasterTexture(r,bytes,im.mimeType,{colorSpace,normal,owner:textureOwner,cache:textureCache?.(index),forceCompression},work);
+        const handle=await withGLBViews(asset,[im.bufferView],work,async()=>{
+            const bytes=viewBytes(asset,im.bufferView);
+            if(im.mimeType==='image/ktx2'){
+                await work.checkpoint();const handle=await r.loadKTX2(bytes,{colorSpace,owner:textureOwner});work.check();return handle;
+            }
+            return loadRasterTexture(r,bytes,im.mimeType,{colorSpace,normal,owner:textureOwner,cache:textureCache?.(index),forceCompression},work);
+        });
         if(t.sampler!==undefined)warnings.push('Sampler GLB usa filtrado y wrap global del motor');images.set(key,handle);return handle;}
     async function material(index){
         if(materials.has(index))return materials.get(index);
@@ -628,6 +656,13 @@ async function importGLB(engine,input,{
     const root=engine.createActant(name),visited=new Set();registerGLBSourceActant(root,root,'root');root.setEnabled(false);
     // The caller may limit an import further; it cannot bypass the shared admission budget.
     let explicitRemaining=skinLODOptions.maxBytes??Infinity;
+    function uploadSkin(geometry,d,skeleton,morph,stage){
+        // The packed influence buffer exists only until writeBuffer consumes it.
+        const bytes=geometry.vertices.length/8*20+skeleton.jointCount;
+        work.reserveDecoded(bytes);
+        try{return work.run(stage,()=>r.skinning.createAsset(geometry,d.joints,d.weights,skeleton,morph));}
+        finally{work.releaseDecoded(bytes);}
+    }
     async function buildSkinLOD(a,geometry,d,morph){
         const diagnostic=a.lodDiagnostic={baseTriangles:a.indexCount/3,requestedRatios:skinLODOptions.ratios??[.5,.2,.05],candidateTriangles:[],generatedTriangles:[],residentBytes:0,reason:null};
         if(!animatedLOD||!sharePose||!r.lodJobs){diagnostic.reason='disabled';return;}
@@ -717,14 +752,21 @@ async function importGLB(engine,input,{
         if(eligible&&!geometry?.uv2&&(j.materials?.[primitives[i].material]?.alphaMode??'OPAQUE')==='OPAQUE'&&(!materialOverrides?.has(primitives[i].material)||mat.alphaMode==='opaque')){
             if(!streamed.has(key)){
                 let result;
-                        try{
-                            result=await manager.prepare(geometry,streamingOptions,work.signal);
-                        }catch(error){
-                            work.check();
-                            if(manager.closed)throw error;
-                            warnings.push('Static partition fallback: '+String(error.message??error));
-                            result={geometry:primitiveGeometry(asset,primitives[i],{allowMorphFallback:true})};
-                        }
+                const vertexBytes=geometry.vertices.byteLength,indexBytes=geometry.indices.byteLength;
+                try{
+                    result=await manager.prepare(geometry,streamingOptions,work.signal);
+                }catch(error){
+                    work.check();
+                    if(manager.closed)throw error;
+                    warnings.push('Static partition fallback: '+String(error.message??error));
+                    // Partition reads immutable geometry, but a failed transfer may
+                    // have detached its buffers. Reopen the original views only then.
+                    if(geometry.vertices.byteLength===vertexBytes&&geometry.indices.byteLength===indexBytes)result={geometry};
+                    else{
+                        geometries.delete(key);geometry.vertices=null;geometry.indices=null;work.releaseDecoded(vertexBytes+indexBytes);
+                        result={geometry:await geometryOnMain(asset,primitives[i],{allowMorphFallback:true},work)};
+                    }
+                }
                 streamed.set(key,result.asset??null);if(result.asset)geometries.delete(key);else geometries.set(key,result.geometry);
             }
             const pageAsset=streamed.get(key);
@@ -744,13 +786,15 @@ async function importGLB(engine,input,{
                         let d=skinData.get(sk);
                         if(!d){
                             const n=geometry.vertices.length/8;
+                            work.reserveDecoded(n*20);
                             d={joints:new Uint8Array(n*4),weights:new Float32Array(n*4)};
                             for(let k=0;k<n;k++)d.weights[k*4]=1;
                         }
                         await work.checkpoint();
-                        a=work.run('skinUpload',()=>r.skinning.createAsset(geometry,d.joints,d.weights,rigs.get(rigKey).skeleton,morphData.get(key)));
+                        a=uploadSkin(geometry,d,rigs.get(rigKey).skeleton,morphData.get(key),'skinUpload');
                         skinAssets.set(sk,a);
                         await buildSkinLOD(a,geometry,d,morphData.get(key));
+                        skinData.delete(sk);work.releaseDecoded(d.joints.byteLength+d.weights.byteLength);d=null;
                     }
                     mesh=r.skinning.createMesh(a,owner,morphState,{sharePose});
                     skinMeshes.add(mesh);
@@ -801,7 +845,10 @@ async function importGLB(engine,input,{
             }
             await work.checkpoint(true);
         }
-        for(const i of scene.nodes??[])await visit(i,root);await work.checkpoint();
+        for(const i of scene.nodes??[])await visit(i,root);
+        // The remaining bake/publication steps use prepared geometry/materials, not the GLB BIN.
+        asset.bin=null;asset.rangeSource=null;work.input.sourceReleasedBytes=work.inputReserved;work.releaseInput();work.input.sourceReleasedAtMs=work.now()-work.started;
+        await work.checkpoint();
         if(regional&&[...regional.claims].some(([key,c])=>!matchesGLBLightmapPlacement(bakeActants.get(key),c.matrix))){
             for(const e of bakeActants.values())delete e._streamAsset.config.lightmap;
             warnings.push('GLB lightmap fallback: receiver placement mismatch');
@@ -822,6 +869,8 @@ async function importGLB(engine,input,{
                 });
             }
         }catch(error){work.check();warnings.push('GLB lightmap fallback: '+error.message);}
+        geometries.clear();skinData.clear();
+        for(const m of morphData.values())work.releaseDecoded(m.data.byteLength+m.radii.byteLength);morphData.clear();
         root.setEnabled(true);
         if(r.impostors)for(const child of impostorActants){
             const {mesh,material}=child.getComponent('render');

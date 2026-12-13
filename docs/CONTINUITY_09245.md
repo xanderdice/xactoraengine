@@ -1,0 +1,34 @@
+# Xactora Engine 0.9.245 — GLB Clip and Instance Lifecycle
+
+## Base física
+
+ZIP original .244 SHA-256 `122fc676d795a3413a51e9fb3dc71c4527c62e691b79accc323d31c5479bc6d5`; informe .244 SHA-256 `4a35e834193dbda67a64bd7126228b2972b0e16da94ce5a8f1131b8affcde15b`: `passed:true`, 16/16 checkpoint, producto 399/399 Windows Node 24.16.0, continuidad estricta y A/B histórico PASS. Nueve escenarios 1000/2500/5000 estáticos/física/animados: 59,9417–59,9985 Hz de simulación y submission, sin descarte, dentro de presupuesto. PhysicsIslands/adaptivePhysics no admitidos por hint, no gates. Perfil reference-4gb sin emulación, host 68047794176 B, 5 procesadores lógicos, deviceMemoryHint 32; no certificación low-end ni móvil. Krampus 34116444 B, 800000 triángulos, tres texturas BC7 4096²; peak input 26585856 B, copia CPU de geometría 0, peak decoded 67633152 B. Elapsed 2148,655 ms vs 2260,325 ms .243 (-4,94%, una sola corrida). Heap used a 0/1/5/10/30/60 s: 98132612/98408344/98412784/18672343/18674323/18676503 B; GPU final 14239620 B, pendientes cero. Morph `localRangeImport`: input 13820 B, modo blob-ranges, peak input 5880 B, copia geom CPU 0, rigAccessorCalls 17, reservas finales cero; pose/morph error 0. No atribuir memoria física al motor.
+
+AGENTS.md leído íntegramente antes de cambios, SHA-256 `b847db7635609638f941662ecd6a2ac319d99286ebfe87aa6955b29daed1310b`; conservar byte por byte. Cambios runtime limitados a `src/assets/glb-data.js` y `src/assets/glb-instances.js`. Se revisaron consumidores de la API, ownership de clones, callbacks de destrucción, auditoría y contratos históricos de CPU-only y límite individual. No se hizo revisión exhaustiva de cada módulo del motor.
+
+## Implementación
+
+- `loadGLBAnimationClips`: `CooperativeWork` sin Engine/renderer (no GPU ni política compartida), reutiliza `parseGLBBlob` y `prepareGLBSkinsAsync` para Blob/File local. Conserva `readAssetBytes`/parser completo para URL/bytes, validación de límite total de origen (64 MiB por defecto), strict, skinIndex, estructuras congeladas y error de ausencia de clips. Reenvía AbortSignal, comprueba cancelación tras lecturas, libera reservas locales y listener en finally. Los arrays de salida tienen ownership independiente. No prometer cancelación instantánea de Blob.arrayBuffer ni reserva física de memoria nativa. Los contadores del trabajo headless no se publican como inventario global.
+- `createGLBInstances`: último root ejecuta el release compartido existente y limpia registros privados, incluidos nodos, rig, morph, planes articulares, mapas de mallas/materiales/assets y caché de retargeting. Mantiene datos públicos (`root`, `animators`, `meshes`, `materials`, `animations`, compat, warnings, morph metadata) accesibles con las mismas condiciones, no altera ownership vivo ni los callbacks síncronos del World. El llamador puede mantener referencias a objetos públicos y sus datos; no se promete liberar todo mientras estén retenidos. No cambia API ni introduce caché persistente.
+- Unified Update Lab: la prueba de rig Worker conserva el origen URL anterior y compara con Blob obtenido del fixture HTTP conocido. Se instrumenta el número y tamaño de los rangos, se prohíbe lectura completa en el doble Blob, y se compara con `assertExact` la definición de rig/clip, compatibilidad y skinIndex. La copia local de la prueba no se retiene después del bloque. El informe incluye `workerScene.animationAssets.localClipSource`, sin cambiar los 16 gates, ni los oráculos físicos existentes. No mide lectura real de disco de producción.
+
+## A/B reproducible (Node 22.16.0)
+
+`node tests/glb-clip-range-benchmark.mjs <raíz de versión>`; una ejecución por versión, robot original de repositorio y variante con cola BIN no consumida de 8 MiB. Instrumenta cada llamada real a `Blob.arrayBuffer`, incluyendo slices; no mide tiempo, heap físico ni RAM nativa de Blob. Paridad de la definición serializada SHA-256 `e6edd20c7177438bf77da5787704e0c3c42d403baebf2c9faa56ad9de6760a75` en ambas versiones y fixtures.
+
+| Fixture | Bytes leídos .244→.245 | Máximo por lectura .244→.245 | Llamadas |
+|---|---:|---:|---:|
+| Original | 12308→5084 (-58,69%) | 12308→4068 | 1→17 |
+| BIN ampliado | 8400920→5088 (-99,94%) | 8400920→4072 | 1→17 |
+
+El ahorro de bytes es determinista para estos fixtures. La lectura por rangos puede incrementar latencia con assets pequeños; no se certifica mejora temporal. La variante no es un personaje de producción ni prueba de heap/VRAM físicos. La limpieza del blueprint se verifica estructuralmente, sin asignar ahorro de bytes no medido.
+
+## Validación
+
+Pruebas focalizadas 21/21 asset-input/worker-animation-assets/retarget y 39/39 memory-lifecycle/glb-instances. Pruebas nuevas: extracción local sin lectura completa, definición exacta con BIN ampliado, límites y cancelación; ownership de clones y limpieza privada con handles destruidos accesibles. No se cambia condición temporal ni funcional.
+
+Primera regresión integral `npm test`: 1242/1243, 299345,16 ms, Linux Node 22.16.0. Fallo único `actual compute lane preserves floor motion, contacts, joints and transform revisions` (`tests/parallel-physics.test.js:75`): cero intentos de ejecución auxiliar, `motionSerialSteps:3`, `motionReason:baseline`, cero warmups, sin diferencia de estados detectada por los asserts de paridad previos. No se atribuye causa definitiva. `src/physics/parallel-contacts.js` y `tests/parallel-physics.test.js` idénticos a .244. La inicialización/admisión bajo contención es hipótesis, no una corrección. Prueba aislada en .244 y .245: 1/1 PASS en ambas, sin cambio de prueba ni límites. Producto oficial 401/401 PASS, 242921,16 ms, sin fallos, skips, todo ni cancelaciones. `npm run check`: 387 JS y `node --check` del benchmark .mjs PASS. Segunda regresión integral `node --test --test-concurrency=2 tests/*.test.js`: 1243/1243 PASS, 263436,74 ms, sin fallos, skips, todo ni cancelaciones. La prueba auxiliar originalmente fallida pasó dentro de esta ejecución completa. Sólo se modifica la concurrencia del runner de pruebas; no runtime, umbrales ni oráculos. La causa del primer fallo no queda demostrada ni se certifica estabilidad bajo cualquier nivel de contención.
+
+## Pendientes y validación física
+
+Candidata .245 pendiente de Unified Update Lab completo en hardware real. No se cuantificó reducción de heap de Krampus atribuible a .245. HTTP por rangos requiere identidad fuerte y consistencia entre respuestas; hash integral de bake sigue en ruta completa. BC7 regional exige paridad exacta de mipmaps y respaldo sin almacenamiento escribible; pendientes errores GPU asíncronos transaccionales, inventario completo Worker/driver, objetos públicos retenidos externamente, diagnóstico de admisión del auxiliar bajo contención y certificación N5030/UHD605/móviles. No se intervino en estos contratos en esta entrega.

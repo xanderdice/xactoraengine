@@ -1,4 +1,4 @@
-import {prepareEnvironmentHDRStream, IBL_SIZES} from '../renderer/environment.js';
+import {prepareEnvironmentHDRStream, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
 import { loadRasterTexture, materialMapColorSpace } from './glb.js';
 import { releaseGLBResources } from './glb-instances.js';
@@ -43,7 +43,7 @@ export class ProjectResources {
             const flat=this.streamNativeModels?new Set(renderDocuments(document).flatMap(r=>[r?.mesh,r?.material]).filter(id=>typeof id==='string').map(id=>id.split(':')[0])):null;
             for(const id of referencedAssets(document,{includeAudio:false,includeScripts:false,includeBakeSources:false})){
                 if(flat?.has(id)&&this.loaded.get(id)?.model?.streaming?.primitives)throw Error('Streamed GLB cannot also resolve flattened subresources: '+id);
-                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id)});
+                await this.load(id,{signal,forScene:models.has(id),bakeSource:bakes.get(id),nativeStreaming:this.streamNativeModels&&models.has(id)&&!flat.has(id),includeSky:document.settings?.environment?.background?.type!=='solid',lighting:document.settings?.environment?.lighting});
             }
         }catch(error){for(const [,item,next] of staged)releaseGLBResources(this.engine.renderer,[],[next.material],[],next.owner===item.owner?null:next.owner);this.releaseExcept(retained);throw error;}
         for(const [id,item,next] of staged)this.commitMaterial(id,item,next,session);
@@ -102,7 +102,15 @@ export class ProjectResources {
         }catch(error){r.textureManager?.releaseOwner(owner,h=>materialUsesTexture(r.materials,h));throw error;}
         finally{signal?.removeEventListener('abort',abort);work.releaseInput();work.releaseDecoded();}
     }
-    async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false,bakeSource}={}){
+    async prepareHDR(file,{signal,includeSky=true,includeIBL=true,profileSize=IBL_SIZES.at(-1)}={}){
+        if(signal?.aborted){await file.stream?.cancel();signal.throwIfAborted();}if(!/\.hdr$/i.test(file.path)){await file.stream?.cancel();throw Error('Expected an HDR environment asset');}
+        const renderer=this.engine.renderer,work=new CooperativeWork(this.engine),options={maxSourceBytes:ASSET_LIMIT,work,signal,renderer,includeSky,includeIBL,profileSize};
+        if(file.stream)return prepareEnvironmentHDRStream(file.stream,IBL_SIZES.at(-1),options);
+        const bytes=assetBytes(file);if(bytes.byteLength>(renderer.resourcePolicy?.streamingSourceBudget?.()??128*1048576))throw Error('HDR source exceeds import budget');
+        const stream=new ReadableStream({start(controller){controller.enqueue(bytes);controller.close();}});
+        return prepareEnvironmentHDRStream(stream,IBL_SIZES.at(-1),options);
+    }
+    async load(id,{signal,forPreview=false,forScene=false,nativeStreaming=false,bakeSource,includeSky=true,lighting}={}){
         signal?.throwIfAborted();
         if(this.loaded.has(id)){
             const item=this.loaded.get(id);
@@ -129,14 +137,18 @@ export class ProjectResources {
                 this.assets.set(id,model);this.loaded.set(id,item);return item;
             }catch(error){model.destroy();throw error;}
         }
+        const renderer=this.engine.renderer;
+        const profileSize=renderer.device&&lighting?iblSize(lighting.qualityPreset??lightingFields.qualityPreset.value,renderer.resourcePolicy,lighting.cubeSize??lightingFields.cubeSize.value):IBL_SIZES.at(-1);
         const file=await this.read(id,Infinity,signal,{streamHDR:true});
         if(/\.hdr$/i.test(file.path)){
-            const policy=this.engine.renderer.resourcePolicy,work=new CooperativeWork(this.engine);
-            const size=IBL_SIZES.at(-1);
-            let environment;
-            if(file.stream)environment=await prepareEnvironmentHDRStream(file.stream,size,{maxSourceBytes:ASSET_LIMIT,work,signal});
-            else{const bytes=assetBytes(file);signal?.throwIfAborted();if(bytes.byteLength>(policy?.streamingSourceBudget?.()??128*1048576))throw Error('HDR source exceeds import budget');const stream=new ReadableStream({start(controller){controller.enqueue(bytes);controller.close();}});environment=await prepareEnvironmentHDRStream(stream,size,{maxSourceBytes:ASSET_LIMIT,work,signal});}
-            signal?.throwIfAborted();const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
+            const environment=await this.prepareHDR(file,{signal,includeSky,profileSize});
+            if(signal?.aborted){releaseEnvironmentSky(this.engine.renderer,environment);signal.throwIfAborted();}
+            const reopen=async(signal,options)=>this.prepareHDR(await this.read(id,Infinity,signal,{streamHDR:true}),{signal,...options});
+            environment.reopenSky=signal=>reopen(signal,{includeIBL:false});
+            environment.reopenIBL=(profileSize,signal)=>reopen(signal,{includeSky:false,profileSize});
+            environment.reopenCombined=(profileSize,signal)=>reopen(signal,{profileSize});
+            if(environment.background&& !['native','not-required'].includes(environment.background.status))console.warn('HDR background uses IBL fallback',environment.background);
+            const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
         }
         const bytes=assetBytes(file);signal?.throwIfAborted();
         if(isMaterialAsset(file.path)){
@@ -194,9 +206,16 @@ export class ProjectResources {
     releaseUnused(document,history=[]){
         const before=this.loaded.size;
         if(!before)return {before,after:0,released:0};
-        const retained=referencedAssets(document,{includeBakeSources:false}),borrowed=new Set();
+        const active=referencedAssets(document,{includeBakeSources:false}),retained=new Set(active),borrowed=new Set();
         for(const ids of history)for(const id of ids)retained.add(id);
-        for(const id of retained){const item=this.loaded.get(id);if(item?.kind==='model')for(const material of item.model.materials)borrowed.add(material);}
+        for(const id of retained){
+            const item=this.loaded.get(id);
+            if(item?.kind==='environmentHDR'&&!active.has(id)){
+                const environment=item.environment;releaseEnvironmentIBL(environment);releaseEnvironmentSky(this.engine.renderer,environment);
+                if(environment.background&&environment.background.status!=='not-required')environment.background={...environment.background,bytes:0,status:'not-required'};
+            }
+            if(item?.kind==='model')for(const material of item.model.materials)borrowed.add(material);
+        }
         for(const [id,item] of this.loaded)if(item.kind==='material'&&borrowed.has(item.material))retained.add(id);
         this.releaseExcept(retained);return {before,after:this.loaded.size,released:before-this.loaded.size};
     }
@@ -207,7 +226,7 @@ export class ProjectResources {
         // Templates must be destroyed before materials they may borrow.
         for(const [id,item] of this.loaded){
             if(retained.has(id))continue;
-            if(item.kind==='environmentHDR'){this.assets.delete(id);this.loaded.delete(id);continue;}
+            if(item.kind==='environmentHDR'){releaseEnvironmentIBL(item.environment);releaseEnvironmentSky(r,item.environment);this.assets.delete(id);this.loaded.delete(id);continue;}
             (item.kind==='model'?models:materials).push([id,item]);
         }
         for(const [id,item] of models){

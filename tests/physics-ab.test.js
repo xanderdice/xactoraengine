@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {assertExact,orientPhysicsRows} from '../editor/audits/physics-comparison.js';
@@ -15,6 +15,16 @@ test('historical A/B reference and candidate module inventory are exact, isolate
         const rows=[];for(const [name,hash] of Object.entries(identity.files)){assert.ok(name.startsWith('src/'));assert.equal(sha(await readFile(new URL(name,base))),hash,name);rows.push(name+'\0'+hash+'\n');}
         assert.equal(sha(rows.join('')),identity.treeSHA256);assert.equal(identity.agentsSHA256,key==='reference'?'3e5c7554a39c7fd01967e754d9d8bc9fe06718aeccec113d6a603aa35ec0ba5e':sha(await readFile(new URL('AGENTS.md',root))));
     }
+    const core=[];
+    async function inventory(dir){
+        for(const entry of await readdir(new URL(dir,root),{withFileTypes:true})){
+            const name=dir+entry.name;
+            if(entry.isDirectory())await inventory(name+'/');
+            else if(entry.isFile())core.push([name,sha(await readFile(new URL(name,root)))]);
+        }
+    }
+    await inventory('src/');core.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    assert.equal(sha(core.map(([name,hash])=>name+'\0'+hash+'\n').join('')),m.candidate.coreTreeSHA256,'Stale candidate core inventory');
     assert.doesNotThrow(()=>assertExact({a:[1,-0]},{a:[1,-0]}));assert.throws(()=>assertExact([-0],[0]));assert.throws(()=>assertExact([NaN],[NaN]));
 });
 test('A/B worker rejects a tampered reference before measuring',async()=>{

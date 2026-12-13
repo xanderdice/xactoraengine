@@ -123,3 +123,45 @@ test('RGBA readback reserves decoded bytes before the canvas allocation and clos
  }finally{globalThis.createImageBitmap=oldBitmap;globalThis.OffscreenCanvas=oldCanvas;work.releaseDecoded();}
  assert.equal(policy.pendingDecodedBytes,0);
 });
+
+test('local standalone clips read only animation ranges, preserve exact definitions and reject cancelled reads',async()=>{
+ const {readFile}=await import('node:fs/promises'),{parseGLB}=await import('../src/assets/glb-data.js'),{getAnimationRigDefinition}=await import('../src/animation/pose.js');
+ const {json,bin}=parseGLB(await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)));
+ // Large unused BIN tail models graphics data unrelated to clip extraction.
+ const extra=8*1048576,binLength=bin.length+extra;json.buffers[0].byteLength=binLength;
+ const raw=new TextEncoder().encode(JSON.stringify(json)),n=Math.ceil(raw.length/4)*4,header=new Uint8Array(28+n),d=new DataView(header.buffer);
+ [0x46546c67,2,header.length+binLength,n,0x4e4f534a].forEach((v,i)=>d.setUint32(i*4,v,true));header.fill(32,20,20+n);header.set(raw,20);d.setUint32(20+n,binLength,true);d.setUint32(24+n,0x004e4942,true);
+ const parts=[header,bin,new Uint8Array(extra)],full=new Blob(parts),reference=await loadGLBAnimationClips(await full.arrayBuffer(),{strict:true});
+ let peak=0,readBytes=0;
+ class RangeOnly extends Blob{arrayBuffer(){throw Error('whole GLB read');}slice(...args){const b=super.slice(...args);peak=Math.max(peak,b.size);readBytes+=b.size;return b;}}
+ const local=new RangeOnly(parts),actual=await loadGLBAnimationClips(local,{strict:true});
+ assert.deepEqual(getAnimationRigDefinition(actual.skeleton,actual.clips),getAnimationRigDefinition(reference.skeleton,reference.clips));assert.deepEqual(actual.compatibility,reference.compatibility);assert.equal(actual.skinIndex,reference.skinIndex);
+ assert.ok(peak<16384);assert.ok(readBytes<32768);
+ const {createServer}=await import('node:http'),httpBytes=Buffer.from(await full.arrayBuffer()),tag='"clip-fixture"';let served=0,requests=0;
+ const server=createServer((req,res)=>{const [,a,b]=/^bytes=(\d+)-(\d+)$/.exec(req.headers.range),start=Number(a),end=Number(b);if(requests++)assert.equal(req.headers['if-range'],tag);const body=httpBytes.subarray(start,end+1);served+=body.length;res.writeHead(206,{etag:tag,'content-range':`bytes ${start}-${end}/${httpBytes.length}`,'content-length':body.length});res.end(body);});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ try{const remote=await loadGLBAnimationClips(`http://127.0.0.1:${server.address().port}/clip.glb`,{strict:true});assert.deepEqual(getAnimationRigDefinition(remote.skeleton,remote.clips),getAnimationRigDefinition(reference.skeleton,reference.clips));assert.deepEqual(remote.compatibility,reference.compatibility);assert.equal(remote.skinIndex,reference.skinIndex);assert.equal(served,readBytes);assert.ok(requests>1);}
+ finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+
+ await assert.rejects(loadGLBAnimationClips(local,{skinIndex:99}),/skinIndex/);
+ await assert.rejects(loadGLBAnimationClips(local,{maxInputBytes:local.size-1}),/byte limit/);
+ const controller=new AbortController();let resume,started;const ready=new Promise(resolve=>started=resolve);
+ class Paused extends RangeOnly{slice(...args){const b=super.slice(...args);if(args[0]===0)return b;b.arrayBuffer=()=>new Promise(resolve=>{resume=async()=>resolve(await Blob.prototype.arrayBuffer.call(b));started();});return b;}}
+ const pending=loadGLBAnimationClips(new Paused(parts),{signal:controller.signal});await ready;const rejected=assert.rejects(pending,/clip range cancelled/);controller.abort(Error('clip range cancelled'));await resume();await rejected;
+ await assert.rejects(loadGLBAnimationClips(local,{signal:controller.signal}),/clip range cancelled/);
+});
+
+test('GLB rejects duplicate BIN chunks even when the first is empty, in both full and range parsing',async()=>{
+ const {parseGLB,parseGLBBlob}=await import('../src/assets/glb-data.js'),{CooperativeWork}=await import('../src/core/cooperative-work.js');
+ const text=new TextEncoder().encode('{"asset":{"version":"2.0"}}'),n=Math.ceil(text.length/4)*4,bytes=new Uint8Array(36+n),d=new DataView(bytes.buffer);
+ [0x46546c67,2,bytes.length,n,0x4e4f534a].forEach((v,i)=>d.setUint32(i*4,v,true));bytes.fill(32,20,20+n);bytes.set(text,20);d.setUint32(24+n,0x004e4942,true);d.setUint32(32+n,0x004e4942,true);
+ assert.throws(()=>parseGLB(bytes),/BIN duplicado/);const work=new CooperativeWork({});await assert.rejects(parseGLBBlob(new Blob([bytes]),bytes.length,work),/BIN duplicado/);assert.equal(work.inputReserved,0);
+});
+
+
+test('GLB rejects duplicate JSON even if first JSON is null',async()=>{
+ const {parseGLB,parseGLBBlob}=await import('../src/assets/glb-data.js'),{CooperativeWork}=await import('../src/core/cooperative-work.js');
+ const text=new TextEncoder().encode('{"asset":{"version":"2.0"}}'),n=Math.ceil(text.length/4)*4,bytes=new Uint8Array(32+n),d=new DataView(bytes.buffer);
+ [0x46546c67,2,bytes.length,4,0x4e4f534a].forEach((v,i)=>d.setUint32(i*4,v,true));bytes.set(new TextEncoder().encode('null'),20);d.setUint32(24,n,true);d.setUint32(28,0x4e4f534a,true);bytes.fill(32,32);bytes.set(text,32);
+ assert.throws(()=>parseGLB(bytes),/JSON duplicado/);const work=new CooperativeWork({});await assert.rejects(parseGLBBlob(new Blob([bytes]),bytes.length,work),/JSON duplicado/);assert.equal(work.inputReserved,0);
+});
