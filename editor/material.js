@@ -1,7 +1,7 @@
-import { toLinear, toSRGB } from '../src/gpu/textures.js';
+import {engineAPI} from './engine-api.js';
+const {toLinear,toSRGB,materialTextureSlots,materialFieldSchema,materialFieldMax,textureMime,createAuthoredMaterial,isMaterialAsset,materialDocument,materialSnapshot,mergeMaterialDocument,newMaterialDocument,sameMaterialMaps}=engineAPI;
+export {createAuthoredMaterial,isMaterialAsset,materialDocument,materialFieldMax,materialFieldSchema,materialSnapshot,materialTextureSlots,mergeMaterialDocument,newMaterialDocument,sameMaterialMaps,textureMime};
 import { labelControl, selectControl, componentSection } from './fields.js';
-import { materialTextureSlots, materialFieldSchema, materialFieldMax, textureMime } from '../src/assets/material-document.js';
-export * from '../src/assets/material-document.js';
 export function renderMaterialFields(container, material, choices, onSave, t, chooseTexture, readTexture, resetProperty){
     const doc=container.ownerDocument,fieldset=doc.createElement('fieldset'),legend=doc.createElement('legend');fieldset.className='component component-body';fieldset.append(legend);
     const sg=material.workflow==='specularGlossiness';

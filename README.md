@@ -6,9 +6,22 @@
 
 Xactora is a dependency-free 3D engine and scene editor for the web, written in JavaScript ES modules and native WGSL. It is designed to deliver modern graphics and responsive simulation while keeping CPU, GPU, JavaScript heap and GPU resource residency under control. Lightweight devices are a first-class optimization target, not a separate runtime.
 
-**Release:** 0.10.4 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
+**Release:** 0.10.24 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
 
 > The 0.10 series uses a unified Worker-based simulation and presentation architecture. Advanced editor parity with 0.9.259 and the complete historical performance certification are still in progress. See [Roadmap](docs/ROADMAP.md) for the exact remaining work.
+
+## Native distribution build (Windows)
+
+Run `BUILD.bat` (or `npm run build`) from the repository. Node.js 20+ is already required by the local server; no `npm install` or third-party bundler is used. The build uses Node's native experimental VM module parser/linker to validate the repository's acyclic module graph. It fails on unsupported module forms or unresolved dependencies. The two generated files are:
+
+- `build/xactora.min.js`: engine modules, WGSL and Worker entry points in one ES module. Workers use the same file URL with a validated entry parameter; only their dependency graph is initialized. The editor consumes the public engine namespace from a single import, not an internal registry or another engine copy.
+- `build/editor.html`: editor HTML, CSS, logo and editor JavaScript, importing `./xactora.min.js`.
+
+The shared application entry is `src/index.js`; the original `src/engine.js` exports remain compatible. In development `editor/engine-api.js` imports the namespace once; the build maps only that import to `./xactora.min.js`. Other editor modules consume `engineAPI` and never import engine implementation paths.
+
+Run `START.bat --build` to use the built editor (the server generates the build if either generated file is missing), or `START.bat` for development. Do not double-click `build/editor.html`; a direct file URL shows launch instructions without importing the engine. Source ZIP releases exclude `build/`. Run `BUILD.bat` before the full native laboratory when using the source editor. The built editor still needs the existing local project/filesystem service; it is not a standalone `file://` program. Projects, project scripts, optional local Basis codec and the development laboratory remain separate. Play/export keep the existing packaging contract. For an independent web application, serve the engine from HTTP(S) on the same origin as its Workers; WebGPU requires a secure context. Use `import {xactoraengine} from './xactora.min.js'` or `<script type="module" src="xactora.min.js"></script>`. A classic script may call `import('./xactora.min.js')` asynchronously; loading this ES module directly with classic `<script src>` is not supported.
+
+The build preserves source JavaScript and WGSL rather than applying unsafe textual minification. It reports actual sizes, gzip estimates and SHA-256 values. A generated `.min.js` name does not imply aggressive identifier mangling. The tool is intentionally limited to this project's module conventions; it is not a general-purpose JS bundler. The build's native browser runtime gate is included in the single-action laboratory. Re-run `BUILD.bat` after source changes. Generated artifacts are not the source of truth.
 
 ## Highlights
 
@@ -79,11 +92,9 @@ On Windows, `START.bat` launches the local server and editor. Open:
 | Application | Local URL |
 | --- | --- |
 | Scene editor | http://127.0.0.1:8918/editor/ |
-| Sample game | http://127.0.0.1:8918/game/ |
-| Web embedding example | http://127.0.0.1:8918/examples/web/ |
 | Native validation lab | http://127.0.0.1:8918/lab/ |
 
-Use the editor to create or open a project outside the engine directory. Keep a backup of existing projects while migrating from 0.9.259. Create an Actant, add components, import assets, save the scene and press Play. Play opens a standalone game in a separate browser tab (the browser controls window placement). Export from the project menu to produce a self-contained static game package.
+The Project Browser lists projects in the operating system’s Documents folder under `xactora proyects` (Windows uses the actual Documents known folder, including redirected locations). Create a project there or choose an existing absolute folder or `.xac` manifest. The last successfully opened project and scene are restored from browser localStorage. Existing projects outside the default location are not moved. Keep a backup of existing projects while migrating from 0.9.259. Create an Actant, add components, import assets, save the scene and press Play. Play directly opens a standalone game in a separate browser tab (the browser controls window placement). Press Play only for a project whose scripts you trust; the click is the authorization to execute them in the isolated preview. Export from the project menu to produce a self-contained static game package.
 
 ## Embed a game in your website
 
@@ -131,7 +142,7 @@ document.querySelector('#start').onclick = async (event) => {
 window.addEventListener('pagehide', () => { void game?.dispose(); });
 ```
 
-An interactive Start/Pause/Dispose version is included in [examples/web](examples/web/). For a viewer or configurator that does not need gameplay, use the same loader with the systems you require:
+For a viewer or configurator that does not need gameplay, use the same loader with the systems you require:
 
 ```js
 const viewer = await openProjectGame(canvas, packageURL, {
@@ -168,7 +179,7 @@ Project metadata, scene settings, component properties, material maps, image pre
 
 ### Screenshots
 
-The requested real editor screenshots are not present in this source distribution. See [screenshot placement](sscreenshots/README.md) for the two paths to populate with captures of the running editor. The logo above is the original repository asset, not a simulated screenshot.
+The requested real editor screenshots are not present in this source distribution. Screenshots are intentionally excluded from the source ZIP. The logo above is the original repository asset, not a simulated screenshot.
 
 ## Validation
 
@@ -183,7 +194,6 @@ The native lab runs packaged runtime rendering, optical effects, sampled pixel p
 ```text
 src/         engine, simulation, GPU, assets and streaming
 editor/      visual authoring application
-examples/    runnable integration examples
 projects/    bundled demo data
 lab/         native validation fixtures
 tests/      automated regression tests

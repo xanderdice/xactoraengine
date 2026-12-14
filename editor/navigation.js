@@ -1,4 +1,6 @@
-export { viewAngles, flyAxes, flyDelta } from '../src/core/camera.js';
+import {engineAPI} from './engine-api.js';
+const {viewAngles,flyAxes,flyDelta}=engineAPI;
+export {viewAngles,flyAxes,flyDelta};
 export function panelWidth(side,requested,total,other){const min=side==='left'?150:180,max=Math.max(min,Math.min(600,total-other-270));return Math.max(min,Math.min(max,Math.round(requested)));}
 
 // A floating panel has one position, constrained to its containing surface.
@@ -29,8 +31,11 @@ export function bindFloatingDrag(panel,handle,container=null){
         drag.moved=true;const b=bounds();place(ev.clientX-b.left-drag.dx,ev.clientY-b.top-drag.dy);
     });
     for(const type of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(type,ev=>{if(drag?.id===ev.pointerId)drag=null;});
-    if(typeof ResizeObserver==='function'){
-        const observer=new ResizeObserver(clamp);observer.observe(panel);if(container)observer.observe(container);
+    let observer;
+    if(typeof win.ResizeObserver==='function'){
+        observer=new win.ResizeObserver(clamp);observer.observe(panel);if(container)observer.observe(container);
     }
     win.addEventListener('resize',clamp);
+    return ()=>{observer?.disconnect();win.removeEventListener('resize',clamp);};
 }
+

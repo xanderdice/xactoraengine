@@ -37,8 +37,7 @@ export class WorkerSceneSession {
         this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
-            const pause=()=>{if(globalThis.document?.hidden&&this.running&&!this.closed&&!this.closing)return this.pause();};
-            void Promise.resolve(this.busy).then(pause).catch(error=>this.fault(error));
+            void this.pause({when:()=>globalThis.document?.hidden===true}).catch(error=>this.fault(error));
         };
     }
     async initialize(){
@@ -224,31 +223,45 @@ export class WorkerSceneSession {
     }
     exclusive(operation){
         if(this.closed||this.closing||this.busy)return Promise.reject(Error('Worker scene session unavailable or transitioning'));
-        const work=Promise.resolve().then(operation);this.busy=work;
-        return work.finally(()=>{if(this.busy===work)this.busy=null;});
+        const work=Promise.resolve().then(operation).finally(()=>{if(this.busy===work)this.busy=null;});
+        this.busy=work;return work;
     }
-    resume(){return this.exclusive(async()=>{
+    // Serialize lifecycle requests at the owner, not at the caller. Other
+    // authoritative commands retain their fail-fast exclusive contract.
+    async transition(operation,when=null){
+        while(true){
+            if(when&&!when())return;
+            if(this.closed||this.closing||this.engine.disposed||this.engine.deviceLoss){
+                if(when)return;
+                throw this.engine.deviceLoss||Error('Worker scene session unavailable');
+            }
+            if(this.busy){await this.busy;continue;}
+            return this.exclusive(()=>{if(!when||when())return operation();});
+        }
+    }
+    resume({when=null}={}){return this.transition(async()=>{
         if(this.running)return;
-        if(globalThis.document?.hidden)throw Error('Cannot resume a hidden worker scene');
+        if(globalThis.document?.hidden){if(when)return;throw Error('Cannot resume a hidden worker scene');}
         if(this.client.remoteInput)void this.engine.input;
         this.clearInput();
         if(this.systems?.audio!==false&&this.projection.applyAudio&&this.engine.audio.unlocked&&this.engine.audio.context?.state==='suspended')await this.engine.audio.context.resume();
         try{if(this.prefabLoad?.done)await this.flushPrefabLoad();await this.client.resume();}catch(error){await this.suspendAudio();throw error;}
         if(this.closed||this.closing)return;
-        if(globalThis.document?.hidden){await this.client.pause();await this.suspendAudio();return;}
+        if(globalThis.document?.hidden||when&&!when()){await this.client.pause();await this.suspendAudio();return;}
         if(this.systems?.audio!==false&&this.projection.applyAudio)this.audioAbort=new AbortController();
         this.lastOpportunity=null;this.lastSubmit=null;this.nextCaptureAt=null;this.lastCaptureAt=null;this.recoveryLevel=0;this.observedDebtMax=0;this.engine.quality.resetSampling();this.running=true;this.schedule();
-    });}
+    },when);}
     async suspendAudio(){
         if(this.projection.applyAudio&&this.engine.audio.context?.state==='running')await this.engine.audio.context.suspend();
     }
-    pause(){return this.exclusive(async()=>{
+    pause({when=null}={}){return this.transition(async()=>{
+        if(when&&!this.running)return;
         this.cancelFrame();this.clearInput();await this.inFlight;
         if(this.closed||this.closing)return;
         await this.client.pause();await this.suspendAudio();
         await this.capture(false,true);
         if(this.projection.applyAudio)this.engine.audio.cancelClipCommands();
-    });}
+    },when);}
     step(){return this.exclusive(async()=>{
         if(this.running)throw Error('Pause worker scene before stepping');
         if(globalThis.document?.hidden)throw Error('Cannot step a hidden worker scene');

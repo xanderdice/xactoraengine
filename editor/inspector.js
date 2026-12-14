@@ -1,8 +1,7 @@
-import {sceneComponentSchemas,sceneComponentOptions,validateSceneComponent} from '../src/core/scene.js';
-import {defaultFollowOffset,cameraControllerDefaults} from '../src/core/camera.js';
-import {physicsComponentError} from '../src/physics/physics.js';
-import {scriptBindings,validateScriptBindings} from '../src/core/scripts.js';
+import {engineAPI} from './engine-api.js';
+const {sceneComponentSchemas,sceneComponentOptions,validateSceneComponent,defaultFollowOffset,cameraControllerDefaults,physicsComponentError,scriptBindings,validateScriptBindings}=engineAPI;
 import {componentSection,labelControl,selectControl,inlineProperty,colorControl} from './fields.js';
+import {t} from './i18n.js';
 
 // Presentation hints only; the engine's scene codec validates every resulting document.
 const suggestions={
@@ -92,11 +91,37 @@ function scriptFields(parent,data,{commit,pick}){
     }
     button(parent,'Añadir script',()=>pick('script','',id=>change(list=>{list.push({asset:id,enabled:true,attributes:{}});})));
 }
-export function renderComponents(parent,nodes,{edit,pick,add,remove,copy,paste,canPaste,project,inspectMaterial}){
+function componentAction(parent,icon,label,type,run,disabled=false){
+    const b=parent.ownerDocument.createElement('button');b.type='button';b.className='icon-button';b.dataset.icon=icon;b.title=t(label)+' · '+type;b.setAttribute('aria-label',b.title);b.disabled=disabled;
+    b.onclick=event=>{event.preventDefault();event.stopPropagation();if(!b.disabled)run();};parent.append(b);return b;
+}
+export function availableComponents(nodes){
+    return nodes.length?Object.keys(sceneComponentSchemas).filter(type=>nodes.every(n=>!n.model&&!Object.hasOwn(n.components,type)&&(type!=='cameraController'||Object.hasOwn(n.components,'camera')))):[];
+}
+export function renderComponentAdd(parent,nodes,{add,paste,clipboardType}){
+    if(!nodes.length||nodes.some(n=>n.model))return;
+    const available=availableComponents(nodes),body=componentSection(parent,'Añadir componente',true,false);
+    body.classList.add('component-add');
+    const choice=selectControl(parent.ownerDocument,available.length?available.map(v=>[v,v]):[['',t('No hay componentes disponibles')]]);
+    choice.setAttribute('aria-label',t('Añadir componente'));body.append(choice);
+    const confirm=button(body,t('Añadir'),()=>{if(available.includes(choice.value))add(choice.value);});choice.disabled=confirm.disabled=!available.length;
+    if(clipboardType&&!nodes.every(n=>Object.hasOwn(n.components,clipboardType))){
+        const b=componentAction(body,'paste','Pegar componente',clipboardType,()=>paste(clipboardType));b.dataset.pasteComponent=clipboardType;
+    }
+}
+export function renderComponents(parent,nodes,{edit,pick,remove,copy,paste,clipboardType,project,inspectMaterial}){
     const common=Object.keys(sceneComponentSchemas).filter(type=>nodes.every(n=>Object.hasOwn(n.components,type)));
     for(const type of common){
         const components=nodes.map(n=>n.components[type]),body=componentSection(parent,type,true);
+        const heading=body.previousElementSibling,toggle=body.ownerDocument.createElement('input');
+        toggle.type='checkbox';toggle.className='component-enabled';toggle.checked=components.every(c=>c.enabled??true);toggle.indeterminate=!toggle.checked&&components.some(c=>c.enabled??true);
+        toggle.title=t('Activar/desactivar componente')+' · '+type;toggle.setAttribute('aria-label',toggle.title);
+        toggle.onclick=event=>event.stopPropagation();toggle.onchange=()=>edit(type,'enabled',toggle.checked);heading.append(toggle);
+        componentAction(heading,'copy','Copiar componente',type,()=>copy(type,components[0]),nodes.length!==1||!copy).dataset.copyComponent=type;
+        componentAction(heading,'paste','Pegar componente',type,()=>paste(type),!paste||clipboardType!==type).dataset.pasteComponent=type;
+        componentAction(heading,'trash','Quitar componente',type,()=>remove(type),!remove).classList.add('danger','component-remove');
         for(const f of componentFields(type,components)){
+            if(f.key==='enabled')continue;
             const {key,kind,values,authored,hint,options,disabled,required}=f,mixed=values.some(v=>!same(v,values[0]));
             const clear=required?null:()=>edit(type,key,undefined),state={kind,values,hint,disabled,clear,unset:values.every(v=>v===undefined),inherited:authored.every(v=>v===undefined)&&hint!==undefined};
             const reference=kind==='actant'?'actant':kind==='asset'?key:type==='audioSource'&&key==='clip'?'audio':null;
@@ -108,10 +133,5 @@ export function renderComponents(parent,nodes,{edit,pick,add,remove,copy,paste,c
         }
         if(type==='script'&&nodes.length>1){const note=body.ownerDocument.createElement('p');note.textContent='Seleccioná un solo Actante para editar sus bindings.';body.append(note);}
         if(type==='script'&&project&&nodes.length===1)scriptFields(body,components[0],{pick,commit:fn=>edit(type,'bindings',fn)});
-        if(nodes.length===1)button(body,'Copiar componente',()=>copy(type,components[0]));
-        button(body,'Quitar componente',()=>remove(type));
     }
-    const available=Object.keys(sceneComponentSchemas).filter(type=>nodes.every(n=>!n.model&&!Object.hasOwn(n.components,type)&&(type!=='cameraController'||Object.hasOwn(n.components,'camera'))));
-    const choice=selectControl(parent.ownerDocument,[['','Añadir componente…'],...available.map(v=>[v,v])],'');choice.onchange=()=>{if(choice.value)add(choice.value);};parent.append(choice);
-    if(canPaste)button(parent,'Pegar componente',paste);
 }

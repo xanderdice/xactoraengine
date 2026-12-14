@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { QualityPolicy, AdaptiveQuality, qualityPlan } from '../src/renderer/adaptive-quality.js';
+import {applyPresentationQuality} from '../src/assets/project-settings.js';
 import { LODManager } from '../src/renderer/lod.js';
 const make=()=>({renderSerial:0,canvas:{clientWidth:1280,clientHeight:720},pixelRatio:1,resolutionScale:1,shadows:{enabled:true,resolution:1024},lod:{enabled:true,mode:'auto',profile:'balanced'},postprocessing:{enabled:true,ao:{enabled:true,quality:'high',preset:'realistic',strength:.7},bloom:{enabled:true,quality:'high',preset:'manual',intensity:.2},aa:{enabled:false,quality:'high',preset:'realistic'}},profiler:{supported:true,interval:0,sample:null},stats:{cpuSubmitMs:1},render(){this.renderSerial++;this.actual={scale:this.resolutionScale,shadow:this.shadows.resolution,lod:this.lod.adaptiveProfile,ao:this.postprocessing.ao.quality,bloom:this.postprocessing.bloom.quality,interval:this.profiler.interval};}});
 function feed(policy,ms,n,clock,source='gpu'){const events=[];for(let i=0;i<n;i++){clock.now+=600;const e=policy.observe({ms,budget:1000/60,now:clock.now,source});if(e)events.push(e);}return events;}
@@ -38,4 +39,16 @@ test('adaptive settings signature supports a renderer without optional postproce
  const q=new AdaptiveQuality(r);q.configure({enabled:true});q.render(null,{now:0});
  assert.equal(r.renderSerial,1);assert.equal(q.settingsChanged(60),false);
  q.policy.level=4;q.render(null,{now:1});assert.equal(r.resolutionScale,1);
+});
+
+test('project resolution ceiling controls adaptive quality and is preserved when adaptation is disabled',()=>{const r=make();r.resolutionScale=Math.SQRT1_2;assert.equal(qualityPlan(r,0).scale,Math.SQRT1_2);assert.equal(qualityPlan(r,4,{adaptResolution:false}).scale,Math.SQRT1_2);assert.equal(qualityPlan(r,4).scale,Math.SQRT1_2*.5);r.resolutionScale=.5;assert.equal(qualityPlan(r,0).scale,.5);});
+
+test('package and interactive presentation use the same validated quality settings',()=>{
+ const calls=[],renderer={setCanvasResolution(...v){calls.push(['resolution',...v]);},setResolutionScale(v){calls.push(['scale',v]);}};
+ const engine={renderer,quality:{policy:{level:0},configure(v){calls.push(['adaptive',v]);}},setQuality(v){calls.push(['quality',v]);},setFPS(v){calls.push(['fps',v]);}};
+ const settings={quality:'auto',fps:30,resolution:[640,360],resolutionScale:.5,minResolutionScale:.4,adaptResolution:false};
+ applyPresentationQuality(engine,settings);const interactive=calls.splice(0);
+ applyPresentationQuality(engine,settings,{refreshProfile:false});assert.deepEqual(calls,interactive.slice(2));
+ assert.deepEqual(calls[0],['resolution',640,360]);assert.deepEqual(calls[1],['scale',.5]);assert.equal(calls[2][1].targetFPS,30);assert.equal(calls[2][1].adaptResolution,false);
+ assert.throws(()=>applyPresentationQuality(engine,{resolutionScale:.2}),/Invalid game setting/);
 });

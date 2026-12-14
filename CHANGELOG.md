@@ -1,5 +1,145 @@
 # Changelog
 
+## 0.10.24 — Clean architecture and core consolidation
+
+- Route editor graphics changes through the public engine API and scene generation counter. Retain scene metadata validation for compatible authored files.
+- Share the validated project presentation settings application between game and editor; editor owns only layout and its preference selection.
+- Reproject TAA history using the previous submitted jittered projection; invalidate history on movement, reuse allocations for one transient frame, release for sustained movement and disabled/incompatible modes.
+- Bundle only modules reachable from public, Worker and explicit resource entries; retain tooling modules in source. Generate missing artifacts at local server startup in either mode.
+- No new graphic effects, PBR changes or editor controls. Physical TAA quality remains to be measured.
+
+## 0.10.23 — Scene inspector and statistics cleanup
+
+- Show scene-file metadata first, then rendering; remove the redundant standalone scene name.
+- Remove AA and render/output rows and their update logic from viewport statistics. Keep graphics settings and native diagnostic measurements unchanged.
+- Verify section order, absence of loose headings and remaining statistics in the native DOM audits.
+
+## 0.10.22 — Project quality and direct scene inspector
+
+- Project Quality is the sole authored resolution scale; reuse the existing game manifest setting and apply it to the editor viewport as a ceiling. Legacy scene scales are accepted and discarded, not copied across unrelated scenes.
+- Single-click scene selection opens its settings; inactive scenes load through the existing project flow. Rendering is first; remove the intermediate scene-file inspector and its three actions. Keep the general text workspace and its existing validation.
+- Update native panel and graphics checks, and report the HTTP failure when build artifacts are unavailable.
+
+## 0.10.21 — Scene rendering controls
+
+- Persist `rendering.resolutionScale` as a scene ceiling independent of project and editor resolution ceilings; adaptive quality respects the lowest ceiling. Offscreen render targets are unchanged.
+- Scene inspector exposes internal scale presets (including half pixel count and half dimensions) and explains spatial versus temporal AA. Existing `rendering.aa.enabled` and `mode` remain authoritative. HUD displays actual render/output dimensions and active AA with fallback reason.
+- Native temporal audit adds half-pixel and half-dimension cases. No temporal super-resolution or native-quality equivalence claimed. PBR unchanged.
+
+## 0.10.20 — Temporal AA and Worker lifecycle ownership
+
+- Pause/resume synchronization is owned by the engine session. Guarded visibility recovery uses the public project-game API; editor no longer waits on private Worker fields for that operation.
+- Opt-in `rendering.aa.mode: "temporal"` implements eight-phase jitter, linear HDR accumulation, camera reprojection, depth validation and neighborhood clipping. Existing scenes retain spatial AA. Dynamic/deforming/transparent content, overlays, offscreen renders and budget denials fall back to spatial AA; no per-object velocity buffer or temporal super-resolution is claimed.
+- Native Lab compares spatial AA with temporal AA at native and 2/3 internal resolution on the same paused scene; reports CPU submit, optional GPU timestamp, fence wall time, tracked bytes and image error against a 2x supersampled reference. Reduced resolution still uses spatial output scaling. No competitor timings are inferred.
+- Existing PBR shading and material feature contract remain unchanged. Source distribution excludes generated build, projects, examples, game, screenshots and .gitignore.
+
+## 0.10.19 — Worker visibility recovery
+
+- Wait for the existing exclusive Worker operation when the editor viewport becomes visible; reconcile only the current visible scene under the normal authoring lock. Defer visibility recovery while editing, and keep genuine errors observable.
+- Recheck hidden state after each pending transition, preventing overlapping automatic pauses. Exclusive operations now settle after clearing their busy state. No extra timer, Clock or frame loop.
+- Local validation: 960/960 Node tests (484 + 476 in two disjoint runs), including three new deterministic visibility regressions; 322 syntax checks; native build generated successfully. Physical monitor switching and WebGPU on Windows pending. Source release excludes build, game, examples, projects, screenshots and .gitignore.
+
+## 0.10.18 — Local HTTP build launch
+
+- Guard the generated editor against direct `file://` execution before the single dynamic engine import; show instructions instead of triggering a CORS failure. Use the existing localhost project service and preserve CSP and Worker isolation.
+- `START.bat --build` generates missing outputs via `BUILD.bat`; direct server invocation fails early with instructions if either output is missing. Source ZIP releases omit `build/`; generated files are ignored by Git. Run the build before the full native laboratory.
+- Local verification: 957/957 Node tests, 322 syntax checks, direct-file guard exercised with the generated module in a DOM test double; actual HTTP delivery, redirect, exact CSP hash and Worker URL passed. Chromium file and localhost navigation blocked by environment policy; Windows BAT and physical WebGPU pending. AGENTS.md and all src files byte-exact.
+
+## 0.10.17 — Single engine API for editor
+
+- Replace editor imports of engine implementation paths with one shared immutable namespace from `editor/engine-api.js`, backed by `src/index.js`. Keep existing engine exports and implementations intact; expose existing shared functions without a dependency cycle.
+- Generate the editor HTML with one native namespace import of `xactora.min.js`; eliminate editor access to the build module registry. Add a build guard against direct internal engine imports and regression checks for namespace identity and API parity. Historical standalone audits stay outside the bundled editor.
+- Local verification: 957/957 product tests, 322 JavaScript syntax checks, isolated Chromium startup/preferences passed with simulated catalogue. Browser navigation to localhost blocked by environment policy; actual editor server startup and WebGPU remain pending in Windows. No new dependencies, all original src files and AGENTS.md byte-exact.
+
+## 0.10.16 — Native Build System
+
+- Add `BUILD.bat` and dependency-free Node build generator: one ES module engine, one self-contained editor HTML referencing it, same-file Worker entries, original named API and source-preserving compaction.
+- Serve the generated editor and engine through the existing localhost service (`START.bat --build`), with the exact inline script CSP hash and no relaxed Worker policy. Source editor, game export and project assets retain their existing contracts.
+- Add regression test using the generated files and actual Node Worker threads; add native WebGPU build gate to the same laboratory. No production engine source modifications.
+- Local validation: 956/956 Node tests, 320 JavaScript syntax checks, isolated Chromium startup/project catalogue/preferences with simulated local services. Native browser navigation blocked by the execution environment; Windows BAT and physical WebGPU validation remain pending.
+
+## 0.10.15 — Preferences layout
+
+- Full-editor preferences with a left category navigator and a right property list; independent vertical scrolling, fixed dialog actions, one editable property per row.
+- Preserve all existing preference keys, validation, immediate commits and local persistence; category navigation only changes presentation. Reuse shared field controls and theme styles.
+- Extend the real browser editor-scale audit with category coverage, commits, reset, narrow layout and independent scroll checks. No engine changes.
+- Local verification: Node regression 955/955; syntax 317/317; isolated Chromium editor-scale audit 12/12, including independent scroll at 380×190. Native WebGPU lab pending; AGENTS.md and src byte-exact.
+
+## 0.10.14 — Shared toolbar and scalable editor panels
+
+- Reuse the editor toolbar palette, buttons and controls in exported/preview games through one shared stylesheet.
+- Put texture previews at the top of the inspector; consolidate asset display modes into one toggle. Remove the Assets root breadcrumb; keep parent navigation. Search the full project assets subtree with path-aware results, stable GUIDs, cancellation and symlink exclusion.
+- Share bounded scroll geometry between hierarchy, asset grid/list, scene list and existing virtual lists. Use an 8-million-pixel physical track when logical height exceeds that budget; flatten hierarchy with a depth-bounded traversal and reuse the current hierarchy projection on selection.
+- Fit preferences to the editor viewport, move project name beside Help without the scene name, and show FPS/close in the performance panel header; drag from the entire panel except controls.
+- Video background: retain at most one decoded frame across seeks and buffering in uncapped mode as well as capped mode when VideoFrame is available. No extra renderer, clock, cube or persistent texture. The actual media must have matching end/start frames for a visually seamless content loop.
+- Chromium isolated DOM audit passed on 10,000,000 synthetic hierarchy/assets entries and 500 synthetic scenes (35/44/32/29 maximum mounted nodes in the tested 420×300 panel). This does not increase the 10,000-Actant scene limit, the scene/manifest size limits or certify million-file filesystem performance. A new native scale gate and actual decoder/WebGPU loop gate run in the existing single-action lab.
+- Local Node regression: 955/955 in two complete runs; final run 35.39 s, 316 syntax checks. Native physical WebGPU lab pending. AGENTS.md byte-exact; only executable engine file changed is the targeted video producer.
+
+## 0.10.13 — Component inspector
+
+- Restore .259 heading actions: enable/disable, copy, paste and remove. Keep actions available in collapsed sections and show mixed enabled state.
+- Restore Add component immediately before Transform; selection alone does not modify the document. Confirm with Add. Use existing clipboard scope and scene validation.
+- Product 951/951; focused 7/7; Chromium DOM 15/15 and four heading widths verified using isolated fixtures. Native editor/GPU integration not rerun. All src files and AGENTS.md byte-exact.
+
+## 0.10.12 — Actant creation
+
+- Resolve cursor placement from authored scene transforms, independent of graphical projections. Fix creation under nonvisual roots/groups for primitives, GLB and prefabs; reveal the selected new node by expanding ancestors.
+- Use the default pointer on project and statistics drag handles.
+- Extend Worker integration and native editor audit to verify structural creation.
+- Local product 950/950, focused 18/18 (including the real Worker with GPU doubles), 314 JavaScript syntax checks; both floating panels dragged in Chromium with default cursor. Full WebGPU editor navigation blocked by the browser environment, so the added native audit remains pending. All src files and AGENTS.md byte-exact.
+
+## 0.10.11 — Responsive project browser
+
+- Keep the project list as the flexible scrolling area; retain the header, search and action bar. Fit the dialog to the browser viewport, with compact styles for smaller windows and an accessibility fallback for exceptionally short heights.
+- Reuse the existing floating-panel drag behavior for the project browser heading. Clamp the moved dialog when the browser is resized; release the audit fixture observer on cleanup.
+- Local regression 950/950, focused 71/71, syntax 312/312. Actual Chromium DOM with deterministic project catalogue: 13/13 checks; separate real pointer drag, six viewport sizes and list-only scroll passed. No changes to engine, server API, project persistence or AGENTS.md. No native GPU rerun required by the UI-only change; physical lab available for operator confirmation.
+
+## 0.10.10 — Project Browser and menu paint order
+
+- Fixed the remaining reference to the removed vertex statistics element that could abort engine initialization in the editor.
+- Added a searchable local project catalogue, a project creation form with destination preview, explicit errors and exclusive creation. Windows resolves the real Documents folder; default subfolder: `xactora proyects`. Existing projects are not moved.
+- Restore the last successfully opened project/scene using the existing localStorage keys.
+- Reordered header after workspace in HTML, positioned grid rows and isolated workspace paint; removed numerical z-index from the main menu.
+- Product regression: 950/950 on Linux; focused tests 63/63. Real Chromium DOM with injected catalogue: 9/9 checks and menu/expanded layout passed. HTTP create/list/open passed in temporary Documents. Browser navigation to localhost was blocked by environment policy, so full native editor startup and Windows folder lookup remain unverified locally. Engine and AGENTS.md unchanged.
+
+## 0.10.9 — Compact geometry and expanded viewport
+
+- Display submitted triangles only in the compact overlay; retain full engine geometry counters and native audit assertions. Missing or stale measurements still display a dash.
+- Hide the header/menu and footer when the viewport is expanded, deriving visibility directly from the existing expanded state instead of the unused root class. Keep toolbar and restore normal layout on exit.
+- Document canvas resolution and DPR tradeoffs without changing the render policy. Operator 0.10.8: 10/10 gates, 946/946 Windows, native Hi-Z 312 → 12 triangles. Local 0.10.9: 947/947 product, 4/4 focal tests, 310 JS syntax checks. Chromium layout attempt timed out; updated layout audit pending native browser execution. All src and AGENTS.md unchanged.
+
+## 0.10.8 — Direct Play and truthful viewport geometry statistics
+
+- Remove the redundant Play confirmation: the explicit user action authorizes project scripts for the existing isolated preview; export authorization and origin isolation remain unchanged.
+- Fit fixed editor canvas resolution with the same aspect-preserving layout as the game, including portrait; automatic mode follows panel size without stretching the previous bitmap. No engine changes.
+- Replace compact Quality with submitted triangles and vertices from existing asynchronous GPU visibility/LOD counters, sampled every 600 ms while statistics are enabled. Display sample age, Hi-Z state and rejected instances on hover; missing, stale or failed measurements show a dash. Counts are scene mesh submissions, not all render passes or hardware vertex invocations.
+- Operator 0.10.7: 9/9 lab gates and 943/943 Windows. Local 0.10.8: product 946/946, new focal tests 3/3, 310 JavaScript syntax. Added browser aspect and native wall-occlusion audit (expected 312 → 12 triangles, not yet physically measured in this release); local Chromium timed out. All 125 src files and AGENTS.md byte-exact.
+
+## 0.10.7 — Background authoring and stable editor controls
+
+- Fix procedural background mode retaining an incompatible environment asset. Mode and asset identity now commit together through the existing scene codec; static and video draft selectors offer compatible assets. Solid mode may retain an environment for shared IBL as before.
+- Keep toolbar/menu availability independent of short pending operations: use inert interaction guards without globally fading buttons. Preserve mounted hierarchy rows when their visible metadata is unchanged; update scene-list summaries in place. Restore scene file metadata above the settings inspector.
+- Restore .259 hierarchy create/filter buttons, selectable search fields and smart matching, separate grid/detail asset icons, tool ordering and menu icons. Keep the additional 0.10 cursor and Stop controls.
+- Debounced viewport-pose-only autosave after navigation, using the visible camera and existing sceneSave metadata operation; explicit scene saves can inspect the authoritative camera. Position and rotation are saved per scene and restored through the existing viewport recipe. No per-frame disk writes and no additional simulation state. Closing during a pending save retains the unsaved-changes warning.
+- Operator 0.10.6: 9/9 lab checks, 940/940 Windows tests, native background color edit preserved session. Local product 943/943, focused 18/18, syntax 308/308. Added DOM environment transition checks and native camera pose assertion. Local browser DOM attempt timed out; native/visual confirmation remains pending. All 125 src files and AGENTS.md byte-exact.
+
+## 0.10.6 — Live editor settings and 3D cursor
+
+- Avoid scene reloads for renderer-only scene settings with unchanged environment asset identities, ordinary TRS/enabled edits and compatible Undo/Redo. Validate through the existing scene codec and use its Main-side graphics application with the current session's resolved assets (read-only internal session access). Physics, new asset identities, native models and general component/topology changes still need validated reload. No new engine APIs.
+- Skip no-op edits and avoid reloading for material changes that do not affect the current scene or effective render recipe. Preserve inspector scroll and section disclosure state across synchronous refreshes; avoid duplicate success refreshes. The loading indicator for unavoidable reloads is a small non-modal notice, not a full viewport cover. This is not proof that structural reloads never flicker.
+- Restore 3D cursor: ordinary editor-only helper, numeric and gizmo movement via the existing paused batch command, persisted editorCursor, parent-relative placement for primitives/models/prefabs, preference visibility. Recover sibling grouping preserving transforms and order, W/E/R/X/P and Ctrl+Y, prevent shortcuts during camera navigation/modal dialogs.
+- Physical 0.10.5: all eight checks and 935/935 Windows PASS. Local 0.10.6: 940/940 product, 18/18 focused, 308 JavaScript syntax. Added a native settings/cursor audit; local Chromium GPU initialization failed, so the visual result remains unverified locally. All 125 files in src and AGENTS.md byte-exact.
+
+## 0.10.5 — Editor parity and authoring workflows
+
+- Restore scene/project tree navigation, range selection, context creation, branch copy/paste, viewport frame selection, local/global space, pivot, snap, authored camera view and reset. Camera preview uses the same loader and is static; controllers are disabled in the detached preview recipe.
+- Restore fixed viewport resolution, editor CPU/GPU/memory profiler and movable statistics, using existing renderer counters and opt-in capture.
+- Recover asset import dialog, drag/drop files and model/prefab placement, linked subasset metadata, raster zoom/pan and validated model/texture replacement with GUID preservation. Replacement preflights the candidate in a temporary shared engine, then commits via the existing server and recreates the active session. Not hot replacement; explicit confirmation and peak-memory caveat.
+- Restore v2 scene JSON opening and scene/prefab text save through the common loader with session restoration before disk save. No project scripts run. Managed descriptors remain copy-only.
+- Physical 0.10.4: 8/8 lab checks, 929/929 Windows, native material capture and web example pass; no 16-gate or low-end certification.
+- Local 0.10.5: 935/935 official full product suite, 18/18 focused, 306 JS syntax checks. New native/DOM checks require physical execution. All 125 files under src (including manual.md) and AGENTS.md are byte-exact.
+- Remaining parity limits are documented in docs/EDITOR.md; no new engine API, cache or dependencies.
+
 ## 0.10.4 — Editor workspace and engine manual
 
 - Espacio de scripts, preferencias gráficas y cámara, HUD y controles táctiles, actualización de prefabs con selector de Actantes, orden y bloqueo/ocultación visual de jerarquías, selección de clips GLB e información de nodos fuente.

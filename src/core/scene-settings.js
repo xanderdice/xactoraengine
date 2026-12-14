@@ -5,6 +5,7 @@ import {fogFields} from '../renderer/fog.js';
 import {windFields} from '../renderer/wind.js';
 import {physicsFields} from '../physics/physics.js';
 import {renderingFields,applyRenderingSettings,giFields} from '../renderer/post-presets.js';
+import {adaptiveQualityFields} from '../renderer/adaptive-quality.js';
 import {shadowFields} from '../renderer/shadows.js';
 import {volumeFields} from '../renderer/volumetric.js';
 import {lightmappingFields} from '../renderer/material-policy.js';
@@ -32,6 +33,13 @@ function read(schema,input,path){
     }return out;
 }
 export function sceneSettings(input={}){
+    // 0.10.21 stored a per-scene ceiling. Project Quality now owns the scale;
+    // accept valid old files without reviving a second resolution authority.
+    if(plain(input?.rendering)&&Object.hasOwn(input.rendering,'resolutionScale')){
+        const {resolutionScale,...rendering}=input.rendering;
+        if(!fieldValid(adaptiveQualityFields.resolutionScale,resolutionScale))throw Error('Invalid scene setting settings.rendering.resolutionScale');
+        input={...input,rendering};
+    }
     // Read old scenes without keeping a second authority for shadow activation.
     if(plain(input?.rendering)&&Object.hasOwn(input.rendering,'shadows')){
         const {shadows,...rendering}=input.rendering;if(typeof shadows!=='boolean')throw Error('Invalid legacy shadow setting');

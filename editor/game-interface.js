@@ -1,5 +1,5 @@
-import {gameHUD,hudTypes,hudAnchors,hudActions,mountGameHUD} from '../src/core/game-ui.js';
-import {touchLayout} from '../src/core/input.js';
+import {engineAPI} from './engine-api.js';
+const {gameHUD,hudTypes,hudAnchors,hudActions,mountGameHUD,touchLayout}=engineAPI;
 import {componentSection,selectControl,labelControl} from './fields.js';
 import {field} from './inspector.js';
 import {actionButton} from './panel-tools.js';

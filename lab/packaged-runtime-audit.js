@@ -22,7 +22,7 @@ async function captureStep(game,ctx,canvas){
 
 // Data and script registration emitted by the real exporter (imports point to
 // this candidate's core rather than bundling a second copy of it).
-export async function auditPackagedRuntime(){
+export async function auditPackagedRuntime(open=openProjectGame){
     const canvas=document.createElement('canvas');canvas.style.cssText='position:fixed;right:0;bottom:0;width:320px;height:180px;z-index:10000;pointer-events:none';document.body.append(canvas);
     const sample=document.createElement('canvas');sample.width=320;sample.height=180;
     const ctx=sample.getContext('2d',{willReadFrequently:true}),cycles=[];ctx.globalCompositeOperation='copy';
@@ -30,7 +30,7 @@ export async function auditPackagedRuntime(){
         for(let cycle=0;cycle<2;cycle++){
             let game,engine,row={cycle:cycle+1};const errors=[];
             try{
-                game=await openProjectGame(canvas,new URL('./runtime-package/game.json',import.meta.url),{allowProjectScripts:true,onError:error=>errors.push(String(error.message??error))});engine=game.engine;
+                game=await open(canvas,new URL('./runtime-package/game.json',import.meta.url),{allowProjectScripts:true,onError:error=>errors.push(String(error.message??error))});engine=game.engine;
                 const before=game.presentation().submitted;await game.play();row.presentation=await game.waitForPresentation({after:before});await game.pause();
                 const actor=game.inspectorTargets.find(a=>a.name==='Script actor');
                 const start=(await game.inspectActant(actor.guid)).actant.transform.position[0];

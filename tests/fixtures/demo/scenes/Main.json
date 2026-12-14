@@ -1,0 +1,460 @@
+{
+  "version": 2,
+  "coordinates": "LH-Y-up-Z-forward",
+  "origin": [
+    0,
+    0,
+    0
+  ],
+  "root": "scene-main",
+  "entities": {
+    "scene-main": {
+      "resource_id": "scene-main",
+      "name": "Main",
+      "enabled": true,
+      "parent": null,
+      "children": [
+        "floor",
+        "cube",
+        "spin",
+        "ball",
+        "camera",
+        "sun"
+      ],
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {}
+    },
+    "floor": {
+      "resource_id": "floor",
+      "name": "Piso",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        0,
+        -0.5,
+        4
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        12,
+        1,
+        12
+      ],
+      "components": {
+        "render": {
+          "enabled": true,
+          "mesh": "box",
+          "material": "matte",
+          "color": [
+            0.3,
+            0.36,
+            0.43,
+            1
+          ],
+          "castShadows": true,
+          "receiveShadows": true
+        },
+        "collider": {
+          "enabled": true,
+          "type": "box"
+        }
+      }
+    },
+    "cube": {
+      "resource_id": "cube",
+      "name": "Cubo editable",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        -1,
+        0.75,
+        3
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "components": {
+        "render": {
+          "enabled": true,
+          "mesh": "box",
+          "material": "matte",
+          "color": [
+            0.2,
+            0.6,
+            0.95,
+            1
+          ],
+          "castShadows": true,
+          "receiveShadows": true
+        }
+      }
+    },
+    "spin": {
+      "resource_id": "spin",
+      "name": "Cubo con script",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        1,
+        0.75,
+        3
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "components": {
+        "render": {
+          "enabled": true,
+          "mesh": "box",
+          "material": "matte",
+          "color": [
+            1,
+            0.45,
+            0.15,
+            1
+          ],
+          "castShadows": true,
+          "receiveShadows": true
+        },
+        "script": {
+          "enabled": true,
+          "asset": "asset-00000000-0000-0000-0000-000000000001"
+        }
+      }
+    },
+    "ball": {
+      "resource_id": "ball",
+      "name": "Esfera dinámica",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        0,
+        4,
+        5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "render": {
+          "enabled": true,
+          "mesh": "sphere",
+          "material": "matte",
+          "color": [
+            0.4,
+            0.85,
+            0.4,
+            1
+          ],
+          "castShadows": true,
+          "receiveShadows": true
+        },
+        "collider": {
+          "enabled": true,
+          "type": "sphere",
+          "radius": 0.5
+        },
+        "rigidbody": {
+          "enabled": true,
+          "type": "dynamic",
+          "mass": 1
+        }
+      }
+    },
+    "camera": {
+      "resource_id": "camera",
+      "name": "Cámara",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        0,
+        2,
+        -5
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "camera": {
+          "enabled": true,
+          "near": 0.1,
+          "far": 100,
+          "fov": 60
+        },
+        "cameraController": {
+          "enabled": true,
+          "mode": "wasdFly",
+          "speed": 5,
+          "sensitivity": 0.003,
+          "collision": false
+        }
+      }
+    },
+    "sun": {
+      "resource_id": "sun",
+      "name": "Sol",
+      "enabled": true,
+      "parent": "scene-main",
+      "children": [],
+      "position": [
+        0,
+        5,
+        0
+      ],
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "components": {
+        "light": {
+          "enabled": true,
+          "type": "directional",
+          "direction": [
+            -0.3,
+            -1,
+            0.4
+          ],
+          "color": [
+            1,
+            0.95,
+            0.85
+          ],
+          "intensity": 3,
+          "castShadows": true
+        }
+      }
+    }
+  },
+  "settings": {
+    "environment": {
+      "background": {
+        "type": "solid",
+        "color": [
+          0.09,
+          0.25,
+          0.45,
+          1
+        ],
+        "asset": "",
+        "intensity": 1,
+        "videoLoop": true,
+        "videoFrameRate": 0
+      },
+      "lighting": {
+        "mode": "ibl",
+        "source": "procedural",
+        "asset": "",
+        "videoUpdateHz": 0,
+        "color": [
+          0.12,
+          0.14,
+          0.19
+        ],
+        "intensity": 1,
+        "qualityPreset": "global",
+        "cubeSize": 64
+      },
+      "fog": {
+        "enabled": false,
+        "mode": "global",
+        "color": [
+          0.38,
+          0.46,
+          0.53
+        ],
+        "density": 0.004,
+        "start": 0.65,
+        "end": 0.97,
+        "intensity": 1
+      },
+      "weather": {
+        "enabled": false,
+        "preset": "clear",
+        "qualityPreset": "global",
+        "rainCount": 2400,
+        "snowCount": 1200,
+        "cloudOctaves": 2
+      },
+      "wind": {
+        "enabled": false,
+        "velocity": [
+          0,
+          0,
+          0
+        ],
+        "gust": 0,
+        "period": 8,
+        "turbulence": 0,
+        "wavelength": 32
+      }
+    },
+    "physics": {
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ]
+    },
+    "rendering": {
+      "tonemap": "neutral",
+      "exposure": 1,
+      "ambientOcclusion": false,
+      "ambientOcclusionMode": "horizon",
+      "ambientOcclusionPreset": "global",
+      "ambientOcclusionQuality": "low",
+      "ambientOcclusionRadius": 0.8,
+      "ambientOcclusionStrength": 0.5,
+      "bloom": true,
+      "bloomPreset": "global",
+      "bloomQuality": "low",
+      "bloomIntensity": 0.1,
+      "bloomThreshold": 1,
+      "bloomRadius": 1,
+      "bloomMode": "physical",
+      "streak": {
+        "enabled": false,
+        "preset": "global",
+        "quality": "low",
+        "length": 4,
+        "threshold": 1.5,
+        "intensity": 0.1
+      },
+      "flare": {
+        "enabled": false,
+        "preset": "global",
+        "hdr": true,
+        "intensity": 0.45
+      },
+      "vignette": {
+        "enabled": false,
+        "preset": "global",
+        "intensity": 0.12
+      },
+      "autoExposure": {
+        "enabled": true,
+        "preset": "global",
+        "key": 0.18,
+        "min": 0.5,
+        "max": 2,
+        "speedUp": 1.2,
+        "speedDown": 2.5,
+        "compensation": 0
+      },
+      "grading": {
+        "enabled": true,
+        "preset": "global",
+        "contrast": 1,
+        "saturation": 1,
+        "intensity": 1
+      },
+      "lut": {
+        "enabled": true,
+        "preset": "global",
+        "look": "tealOrange",
+        "intensity": 0.65,
+        "resolution": 17
+      },
+      "aa": {
+        "enabled": false,
+        "preset": "global",
+        "quality": "low",
+        "intensity": 0.8
+      },
+      "sharpen": {
+        "enabled": false,
+        "preset": "global",
+        "intensity": 0.25
+      }
+    },
+    "shadows": {
+      "enabled": true,
+      "qualityPreset": "global",
+      "resolution": 1024,
+      "maxCascades": 2,
+      "maxViews": 6,
+      "filter": "light",
+      "cache": true,
+      "coarseCulling": true
+    },
+    "globalIllumination": {
+      "enabled": false,
+      "qualityPreset": "global",
+      "samples": 8,
+      "resolutionDivisor": 4,
+      "radius": 1.5,
+      "intensity": 1,
+      "debug": false
+    },
+    "volumetricLighting": {
+      "enabled": false,
+      "qualityPreset": "global",
+      "steps": 16,
+      "resolutionDivisor": 4,
+      "maxLocalLights": 2,
+      "density": 0.02,
+      "intensity": 1,
+      "anisotropy": 0.6,
+      "maxDistance": 100
+    },
+    "lightmapping": {
+      "bakingLights": "autobake"
+    }
+  }
+}

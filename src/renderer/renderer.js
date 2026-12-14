@@ -403,6 +403,7 @@ export class Renderer {
         return groups;
     }
     refreshTexture(handle) {
+        this.temporalMaterialRevision=(this.temporalMaterialRevision??0)+1;
         const replacements = [];
         let view;
         for (const m of this.materials) {
@@ -460,6 +461,7 @@ export class Renderer {
             material.data.set([mode,Number(!!specularMap),Number(!!specularColorMap)],SPECULAR_MODE);
             this.device.queue.writeBuffer(material.buffer,SPECULAR_MODE*4,material.data.subarray(SPECULAR_MODE,SPECULAR_COLOR_MAP+1));
         }
+        this.temporalMaterialRevision=(this.temporalMaterialRevision??0)+1;
         this.impostors?.invalidate(material);
         if (material.alphaMode === 'mask') this.casterRevision++;
     }
@@ -639,6 +641,7 @@ export class Renderer {
         const value=Math.fround(intensity);if(material.data[14]===value)return false;
         const old=material.data[14];material.data[14]=value;
         try{this.device.queue.writeBuffer(material.buffer,56,material.data.subarray(14,15));}catch(error){material.data[14]=old;throw error;}
+        this.temporalMaterialRevision=(this.temporalMaterialRevision??0)+1;
         return true;
     }
     // Diffuse replacement weight; the fourth impostor slot is unused by lightmapped materials.
@@ -649,6 +652,7 @@ export class Renderer {
         const value=Math.fround(blend);if(material.data[15]===value)return false;
         const old=material.data[15];material.data[15]=value;
         try{this.device.queue.writeBuffer(material.buffer,60,material.data.subarray(15,16));}catch(error){material.data[15]=old;throw error;}
+        this.temporalMaterialRevision=(this.temporalMaterialRevision??0)+1;
         return true;
     }
     // Compile an opt-in color hook once per source/mode; existing materials stay intact on error.
@@ -685,7 +689,8 @@ export class Renderer {
             const h = this.canvasResolution?.[1] ?? Math.max(1, Math.min(max, Math.round(this.canvas.clientHeight * this.pixelRatio)));
             if (this.canvas.width !== w) this.canvas.width = w;
             if (this.canvas.height !== h) this.canvas.height = h;
-            iw = Math.max(1, Math.round(w * this.resolutionScale)); ih = Math.max(1, Math.round(h * this.resolutionScale));
+            const scale=this.resolutionScale;
+            iw = Math.max(1, Math.round(w * scale)); ih = Math.max(1, Math.round(h * scale));
         }
         if (iw === this.width && ih === this.height)
             return;
@@ -1273,6 +1278,7 @@ export class Renderer {
         cpu?.mark();
         if(timing)this.updateTextureStreaming(begin);
         this.impostors.tick();
+        this.postprocessing.prepareTemporal(camera,target);
         this.lod.prepare();
         cpu?.mark();
         const wind=this.environment.wind;
@@ -1302,6 +1308,7 @@ export class Renderer {
         this.profiler.encode(encoder,gpuTiming);
         cpu?.mark();
         this.device.queue.submit([encoder.finish()]);
+        this.postprocessing.temporal.submitted();
         this.environment.finishVideos();
         this.lod.submitted();this.visibilitySubmittedFrame=this.renderSerial;
         this.shadows.submitted();this.occlusion.submitted();this.clusters.submitted();

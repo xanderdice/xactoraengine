@@ -1,6 +1,6 @@
 # Public integration API — 0.10
 
-For a real website use the [runnable sample](../examples/web/) or an exported project's `game.json` and module tree. The standard consumer entry point is `openProjectGame` from `src/assets/project-game.js`. It owns the engine, prepares referenced resources, opens the authoritative scene and returns the session. Do not construct a second local World to implement gameplay.
+For a real website use an exported project's `game.json` and module tree. The standard consumer entry point is `openProjectGame` from `src/assets/project-game.js`. It owns the engine, prepares referenced resources, opens the authoritative scene and returns the session. Do not construct a second local World to implement gameplay.
 
 ```js
 import { openProjectGame } from './src/assets/project-game.js';
@@ -35,7 +35,7 @@ The manifest must be a valid v2 package. The loader accepts `systems` (`scripts`
 
 ### Procedural scene without project files
 
-The custom source path is the same one used by the editor. A valid scene has a v2 root, entity map, coordinate convention and settings. The built-in handles `box`, `sphere` and `matte` are supplied by the common project loader. See the runnable [procedural recipe](../examples/web/scene.js). No project scripts execute through this source. The editor's detached documents are not a second simulated World.
+The custom source path is the same one used by the editor. A valid scene has a v2 root, entity map, coordinate convention and settings. The built-in handles `box`, `sphere` and `matte` are supplied by the common project loader. See the runnable [procedural recipe](../lab/procedural-source.js). No project scripts execute through this source. The editor's detached documents are not a second simulated World.
 
 ### Native engine services
 
@@ -44,3 +44,7 @@ The custom source path is the same one used by the editor. A valid scene has a v
 ### Script and component contract
 
 Project scripts extend `Script`, using `this.actant` and `this.dt`. Lifecycle callbacks: `onInitialize`, `onEnable`, `onUpdate()`, `onDisable`, `onDestroy`. The `sceneComponentSchemas` and `sceneComponentOptions` exports define authored fields; `validateSceneComponent` validates them. `materialDocument()` defines material records; `.mat` remains authoritative. Coordinates are left-handed, Y up, +Z forward. GUIDs identify authored records; do not reuse destroyed runtime identities. See [assets](ASSETS.md).
+
+## Application entry point (0.10.17)
+
+Use `import * as engineAPI from './src/index.js'` for the complete application-facing engine namespace or import it from `build/xactora.min.js` in a distribution. The 59 existing named exports from `src/engine.js` remain available; the additional exports expose existing shared runtime and document utilities without copying implementations. `openProjectGame` is now available directly from this application entry.

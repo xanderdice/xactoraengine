@@ -1,13 +1,12 @@
 import {simulationSystems} from '../core/simulation-step.js';
 import {isEnvironmentVideoAsset} from './environment-document.js';
-import {adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
 import {sceneSettings} from '../core/scene-settings.js';
 import {cameraViewTarget} from '../core/camera.js';
 import {readTextureBytes} from './texture-transfer.js';
 import { xactoraengine } from '../engine.js';
 import { ProjectResources, createBuiltinAssets, hudImage } from './project-resources.js';
 import { readAssetBytes, ASSET_LIMIT } from './asset-input.js';
-import {gameSettings,runtimeFieldValue} from './project-settings.js';
+import {gameSettings,runtimeFieldValue,applyPresentationQuality} from './project-settings.js';
 export {gameSettings} from './project-settings.js';
 import { touchLayout } from '../core/input.js';
 import { gameHUD } from '../core/game-ui.js';
@@ -62,7 +61,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     const scriptModule=systems.scripts&&scripts.length?new URL('game-scripts.js',base):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
     const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
-    if(engine.quality){engine.renderer.resolutionScale=runtimeFieldValue(settings,'resolutionScale');engine.quality.configure({enabled:runtimeFieldValue(settings,'adaptiveQuality'),targetFPS:adaptiveTargetFPS(settings.fps),adaptResolution:runtimeFieldValue(settings,'adaptResolution'),adaptShadows:runtimeFieldValue(settings,'adaptShadows'),adaptLOD:runtimeFieldValue(settings,'adaptLOD'),adaptPost:runtimeFieldValue(settings,'adaptPost'),minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),lightStart:(engine.quality.policy?.level??0)>=3});}
+
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
     async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false,seekableGLB=false}={}){
@@ -91,7 +90,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         }catch(error){rollback();throw error;}
     }
     function isRunning(){return !!worker?.running;}
-    async function pause(){if(worker?.running)await worker.pause();}
+    async function pause(){if(worker)await worker.pause({when:()=>!!worker&&!disposed});}
     // The simulation acknowledgement alone does not establish presentation.
     // Only a successful submission from this scene and its GPU fence can do so.
     function presentation(){
@@ -119,7 +118,11 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         }catch(error){throw new Error('Game presentation not confirmed: '+(error.message??error)+' · '+JSON.stringify(presentation()),{cause:error});}
     }
     function requireWorker(){if(disposed||pending||engine.deviceLoss)throw Error('Game unavailable');if(!worker||worker.closed)throw Error('No worker scene loaded');return worker;}
-    async function play(){await requireWorker().resume();}
+    async function play({when=null}={}){
+        if(when&&(!when()||disposed||pending||engine.deviceLoss||!worker||worker.closed))return;
+        const current=requireWorker();
+        await current.resume(when?{when:()=>worker===current&&!disposed&&!pending&&!engine.deviceLoss&&when()}:{});
+    }
     async function step(){return requireWorker().step();}
     async function load(name){
         if(disposed||engine.deviceLoss)throw Error('Game unavailable');
@@ -172,7 +175,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         })();
     }
     try{
-        if(settings.resolution)engine.renderer.setCanvasResolution(...settings.resolution);
+        applyPresentationQuality(engine,settings,{refreshProfile:false});
         engine.input.setTouchControls(settings.touch,layout);
         resources=new ProjectResources(engine,createBuiltinAssets(engine.renderer),readAsset,source?.modelLinks??(async(id,signal)=>{
             const links=Object.hasOwn(manifest.modelLinks,id)?manifest.modelLinks[id]:[];

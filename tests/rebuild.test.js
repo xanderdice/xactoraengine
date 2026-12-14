@@ -6,10 +6,11 @@ import {clockConfiguration,Clock} from '../src/core/clock.js';
 import {simulationSystems} from '../src/core/simulation-step.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 import {openProjectGame} from '../src/assets/project-game.js';
-import {newDocument,viewportDocument,nodeDocument,insertNode,duplicateBranch,reparent,removeBranch,gestureTarget,branchPrefab,insertPrefab} from '../editor/authoring.js';
+import {newDocument,viewportDocument,readViewportPose,nodeDocument,insertNode,duplicateBranch,reparent,removeBranch,gestureTarget,branchPrefab,insertPrefab} from '../editor/authoring.js';
 import {compose} from '../src/core/math.js';
-const root=new URL('../',import.meta.url),scene=JSON.parse(await readFile(new URL('projects/demo/scenes/Main.json',root),'utf8'));
-const moduleURL=new URL('projects/demo/game-scripts.js',root).href;
+import {insertPrimitive} from '../editor/panel-tools.js';
+const root=new URL('../',import.meta.url),scene=JSON.parse(await readFile(new URL('tests/fixtures/demo/scenes/Main.json',root),'utf8'));
+const moduleURL=new URL('tests/fixtures/demo/game-scripts.js',root).href;
 const simOptions={remoteInput:true,interpolatePhysics:true,renderAssets:[['box','mesh'],['sphere','mesh'],['matte','material']]};
 
 test('single Clock configuration, plain data in Main; independent system controls',()=>{
@@ -54,7 +55,7 @@ test('both consumers open the exact project loader and Engine scene session with
    return engine;
  };
  for(const enabled of [false,true]){
-  const game=await openProjectGame({},'https://package.invalid/projects/demo/game.json',{createEngine:make,allowProjectScripts:enabled,systems:{scripts:enabled,physics:enabled,audio:false}});try{
+  const game=await openProjectGame({},'https://package.invalid/tests/fixtures/demo/game.json',{createEngine:make,allowProjectScripts:enabled,systems:{scripts:enabled,physics:enabled,audio:false}});try{
    assert.equal(game.engine.clock,undefined);assert.equal(game.engine.scripts,undefined);assert.equal(game.engine.animation,undefined);assert.equal(game.engine._workerScene.closed,false);assert.ok(game.presentation().submitted>=1);const first=game.presentation().submitted;await game.step();assert.ok(game.presentation().submitted>first);await game.waitForPresentation({after:first});assert.equal(game.presentation().camera,'camera');assert.equal(game.engine.framePipelineReport().submitted,game.presentation().submitted);
   }finally{await game.dispose();assert.equal(game.engine._workerScene,null);}
  }
@@ -62,20 +63,26 @@ test('both consumers open the exact project loader and Engine scene session with
  // camera content, not another presentation path. Its project script is disabled.
  let doc=newDocument();const id=insertNode(doc,nodeDocument('Parent',doc.root,{render:{enabled:true,mesh:'box',material:'matte'}},{position:[0,1,3]}));
  const child=insertNode(doc,nodeDocument('Child',id,{render:{enabled:true,mesh:'box',material:'matte'}}));
- const source={manifest:{version:2,scenes:['authoring.json'],startScene:'authoring.json',assets:{},modelLinks:{},settings:{fps:60}},readScene:()=>viewportDocument(doc,{position:[0,2,-5],rotation:[0,0,0]},'viewport'),readAsset(){throw Error('Unexpected asset');}};
+ let preview=false,pose={position:[0,2,-5],rotation:[0,0,0]};const source={manifest:{version:2,scenes:['authoring.json'],startScene:'authoring.json',assets:{},modelLinks:{},settings:{fps:60}},readScene:()=>viewportDocument(doc,pose,'viewport',{},preview),readAsset(){throw Error('Unexpected asset');}};
  const game=await openProjectGame({},null,{source,createEngine:make,systems:{scripts:false,physics:false,animation:false,audio:false}});
  try{
   assert.equal(game.presentation().camera,'viewport');assert.equal(game.engine.clock,undefined);const old=game.engine._workerScene;
+  const cursor=await game.editActant('viewport-cursor',{position:[3,4,5]});assert.deepEqual(cursor.actant.transform.position,[3,4,5]);assert.equal(game.engine._workerScene,old);assert.equal(doc.entities['viewport-cursor'],undefined);
   const edit=await game.editActant(id,{position:[3,2,4]});assert.deepEqual(edit.actant.transform.position,[3,2,4]);doc.entities[id].position=edit.actant.transform.position;
   assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],3);
   const detached=gestureTarget(doc.entities[id],game.engine.world.guids.get(id));detached.transform.setPosition(4,2,4);assert.equal(detached.transform.update()[12],4);assert.equal(game.engine.world.guids.get(id).transform.update()[12],3);
   const result=await game.editActants([{guid:id,patch:{position:[4,2,4]}},{guid:child,patch:{position:[1,0,0]}}]);assert.equal(result.actants.length,2);assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],5);
   const copy=duplicateBranch(doc,id);reparent(doc,child,doc.root);removeBranch(doc,id);await game.load('authoring.json');assert.equal(old.closed,true);assert.ok(game.inspectorTargets.some(a=>a.guid===copy));assert.ok(game.inspectorTargets.some(a=>a.guid===child));assert.ok(!game.inspectorTargets.some(a=>a.guid===id));assert.equal(game.presentation().camera,'viewport');assert.equal(Object.hasOwn(doc.entities,'viewport'),false);
+  const nextPose={position:[2,5,-7],rotation:[.25,-.5,0]};await game.editActant('viewport',nextPose);pose=await readViewportPose(game,'viewport');assert.deepEqual(pose,nextPose);doc.editorViewport=structuredClone(pose);
+  const beforePreview=structuredClone(doc),camera=Object.values(doc.entities).find(n=>n.components.camera).resource_id;preview=true;await game.load('authoring.json');assert.equal(game.presentation().camera,camera);preview=false;await game.load('authoring.json');assert.equal(game.presentation().camera,'viewport');assert.deepEqual(await readViewportPose(game,'viewport'),nextPose);assert.deepEqual(doc,beforePreview);
+  assert.equal(game.engine.world.guids.has(doc.root),false);assert.equal(game.engine.world.guids.has('viewport-cursor'),false);
+  doc.editorCursor=[2,3,4];const group=insertPrimitive(doc,'empty',doc.root);const created=['box','directional','point','spot','sphere','camera'].map(type=>insertPrimitive(doc,type,group));const rootCube=insertPrimitive(doc,'box',doc.root);
+  await game.load('authoring.json');for(const key of created){assert.ok(game.inspectorTargets.some(a=>a.guid===key));assert.ok(game.engine.world.guids.has(key));assert.deepEqual((await game.inspectActant(key)).actant.transform.position,[0,0,0]);}assert.ok(game.inspectorTargets.some(a=>a.guid===rootCube));assert.deepEqual((await game.inspectActant(rootCube)).actant.transform.position,[2,3,4]);assert.ok(game.inspectorTargets.some(a=>a.guid===group));assert.deepEqual((await game.inspectActant(group)).actant.transform.position,[2,3,4]);await game.waitForPresentation();
  }finally{await game.dispose();}
- const {proceduralSource}=await import('../examples/web/scene.js');
+ const {proceduralSource}=await import('../lab/procedural-source.js');
  const example=await openProjectGame({},null,{source:proceduralSource(),createEngine:make,systems:{scripts:false,physics:false,audio:false}});
  try{assert.equal(example.presentation().camera,'camera');assert.ok(example.inspectorTargets.some(a=>a.guid==='cube'));await example.step();assert.ok(example.presentation().submitted>=1);}finally{await example.dispose();}
- assert.equal(threads.length,5);
+ assert.equal(threads.length,8);
 });
 
 test('authoring scene preserves authored content and rejects cyclic hierarchy; detached gestures never mutate a mirror',()=>{

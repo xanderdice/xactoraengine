@@ -150,6 +150,12 @@ export function validateEditorViewport(value) {
     fields(value,['position','rotation']);
     return {position:vector(value.position,3),rotation:vector(value.rotation,3)};
 }
+// Authored file metadata is validated at the codec boundary; it never enters ECS.
+function validateDocumentMetadata(scene){
+    if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
+    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
+    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
+}
 function componentData(type, data, resolveAsset, capture) {
     if (!Object.hasOwn(schemas, type) || !plain(data)) fail('unsupported component ' + type);
     const schema = schemas[type], out = {};
@@ -286,9 +292,7 @@ export function serializeScene(root, { assets = new Map(), format = 'nodes', exc
 // Map-style document -> the same validated node plan; never create a second ECS.
 function readActantMap(scene){
     fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets','settings']);
-    if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
-    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
-    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
+    validateDocumentMetadata(scene);
     if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid actant map');
     const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ACTANTS||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid actant IDs');
     const nodes=[],ids=[],seen=new Set([scene.root]),queue=[[scene.root,-1,0]];
@@ -425,9 +429,7 @@ function scenePlan(engine, scene, {assets,parent,maxActants,workerPresentation=f
     if(scene?.assets!==undefined&&!Array.isArray(scene.assets))fail('invalid scene assets');
     if(scene?.version===2){const mapped=readActantMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
     fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets','settings']);
-    if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
-    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
-    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
+    validateDocumentMetadata(scene);
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
     if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
     if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxActants) fail('invalid node count');

@@ -6,5 +6,5 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node tools\server.js --open
+node tools\server.js --open %*
 if errorlevel 1 pause

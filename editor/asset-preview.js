@@ -1,15 +1,12 @@
-import {openProjectGame} from '../src/assets/project-game.js';
-import {newMaterialDocument} from '../src/assets/material-document.js';
-import {sceneSettings} from '../src/core/scene-settings.js';
-import {worldBounds} from '../src/core/math.js';
-import {viewAngles} from '../src/core/camera.js';
+import {engineAPI} from './engine-api.js';
+const {openProjectGame,newMaterialDocument,textureMime,sceneSettings,worldBounds,viewAngles}=engineAPI;
 import {nodeDocument,insertNode} from './authoring.js';
 const SIZE=256;
 // Explicit inspection only. No preview loop or cache; same public game loader,
 // no mutation of the authoring World or its GPU mirrors.
 export function previewSource(item,source){
     const root=nodeDocument('Preview',null),doc={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},settings:sceneSettings({rendering:{tonemap:'neutral'}})};
-    const texture=/\.ktx2$/i.test(item.id),model=/\.glb$/i.test(item.id),material=texture?'asset-'+crypto.randomUUID():item.assetId;
+    const texture=!!textureMime(item.id),model=/\.glb$/i.test(item.id),material=texture?'asset-'+crypto.randomUUID():item.assetId;
     const subject=insertNode(doc,model?{...nodeDocument('Model',doc.root),model:{asset:item.assetId,...(item.clip===undefined?{}:{clip:item.clip})}}:nodeDocument('Preview surface',doc.root,{render:{enabled:true,mesh:texture?'box':'sphere',material,castShadows:false,receiveShadows:false}},{position:[0,0,0],scale:texture?[2,2,.02]:[2,2,2]}));
     const camera=insertNode(doc,nodeDocument('Preview camera',doc.root,{camera:{enabled:true,fov:40,near:.001,far:100000}}, {position:[0,0,-5]}));
     insertNode(doc,nodeDocument('Preview light',doc.root,{light:{enabled:true,type:'directional',direction:[.5,-.7,.5],intensity:3,color:[1,1,1],castShadows:false}}));

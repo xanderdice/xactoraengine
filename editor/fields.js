@@ -1,5 +1,6 @@
+import {engineAPI} from './engine-api.js';
+const {toLinear,toSRGB}=engineAPI;
 import {t} from './i18n.js';
-import {toLinear,toSRGB} from '../src/gpu/textures.js';
 // Shared DOM construction; callers retain validation, translation and commits.
 export function labelControl(parent,label,control){
     const doc=parent.ownerDocument,wrap=doc.createElement('label'),name=doc.createElement('span');

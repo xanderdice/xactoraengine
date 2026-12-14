@@ -149,6 +149,17 @@ function checkScript(source){
 // Parse and link the derived package without evaluating any authored module.
 // Node's module parser is the authority, not the editor's highlighting lexer.
 const executeFile=promisify(execFile);
+// Windows Documents can be relocated (including OneDrive or a network share).
+// Ask the operating system, not the browser or a guessed English folder name.
+export async function defaultProjectBase({platform=process.platform,home=homedir(),documents}={}){
+    if(documents===undefined&&platform==='win32'){
+        const executable=join(process.env.SystemRoot??'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+        const {stdout}=await executeFile(executable,['-NoProfile','-NonInteractive','-Command',"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Environment]::GetFolderPath('MyDocuments')"],{timeout:10000,maxBuffer:16384,windowsHide:true,encoding:'utf8'});
+        documents=stdout.trim();
+        if(!documents||!isAbsolute(documents))throw Error('No se pudo localizar la carpeta Documentos de Windows');
+    }
+    return join(documents??join(home,'Documents'),'xactora proyects');
+}
 async function validateExportScripts(target,entries,scripts){
     try{
         const command=executeFile(process.execPath,['--experimental-vm-modules',fileURLToPath(new URL('./validate-game-scripts.js',import.meta.url)),target],{
@@ -189,9 +200,29 @@ export class EditorProjects {
         if(!isEnvironmentVideoAsset(path)&&!isAudioAsset(path)&&!/\.glb$/i.test(path))throw Error('Expected seekable asset');
         await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isAudioAsset(path)?({'wav':'audio/wav','mp3':'audio/mpeg','ogg':'audio/ogg','m4a':'audio/mp4','flac':'audio/flac','aac':'audio/aac'}[extname(path).slice(1).toLowerCase()]):isEnvironmentVideoAsset(path)?mediaType(path):'model/gltf-binary'});
     }
-    constructor(base=join(homedir(),'Documents','projects webgpu'),protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
+    constructor(base=null,protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
     run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
     requireOutsideEngine(path){if(!this.protectedRoot)return;const rel=relative(this.protectedRoot,path);if(!rel||!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep))throw Error('Project folders must be outside the engine source directory');}
+    async defaultBase(){if(this.base===null)this.base=await defaultProjectBase();return this.base;}
+    async catalogue(signal){
+        const base=await this.defaultBase();let entries;
+        this.requireOutsideEngine(resolve(base));
+        try{const canonical=await realpath(base);this.requireOutsideEngine(canonical);entries=await readdir(canonical,{withFileTypes:true});}
+        catch(error){if(error.code==='ENOENT')return {base,projects:[],unavailable:[]};throw error;}
+        const projects=[],unavailable=[];
+        for(const entry of entries){
+            signal?.throwIfAborted();
+            if(!entry.isDirectory()||!nameValid(entry.name))continue;
+            const path=join(base,entry.name);let files;
+            try{files=await readdir(path,{withFileTypes:true});}catch(error){unavailable.push({name:entry.name,error:error.message});continue;}
+            if(!files.some(f=>f.name.toLowerCase().endsWith('.xac')||f.name==='project.json'))continue;
+            try{const p=await this.project(path),meta=await lstat(p.manifestPath);await inside(p.scenes,p.manifest.startScene,false);
+                projects.push({name:p.manifest.name,path:p.root,file:p.manifestFile,description:p.manifest.description??'',startScene:p.manifest.startScene,modified:meta.mtime.toISOString(),legacy:p.manifestFile==='project.json'});
+            }catch(error){unavailable.push({name:entry.name,error:error.message});}
+        }
+        projects.sort((a,b)=>b.modified.localeCompare(a.modified)||a.name.localeCompare(b.name));
+        return {base,projects,unavailable};
+    }
     async project(path){
         if(typeof path!=='string'||!isAbsolute(path))throw Error('Choose an absolute project path');
         const selected=await lstat(path);
@@ -556,6 +587,7 @@ export class EditorProjects {
             }
             await modules(join(engineRoot,'src'),'src');
             for(const file of ['index.html','game.js','game.css'])await copy(join(engineRoot,'tools','game-export',file),file);
+            await copy(join(engineRoot,'editor','toolbar.css'),'toolbar.css');
             const textureDerivatives=[];
             for(const id of assets.keys()){
                 const folder=textureCacheFolder+'/'+id;let dir;
@@ -578,7 +610,8 @@ export class EditorProjects {
     async execute(op,data,upload,signal){
         if(op==='auditHostMemory'){if(Object.keys(data).length)throw Error('Invalid host memory audit parameters');const total=totalmem(),free=freemem();return {totalBytes:total,freeBytes:free,usedBytes:Math.max(0,total-free),timestamp:Date.now()};}
         if(op==='productAudit'){if(Object.keys(data).length)throw Error('Invalid product audit parameters');return auditProduct(signal);}
-        if(op==='defaultBase')return {base:this.base};
+        if(op==='defaultBase')return {base:await this.defaultBase()};
+        if(op==='projectCatalogue'){if(Object.keys(data).length)throw Error('Invalid project catalogue parameters');return this.catalogue(signal);}
         if(op==='create'){
             if(typeof data.base!=='string'||!isAbsolute(data.base))throw Error('Choose an absolute base folder');
             const name=nameOf(data.name),manifestFile=nameOf(name+'.xac'),document={...checkScene(data.document),assets:[]};if(referencedAssets(document).size)throw Error('New project cannot reference unregistered assets');const content=sceneJSON(document);
@@ -912,8 +945,15 @@ export class EditorProjects {
         }
         const folderPath=data.folder??'',folder=await inside(p.assets,folderPath);
         if(op==='assets'){
-            const before=registry.size,items=[];for(const e of await readdir(folder,{withFileTypes:true})){if(!nameValid(e.name)||e.name===textureCacheFolder||!e.isDirectory()&&!e.isFile())continue;const s=await lstat(join(folder,e.name));if(s.isSymbolicLink())continue;items.push({id:e.name,assetId:e.isFile()?register(assetPath(folderPath,e.name)):null,folder:e.isDirectory(),kind:e.isDirectory()?'Carpeta':subassetKinds[subassetType(e.name)]??(extname(e.name).slice(1)||'Archivo'),icon:e.isDirectory()?'folder':assetIcon(e.name),bytes:e.isDirectory()?null:s.size,properties:{'Modificado':s.mtime.toISOString()}});}
-            if(registry.size!==before)await this.saveRegistry(p,registry);
+            const query=data.query??'';if(typeof query!=='string'||query.length>2048)throw Error('Invalid asset search');
+            const q=query.trim().toLowerCase(),before=registry.size,items=[],pending=[q?'':folderPath];
+            while(pending.length){signal?.throwIfAborted();const relative=pending.pop(),dir=await inside(p.assets,relative);
+                for(const e of await readdir(dir,{withFileTypes:true})){signal?.throwIfAborted();if(!nameValid(e.name)||e.name===textureCacheFolder||!e.isDirectory()&&!e.isFile())continue;const path=assetPath(relative,e.name);const s=await lstat(join(dir,e.name));if(s.isSymbolicLink())continue;
+                    if(q&&e.isDirectory())pending.push(path);if(q&&!path.toLowerCase().includes(q))continue;
+                    items.push({id:q?path:e.name,path,assetId:e.isFile()?register(path):null,folder:e.isDirectory(),kind:e.isDirectory()?'Carpeta':subassetKinds[subassetType(e.name)]??(extname(e.name).slice(1)||'Archivo'),icon:e.isDirectory()?'folder':assetIcon(e.name),bytes:e.isDirectory()?null:s.size,properties:{'Modificado':s.mtime.toISOString()}});
+                }
+            }
+            if(registry.size!==before){if(Buffer.byteLength(json({...p.manifest,assets:Object.fromEntries(registry)}))>JSON_LIMIT)throw Error('Asset registry exceeds project manifest budget');await this.saveRegistry(p,registry);}
             const linked=new Set();for(const mesh of await this.modelLinks(p,registry))for(const primitive of mesh.primitives)if(primitive.material)linked.add(primitive.material);
             for(const id of [...linked]){const doc=materialSnapshot(await readJSON(await inside(p.assets,registeredPath(registry,id),false)));for(const texture of Object.values(doc.maps??{}))linked.add(texture);}
             for(const id of await this.scriptLinks(p,registry,items.filter(item=>!item.folder&&/\.js$/i.test(item.id)).map(item=>item.assetId)))linked.add(id);

@@ -1,5 +1,5 @@
-import {runtimeSettingsSchema,runtimeFieldValid} from '../src/assets/project-settings.js';
-import { gizmoSnapDefaults } from '../src/renderer/gizmos.js';
+import {engineAPI} from './engine-api.js';
+const {runtimeSettingsSchema,runtimeFieldValid,gizmoSnapDefaults}=engineAPI;
 const {runtime,quality}=runtimeSettingsSchema;
 export const runtimeChoices=Object.freeze({fps:Object.freeze([30,60,120,0]),resolution:Object.freeze(['auto','360x640','640x360','720x1280','1280x720'])});
 export const resolutionLabel=value=>value?.join('x')??'auto';

@@ -1,8 +1,32 @@
-import {sceneSettings} from '../src/core/scene-settings.js';
-import {sceneLimits,prefabDocument,sceneComponentSchemas} from '../src/core/scene.js';
-import {compose,multiply} from '../src/core/math.js';
+import {engineAPI} from './engine-api.js';
+const {sceneSettings,sceneLimits,prefabDocument,sceneComponentSchemas,validateEditorViewport,compose,multiply,parentLocalDelta}=engineAPI;
 
 export const transformKeys=Object.freeze(['position','rotation','scale']);
+export const cursorPosition=document=>document.editorCursor??[0,0,0];
+export const viewportCursorId=id=>id+'-cursor';
+// Cursor coordinates are authored relative to the scene root. Nonvisual
+// parents and the cursor need not have a Main-thread graphical projection.
+export function cursorSpawnPosition(document,parent){
+    const {entities,root}=document,cursor=cursorPosition(document),chain=[];
+    for(let id=parent;id!==root;){
+        const node=entities[id];if(!node||chain.length>=sceneLimits.maxDepth)throw Error('Padre no disponible');
+        chain.push(node);id=node.parent;
+    }
+    if(!entities[root])throw Error('Raíz no disponible');
+    if(!chain.length)return [...cursor];
+    let matrix=null;
+    for(let i=chain.length-1;i>=0;i--){
+        const node=chain[i],local=node.matrix??compose(node.position,node.rotation,node.scale);
+        matrix=matrix?multiply(matrix,local):local;
+    }
+    const local=parentLocalDelta(matrix,cursor.map((v,i)=>v-matrix[12+i]));
+    if(!local||!local.every(Number.isFinite))throw Error('No se puede colocar en un padre con transformación singular');return local;
+}
+// Read the private camera through the same Worker inspection API as other Actants.
+export async function readViewportPose(game,id){
+    const {actant}=await game.inspectActant(id);
+    return validateEditorViewport({position:actant.transform.position,rotation:actant.transform.rotation});
+}
 export const viewportDefaults=Object.freeze({position:Object.freeze([4,3,-6]),rotation:Object.freeze([.25,-.45,0])});
 export function nodeDocument(name,parent,components={},transform={},id=crypto.randomUUID()){
     return {resource_id:id,name,enabled:true,parent,children:[],position:[0,0,0],rotation:[0,0,0],scale:[1,1,1],...transform,components};
@@ -21,17 +45,20 @@ export function newDocument(name='Main'){
 }
 // Authoring uses a detached scene recipe, never a second simulated World.
 // The private viewport camera is an ordinary camera configured through the same API.
-export function viewportDocument(document,view,id,preferences={}){
+export function viewportDocument(document,view,id,preferences={},previewCamera=false){
     const copy=structuredClone(document),root=copy.entities[copy.root];
+    if(previewCamera){for(const node of Object.values(copy.entities))if(node.components.cameraController)node.components.cameraController.enabled=false;}
     if(!root||Object.hasOwn(copy.entities,id))throw Error('Identidad de cámara de edición inválida');
     // The first enabled camera is selected by the shared scene loader. The
     // editor's camera has precedence, without modifying authored camera fields.
-    const helper=nodeDocument('Viewport',copy.root,{camera:{enabled:true,near:.1,far:10000,fov:60},cameraController:{enabled:true,mode:'wasdFly',speed:preferences.speed??6,sensitivity:.003*(preferences.sensitivity??1),collision:false}}, {position:[...view.position],rotation:[...view.rotation]},id);
+    const helper=nodeDocument('Viewport',copy.root,{camera:{enabled:!previewCamera,near:.1,far:10000,fov:60},cameraController:{enabled:!previewCamera,mode:'wasdFly',speed:preferences.speed??6,sensitivity:.003*(preferences.sensitivity??1),collision:false}}, {position:[...view.position],rotation:[...view.rotation]},id);
     const wrapper=nodeDocument('Viewport scene',null,{}, {},id+'-root');
     if(Object.hasOwn(copy.entities,wrapper.resource_id))throw Error('Identidad de escena de edición inválida');
     helper.parent=wrapper.resource_id;root.parent=wrapper.resource_id;
     wrapper.children=[id,copy.root];copy.root=wrapper.resource_id;
-    copy.entities[id]=helper;copy.entities[wrapper.resource_id]=wrapper;return copy;
+    const cursorId=viewportCursorId(id);if(Object.hasOwn(copy.entities,cursorId))throw Error('Identidad de cursor de edición inválida');
+    const cursor=nodeDocument('Cursor',root.resource_id,{}, {position:[...cursorPosition(document)]},cursorId);root.children.unshift(cursorId);
+    copy.entities[cursorId]=cursor;copy.entities[id]=helper;copy.entities[wrapper.resource_id]=wrapper;return copy;
 }
 export function removeBranch(document,id){
     if(id===document.root||!document.entities[id])throw Error('No se puede eliminar la raíz');
@@ -43,6 +70,17 @@ export function reparent(document,id,parent){
     for(let p=parent;p!==null;p=document.entities[p].parent)if(p===id)throw Error('No se puede crear una jerarquía circular');
     const node=document.entities[id];if(node.parent===parent)return;
     document.entities[node.parent].children=document.entities[node.parent].children.filter(key=>key!==id);node.parent=parent;document.entities[parent].children.push(id);
+}
+// Insert an identity group before the first selected sibling, keeping local
+// transforms (and therefore world transforms) and sibling order unchanged.
+export function groupSiblings(document,ids){
+    const unique=new Set(ids),parent=document.entities[ids[0]]?.parent;
+    if(unique.size<2||!parent||!document.entities[parent]||[...unique].some(id=>document.entities[id]?.parent!==parent))throw Error('Seleccioná Actantes hermanos');
+    const children=document.entities[parent].children,ordered=children.filter(id=>unique.has(id)),index=children.indexOf(ordered[0]);
+    if(ordered.length!==unique.size)throw Error('Jerarquía inválida');
+    const group=insertNode(document,nodeDocument('Group',parent));
+    document.entities[parent].children=children.filter(id=>!unique.has(id)&&id!==group);document.entities[parent].children.splice(index,0,group);
+    document.entities[group].children=ordered;for(const id of ordered)document.entities[id].parent=group;return group;
 }
 export function duplicateBranch(document,id){
     if(id===document.root||!document.entities[id])throw Error('No se puede duplicar la raíz');
@@ -103,3 +141,15 @@ export function reorderSibling(document,id,offset){
     [parent.children[i],parent.children[j]]=[parent.children[j],parent.children[i]];return true;
 }
 export function branchMarked(document,id,marks){for(let key=id;key!=null;key=document.entities[key]?.parent??null)if(marks.has(key))return true;return false;}
+
+// Text validation is detached. Prefab validation uses a minimal ordinary scene,
+// never the authoring World; the engine's actual loader resolves all resources.
+export function textValidationDocument(kind,source){
+    const document=JSON.parse(source);if(kind==='scene'){if(document?.version!==2||document.coordinates!=='LH-Y-up-Z-forward'||!document.entities?.[document.root])throw Error('Se requiere una escena v2 válida');return document;}
+    if(kind!=='prefab')throw Error('Documento no admitido');const root=nodeDocument('Validation',null),candidate={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},settings:sceneSettings()};insertPrefab(candidate,document,candidate.root);return candidate;
+}
+export async function validateTextSession(game,candidate,previous,stage){
+    let failure;try{stage(candidate);await game.load('authoring.json');}catch(e){failure=e;}
+    try{stage(previous);await game.load('authoring.json');}catch(recovery){throw new AggregateError(failure?[failure,recovery]:[recovery],'No se pudo restaurar la sesión original');}
+    if(failure)throw failure;
+}

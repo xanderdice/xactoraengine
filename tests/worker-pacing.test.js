@@ -155,3 +155,61 @@ test('shared presentation rejects incomplete timing before callbacks or import o
     for(const patch of [{deltaTime:undefined},{deltaTime:NaN},{unscaledDeltaTime:-1},{time:Infinity},{alpha:NaN},{alpha:2},{isFixed:true}])assert.throws(()=>preparePresentation(engine,{...timing,...patch}),/Invalid presentation timing/);
     assert.equal(callbacks,0);preparePresentation(engine,timing);assert.equal(callbacks,2);
 });
+
+// Visibility can change while pause() drains the previous presentation.
+test('automatic viewport resume waits for an unfinished pause and keeps one session',async()=>{
+    const old=Object.getOwnPropertyDescriptor(globalThis,'document');
+    const doc={hidden:true};Object.defineProperty(globalThis,'document',{configurable:true,value:doc});
+    let release,pauses=0,resumes=0,schedules=0;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const engine={simulationConfig:{},quality:{resetSampling(){}},onError(error){throw error;}};
+    const client={async pause(){pauses++;await gate;},async resume(){resumes++;}};
+    const session=new WorkerSceneSession(engine,client,{});engine._workerScene=session;
+    session.capture=async()=>{};session.schedule=()=>{schedules++;};session.running=true;
+    const game={engine,play:()=>session.resume()};
+    try{
+        session.visibility();await Promise.resolve();await Promise.resolve();
+        assert.equal(session.running,false);assert.ok(session.busy);
+        doc.hidden=false;
+        const recovery=session.resume({when:()=>!doc.hidden});
+        const repeated=session.resume({when:()=>!doc.hidden});
+        assert.equal(resumes,0);release();await Promise.all([recovery,repeated]);
+        assert.equal(pauses,1);assert.equal(resumes,1);assert.equal(schedules,1);assert.equal(session.running,true);assert.equal(session.busy,null);assert.equal(engine._workerScene,session);
+    }finally{release();if(old)Object.defineProperty(globalThis,'document',old);else delete globalThis.document;}
+});
+
+test('repeated hidden notifications do not overlap automatic Worker pauses',async()=>{
+    const old=Object.getOwnPropertyDescriptor(globalThis,'document');Object.defineProperty(globalThis,'document',{configurable:true,value:{hidden:true}});
+    let release,pauses=0;const errors=[];
+    const engine={simulationConfig:{},onError:e=>errors.push(e)};
+    const session=new WorkerSceneSession(engine,{async pause(){pauses++;}},{});session.capture=async()=>{};session.running=true;session.fault=e=>errors.push(e);
+    try{
+        const work=session.exclusive(()=>new Promise(resolve=>{release=resolve;}));await Promise.resolve();
+        session.visibility();session.visibility();release();await work;
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(pauses,1);assert.equal(session.running,false);assert.equal(session.busy,null);assert.deepEqual(errors,[]);
+    }finally{if(old)Object.defineProperty(globalThis,'document',old);else delete globalThis.document;}
+});
+
+test('viewport recovery cancels on hidden workspace, scene replacement or device loss and propagates real failure',async()=>{
+    for(const reason of ['hidden','replaced','device','closed','error']){
+        let release,reject,visible=true,resumes=0;
+        const engine={simulationConfig:{}};const session=new WorkerSceneSession(engine,{async resume(){resumes++;}},{});engine._workerScene=session;session.busy=new Promise((resolve,fail)=>{release=resolve;reject=fail;});
+        const recovery=session.resume({when:()=>visible&&engine._workerScene===session});
+        if(reason==='hidden')visible=false;
+        if(reason==='replaced')engine._workerScene={};
+        if(reason==='device')engine.deviceLoss=true;
+        if(reason==='closed')session.closed=true;
+        if(reason==='error'){reject(Error('actual Worker error'));await assert.rejects(recovery,/actual Worker error/);}
+        else{session.busy=null;release();await recovery;}
+        assert.equal(resumes,0,reason);
+    }
+});
+
+test('public resume serializes with a concurrent pause without consulting editor internals',async()=>{
+    const engine={simulationConfig:{},quality:{resetSampling(){}}};let release,entered,pauses=0,resumes=0;
+    const gate=new Promise(resolve=>{release=resolve;}),started=new Promise(resolve=>{entered=resolve;});
+    const session=new WorkerSceneSession(engine,{async pause(){pauses++;entered();await gate;},async resume(){resumes++;}},{});session.capture=async()=>{};session.schedule=()=>{};session.running=true;
+    const stopping=session.pause(),starting=session.resume(),repeated=session.resume();
+    await started;assert.equal(pauses,1);assert.equal(resumes,0);release();await Promise.all([stopping,starting,repeated]);assert.equal(pauses,1);assert.equal(resumes,1);assert.equal(session.running,true);
+});

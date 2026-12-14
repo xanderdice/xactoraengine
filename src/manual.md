@@ -27,7 +27,7 @@ window.addEventListener('pagehide', () => { void game.dispose(); }, {once:true})
 </html>
 ```
 
-Sólo autorizar scripts de proyectos de confianza. Para audio, desbloquear `game.engine.audio.unlock()` desde un gesto del usuario cuando corresponda. El exportador aporta el manifiesto, módulos de scripts y las dependencias declaradas. Consultar [ejemplo web ejecutable](../examples/web/) y [receta procedural](../examples/web/scene.js).
+Sólo autorizar scripts de proyectos de confianza. Para audio, desbloquear `game.engine.audio.unlock()` desde un gesto del usuario cuando corresponda. El exportador aporta el manifiesto, módulos de scripts y las dependencias declaradas. Consultar [receta procedural](../lab/procedural-source.js).
 
 ## 2. Modelo de ejecución
 
@@ -59,11 +59,11 @@ await game.play();
 
 ### Escena procedural
 
-El ejemplo `../examples/web/scene.js` define `proceduralSource()` con entidades v2, identidad y orden de hijos, cámara y luz. Puede usarse directamente:
+El ejemplo `../lab/procedural-source.js` define `proceduralSource()` con entidades v2, identidad y orden de hijos, cámara y luz. Puede usarse directamente:
 
 ```js
 import {openProjectGame} from './src/assets/project-game.js';
-import {proceduralSource} from './examples/web/scene.js';
+import {proceduralSource} from './lab/procedural-source.js';
 const game = await openProjectGame(canvas, null, {
     source: proceduralSource(),
     systems: {scripts:false,physics:false,audio:false}
@@ -326,6 +326,7 @@ Las tablas siguientes se derivan de los esquemas del código vigente. Los valore
 | rendering.lut.intensity | 0.65 | [0,1] | — |
 | rendering.lut.resolution | 17 | [17,33] | — |
 | rendering.aa.enabled | false | — | — |
+| rendering.aa.mode | "spatial" | ["spatial","temporal"] | — |
 | rendering.aa.preset | "global" | ["performance","balanced","realistic","auto","manual","global"] | — |
 | rendering.aa.quality | "low" | ["low","high"] | — |
 | rendering.aa.intensity | 0.8 | [0,1] | — |
@@ -1239,7 +1240,7 @@ Orquesta la sesión de Worker y presentación asíncrona, aplica snapshots y com
 | `snapshotReceiveAgeTotalMs` | `0` | [L37](core/worker-scene-session.js#L37) |
 | `snapshotApplyTotalMs` | `0` | [L37](core/worker-scene-session.js#L37) |
 | `snapshotSubmitAgeTotalMs` | `0` | [L37](core/worker-scene-session.js#L37) |
-| `visibility` | `()=>{ if(!globalThis.document?.hidden\|\|!this.running)return; const pause=()=>{if(globalThis.document?.hidden&&this.running&&!this.closed&&!this.closing)return this.pause();}; …` | [L38](core/worker-scene-session.js#L38) |
+| `visibility` | `Automatic pause after existing exclusive transition; rechecks visibility and session state.` | [L38](core/worker-scene-session.js#L38) |
 | `physicsParallel` | `state.physicsParallel??null` (actualización) | [L127](core/worker-scene-session.js#L127) |
 | `closePromise` | `Promise.resolve(this.prefabCleanup).then(()=>this.cancelPrefabLoad()).then(()=>this.waitForGPU()).then(()=>{})` (actualización) | [L267](core/worker-scene-session.js#L267) |
 | `physicsAdmission` | `null` (actualización) | [L285](core/worker-scene-session.js#L285) |
@@ -3459,3 +3460,7 @@ Optional regional irradiance pages and their material variants are tile-owned.
 | `start(t)` | Inicia el objeto. | [L502](streaming/visual.js#L502) |
 | `update(camera, {allowUpload=true,now=performance.now()}={})` | Actualiza el objeto. | [L553](streaming/visual.js#L553) |
 | `report()` | Devuelve informe de el objeto. | [L630](streaming/visual.js#L630) |
+
+### Temporal antialiasing (0.10.20, opt-in)
+
+Set `settings.rendering.aa.enabled = true` and `settings.rendering.aa.mode = "temporal"` (or `renderer.postprocessing.aa.mode` at runtime). Spatial AA remains the default. The native HDR resolve uses eight Halton jitter phases, camera reprojection from depth, previous linear HDR and depth in alpha, depth rejection and neighborhood clipping. It does not provide independent motion vectors for moving meshes, skins, particles, wind or reactive transparency. Those cases, video, weather, editor gizmos, diagnostic/offscreen views and budget denial use the existing spatial filter. In the editor use camera preview to disable gizmos. The two histories and uniform cost 16 bytes per internal pixel + 144 bytes; they are released on fallback/disable. Hi-Z/visibility caches may miss when jitter changes; performance must be measured. `renderer.stats.temporal*` exposes active mode, history admission, fallback, error and bytes. Reduced resolution uses the existing spatial output resampling, not temporal super-resolution.

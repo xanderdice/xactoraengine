@@ -1,12 +1,5 @@
-import { Actant, Transform, World } from '../src/core/world.js';
-import { SceneManager } from '../src/core/scene-manager.js';
-import { Physics } from '../src/physics/physics.js';
-import { Clock } from '../src/core/clock.js';
-import { SimulationInput } from '../src/core/input.js';
-import { AnimationSystem } from '../src/animation/animator.js';
-import { AudioClipCommands } from '../src/audio/audio.js';
-import { sceneComponentSchemas } from '../src/core/scene.js';
-import { assetBytes } from '../src/assets/project-resources.js';
+import {engineAPI} from './engine-api.js';
+const {Actant,Transform,World,SceneManager,Physics,Clock,SimulationInput,AnimationSystem,AudioClipCommands,sceneComponentSchemas,assetBytes}=engineAPI;
 import { JSON_LIMIT } from './projects.js';
 import { t } from './i18n.js';
 import { VirtualRows } from './virtual-rows.js';

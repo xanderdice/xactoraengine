@@ -1,11 +1,22 @@
+import {auditTemporalAA} from './temporal-aa-audit.js';
+import {auditBuild} from './build-audit.js';
+import {auditVideoLoop} from './video-loop-audit.js';
+import {auditEditorScale} from './editor-scale-audit.js';
+import {auditProjectBrowser} from './project-browser-audit.js';
+import {auditViewport} from './viewport-audit.js';
+import {renderProfiler} from '../editor/visual-tools.js';
 import {captureAssetPreview} from '../editor/asset-preview.js';
 import {newMaterialDocument} from '../src/assets/material-document.js';
 import {auditPanels} from './panel-audit.js';
-import {proceduralSource} from '../examples/web/scene.js';
+import {proceduralSource} from './procedural-source.js';
 import {auditInspector} from './inspector-audit.js';
 import {auditPackagedRuntime} from './packaged-runtime-audit.js';
 import {projectRequest} from '../editor/projects.js';
 import {openProjectGame} from '../src/assets/project-game.js';
+import {applyPresentationQuality} from '../src/assets/project-settings.js';
+import {planSceneEdit} from '../editor/scene-edits.js';
+import {viewportDocument,readViewportPose} from '../editor/authoring.js';
+import {insertPrimitive} from '../editor/panel-tools.js';
 const button=document.querySelector('button'),output=document.querySelector('pre');
 async function parity(){
  const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);
@@ -46,9 +57,37 @@ async function authoringBatch(){
  finally{try{await game?.dispose();row.released=!!game&&game.engine._workerScene===null&&game.engine.renderer.resources.bytes===0;}catch(error){row.cleanup=String(error.message??error);row.released=false;}canvas.remove();}
  row.passed=row.passed&&row.released;return row;
 }
+// Real GPU: verify the new editor settings route and cursor without changing
+// scene identity, asset residence, or the engine's simulation architecture.
+async function auditEditorEdits(){
+ const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);
+ const image=document.createElement('canvas');image.width=320;image.height=180;const ctx=image.getContext('2d',{willReadFrequently:true});ctx.globalCompositeOperation='copy';let game,row={scope:'Native WebGPU: graphics edit and cursor through existing authoring session; no reload'};
+ try{
+  const source=proceduralSource(),original=await source.readScene();original.settings.rendering.tonemap='none';original.settings.environment.background.color=[1,0,0,1];
+  const readScene=()=>viewportDocument(original,{position:[0,0,-3],rotation:[0,0,0]},'audit-viewport');
+  game=await openProjectGame(canvas,null,{source:{...source,readScene},systems:{scripts:false,physics:false,animation:false,audio:false}});
+  const session=game.engine._workerScene,r=game.engine.renderer,render=r.render,own=Object.hasOwn(r,'render');game.engine.quality.configure({enabled:false});let captures=0;
+  r.render=function(camera,timing,target){const result=render.call(this,camera,timing,target);if(!target){ctx.drawImage(canvas,0,0,320,180);captures++;}return result;};
+  const pixel=()=>Array.from(ctx.getImageData(12,12,1,1).data),step=async()=>{const before=game.presentation().submitted;await game.step();await game.waitForPresentation({after:before});};
+  try{
+   await step();row.before=pixel();const next=structuredClone(original);next.settings.environment.background.color=[0,0,1,1];
+   const plan=planSceneEdit(original,next);row.route=plan.kind;game.engine.applySceneGraphics(plan.before,plan.after);await step();row.after=pixel();
+   const edit=await game.editActant('audit-viewport-cursor',{position:[2,1,3]});row.cursor=edit.actant.transform.position;row.sameSession=game.engine._workerScene===session;const pose={position:[2,3,-6],rotation:[.25,-.5,0]};await game.editActant('audit-viewport',pose);row.viewportPose=await readViewportPose(game,'audit-viewport');row.viewportPosePassed=JSON.stringify(pose)===JSON.stringify(row.viewportPose)&&game.engine._workerScene===session;row.captures=captures;
+   const scaled=structuredClone(next);applyPresentationQuality(game.engine,{resolutionScale:.5,adaptiveQuality:false},{refreshProfile:false});scaled.settings.rendering.aa={enabled:true,mode:'temporal'};game.engine.applySceneGraphics(next.settings,scaled.settings);await step();row.sceneGraphics={render:[r.width,r.height],output:[canvas.width,canvas.height],aa:r.postprocessing.aa.mode,enabled:r.postprocessing.aa.enabled};row.sceneGraphicsPassed=r.width===Math.round(canvas.width*.5)&&r.height===Math.round(canvas.height*.5)&&r.postprocessing.aa.mode==='temporal'&&r.postprocessing.aa.enabled;game.engine.applySceneGraphics(scaled.settings,next.settings);applyPresentationQuality(game.engine,{resolutionScale:1,adaptiveQuality:false},{refreshProfile:false});await step();row.sceneGraphicsRestored=r.width===canvas.width&&r.height===canvas.height&&!r.postprocessing.aa.enabled;
+   row.passed=row.sceneGraphicsPassed&&row.sceneGraphicsRestored&&row.viewportPosePassed&&row.route==='graphics'&&row.sameSession&&row.before[0]>200&&row.before[2]<30&&row.after[2]>200&&row.after[0]<30&&row.cursor.join(',')==='2,1,3'&&captures>=3;
+  }finally{if(own)r.render=render;else delete r.render;}
+  // Real structural commit, with the same placement and insertion as the editor.
+  original.editorCursor=[2,1,3];const group=insertPrimitive(original,'empty',original.root),cube=insertPrimitive(original,'box',group),light=insertPrimitive(original,'point',original.root);
+  row.creationWithoutMirror=!game.engine.world.guids.has(original.root)&&!game.engine.world.guids.has('audit-viewport-cursor');
+  await game.load(source.manifest.startScene);await game.waitForPresentation();
+  const actor=await game.inspectActant(cube),lamp=await game.inspectActant(light);row.creationPassed=row.creationWithoutMirror&&actor.actant.parent===group&&actor.actant.transform.position.join(',')==='0,0,0'&&lamp.actant.transform.position.join(',')==='2,1,3'&&game.engine.world.guids.has(cube)&&game.engine.world.guids.has(light);row.passed=row.passed&&row.creationPassed;
+ }catch(error){row.passed=false;row.error=String(error.message??error);}
+ finally{try{await game?.dispose();row.released=!!game&&game.engine.renderer.resources.bytes===0;}catch(error){row.released=false;row.cleanup=String(error.message??error);}canvas.remove();image.width=image.height=1;}
+ row.passed=row.passed&&row.released;return row;
+}
 async function auditWebExample(){
     const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);let game,row={scope:'Actual procedural website recipe through the shared runtime, native WebGPU'};
-    try{game=await openProjectGame(canvas,null,{source:proceduralSource(),systems:{scripts:false,physics:false,audio:false}});const before=game.presentation().submitted;await game.step();await game.waitForPresentation({after:before});const report=game.presentation();row={...row,presentation:report,passed:report.camera==='camera'&&report.renderState.instances===1&&report.renderState.drawCalls>0&&game.engine.clock===undefined};}
+    try{game=await openProjectGame(canvas,null,{source:proceduralSource(),systems:{scripts:false,physics:false,audio:false}});const before=game.presentation().submitted;await game.step();await game.waitForPresentation({after:before});const report=game.presentation(),host=document.createElement('div');const profile=await renderProfiler(host,game.engine,{fixture:true});const profilerPassed=profile.inventory.trackedBytes===profile.memory.gpuTrackedBytes&&host.querySelector('dl')!==null;row={...row,presentation:report,profilerPassed,passed:profilerPassed&&report.camera==='camera'&&report.renderState.instances===1&&report.renderState.drawCalls>0&&game.engine.clock===undefined};}
     catch(error){row.passed=false;row.error=String(error.message??error);}finally{try{await game?.dispose();row.released=!!game&&game.engine.renderer.resources.bytes===0;}catch(error){row.released=false;row.cleanup=String(error.message??error);}canvas.remove();}row.passed=row.passed&&row.released;return row;
 }
 async function auditPreview(){
@@ -56,4 +95,4 @@ async function auditPreview(){
     try{canvas=await captureAssetPreview({id:'sample.mat',assetId:id},{readAsset:async key=>{if(key!==id)throw Error('Unexpected asset');return {path:'sample.mat',bytes:new TextEncoder().encode(JSON.stringify({...newMaterialDocument(),unlit:true,baseColor:[0,1,0,1]}))};}});const ctx=canvas.getContext('2d'),center=Array.from(ctx.getImageData(128,128,1,1).data),corner=Array.from(ctx.getImageData(5,5,1,1).data);return {scope:'Explicit on-demand material preview via common Worker/WebGPU loader, temporary engine disposed before return',center,corner,passed:center[1]>100&&center[1]>center[0]+40&&center[1]>center[2]+40&&center.some((v,i)=>v!==corner[i])};}
     catch(e){return {passed:false,error:String(e.message??e)};}finally{if(canvas)canvas.width=canvas.height=1;}
 }
-button.onclick=async()=>{button.disabled=true;output.textContent='Ejecutando pruebas nativas…';const report={version:'0.10.4',scope:'0.10.4: packaged runtime, common rendering, authoritative editing, management panels, web example and expanded Node suite; not the historical 16-gate Unified Update Lab',checks:{}};try{for(const [name,fn] of [['packagedRuntime',auditPackagedRuntime],['parity',parity],['authoringBatch',authoringBatch],['inspector',auditInspector],['panels',auditPanels],['assetPreview',auditPreview],['webExample',auditWebExample],['product',()=>projectRequest('productAudit')]]){try{report.checks[name]=await fn();}catch(e){report.checks[name]={passed:false,error:String(e.message??e)};}output.textContent=JSON.stringify(report,null,2);}report.passed=Object.values(report.checks).every(x=>x.passed===true);const text=JSON.stringify(report,null,2);output.textContent=text;const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download='xactora-native-0.10.4.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{button.disabled=false;}};
+button.onclick=async()=>{button.disabled=true;output.textContent='Ejecutando pruebas nativas…';const report={version:'0.10.24',scope:'0.10.24: packaged runtime, common rendering, authoritative editing, management panels, virtual list scale, preferences navigation and independent scroll, video loop, web example, native build, temporal AA comparison and expanded Node suite; not the historical 16-gate Unified Update Lab',checks:{}};try{for(const [name,fn] of [['packagedRuntime',auditPackagedRuntime],['parity',parity],['authoringBatch',authoringBatch],['editorEdits',auditEditorEdits],['viewport',auditViewport],['inspector',auditInspector],['panels',auditPanels],['editorScale',auditEditorScale],['videoLoop',auditVideoLoop],['projectBrowser',auditProjectBrowser],['assetPreview',auditPreview],['webExample',auditWebExample],['nativeBuild',auditBuild],['temporalAA',auditTemporalAA],['product',()=>projectRequest('productAudit')]]){try{report.checks[name]=await fn();}catch(e){report.checks[name]={passed:false,error:String(e.message??e)};}output.textContent=JSON.stringify(report,null,2);}report.passed=Object.values(report.checks).every(x=>x.passed===true);const text=JSON.stringify(report,null,2);output.textContent=text;const a=document.createElement('a'),url=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.href=url;a.download='xactora-native-0.10.24.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}finally{button.disabled=false;}};

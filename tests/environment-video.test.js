@@ -61,6 +61,7 @@ test('video GUID, streamed import and authenticated byte ranges, standalone expo
  doc.settings={environment:{background:{type:'video',asset:item.id,videoLoop:false,videoUpdateHz:2},lighting:{mode:'ibl'}}};await call('sceneSave',{name:'Main.json',document:doc});
  const wrong=structuredClone(doc);wrong.settings.environment.background.type='hdr';await assert.rejects(call('sceneSave',{name:'Main.json',document:wrong}),/type mismatch/);
  const result=await call('gameExport',{name:'Build',startScene:'Main.json',scenes:['Main.json'],settings:{quality:'performance',fps:30,resolution:[360,640],touch:true}});
+ assert.deepEqual(await readFile(join(result.path,'toolbar.css')),await readFile(new URL('../editor/toolbar.css',import.meta.url)));
  const manifest=JSON.parse(await readFile(join(result.path,'game.json')));assert.equal(manifest.assets[item.id],'Sky.webm');assert.deepEqual(await readFile(join(result.path,'assets','Sky.webm')),bytes);
  const saved=JSON.parse(await readFile(join(result.path,'scenes','Main.json')));assert.equal(saved.settings.environment.background.type,'video');assert.equal(saved.settings.environment.background.videoLoop,false);assert.equal(saved.settings.environment.background.videoUpdateHz,2);await assert.rejects(stat(join(result.path,'editor')),{code:'ENOENT'});
  const hdr=constantHDR();
@@ -127,4 +128,20 @@ test('separate static sky fallback has its own cube, budget and fence lifecycle'
  env.background=false;env.prepare();await resources.waitForRetirements();assert.equal(resources.live.has(skyCube),false);assert.equal(env.texture,lightCube);
  env.background=true;env.prepare();await env.independentSkyTask;assert.ok(env.independentSky);assert.notEqual(env.independentSky.texture,skyCube);
  env.useProcedural();env.enabled=false;env.background=false;env.prepare();await resources.waitForRetirements();resources.dispose();assert.equal(resources.bytes,0);
+});
+
+test('uncapped background retains last decoded frame across seek and buffering at loop boundary',()=>{
+ const old=globalThis.VideoFrame;let closed=0,imports=0;
+ globalThis.VideoFrame=class{constructor(video){this.time=video.currentTime;}close(){closed++;}};
+ const device={createSampler:()=>({}),importExternalTexture:({source})=>{imports++;return {source};}};
+ const env={device,resources:{releaseAfterQueue(){}},enabled:false,skyVisible:true};
+ const video=Object.assign(new EventTarget(),{readyState:2,seeking:false,videoWidth:64,videoHeight:32,currentTime:1.9,play:async()=>{},pause(){}});
+ const producer=new VideoIBL(env,{video,close(){}},videoOptions());
+ try{
+  producer.prepare({},1.9);assert.equal(producer.external.source.time,1.9);
+  video.seeking=true;video.readyState=1;video.currentTime=0;producer.prepare({},2);assert.equal(producer.external.source.time,1.9);assert.equal(imports,1);
+  video.seeking=false;video.readyState=2;producer.prepare({},2.1);assert.equal(producer.external.source.time,0);assert.equal(imports,2);assert.equal(closed,1);
+  producer.prepare({},2.11);assert.equal(imports,2);assert.equal(producer.report().heldFrames,1);
+  producer.close();assert.equal(closed,2);
+ }finally{globalThis.VideoFrame=old;}
 });

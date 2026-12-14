@@ -22,6 +22,7 @@ export { CollisionFlags } from './physics/character.js';
 export { Script } from './core/scripts.js';
 export { SimulationWorker } from './core/simulation-worker.js';
 import {WorkerSceneSession} from './core/worker-scene-session.js';
+import {applyValidatedSceneSettings,sceneSettings,validateSceneSettingsAssets} from './core/scene-settings.js';
 import { clockConfiguration, DEFAULT_PRESENTATION_FPS, validPresentationFPS, validTimeScale } from './core/clock.js';
 import {isConstrainedHardware} from './gpu/resource-policy.js';
 import { Input } from './core/input.js';
@@ -168,6 +169,22 @@ export class xactoraengine {
     toGlobal(p){return this.world.toGlobal(p);}
     get camera(){return this._workerScene?.camera??null;}
     get running(){return this._workerScene?.running===true;}
+    get sceneGeneration(){return this._sceneGeneration??0;}
+    // Presentation-only edits use the assets already owned by this scene.
+    applySceneGraphics(before,after){
+        const session=this._workerScene;
+        if(!session||session.closed||session.closing||session.systems?.scripts!==false||session.systems?.physics!==false)
+            throw Error('Configuración gráfica requiere una sesión de autoría disponible');
+        const previous=sceneSettings(before),next=sceneSettings(after),assets=session.settingsAssets;
+        if(JSON.stringify(previous.physics)!==JSON.stringify(next.physics))throw Error('Physics requires scene reload');
+        validateSceneSettingsAssets(next,assets);
+        try{applyValidatedSceneSettings(this,next,assets);}
+        catch(error){
+            try{applyValidatedSceneSettings(this,previous,assets);}
+            catch(recovery){throw new AggregateError([error,recovery],'No se pudo restaurar la configuración gráfica');}
+            throw error;
+        }
+    }
     get weather(){return this.renderer.environment.weather;}
     get wind(){return this.renderer.environment.wind;}
     // Assets are inactive recipes; only the Worker can admit an authored scene.
@@ -203,7 +220,7 @@ export class xactoraengine {
         try{
             const session=await (opening.work=WorkerSceneSession.open(this,scene,options));
             if(opening.cancelled||this.disposed||this.deviceLoss){session.abort();await session.close();throw Error('Worker scene opening cancelled');}
-            this._workerScene=session;return session;
+            this._workerScene=session;this._sceneGeneration=this.sceneGeneration+1;return session;
         }finally{this._workerSceneOpening=null;}
     }
     // Both sources plan and evict every frame; only one may attempt a GPU

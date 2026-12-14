@@ -1,5 +1,6 @@
-import {readTextureBytes} from '../src/assets/texture-transfer.js';
-export { assetIdValid, LEGACY_ASSET_LIMIT, ASSET_LIMIT } from '../src/assets/asset-input.js';
+import {engineAPI} from './engine-api.js';
+const {readTextureBytes,assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT}=engineAPI;
+export {assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT};
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
 // Scene-specific budget, independent of ordinary JSON and binary assets.

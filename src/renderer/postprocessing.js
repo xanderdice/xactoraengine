@@ -1,3 +1,4 @@
+import { TemporalAA } from './temporal-aa.js';
 import {resolveQualityPreset} from '../gpu/resource-policy.js';
 import { screenFlags, SCREEN_FLAGS, SCREEN_AA, SCREEN_SHARP, screenWGSL } from './screen-filter.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
@@ -27,7 +28,7 @@ export class PostProcessing {
   this.bloom={enabled:false,mode:'classic',threshold:1,intensity:.18,quality:'low'};
   this.streak={enabled:false,intensity:.16,length:5,quality:'low',threshold:1.2};
   this.flare={enabled:false,hdr:true,intensity:.75};
-  this.vignette={enabled:false,intensity:.2};this.autoExposure={enabled:false};this.grading={enabled:false};this.aa={enabled:false};this.sharpen={enabled:false};this.lut=new ColorLUT(this.device,this.resources);applyPostPreset(this,'performance');this.lastAdaptTime=null;this.lastAdaptCamera=null;this.debug='none';this.targets=new Map();this.groups={};this.flags=0;this.drawCalls=0;
+  this.vignette={enabled:false,intensity:.2};this.autoExposure={enabled:false};this.grading={enabled:false};this.aa={enabled:false,mode:'spatial'};this.temporal=new TemporalAA(renderer);this.sharpen={enabled:false};this.lut=new ColorLUT(this.device,this.resources);applyPostPreset(this,'performance');this.lastAdaptTime=null;this.lastAdaptCamera=null;this.debug='none';this.targets=new Map();this.groups={};this.flags=0;this.drawCalls=0;
   this.available=false;this.postBytes=0;this.lastUniform=null;this.data=new ArrayBuffer(POST_UNIFORM_BYTES);this.f=new Float32Array(this.data);this.u=new Uint32Array(this.data);
  }
  preset(name,effect=null){applyPostPreset(this,name,effect);return this;}
@@ -68,6 +69,7 @@ export class PostProcessing {
   catch(e){screenError=e;}finally{const validation=await d.popErrorScope?.();if(validation&&!screenError)screenError=validation;}
   this.screenSupported=!screenError;this.screenError=screenError?String(screenError.message??screenError):null;
   if(screenError)console.warn('Optional spatial filter unavailable:',this.screenError);
+  await this.temporal.init(module);
  }
  target(name,w,h,format='rgba16float'){let t=this.targets.get(name);if(t?.w===w&&t.h===h&&t.format===format)return t;
   if(t)this.resources.release(t.texture);
@@ -88,6 +90,7 @@ export class PostProcessing {
    const bias=Math.min(len*.5,clamp(light.flareRadius,0,10,0));candidate(pos.map((x,i)=>x+toward[i]*bias/len),false,color,strength);
   }return best;
  }
+ prepareTemporal(camera,target=null){this.temporal.prepare(camera,this.aa,this.available&&this.enabled&&!this.r.lod?.debug&&this.debug==='none'&&!(this.gi.enabled&&this.gi.debug),target);}
  prepare(camera,timing=null,target=null){
   const r=this.r,d=this.device,c=camera.getComponent('camera'),active=this.available&&this.enabled&&!r.lod?.debug;
   const ao=active&&this.ao.enabled&&this.ao.strength>0,bloom=active&&this.bloom.enabled&&this.bloom.intensity>0,streak=active&&this.streak.enabled&&this.streak.intensity>0;
@@ -111,8 +114,8 @@ export class PostProcessing {
   if(!Number.isFinite(dt)||dt<0)throw Error('Invalid auto-exposure presentation delta');
   if(reset)d.queue.writeBuffer(this.eye,0,new Float32Array([1,1,.18,0]));
   this.lastAdaptTime=adapt?now:null;this.lastAdaptCamera=adapt?camera:null;
-  this.flags=Number(ao)|Number(bloom)*2|Number(streak)*4|Number(!!source)*8|Number(vignette)*16|Number(adapt)*32|Number(grading)*64|Number(useLut)*128|Number(gi)*GI_FLAG|Number(volume)*VOLUME_FLAG|screenFlags(this.aa,this.sharpen,active&&this.screenSupported&&this.debug==='none'&&!(gi&&this.gi.debug));this.drawCalls=0;this.dispatches=0;
-  this.depthNeeded=!!(ao||source||gi||volume);const aoDiv=this.ao.quality==='high'?2:4,divisor=this.bloom.quality==='high'?2:4;
+  this.flags=Number(ao)|Number(bloom)*2|Number(streak)*4|Number(!!source)*8|Number(vignette)*16|Number(adapt)*32|Number(grading)*64|Number(useLut)*128|Number(gi)*GI_FLAG|Number(volume)*VOLUME_FLAG|screenFlags(this.temporal.active?{enabled:false}:this.aa,this.sharpen,active&&this.screenSupported&&this.debug==='none'&&!(gi&&this.gi.debug));this.drawCalls=0;this.dispatches=0;
+  this.depthNeeded=!!(ao||source||gi||volume||this.temporal.active);const aoDiv=this.ao.quality==='high'?2:4,divisor=this.bloom.quality==='high'?2:4;
   const streakDiv=this.streak.quality==='high'?2:4;const resourceKey=`${this.flags&(15|GI_FLAG|VOLUME_FLAG|SCREEN_FLAGS)}:${r.width}:${r.height}:${aoDiv}:${divisor}:${streakDiv}:${gi?this.gi.resolutionDivisor:0}:${volume?this.volume.resolutionDivisor:0}`;
   if(this.resourceKey!==resourceKey){
    this.resourceKey=resourceKey;const wanted=new Set(),add=(name,w,h,format)=>{wanted.add(name);return this.target(name,w,h,format);};
@@ -144,26 +147,33 @@ export class PostProcessing {
   this.f[47]=clamp(this.sharpen.intensity,0,1,.3);
   this.f.set([this.gi.radius,this.gi.intensity,this.gi.samples,Number(gi&&this.gi.debug)],48);
   if(!this.lastUniform||this.u.some((v,i)=>v!==this.lastUniform[i])){d.queue.writeBuffer(this.buffer,0,this.data);if(this.lastUniform)this.lastUniform.set(this.u);else this.lastUniform=this.u.slice();}
-  if(this.depthView!==r.depthView||this.hdrView!==r.hdrView||this.dirty||this.boundFlags!==this.flags||this.lutView!==lut?.view||volume&&(this.volumeShadowView!==r.shadows.arrayView||this.volumeLightBuffer!==r.lightBuffer)){
-   this.depthView=r.depthView;this.hdrView=r.hdrView;this.dirty=false;this.boundFlags=this.flags;this.lutView=lut?.view;
+  const hdrView=this.temporal.outputView??r.hdrView;
+  const changed=this.depthView!==r.depthView||this.rawHDRView!==r.hdrView||this.boundHistory!==this.temporal.history||this.dirty||this.boundFlags!==this.flags||this.lutView!==lut?.view||volume&&(this.volumeShadowView!==r.shadows.arrayView||this.volumeLightBuffer!==r.lightBuffer);
+  if(changed){this.groupCache?.clear();this.depthView=r.depthView;this.rawHDRView=r.hdrView;this.boundHistory=this.temporal.history;this.dirty=false;this.boundFlags=this.flags;this.lutView=lut?.view;}
+  this.groupCache??=new Map();
+  const cached=this.groupCache.get(hdrView);
+  if(cached)this.groups=cached;
+  else{
    const view=name=>this.targets.get(name)?.view??this.blackView,uniform=buf(this.buffer),s=this.sampler,g=this.groups={};
-   g.base=makeGroup(d,this.basePipeline,0,[r.hdrView,s,uniform]);
+   g.base=makeGroup(d,this.basePipeline,0,[hdrView,s,uniform]);
    if(ao)g.ao=makeGroup(d,this.aoPipeline,0,[r.depthView,uniform]);
    if(gi)g.gi=makeGroup(d,this.giPipeline,0,[r.depthView,r.hdrView,uniform]);
    if(volume){this.volumeShadowView=r.shadows.arrayView;this.volumeLightBuffer=r.lightBuffer;g.volume=makeGroup(d,this.volumePipeline,0,[r.depthView,uniform,buf(this.volumeBuffer),buf(r.cameraBuffer),buf(r.lightBuffer),buf(r.shadows.uniform),r.shadows.arrayView,r.shadows.sampler]);}
    else{this.volumeShadowView=null;this.volumeLightBuffer=null;}
-   if(adapt)g.adapt=makeGroup(d,this.adaptPipeline,0,[r.hdrView,uniform,buf(this.eye)]);
-   if(bloom)g.bright=makeGroup(d,this.brightPipeline,0,[r.hdrView,s,uniform,buf(this.eye)]);
+   if(adapt)g.adapt=makeGroup(d,this.adaptPipeline,0,[hdrView,uniform,buf(this.eye)]);
+   if(bloom)g.bright=makeGroup(d,this.brightPipeline,0,[hdrView,s,uniform,buf(this.eye)]);
    if(bloom){g.horizontal=makeGroup(d,this.horizontalPipeline,0,[view('bright'),s,uniform]);g.vertical=makeGroup(d,this.verticalPipeline,0,[view('blur'),s,uniform]);}
-   if(streak){g.streakSeed=makeGroup(d,this.streakSeedPipeline,0,[r.hdrView,s,uniform,buf(this.eye)]);g.streak=makeGroup(d,this.streakPipeline,0,[view(this.targets.has('streakScratch')?'streakScratch':'blur'),s,uniform]);}
+   if(streak){g.streakSeed=makeGroup(d,this.streakSeedPipeline,0,[hdrView,s,uniform,buf(this.eye)]);g.streak=makeGroup(d,this.streakPipeline,0,[view(this.targets.has('streakScratch')?'streakScratch':'blur'),s,uniform]);}
    if(source)g.visibility=makeGroup(d,this.visibilityPipeline,0,[r.depthView,uniform]);
-   if(this.flags&COMPOSE_FLAGS)g.compose=makeGroup(d,this.composePipeline,0,[r.hdrView,s,uniform,view('ao'),bloom?view('bright'):this.blackView,view('streak'),view('visibility'),r.depthView,buf(this.eye),lut.view,view('gi'),view('volume')]);
+   if(this.flags&COMPOSE_FLAGS)g.compose=makeGroup(d,this.composePipeline,0,[hdrView,s,uniform,view('ao'),bloom?view('bright'):this.blackView,view('streak'),view('visibility'),r.depthView,buf(this.eye),lut.view,view('gi'),view('volume')]);
    if(this.flags&SCREEN_FLAGS)g.screen=makeGroup(d,this.screenPipeline,0,[view('screen'),s,uniform]);
+   this.groupCache.set(hdrView,g);
   }
  }
- get hasPasses(){return !!(this.flags&(47|GI_FLAG|VOLUME_FLAG));}
+ get hasPasses(){return this.temporal.active||!!(this.flags&(47|GI_FLAG|VOLUME_FLAG));}
  pass(encoder,label,pipeline,group,view){const p=encoder.beginRenderPass({label,colorAttachments:[{view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]});p.setPipeline(pipeline);p.setBindGroup(0,group);p.draw(3);p.end();this.drawCalls++;}
  render(encoder){const t=this.targets,g=this.groups;const run=(label,name,pipeline,group)=>this.pass(encoder,label,pipeline,group,t.get(name).view);
+  if(this.temporal.active)this.temporal.render(encoder,this.pass.bind(this));
   if(this.flags&32){const p=encoder.beginComputePass({label:'GPU eye adaptation'});p.setPipeline(this.adaptPipeline);p.setBindGroup(0,g.adapt);p.dispatchWorkgroups(1);p.end();this.dispatches++;}
   if(this.flags&GI_FLAG)run('Screen-space diffuse GI','gi',this.giPipeline,g.gi);
   if(this.flags&VOLUME_FLAG)run('Volumetric lighting','volume',this.volumePipeline,g.volume);
@@ -179,7 +189,7 @@ export class PostProcessing {
   if(screen)this.pass(encoder,'Spatial AA + sharpening',this.screenPipeline,this.groups.screen,output);
   this.r.gizmos?.encode(encoder,output);
  }
- stats(){return {postFlags:this.flags,volumeActive:!!(this.flags&VOLUME_FLAG),volumeSupported:!!this.volumeSupported,volumeError:this.volumeError??null,volumeBudgetDenied:!!this.volumeBudgetDenied,volumeBytes:(this.targets.get('volume')?.bytes??0)+(this.volumeBuffer?VOLUME_BYTES:0),volumeSteps:this.flags&VOLUME_FLAG?this.volume.steps:0,giActive:!!(this.flags&GI_FLAG),giSupported:!!this.giSupported,giError:this.giError??null,giBudgetDenied:!!this.giBudgetDenied,giBytes:this.targets.get('gi')?.bytes??0,giSamples:this.flags&GI_FLAG?this.gi.samples:0,postExactTexel:this.exactTexelActive??false,aoMode:this.flags&1?(this.ao.mode==='horizon'?'horizon':'ssao'):null,aaActive:!!(this.flags&SCREEN_AA),sharpenActive:!!(this.flags&SCREEN_SHARP),screenBytes:this.targets.get('screen')?.bytes??0,screenSupported:!!this.screenSupported,screenError:this.screenError??null,postDrawCalls:this.drawCalls,postDispatches:this.dispatches??0,autoExposureActive:!!(this.flags&32),postBytes:this.postBytes+this.lut.bytes,lutActive:!!(this.flags&128),lutBytes:this.lut.bytes,lutSize:this.lut.active?.size??0,postTargets:this.targets.size,postSupported:this.available,postError:this.error??null};}
+ stats(){return {...this.temporal.stats(),postFlags:this.flags,volumeActive:!!(this.flags&VOLUME_FLAG),volumeSupported:!!this.volumeSupported,volumeError:this.volumeError??null,volumeBudgetDenied:!!this.volumeBudgetDenied,volumeBytes:(this.targets.get('volume')?.bytes??0)+(this.volumeBuffer?VOLUME_BYTES:0),volumeSteps:this.flags&VOLUME_FLAG?this.volume.steps:0,giActive:!!(this.flags&GI_FLAG),giSupported:!!this.giSupported,giError:this.giError??null,giBudgetDenied:!!this.giBudgetDenied,giBytes:this.targets.get('gi')?.bytes??0,giSamples:this.flags&GI_FLAG?this.gi.samples:0,postExactTexel:this.exactTexelActive??false,aoMode:this.flags&1?(this.ao.mode==='horizon'?'horizon':'ssao'):null,aaActive:this.temporal.active||!!(this.flags&SCREEN_AA),sharpenActive:!!(this.flags&SCREEN_SHARP),screenBytes:this.targets.get('screen')?.bytes??0,screenSupported:!!this.screenSupported,screenError:this.screenError??null,postDrawCalls:this.drawCalls,postDispatches:this.dispatches??0,autoExposureActive:!!(this.flags&32),postBytes:this.postBytes+this.lut.bytes+this.temporal.bytes,lutActive:!!(this.flags&128),lutBytes:this.lut.bytes,lutSize:this.lut.active?.size??0,postTargets:this.targets.size,postSupported:this.available,postError:this.error??null};}
  async readExposure(){if(!this.eye)return null;const staging=this.resources.buffer('exposure audit staging',16,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);try{const enc=this.device.createCommandEncoder();enc.copyBufferToBuffer(this.eye,0,staging,0,16);this.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);const [value,target,luminance]=new Float32Array(staging.getMappedRange());staging.unmap();return {value,target,luminance};}finally{this.resources.release(staging);}}
  // Synthetic screen-space audit, independent of the live camera and uniforms.
  async auditScreen(){

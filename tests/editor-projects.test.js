@@ -876,3 +876,44 @@ test('asset inspector exposes KTX2 header and signed audio preview, not binary p
     const server=createServer((req,res)=>service.serveAsset(req,res,new URL(req.url,'http://localhost')).catch(()=>{res.statusCode=400;res.end();}));server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
     const url=`http://127.0.0.1:${server.address().port}${clip.mediaURL}`;const response=await fetch(url,{headers:{'sec-fetch-site':'same-origin',Range:'bytes=0-1'}});assert.equal(response.status,206);assert.equal(response.headers.get('content-type'),'audio/wav');assert.equal(await response.text(),'WA');assert.equal((await fetch(url)).status,400);
 });
+
+test('catalogue uses the Documents project folder and lists only valid direct projects without opening scenes',async t=>{
+    const {dir,base,service}=await fixture(t);
+    const {defaultProjectBase}=await import('../tools/editor-projects.js');
+    assert.equal(await defaultProjectBase({documents:join(dir,'Documentos redirigidos')}),join(dir,'Documentos redirigidos','xactora proyects'));
+    assert.deepEqual(await service.run('projectCatalogue'),{base,projects:[],unavailable:[]});
+    const {newDocument}=await import('../editor/authoring.js');
+    const first=await service.run('create',{base,name:'Juego uno',document:newDocument()});
+    const second=await service.run('create',{base,name:'Juego dos',document:newDocument()});
+    await service.run('projectSettings',{project:first.path,settings:{description:'Mi mundo'}});
+    await mkdir(join(base,'Not project'));await writeFile(join(base,'Not project','keep.txt'),'keep');
+    await mkdir(join(base,'Broken'));await writeFile(join(base,'Broken','Broken.xac'),'{}');
+    const fresh=new EditorProjects(base),list=await fresh.run('projectCatalogue');
+    assert.deepEqual(list.projects.map(x=>x.name).sort(),['Juego dos','Juego uno']);
+    assert.equal(list.projects.find(x=>x.name==='Juego uno').description,'Mi mundo');
+    assert.deepEqual(list.unavailable.map(x=>x.name),['Broken']);
+    assert.equal(fresh.opened.size,0);await assert.rejects(fresh.run('assets',{project:first.path}),/not open/);
+    const reopened=await fresh.run('open',{path:join(second.path,second.info.file)});
+    assert.equal(reopened.document.version,2);assert.equal(reopened.scene,'Main.json');
+    await assert.rejects(fresh.run('projectCatalogue',{path:dir}),/Invalid/);
+    assert.equal(await readFile(join(base,'Not project','keep.txt'),'utf8'),'keep');
+});
+
+test('catalogue is read-only, skips links and protects engine directory',async t=>{
+    const {dir,base,service,document}=await fixture(t),p=await service.run('create',{base,name:'Real',document});
+    // Directory junctions also exercise the non-following Windows branch.
+    await symlink(p.path,join(base,'Link'),process.platform==='win32'?'junction':'dir');
+    const result=await service.run('projectCatalogue');assert.deepEqual(result.projects.map(x=>x.name),['Real']);
+    const protectedService=new EditorProjects(base,dir);await assert.rejects(protectedService.run('projectCatalogue'),/outside/);
+});
+
+test('global assets search matches nested paths, keeps GUIDs distinct, excludes links and returns to local listing',async t=>{
+ const {service,base,document,dir}=await fixture(t),p=await service.run('create',{base,name:'Global',document});
+ const call=(op,data={})=>service.run(op,{project:p.path,...data});
+ for(const name of ['One','Two']){await call('assetCreate',{kind:'folder',name});await call('assetCreate',{folder:name,kind:'text',name:'Same'});}
+ const local=await call('assets',{folder:'One'}),global=await call('assets',{folder:'One',query:'SAME'});
+ assert.deepEqual(global.map(x=>x.id),['One/Same.txt','Two/Same.txt']);assert.equal(global[0].assetId,local[0].assetId);assert.notEqual(global[0].assetId,global[1].assetId);
+ assert.equal((await call('assets',{folder:'Two'}))[0].assetId,global[1].assetId);
+ const outside=join(dir,'search-outside');await mkdir(outside);await writeFile(join(outside,'Same.txt'),'outside');await symlink(outside,join(p.path,'assets','link'),process.platform==='win32'?'junction':'dir');
+ assert.equal((await call('assets',{query:'Same'})).length,2);await assert.rejects(call('assets',{query:123}),/Invalid asset search/);
+});

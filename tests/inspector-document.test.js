@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {componentFields,componentDefaults,patchComponents} from '../editor/inspector.js';
+import {componentFields,componentDefaults,patchComponents,availableComponents} from '../editor/inspector.js';
 import {sceneComponentSchemas,validateSceneComponent} from '../src/core/scene.js';
 import {scriptBindings} from '../src/core/scripts.js';
 const asset='asset-00000000-0000-4000-8000-000000000001';
@@ -34,4 +34,10 @@ test('script bindings convert legacy asset, preserve independent attributes, and
 test('new component recipes use the same codec and do not share mutable defaults',()=>{
  for(const type of Object.keys(sceneComponentSchemas))if(type!=='render')assert.doesNotThrow(()=>validateSceneComponent(type,componentDefaults(type)),type);
  const a=componentDefaults('cameraController');a.speed=200;assert.notEqual(componentDefaults('cameraController').speed,200);
+});
+
+test('component menu offers only common valid additions and excludes native models',()=>{
+ const a={components:{light:{type:'point'}}},b={components:{camera:{}}};
+ assert.ok(availableComponents([a]).includes('camera'));assert.ok(!availableComponents([a]).includes('cameraController'));assert.ok(!availableComponents([a,b]).includes('light'));assert.ok(!availableComponents([a,b]).includes('camera'));assert.ok(availableComponents([b]).includes('cameraController'));
+ assert.deepEqual(availableComponents([a,{model:{asset},components:{}}]),[]);assert.deepEqual(availableComponents([]),[]);
 });

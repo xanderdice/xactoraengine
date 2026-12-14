@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {gameInterfaceDraft,interfaceDocument} from '../editor/game-interface.js';
 import {previewSource,previewPose} from '../editor/asset-preview.js';
-import {newDocument,viewportDocument,reorderSibling,branchMarked} from '../editor/authoring.js';
+import {newDocument,viewportDocument,reorderSibling,branchMarked,branchPrefab,textValidationDocument,validateTextSession} from '../editor/authoring.js';
 import {validateGameManifest} from '../src/assets/project-game.js';
 import {compose} from '../src/core/math.js';
 const id='asset-00000000-0000-4000-8000-000000000001';
@@ -24,3 +24,8 @@ test('viewport preferences are applied to ordinary camera recipe, not authored s
 test('editor hierarchy markers and sibling order preserve authored identity',()=>{
  const doc=newDocument(),ids=[...doc.entities[doc.root].children],marks=new Set([ids[0]]);assert.equal(branchMarked(doc,ids[0],marks),true);assert.equal(branchMarked(doc,ids[1],marks),false);assert.equal(reorderSibling(doc,ids[0],1),true);assert.deepEqual(doc.entities[doc.root].children,[ids[1],ids[0],...ids.slice(2)]);assert.equal(doc.entities[ids[0]].enabled,true);assert.ok(marks.has(ids[0]));
 });
+
+test('raster and KTX2 use the same temporary material recipe for validation',async()=>{const source={readAsset:key=>({path:'T.png',id:key})};const recipe=previewSource({id:'T.png',assetId:id},source);const doc=await recipe.source.readScene();const material=doc.entities[recipe.subject].components.render.material;assert.equal(doc.entities[recipe.subject].components.render.mesh,'box');assert.deepEqual(JSON.parse(new TextDecoder().decode((await recipe.source.readAsset(material)).bytes)).maps,{texture:id});assert.equal((await recipe.source.readAsset(id)).id,id);});
+
+test('text candidate validates v2 and prefab structure without modifying active scene',()=>{const doc=newDocument(),original=structuredClone(doc),id=doc.entities[doc.root].children[0],prefab=branchPrefab(doc,id);assert.deepEqual(textValidationDocument('scene',JSON.stringify(doc)),doc);const candidate=textValidationDocument('prefab',JSON.stringify(prefab));assert.equal(Object.keys(candidate.entities).length,2);assert.deepEqual(doc,original);assert.throws(()=>textValidationDocument('scene','{"version":1}'),/v2/);});
+test('text validation restores active scene even after load failure and reports failed restoration',async()=>{let staged,seen=[];const previous={id:'previous'},candidate={id:'candidate'},stage=x=>{staged=x;};const game={load:async()=>{seen.push(staged.id);if(staged===candidate)throw Error('bad component');}};await assert.rejects(validateTextSession(game,candidate,previous,stage),/bad component/);assert.deepEqual(seen,['candidate','previous']);seen=[];await validateTextSession({load:async()=>seen.push(staged.id)},candidate,previous,stage);assert.deepEqual(seen,['candidate','previous']);await assert.rejects(validateTextSession({load:async()=>{throw Error('failure');}},candidate,previous,stage),AggregateError);});

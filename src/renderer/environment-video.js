@@ -118,22 +118,23 @@ export class VideoIBL {
   const e=this.env,v=this.media.video,d=e.device;this.external=null;
   if(this.status==='closed')return;
   if(v.error){this.status='error';this.error=v.error.message??'Video decode failed';if(lighting)this.copySH(encoder);return;}
-  if(!sky||!frameRate)this.releaseFrame();
+  const hold=sky&&typeof VideoFrame!=='undefined';
+  if(!hold)this.releaseFrame();
   if(!lighting&&!sky){this.pause();return;}
   if(!this.playRequested){this.playRequested=true;void v.play().catch(error=>{if(this.status!=='closed'&&this.playRequested){this.status='error';this.error=String(error.message??error);console.error('Environment video playback failed',error);}});}
-  if(v.readyState<2){if(!this.error)this.status='buffering';if(sky&&this.heldFrame)this.external=this.heldExternal;if(lighting)this.copySH(encoder);return;}
+  if(v.seeking||v.readyState<2){if(!this.error)this.status='buffering';if(sky&&this.heldFrame)this.external=this.heldExternal;if(lighting)this.copySH(encoder);return;}
   if(v.videoWidth!==2*v.videoHeight){this.status='error';this.error='Video dimensions changed';this.pause();if(lighting)this.copySH(encoder);return;}
   const frame=this.frameCallback===undefined?v.currentTime:this.frameRevision+(v.getVideoPlaybackQuality?.().totalVideoFrames??0);
   const due=lighting&&!!this.sh&&(this.lastFrame===null||frame!==this.lastFrame&&(time<this.lastTime||time-this.lastTime>=1/this.options.updateHz));
   // The held background frame never throttles the independent IBL clock.
   // Native playback may still decode all source frames.
   let live;
-  if(due||sky&&!frameRate)live=d.importExternalTexture({source:v,colorSpace:'srgb'});
+  if(due||sky&&!hold&&!frameRate)live=d.importExternalTexture({source:v,colorSpace:'srgb'});
   if(sky){
-   if(!frameRate){this.external=live;if(this.lastSkyRevision!==frame){this.skyUpdates=(this.skyUpdates??0)+1;this.lastSkyRevision=frame;}}
-   else if(typeof VideoFrame==='undefined'){this.status='error';this.error='Capped video requires VideoFrame';}
+   if(!hold&&!frameRate){this.external=live;if(this.lastSkyRevision!==frame){this.skyUpdates=(this.skyUpdates??0)+1;this.lastSkyRevision=frame;}}
+   else if(!hold){this.status='error';this.error='Capped video requires VideoFrame';}
    else{
-    if(!this.heldFrame||frame!==this.heldRevision&&(time<this.heldTime||time-this.heldTime>=1/frameRate)){
+    if(!this.heldFrame||frame!==this.heldRevision&&(time<this.heldTime||(!frameRate||time-this.heldTime>=1/frameRate))){
      let next;try{next=new VideoFrame(v);const external=d.importExternalTexture({source:next,colorSpace:'srgb'});this.releaseFrame();this.heldFrame=next;this.heldExternal=external;next=null;this.heldRevision=frame;this.heldTime=time;this.skyUpdates=(this.skyUpdates??0)+1;}catch(error){next?.close();this.status='error';this.error='Video frame capture failed: '+String(error.message??error);}
     }
     if(this.heldFrame)this.external=this.heldExternal;

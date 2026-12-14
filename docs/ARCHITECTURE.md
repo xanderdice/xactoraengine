@@ -32,3 +32,19 @@ La comparación de la rama 0.10 con 0.9.259 debe conservar escenas, resoluciones
 ## Editor panels in 0.10.3
 
 `editor/panel-tools.js` operates on detached authoring records, no simulation loop. `tools/editor-projects.js` provides authorized file metadata and management services. GLB metadata uses the existing range parser with a bounded JSON read; it does not create meshes, materials, or GPU resources. Audio audition uses the existing authenticated media endpoint and browser controls. These application features do not add a Clock, GPU pipeline or project-specific rules to the engine. The original preview implementation is deliberately not restored where it depended on a separate local scene and `startPreview()`.
+
+## Distribución nativa (0.10.16)
+
+`BUILD.bat` invoca `tools/build.js` con Node y el parser/enlazador de módulos VM nativo. El grafo de dependencias estáticas se valida antes de generar los dos archivos; las importaciones nombradas del proyecto se resuelven por identidad de módulo y se inicializan bajo demanda. No hay cambios de código en `src/`. Los cinco puntos de entrada Worker se ejecutan mediante la URL del motor unificado con parámetro de entrada; los trabajos internos de recursos resuelven sus módulos dentro de la misma instancia del bundle. El servidor conserva origen, CSP y aislamiento; sólo el editor compilado recibe el hash exacto de su módulo inline. No se relajan permisos de scripts o Workers. La distribución mantiene fuentes de proyecto externas y no reemplaza el empaquetador de juegos existente. Véase README.
+
+## Entrada pública única (0.10.17)
+
+`src/index.js` reúne la API existente de `src/engine.js` y las funciones compartidas de autoría, recursos y runtime. No contiene lógica nueva ni depende del editor. `src/engine.js` conserva su contrato y evita un ciclo con `project-game.js`. El único import del motor en la aplicación del editor reside en `editor/engine-api.js`: `import * as engineAPI from '../src/index.js'`. Los demás módulos usan esa referencia inmutable. El build sustituye únicamente ese enlace por la importación del namespace de `xactora.min.js`; rechaza enlaces adicionales desde el editor hacia `src/`. Los audits históricos de bajo nivel no forman parte del editor distribuido.
+
+### Presentation contracts (0.10.24)
+
+`applyPresentationQuality(engine, settings, {refreshProfile})` validates the shared project settings, applies output size and internal scale and configures adaptive quality. The packaged loader already selects the initial profile and FPS, so it uses `refreshProfile:false`. The editor selects its presentation preferences and applies its own CSS layout, not a second quality implementation.
+
+`engine.applySceneGraphics(before, after)` is the synchronous graphics-only update contract for a live session with scripts and physics disabled. It validates both documents, refuses physics changes, reuses the session's resolved assets and restores previous graphics settings on failure. `engine.sceneGeneration` is a monotonic scene-open counter for invalidating presentation diagnostics without accessing Worker internals. File metadata (`editorCursor`, `editorViewport`) remains validated at the document codec boundary for backward compatibility; it is not a simulation component. White-box laboratory tests may inspect internals and are not shipped in the editor bundle.
+
+Temporal AA stores the jittered VP of the submitted history. A single moving-instance frame may retain the two allocated textures, but marks their content invalid; sustained motion or other incompatible modes release them. The first compatible frame never blends invalid history. Physical visual quality and performance must be checked with the native laboratory; camera-only reprojection is not temporal super-resolution.

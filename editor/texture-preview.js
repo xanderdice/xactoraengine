@@ -1,7 +1,5 @@
-import {textureMime} from '../src/assets/material-document.js';
-import {assetBytes} from '../src/assets/project-resources.js';
-import {rasterDimensions} from '../src/assets/glb.js';
-import {CooperativeWork} from '../src/core/cooperative-work.js';
+import {engineAPI} from './engine-api.js';
+const {textureMime,assetBytes,rasterDimensions,CooperativeWork}=engineAPI;
 export async function previewTexture(engine,read,id,{maxEdge=256,maxBytes=Infinity,signal}={}){
         signal?.throwIfAborted();const file=await read(id,maxBytes,signal),mime=textureMime(file.path);signal?.throwIfAborted();
         if(!mime||mime==='image/ktx2')throw Error('Expected a supported raster image');

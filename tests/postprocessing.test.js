@@ -166,3 +166,12 @@ test('auto exposure rejects missing or invalid presentation delta before uploadi
  for(const deltaTime of [0,1/60,.2]){post.prepare(camera,{deltaTime});assert.equal(post.f[39],Math.fround(deltaTime));}
  post.prepare(camera);assert.ok(Number.isFinite(post.f[39]));
 });
+
+test('temporal HDR is resolved before tone mapping, caches both ping-pong bindings, and releases on sustained spatial fallback',async()=>{
+ const {r,post,camera,groups}=await fixture();Object.assign(r,{cameraF:new Float32Array(84),cameraBuffer:{},view:new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),clearColor:[0,0,0,1],renderSerial:0,stats:{instances:1},context:{getCurrentTexture:()=>({createView:()=>({})})}});
+ const original=r.vp.slice(),frame=()=>{r.renderSerial++;r.vp.set(original);post.prepareTemporal(camera);post.prepare(camera);};
+ post.aa.enabled=true;post.aa.mode='temporal';const baseline=r.resources.bytes;frame();assert.ok(post.hasPasses);assert.ok(post.depthNeeded);assert.ok(post.stats().aaActive);assert.equal(post.flags,0);assert.equal(post.groups.base.entries[0].resource,post.temporal.outputView);assert.equal(post.stats().temporalBytes,1920*1080*16+144);
+ const passes=[],encoder={beginRenderPass(desc){passes.push(desc.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}};
+ post.render(encoder);post.present(encoder);assert.deepEqual(passes,['Temporal HDR resolve','Tone mapping']);post.temporal.submitted();frame();post.temporal.submitted();const binds=groups();frame();assert.equal(groups(),binds);post.temporal.submitted();
+ r.stats.instanceUpdates=1;frame();assert.equal(post.stats().temporalFallback,'moving-instances');assert.equal(post.flags,256);assert.equal(post.stats().temporalBytes,1920*1080*16+144);assert.equal(post.stats().temporalHistoryUsed,false);assert.equal(post.stats().screenBytes,1920*1080*4);frame();assert.equal(post.stats().temporalBytes,0);post.aa.enabled=false;frame();assert.equal(r.resources.bytes,baseline);
+});

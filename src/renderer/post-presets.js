@@ -37,7 +37,7 @@ const postGroups={
     autoExposure:postEffect({key:postDefault('autoExposure','key',.02,.8),min:postDefault('autoExposure','min',.01,32),max:postDefault('autoExposure','max',.01,64),speedUp:postDefault('autoExposure','speedUp',.05,20),speedDown:postDefault('autoExposure','speedDown',.05,20),compensation:postDefault('autoExposure','compensation',-4,4)}),
     grading:postEffect({contrast:postDefault('grading','contrast',.5,2),saturation:postDefault('grading','saturation',0,2),intensity:postDefault('grading','intensity',0,1)}),
     lut:postEffect({resolution:choice(POST_PRESETS.performance.lut.resolution,[17,33])},{look:choice('natural',Object.keys(LUT_LOOKS)),intensity:number(.65,0,1)}),
-    aa:postEffect({quality:choice('low',['low','high']),intensity:postDefault('aa','intensity',0,1)}),
+    aa:postEffect({quality:choice('low',['low','high']),intensity:postDefault('aa','intensity',0,1)},{mode:choice('spatial',['spatial','temporal'])}),
     sharpen:postEffect({intensity:postDefault('sharpen','intensity',0,1)})
 };
 

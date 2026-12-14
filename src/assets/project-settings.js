@@ -1,6 +1,6 @@
 import {qualityField} from '../gpu/resource-policy.js';
 import {DEFAULT_PRESENTATION_FPS,DEFAULT_FIXED_HZ,validPresentationFPS} from '../core/clock.js';
-import {adaptiveQualityFields} from '../renderer/adaptive-quality.js';
+import {adaptiveQualityFields,adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
 import {number,integer,freezeSchema,fieldValid} from '../core/settings-schema.js';
 // Persistent game contract: timing bounds are package policy, not Clock limits.
 // Resolution is a nullable pair, never a list of UI choices.
@@ -29,4 +29,23 @@ export function gameSettings(input={}){
     }
     if(runtimeFieldValue(advanced,'scriptHz')>runtimeFieldValue(advanced,'physicsHz')||runtimeFieldValue(advanced,'minResolutionScale')>runtimeFieldValue(advanced,'resolutionScale'))throw Error('Invalid game timing or resolution interval');
     return {quality,fps,resolution,touch,...(deferPrefabs?{deferPrefabs:true}:{}),...advanced};
+}
+
+// One application path for package runtime and interactive presentation.
+export function applyPresentationQuality(engine,input,{refreshProfile=true}={}){
+    const settings=gameSettings(input),r=engine.renderer;
+    if(refreshProfile){engine.setQuality(settings.quality);engine.setFPS(settings.fps);}
+    if(settings.resolution||refreshProfile)r.setCanvasResolution(...(settings.resolution??[null,null]));
+    if(!engine.quality)return; // injected headless engine
+    r.setResolutionScale(runtimeFieldValue(settings,'resolutionScale'));
+    engine.quality.configure({
+        enabled:runtimeFieldValue(settings,'adaptiveQuality'),
+        targetFPS:adaptiveTargetFPS(settings.fps),
+        adaptResolution:runtimeFieldValue(settings,'adaptResolution'),
+        adaptShadows:runtimeFieldValue(settings,'adaptShadows'),
+        adaptLOD:runtimeFieldValue(settings,'adaptLOD'),
+        adaptPost:runtimeFieldValue(settings,'adaptPost'),
+        minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),
+        lightStart:!refreshProfile&&(engine.quality.policy?.level??0)>=3
+    });
 }
