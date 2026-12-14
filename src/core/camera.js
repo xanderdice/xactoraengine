@@ -1,4 +1,4 @@
-import { finite3, parentLocalDelta, compose } from './math.js';
+import {clamp, finite3, parentLocalDelta, compose } from './math.js';
 import { bounds } from '../physics/spatial.js';
 
 export const defaultFollowOffset = Object.freeze([0, 2, -5]);
@@ -11,7 +11,6 @@ export function cameraUsesInput(camera){
     const c=camera?.active&&camera.getComponent('cameraController');
     return !!(c?.enabled&&camera.getComponent('camera')?.enabled&&interactive(c.mode));
 }
-const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 export function viewAngles(position,target){const [x,y,z]=target.map((v,i)=>v-position[i]);return {yaw:Math.atan2(x,z),pitch:Math.atan2(-y,Math.hypot(x,z))};}
 export function flyAxes(yaw,pitch){return {forward:[Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch)],right:[Math.cos(yaw),0,-Math.sin(yaw)]};}
 export function flyDelta(yaw,pitch,{forward=0,right=0,up=0},distance){

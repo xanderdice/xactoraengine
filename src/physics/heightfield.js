@@ -1,11 +1,10 @@
 import {convexInteriorCapsule} from './convex.js';
 // World-space tiled heightfield: one float per sample, implicit triangles, no per-face objects retained.
-import {add3 as add,dot,sub3 as sub,cross3 as cross} from '../core/math.js';
+import {clamp,add3 as add,dot,sub3 as sub,cross3 as cross} from '../core/math.js';
 import {bounds} from './spatial.js';
 import {meshTriangles} from './triangle-mesh.js';
 const EPS=1e-8;
 const unit=a=>{const n=Math.hypot(...a);return n>EPS?a.map(v=>v/n):[0,1,0];};
-const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 export function makeHeightfield(x,z,size,data,maxSamples=66049){
     const {width,depth,heights}=data;
     if(!Number.isInteger(width)||!Number.isInteger(depth)||width<2||depth<2||width*depth>maxSamples||!(heights instanceof Float32Array)||heights.length!==width*depth)throw Error('Invalid heightfield payload');

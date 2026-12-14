@@ -6,7 +6,7 @@
 
 Xactora is a dependency-free 3D engine and scene editor for the web, written in JavaScript ES modules and native WGSL. It is designed to deliver modern graphics and responsive simulation while keeping CPU, GPU, JavaScript heap and GPU resource residency under control. Lightweight devices are a first-class optimization target, not a separate runtime.
 
-**Release:** 0.10.24 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
+**Release:** 0.10.27 · [Changelog](CHANGELOG.md) · [Architecture](docs/ARCHITECTURE.md) · [Manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md)
 
 > The 0.10 series uses a unified Worker-based simulation and presentation architecture. Advanced editor parity with 0.9.259 and the complete historical performance certification are still in progress. See [Roadmap](docs/ROADMAP.md) for the exact remaining work.
 

@@ -22,7 +22,7 @@ function names(text){return text.split(',').map(x=>x.trim()).filter(Boolean).map
 function graph(ids){
  const modules=new Map(ids.map(id=>[id,{id,source:read(id)}]));
  for(const m of modules.values())m.native=new SourceTextModule(m.source,{identifier:m.id});
- const target=(m,path)=>{if(!path.startsWith('.'))throw Error(`External static import: ${m.id}: ${path}`);const id=idOf(m.id,path);if(!modules.has(id))throw Error(`Missing module: ${id}`);return id;};
+ const target=(m,path)=>{if(!path.startsWith('.'))throw Error(`External static import: ${m.id}: ${path}`);const id=idOf(m.id,path);if(m.id.startsWith('src/')&&!id.startsWith('src/'))throw Error(`Engine cannot depend on application modules: ${m.id}: ${id}`);if(!modules.has(id))throw Error(`Missing module: ${id}`);return id;};
  for(const m of modules.values()){
   const edges=[...m.source.matchAll(imports),...m.source.matchAll(reexports)].filter(x=>x[3]).map(x=>target(m,x[3]));
   const native=(m.native.moduleRequests??m.native.dependencySpecifiers).map(x=>target(m,typeof x==='string'?x:x.specifier));

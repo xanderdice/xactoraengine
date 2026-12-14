@@ -1,8 +1,7 @@
-import {dot,sub3 as sub,cross3 as cross} from '../core/math.js';
+import {clamp,dot,sub3 as sub,cross3 as cross} from '../core/math.js';
 // Opt-in static OBB. AABB is retained only for broadphase. World axes are orthonormal.
 const EPS=1e-8;
 const basis=[[1,0,0],[0,1,0],[0,0,1]];
-const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const toLocal=(v,s)=>s.axes.map(a=>dot(v,a));
 const toWorld=(v,s)=>basis.map((_,i)=>s.axes.reduce((n,a,j)=>n+a[i]*v[j],0));
 export function orientedBoxShape(m,h=[.5,.5,.5]){

@@ -1,3 +1,4 @@
+export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 export const vec3 = (x = 0, y = 0, z = 0) => new Float32Array([x, y, z]);
 export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 // Exact norm for axis-aligned vectors; preserve native hypot for general inputs.

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.10.27 — Stable Core consolidation candidate
+
+- Preserve the physically validated 0.10.26 reconstruction shader, quality settings, public exports, build and editor layout. Geometry diagnostic sampling no longer invalidates stationary HDR history: the camera diagnostic flag is not a scene radiance input.
+- Remove two per-frame temporary allocations in the temporal post path (disabled spatial-AA object and bound render callback). Preserve independent sharpening.
+- Add regression coverage and native checks for history continuity while geometry sampling starts and stops; retain all prior functional and visual quality checks.
+- Record the 0.10.26 native 15/15 and product 978/978 result, with qualityTargetsMet=false. Freeze feature development: unresolved native-quality equality, general object motion, low-end/mobile/soak certification and cross-engine performance comparisons remain explicitly outside the functional checkpoint. 0.10.27 requires its own native confirmation.
+
+## 0.10.26 — Temporal Reconstruction & Performance
+
+- Use one HDR resolve for native TAA and reduced-resolution temporal reconstruction directly into canvas-sized history, with jitter-aware samples and conservative camera-motion rejection. No per-object motion vectors; preserve spatial fallback.
+- Reuse output histories across internal-scale changes, invalidate content and rebind inputs; no additional reconstruction pass or texture. Output histories cost 16 bytes per output pixel plus 144 bytes, subject to the GPU budget.
+- Present resolved HDR without a second spatial upscale; optional sharpen runs at the resolved size. Categorize temporal textures as render targets. Upload the final raster camera uniform once rather than rewriting its jittered prefix.
+- Extend the native benchmark with output history admission, explicit quality goals, dense fine geometry and authoritative camera motion. No quality-equivalence or competitor-speed claim without evidence.
+- Preserve editor layout, project/scene settings, public exports and PBR.
+
+## 0.10.25 — Core Quality & Temporal Optimization
+
+- Resolve TAA on a stable pixel grid; stationary accumulation uses the same history texel across jitter phases. Moving cameras reproject against the previous stable projection; dynamic-content fallback unchanged.
+- Separate history allocation and validity logic, reuse signature buffers, release partially allocated resources even on view creation failure.
+- Native audit v2: explicit 2x2 display-space reference, eight image phases, 32 warmup and 64 timing frames, matched spatial controls, suppress unresolved GPU percentage comparisons.
+- Consolidate identical clamp helpers; remove repeated v2 scene metadata validation; isolate sky draw responsibility and reuse its existing video binding.
+- Build rejects engine-to-application dependencies explicitly; production editor audit covers nested modules. Public entry exports and document compatibility retained. No new effects or PBR changes. Physical quality/performance certification pending.
+
 ## 0.10.24 — Clean architecture and core consolidation
 
 - Route editor graphics changes through the public engine API and scene generation counter. Retain scene metadata validation for compatible authored files.

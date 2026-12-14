@@ -175,3 +175,24 @@ test('temporal HDR is resolved before tone mapping, caches both ping-pong bindin
  post.render(encoder);post.present(encoder);assert.deepEqual(passes,['Temporal HDR resolve','Tone mapping']);post.temporal.submitted();frame();post.temporal.submitted();const binds=groups();frame();assert.equal(groups(),binds);post.temporal.submitted();
  r.stats.instanceUpdates=1;frame();assert.equal(post.stats().temporalFallback,'moving-instances');assert.equal(post.flags,256);assert.equal(post.stats().temporalBytes,1920*1080*16+144);assert.equal(post.stats().temporalHistoryUsed,false);assert.equal(post.stats().screenBytes,1920*1080*4);frame();assert.equal(post.stats().temporalBytes,0);post.aa.enabled=false;frame();assert.equal(r.resources.bytes,baseline);
 });
+
+
+test('temporal reconstruction presents output-size HDR without a second upscaling pass; sharpening stays at output size',async()=>{
+ const {r,post,camera}=await fixture();Object.assign(r,{canvas:{width:1920,height:1080},width:960,height:540,cameraF:new Float32Array(84),cameraBuffer:{},view:new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]),clearColor:[0,0,0,1],renderSerial:0,stats:{instances:1},context:{getCurrentTexture:()=>({createView:()=>({})})}});
+ const vp=r.vp.slice(),frame=()=>{r.renderSerial++;r.vp.set(vp);post.prepareTemporal(camera);post.prepare(camera);};
+ post.aa.enabled=true;post.aa.mode='temporal';frame();assert.equal(post.stats().temporalUpscaling,true);assert.equal(post.stats().postExactTexel,true);assert.equal(post.stats().screenBytes,0);
+ const passes=[],encoder={beginRenderPass(desc){passes.push(desc.label);return {setPipeline(){},setBindGroup(){},draw(){},end(){}};}};
+ post.render(encoder);post.present(encoder);assert.deepEqual(passes,['Temporal HDR resolve','Tone mapping']);post.temporal.submitted();
+ post.sharpen.enabled=true;frame();assert.equal(post.targets.get('screen').w,1920);assert.equal(post.targets.get('screen').h,1080);assert.equal(post.stats().postExactTexel,true);post.temporal.submitted();
+ post.aa.mode='spatial';frame();assert.equal(post.targets.get('screen').w,960);assert.equal(post.stats().temporalBytes,0);assert.equal(post.stats().temporalUpscaling,false);
+});
+
+
+test('temporal AA suppresses only the spatial AA flags, preserving independent sharpening',async()=>{
+ const {screenFlags,SCREEN_AA,SCREEN_HIGH,SCREEN_SHARP}=await import('../src/renderer/screen-filter.js');
+ const aa={enabled:true,intensity:1,quality:'high'},sharpen={enabled:true,intensity:1};
+ assert.equal(screenFlags(aa,sharpen),SCREEN_AA|SCREEN_HIGH|SCREEN_SHARP);
+ assert.equal(screenFlags(null,sharpen),SCREEN_SHARP);
+ assert.equal(screenFlags(null,sharpen,false),0);
+ assert.equal(screenFlags(null,{enabled:false}),0);
+});

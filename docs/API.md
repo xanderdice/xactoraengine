@@ -48,3 +48,7 @@ Project scripts extend `Script`, using `this.actant` and `this.dt`. Lifecycle ca
 ## Application entry point (0.10.17)
 
 Use `import * as engineAPI from './src/index.js'` for the complete application-facing engine namespace or import it from `build/xactora.min.js` in a distribution. The 59 existing named exports from `src/engine.js` remain available; the additional exports expose existing shared runtime and document utilities without copying implementations. `openProjectGame` is now available directly from this application entry.
+
+### Public boundary review (0.10.25)
+
+The application entry retains its previous 126 named exports. Runtime lifecycle and quality operations belong to the engine (`openProjectGame`, `Engine`, `applyPresentationQuality`); document codecs and authoring utilities share the same validations, and are not additional simulation systems. `validateEditorViewport` remains a compatible document codec for existing project metadata, not a requirement for rendering. The generated module's `__xactoraModule` is an internal build/transport diagnostic, not a recommended application API. No public exports were removed just because the editor does not consume them.

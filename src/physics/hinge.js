@@ -1,10 +1,9 @@
 // One rotational DOF, for the sphere angular backend. Local axes and zero-angle
 // reference vectors are expressed in the unscaled local frame of each body.
 import {rotateOffset} from './angular.js';
-import {cross3,dot,finite3 as validVector} from '../core/math.js';
+import {clamp,cross3,dot,finite3 as validVector} from '../core/math.js';
 import {anchorConstraint} from './anchor-joints.js';
 const EPS=1e-8, SLOP=1e-4;
-const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const unit=v=>validVector(v)&&Math.hypot(...v)>EPS?Array.from(v,x=>x/Math.hypot(...v)):null;
 const perpendicular=n=>unit(cross3(n,Math.abs(n[0])<.8?[1,0,0]:[0,1,0]));
 const tangent=(v,n)=>unit(Array.from(v,(x,i)=>x-dot(v,n)*n[i]));

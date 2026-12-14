@@ -4,6 +4,7 @@ import {TemporalAA,temporalJitter,jitterProjection,temporalWGSL} from '../src/re
 import {perspective,identity,lookAt,multiply} from '../src/core/math.js';
 import {sceneSettings} from '../src/core/scene-settings.js';
 import {Resources} from '../src/gpu/resources.js';
+import {Renderer} from '../src/renderer/renderer.js';
 
 function fixture(){
  globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2};
@@ -19,10 +20,10 @@ test('eight bounded Halton samples, jitter preserves clip z and w and translates
  const offsets=Array.from({length:8},(_,i)=>temporalJitter(i,1920,1080));assert.equal(new Set(offsets.map(JSON.stringify)).size,8);assert.deepEqual(temporalJitter(8,1920,1080),offsets[0]);
  for(const [x,y] of offsets){assert.ok(Math.abs(x)<=1/1920&&Math.abs(y)<=1/1080);const vp=perspective(Math.PI/3,16/9,.1,100),out=jitterProjection(vp,x,y,new Float32Array(16));for(let i=0;i<16;i+=4){assert.equal(out[i+2],vp[i+2]);assert.equal(out[i+3],vp[i+3]);assert.ok(Math.abs(out[i]-vp[i]-x*vp[i+3])<1e-7);assert.ok(Math.abs(out[i+1]-vp[i+1]-y*vp[i+3])<1e-7);}}
 });
-test('camera reprojection uses previous rendered jittered VP and never blends uninitialized history',async()=>{
+test('camera reprojection uses previous stable output VP and never blends uninitialized history',async()=>{
  const {r,t,frame}=fixture();await t.init(async()=>({}));frame();assert.equal(t.active,true);assert.equal(t.usedHistory,false);assert.equal(t.bytes,320*180*16+144);assert.equal(t.data[31],0);
- const output=t.outputView,prev=r.vp.slice();let passes=0;t.render({},(_,label,pipeline,group,view)=>{passes++;assert.equal(label,'Temporal HDR resolve');assert.equal(view,output);assert.notEqual(group.entries[1].resource,output);});assert.equal(passes,1);t.submitted();
- lookAt([.1,0,0],[.1,0,-1],[0,1,0],r.view);r.cameraF[16]=.1;frame();assert.equal(t.usedHistory,true);assert.notEqual(t.outputView,output);assert.deepEqual(t.data.slice(0,16),prev);assert.ok(t.data[31]>0);assert.match(temporalWGSL,/oldZ-oldClip\.w/);assert.match(temporalWGSL,/clamp\(textureSampleLevel\(history/);
+ const output=t.outputView,prev=t.currentVP.slice();let passes=0;t.render({},(_,label,pipeline,group,view)=>{passes++;assert.equal(label,'Temporal HDR resolve');assert.equal(view,output);assert.notEqual(group.entries[1].resource,output);});assert.equal(passes,1);t.submitted();
+ lookAt([.1,0,0],[.1,0,-1],[0,1,0],r.view);r.cameraF[16]=.1;frame();assert.equal(t.usedHistory,true);assert.notEqual(t.outputView,output);assert.deepEqual(t.data.slice(0,16),prev);assert.ok(t.data[31]>0);assert.match(temporalWGSL,/oldZ-oldClip\.w/);assert.match(temporalWGSL,/clamp\(previous,lo,hi\)/);assert.equal(t.data[27],0);
  t.submitted();r.cameraF[16]=20;frame();assert.equal(t.usedHistory,false);t.submitted();r.world.revision++;frame();assert.equal(t.usedHistory,false);t.submitted();
 });
 test('moving geometry, budget, video, editor overlays and offscreen output explicitly fall back and release history',async()=>{
@@ -37,4 +38,50 @@ test('one moving frame invalidates history and reuses textures after motion stop
  r.stats.instanceUpdates=1;frame();assert.equal(t.active,false);assert.equal(t.valid,false);assert.equal(t.history,history);
  r.stats.instanceUpdates=0;frame();assert.equal(t.history,history);assert.equal(t.usedHistory,false);t.submitted();
  frame();assert.equal(t.usedHistory,true);t.release();assert.equal(r.resources.bytes,0);
+});
+
+test('stationary accumulation uses the same output pixel across all raster jitter phases',async()=>{
+ const {r,t,frame}=fixture();await t.init(async()=>({}));
+ frame();const stable=t.currentVP.slice();assert.notDeepEqual(r.vp,stable);t.submitted();
+ for(let i=0;i<8;i++){frame();assert.deepEqual(t.data.slice(0,16),stable);assert.equal(t.data[27],1);assert.ok(t.usedHistory);t.submitted();}
+ assert.match(temporalWGSL,/previous=textureLoad\(history,hp,0\)/);
+ t.release();assert.equal(t.active,false);assert.equal(t.usedHistory,false);assert.equal(r.resources.bytes,0);
+});
+test('allocation failure releases a texture even when createView fails',async()=>{
+ const {r,t,frame}=fixture();await t.init(async()=>({}));
+ const create=r.device.createTexture;r.device.createTexture=()=>{const tex=create();tex.createView=()=>{throw Error('view failure');};return tex;};
+ assert.throws(frame,/view failure/);assert.equal(r.resources.bytes,0);assert.equal(t.active,false);
+});
+
+
+test('reduced raster resolves directly into output history and reuses allocations across scale changes',async()=>{
+ const {r,t,frame}=fixture();r.canvas={width:640,height:360};await t.init(async()=>({}));
+ frame();assert.equal(t.bytes,640*360*16+144);assert.equal(t.stats().temporalUpscaling,true);
+ assert.deepEqual([t.stats().temporalWidth,t.stats().temporalHeight],[640,360]);
+ assert.equal(t.data[19],Math.fround(temporalJitter(0,320,180)[0]*.5));
+ assert.equal(t.data[23],Math.fround(-temporalJitter(0,320,180)[1]*.5));
+ const history=t.history,groups=t.groups;t.submitted();frame();assert.equal(t.groups,groups);assert.ok(t.usedHistory);t.submitted();
+ r.width=453;r.height=255;r.hdrView={};r.depthView={};frame();assert.equal(t.history,history);assert.notEqual(t.groups,groups);assert.equal(t.usedHistory,false);assert.equal(t.bytes,640*360*16+144);t.submitted();
+ r.canvas.width=800;r.canvas.height=450;frame();assert.ok(history.every(x=>x.texture.destroyed));assert.equal(t.bytes,800*450*16+144);assert.equal(t.usedHistory,false);
+ r.resourcePolicy.plan.trackedTarget=320*180*16+144;frame();assert.equal(t.reason,'budget');assert.equal(t.active,false);assert.equal(t.bytes,0);
+});
+
+
+test('temporal preparation updates CPU projection and renderer uploads the final camera buffer once',async()=>{
+ const {r,t,frame,writes}=fixture();r.cameraData=r.cameraF.buffer;r.environment={};await t.init(async()=>({}));
+ frame();assert.equal(writes.filter(x=>x[0]===r.cameraBuffer).length,0);
+ Renderer.prototype.uploadCamera.call(r);const uploads=writes.filter(x=>x[0]===r.cameraBuffer);
+ assert.equal(uploads.length,1);assert.equal(uploads[0][2],r.cameraData);assert.equal(uploads[0][4],r.cameraData.byteLength);
+ assert.deepEqual(r.cameraF.slice(0,16),r.vp);assert.notDeepEqual(r.vp,t.currentVP);
+});
+
+
+test('geometry diagnostic sampling does not invalidate temporal history, but light changes do',async()=>{
+ const {r,t,frame}=fixture();await t.init(async()=>({}));
+ const u=new Uint32Array(r.cameraF.buffer);
+ frame();t.submitted();
+ u[59]=1;frame();assert.equal(t.usedHistory,true);t.submitted();
+ u[59]=0;frame();assert.equal(t.usedHistory,true);t.submitted();
+ r.cameraF[47]=2;frame();assert.equal(t.usedHistory,false);t.submitted();
+ t.release();assert.equal(r.resources.bytes,0);
 });

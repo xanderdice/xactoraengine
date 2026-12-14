@@ -427,9 +427,15 @@ function scenePlan(engine, scene, {assets,parent,maxActants,workerPresentation=f
     if(!Number.isInteger(maxActants)||maxActants<1||maxActants>MAX_ACTANTS)fail('invalid actant budget');
     let documentOrder;
     if(scene?.assets!==undefined&&!Array.isArray(scene.assets))fail('invalid scene assets');
-    if(scene?.version===2){const mapped=readActantMap(scene);scene=mapped.scene;documentOrder=mapped.ids;}
-    fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets','settings']);
-    validateDocumentMetadata(scene);
+    if(scene?.version===2){
+        const mapped=readActantMap(scene);
+        scene=mapped.scene;
+        documentOrder=mapped.ids;
+    }else{
+        // V2 already validates metadata and its normalized node document.
+        fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets','settings']);
+        validateDocumentMetadata(scene);
+    }
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
     if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
     if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxActants) fail('invalid node count');
@@ -505,8 +511,14 @@ export function validateWorkerGameScene(engine,document,assets){
 }
 export function validateRuntimePrefab(engine,document,assets){
     const {plan}=scenePlan(engine,document,{assets,parent:engine.root??engine.world.root,maxActants:MAX_ACTANTS,runtimePrefab:true});
-    if(engine.scripts&&engine.systems?.scripts!==false)for(const node of plan)for(const [type,data] of node.components)if(type==='script')for(const binding of scriptBindings(data)){
-        if(!engine.scripts.types.has(binding.asset))fail('Script no registrado: '+binding.asset);
+    if(!engine.scripts||engine.systems?.scripts===false)return;
+    for(const node of plan){
+        for(const [type,data] of node.components){
+            if(type!=='script')continue;
+            for(const binding of scriptBindings(data)){
+                if(!engine.scripts.types.has(binding.asset))fail('Script no registrado: '+binding.asset);
+            }
+        }
     }
 }
 export function instantiateScene(engine, scene, { assets = new Map(), parent = engine.root, maxActants=MAX_ACTANTS, replaceRoot=null, runtimePrefab=false } = {}) {

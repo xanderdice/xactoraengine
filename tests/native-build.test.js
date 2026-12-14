@@ -18,7 +18,17 @@ test('editor has exactly one source engine import and uses the public namespace'
  assert.equal(engineAPI,source);assert.equal(engineAPI.openProjectGame,openProjectGame);
  for(const name of Object.keys(previousAPI))assert.equal(engineAPI[name],previousAPI[name],name);
  const links=[];
- for(const file of (await readdir(join(root,'editor'))).filter(name=>name.endsWith('.js'))){
+ async function productionFiles(dir,prefix=''){
+  const files=[];
+  for(const entry of await readdir(dir,{withFileTypes:true})){
+   if(entry.name==='audits')continue;
+   const name=prefix+entry.name;
+   if(entry.isDirectory())files.push(...await productionFiles(join(dir,entry.name),name+'/'));
+   else if(name.endsWith('.js'))files.push(name);
+  }
+  return files;
+ }
+ for(const file of await productionFiles(join(root,'editor'))){
   const code=await readFile(join(root,'editor',file),'utf8');
   assert.doesNotMatch(code,/\._workerScene\b/,file);
   for(const m of code.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)["'](\.\.\/src\/[^"']+)["']/g))links.push([file,m[1]]);

@@ -5,7 +5,7 @@ export const SCREEN_AA=256,SCREEN_SHARP=512,SCREEN_HIGH=1024;
 export const SCREEN_FLAGS=SCREEN_AA|SCREEN_SHARP|SCREEN_HIGH;
 export function screenFlags(aa,sharpen,active=true){
  if(!active)return 0;
- const a=aa.enabled&&aa.intensity>0,s=sharpen.enabled&&sharpen.intensity>0;
+ const a=aa?.enabled&&aa.intensity>0,s=sharpen.enabled&&sharpen.intensity>0;
  return (a?SCREEN_AA:0)|(s?SCREEN_SHARP:0)|(a&&aa.quality==='high'?SCREEN_HIGH:0);
 }
 export const screenWGSL=postCommon+/* wgsl */`

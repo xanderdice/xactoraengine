@@ -1032,7 +1032,7 @@ export class Renderer {
         for(const b of this.batches.values())b.renderGroup=this.lod.renderGroup(b);
         this.resources.release(old);
     }
-    updateCamera(camera, timing=null) {
+    updateCamera(camera, timing=null, upload=true) {
         const c = camera.getComponent('camera'), m = camera.transform.update(), eye = [m[12], m[13], m[14]], target = cameraViewTarget(camera,m);
         lookAt(eye, target, [0, 1, 0], this.view);
         perspective((c.fov ?? 60) * Math.PI / 180, this.width / this.height, c.near ?? .1, c.far ?? 1000, this.proj);
@@ -1116,12 +1116,16 @@ export class Renderer {
         this.stats.fogMode=fog.params[0]?(fogSettings.mode??'global'):'off';
         const wind=this.environment.wind;
         if(wind){f.set(wind.gpuData.subarray(0,wind.gpuLength),CAMERA_BASE_BYTES/4);f[82]=this.height*Math.abs(this.proj[5]);}
-        this.device.queue.writeBuffer(this.cameraBuffer,0,this.cameraData,0,wind?CAMERA_BASE_BYTES+wind.gpuLength*4:this.cameraData.byteLength);
+        if(upload)this.uploadCamera();
         if(count&&lightDirty)this.device.queue.writeBuffer(this.lightBuffer,0,this.lightData,0,count*16);
         this.lightUploadedCount=count;
         this.localLightUploadBytes=lightDirty?count*64:0;
         const lighting=this.environment?.prepare();
         this.clusters?.prepare(count,c.near??.1,c.far??1000);return lighting;
+    }
+    uploadCamera(){
+        const wind=this.environment.wind;
+        this.device.queue.writeBuffer(this.cameraBuffer,0,this.cameraData,0,wind?CAMERA_BASE_BYTES+wind.gpuLength*4:this.cameraData.byteLength);
     }
     // Explicit fast mode skips ordered pipeline preparation until requested.
     async prepareVideoSky(){
@@ -1191,6 +1195,33 @@ export class Renderer {
         pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);
         pass.drawIndexedIndirect(args,0);
     }
+    drawSky(pass) {
+        const environment=this.environment;
+        if(!environment.skyVisible)return;
+        const video=environment.skyVideo;
+        if(video?.external){
+            const group=video.heldFrame&&video.skyBindGroup||makeGroup(this.device,this.videoSkyPipeline,1,[video.external,video.sampler]);
+            if(video.heldFrame)video.skyBindGroup=group;
+            pass.setPipeline(this.videoSkyPipeline);
+            pass.setBindGroup(0,this.videoSkyGroup);
+            pass.setBindGroup(1,group);
+            pass.draw(3);
+            return;
+        }
+        if(environment.skyPrepared?.videoSource!==undefined||!environment.skyDrawable)return;
+        if(this.skyRevision!==environment.revision||this.boundSkyView!==environment.skyView||
+           this.boundSkyFloatView!==environment.skyFloatView||this.boundSkyCubeView!==environment.skyCubeView){
+            this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...environment.bindings(true),
+                buf(this.cameraBuffer),environment.skyView,environment.skyFloatView,environment.skySampler]);
+            this.skyRevision=environment.revision;
+            this.boundSkyView=environment.skyView;
+            this.boundSkyFloatView=environment.skyFloatView;
+            this.boundSkyCubeView=environment.skyCubeView;
+        }
+        pass.setPipeline(this.skyPipeline);
+        pass.setBindGroup(0,this.skyGroup);
+        pass.draw(3);
+    }
     opaque(encoder) {
         const pass = encoder.beginRenderPass({
             label: 'HDR opaque',
@@ -1212,18 +1243,7 @@ export class Renderer {
             if(!this.lod.draw(pass,b,base,next))this.drawBatch(pass,b);
             else currentPipeline=null;
         }
-        if(this.environment.skyVisible){
-            const video=this.environment.skyVideo;
-            if(video?.external){
-                pass.setPipeline(this.videoSkyPipeline);pass.setBindGroup(0,this.videoSkyGroup);pass.setBindGroup(1,video.heldFrame?(video.skyBindGroup??=makeGroup(this.device,this.videoSkyPipeline,1,[video.external,video.sampler])):makeGroup(this.device,this.videoSkyPipeline,1,[video.external,video.sampler]));pass.draw(3);
-            }else if(this.environment.skyPrepared?.videoSource===undefined&&this.environment.skyDrawable){
-            if(this.skyRevision!==this.environment.revision||this.boundSkyView!==this.environment.skyView||this.boundSkyFloatView!==this.environment.skyFloatView||this.boundSkyCubeView!==this.environment.skyCubeView){
-                this.skyGroup=makeGroup(this.device,this.skyPipeline,0,[buf(this.clusters.uniform),...this.environment.bindings(true),buf(this.cameraBuffer),this.environment.skyView,this.environment.skyFloatView,this.environment.skySampler]);
-                this.skyRevision=this.environment.revision;this.boundSkyView=this.environment.skyView;this.boundSkyFloatView=this.environment.skyFloatView;this.boundSkyCubeView=this.environment.skyCubeView;
-            }
-            pass.setPipeline(this.skyPipeline);pass.setBindGroup(0,this.skyGroup);pass.draw(3);
-            }
-        }
+        this.drawSky(pass);
         if(this.transparentBatches.length){
             pass.setPipeline(this.blendPipeline);pass.setBindGroup(2,this.shadows.group);pass.setBindGroup(3,this.clusters.renderGroup);
             currentPipeline=this.blendPipeline;
@@ -1265,7 +1285,7 @@ export class Renderer {
         const weather=this.environment.weather?.prepare(gameTime);
         this.environment.wind.prepare(gameTime,weather?.windScale??1);
         cpu?.mark();
-        const lighting=this.updateCamera(camera,timing);
+        const lighting=this.updateCamera(camera,timing,false);
         cpu?.mark();
         this.particles.prepare(gameTime);
         cpu?.mark();
@@ -1279,6 +1299,8 @@ export class Renderer {
         if(timing)this.updateTextureStreaming(begin);
         this.impostors.tick();
         this.postprocessing.prepareTemporal(camera,target);
+        // Upload the final raster projection once, after optional jitter.
+        this.uploadCamera();
         this.lod.prepare();
         cpu?.mark();
         const wind=this.environment.wind;

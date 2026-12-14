@@ -3,10 +3,9 @@ import {resolveQualityPreset} from '../gpu/resource-policy.js';
 import { screenFlags, SCREEN_FLAGS, SCREEN_AA, SCREEN_SHARP, screenWGSL } from './screen-filter.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { volumeWGSL, volumeDefaults, volumeQuality, packVolume, VOLUME_BYTES } from './volumetric.js';
-import { giWGSL, GI_FLAG, VOLUME_FLAG, POST_UNIFORM_BYTES, aoWGSL, brightWGSL, blurWGSL, visibilityWGSL, composeWGSL, basePostWGSL, adaptWGSL, POST_EXACT_TEXEL } from './postprocessing-shaders.js';
+import { lutWGSL, postCommon, giWGSL, GI_FLAG, VOLUME_FLAG, POST_UNIFORM_BYTES, aoWGSL, brightWGSL, blurWGSL, visibilityWGSL, composeWGSL, basePostWGSL, adaptWGSL, POST_EXACT_TEXEL } from './postprocessing-shaders.js';
 import { ColorLUT, uploadLUT, parseCube } from './color-lut.js';
 import { half } from './environment.js';
-import { lutWGSL, postCommon } from './postprocessing-shaders.js';
 import { POST_PRESETS, applyPostPreset, streakStride, GI_PROFILES, giFields } from './post-presets.js';
 const COMPOSE_FLAGS=255|GI_FLAG|VOLUME_FLAG;
 const modes={linear:0,none:0,reinhard:1,aces:2,neutral:3,agx:4};
@@ -28,7 +27,7 @@ export class PostProcessing {
   this.bloom={enabled:false,mode:'classic',threshold:1,intensity:.18,quality:'low'};
   this.streak={enabled:false,intensity:.16,length:5,quality:'low',threshold:1.2};
   this.flare={enabled:false,hdr:true,intensity:.75};
-  this.vignette={enabled:false,intensity:.2};this.autoExposure={enabled:false};this.grading={enabled:false};this.aa={enabled:false,mode:'spatial'};this.temporal=new TemporalAA(renderer);this.sharpen={enabled:false};this.lut=new ColorLUT(this.device,this.resources);applyPostPreset(this,'performance');this.lastAdaptTime=null;this.lastAdaptCamera=null;this.debug='none';this.targets=new Map();this.groups={};this.flags=0;this.drawCalls=0;
+  this.vignette={enabled:false,intensity:.2};this.autoExposure={enabled:false};this.grading={enabled:false};this.aa={enabled:false,mode:'spatial'};this.temporal=new TemporalAA(renderer);this.temporalPass=this.pass.bind(this);this.sharpen={enabled:false};this.lut=new ColorLUT(this.device,this.resources);applyPostPreset(this,'performance');this.lastAdaptTime=null;this.lastAdaptCamera=null;this.debug='none';this.targets=new Map();this.groups={};this.flags=0;this.drawCalls=0;
   this.available=false;this.postBytes=0;this.lastUniform=null;this.data=new ArrayBuffer(POST_UNIFORM_BYTES);this.f=new Float32Array(this.data);this.u=new Uint32Array(this.data);
  }
  preset(name,effect=null){applyPostPreset(this,name,effect);return this;}
@@ -114,9 +113,10 @@ export class PostProcessing {
   if(!Number.isFinite(dt)||dt<0)throw Error('Invalid auto-exposure presentation delta');
   if(reset)d.queue.writeBuffer(this.eye,0,new Float32Array([1,1,.18,0]));
   this.lastAdaptTime=adapt?now:null;this.lastAdaptCamera=adapt?camera:null;
-  this.flags=Number(ao)|Number(bloom)*2|Number(streak)*4|Number(!!source)*8|Number(vignette)*16|Number(adapt)*32|Number(grading)*64|Number(useLut)*128|Number(gi)*GI_FLAG|Number(volume)*VOLUME_FLAG|screenFlags(this.temporal.active?{enabled:false}:this.aa,this.sharpen,active&&this.screenSupported&&this.debug==='none'&&!(gi&&this.gi.debug));this.drawCalls=0;this.dispatches=0;
+  this.flags=Number(ao)|Number(bloom)*2|Number(streak)*4|Number(!!source)*8|Number(vignette)*16|Number(adapt)*32|Number(grading)*64|Number(useLut)*128|Number(gi)*GI_FLAG|Number(volume)*VOLUME_FLAG|screenFlags(this.temporal.active?null:this.aa,this.sharpen,active&&this.screenSupported&&this.debug==='none'&&!(gi&&this.gi.debug));this.drawCalls=0;this.dispatches=0;
   this.depthNeeded=!!(ao||source||gi||volume||this.temporal.active);const aoDiv=this.ao.quality==='high'?2:4,divisor=this.bloom.quality==='high'?2:4;
-  const streakDiv=this.streak.quality==='high'?2:4;const resourceKey=`${this.flags&(15|GI_FLAG|VOLUME_FLAG|SCREEN_FLAGS)}:${r.width}:${r.height}:${aoDiv}:${divisor}:${streakDiv}:${gi?this.gi.resolutionDivisor:0}:${volume?this.volume.resolutionDivisor:0}`;
+  const streakDiv=this.streak.quality==='high'?2:4;const sourceWidth=this.temporal.active?this.temporal.width:r.width,sourceHeight=this.temporal.active?this.temporal.height:r.height;
+  const resourceKey=`${sourceWidth}:${sourceHeight}:${this.flags&(15|GI_FLAG|VOLUME_FLAG|SCREEN_FLAGS)}:${r.width}:${r.height}:${aoDiv}:${divisor}:${streakDiv}:${gi?this.gi.resolutionDivisor:0}:${volume?this.volume.resolutionDivisor:0}`;
   if(this.resourceKey!==resourceKey){
    this.resourceKey=resourceKey;const wanted=new Set(),add=(name,w,h,format)=>{wanted.add(name);return this.target(name,w,h,format);};
    if(ao)add('ao',...postDimensions(r.width,r.height,aoDiv));
@@ -125,11 +125,11 @@ export class PostProcessing {
    if(bloom){const size=postDimensions(r.width,r.height,divisor);add('bright',...size);add('blur',...size);}
    if(streak){const size=postDimensions(r.width,r.height,streakDiv);if(!bloom||streakDiv!==divisor)add('streakScratch',...size);add('streak',...size);}
    if(source)add('visibility',1,1);
-   if(this.flags&SCREEN_FLAGS)add('screen',r.width,r.height,r.format);
+   if(this.flags&SCREEN_FLAGS)add('screen',sourceWidth,sourceHeight,r.format);
    for(const [name,t] of this.targets)if(!wanted.has(name)){this.resources.release(t.texture);this.targets.delete(name);this.dirty=true;}
    this.postBytes=[...this.targets.values()].reduce((n,t)=>n+t.bytes,0);
   }
-  this.f[0]=clamp(r.exposure,.001,100,1)*(adapt?2**clamp(this.autoExposure.compensation,-4,4,0):1);this.u[1]=modes[r.tonemap]??3;this.u[2]=Number(!r.format.endsWith('-srgb'));const sameSize=!!(this.flags&SCREEN_FLAGS)||(target?target.width===r.width&&target.height===r.height:r.canvas?.width===r.width&&r.canvas?.height===r.height);
+  this.f[0]=clamp(r.exposure,.001,100,1)*(adapt?2**clamp(this.autoExposure.compensation,-4,4,0):1);this.u[1]=modes[r.tonemap]??3;this.u[2]=Number(!r.format.endsWith('-srgb'));const sameSize=!!(this.flags&SCREEN_FLAGS)||(target?target.width===sourceWidth&&target.height===sourceHeight:r.canvas?.width===sourceWidth&&r.canvas?.height===sourceHeight);
   this.exactTexelActive=this.exactTexel!==false&&sameSize&&!(this.flags&COMPOSE_FLAGS);
   this.u[3]=this.flags|(this.exactTexelActive?POST_EXACT_TEXEL:0);
   this.f.set([c.near??.1,c.far??1000,r.proj[0],r.proj[5]],4);
@@ -173,7 +173,7 @@ export class PostProcessing {
  get hasPasses(){return this.temporal.active||!!(this.flags&(47|GI_FLAG|VOLUME_FLAG));}
  pass(encoder,label,pipeline,group,view){const p=encoder.beginRenderPass({label,colorAttachments:[{view,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]});p.setPipeline(pipeline);p.setBindGroup(0,group);p.draw(3);p.end();this.drawCalls++;}
  render(encoder){const t=this.targets,g=this.groups;const run=(label,name,pipeline,group)=>this.pass(encoder,label,pipeline,group,t.get(name).view);
-  if(this.temporal.active)this.temporal.render(encoder,this.pass.bind(this));
+  if(this.temporal.active)this.temporal.render(encoder,this.temporalPass);
   if(this.flags&32){const p=encoder.beginComputePass({label:'GPU eye adaptation'});p.setPipeline(this.adaptPipeline);p.setBindGroup(0,g.adapt);p.dispatchWorkgroups(1);p.end();this.dispatches++;}
   if(this.flags&GI_FLAG)run('Screen-space diffuse GI','gi',this.giPipeline,g.gi);
   if(this.flags&VOLUME_FLAG)run('Volumetric lighting','volume',this.volumePipeline,g.volume);
