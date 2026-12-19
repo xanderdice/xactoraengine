@@ -11,10 +11,9 @@ export function snapshotJSON(document){
 }
 
 import {t} from './i18n.js';
-import {runtimeOptions,resolutionLabel,parseResolution} from './preferences.js';
-import {componentSection,labelControl,selectControl,colorControl} from './fields.js';
+import {componentSection,labelControl,selectControl,colorControl,axisControl} from './fields.js';
 import {properties,formatBytes} from './panel-tools.js';
-const sectionIcons=Object.freeze({environment:'sphere',background:'image',lighting:'sun',fog:'fog',weather:'weather',wind:'wind',physics:'box',rendering:'camera',lightmapping:'light',globalIllumination:'sun',shadows:'sun',volumetricLighting:'light',streak:'light',flare:'sun',vignette:'frame',autoExposure:'eye',grading:'settings',lut:'image',aa:'grid',sharpen:'frame'});
+const sectionIcons=Object.freeze({environment:'sphere',background:'image',lighting:'sun',atmosphere:'weather',fog:'fog',weather:'weather',wind:'wind',physics:'box',rendering:'camera',lightmapping:'light',globalIllumination:'sun',shadows:'sun',volumetricLighting:'light',streak:'light',flare:'sun',vignette:'frame',autoExposure:'eye',grading:'settings',lut:'image',aa:'grid',sharpen:'frame'});
 // A mode change and its asset reference are one authored operation. A null
 // result means the inspector must wait for the user to select a compatible asset.
 export function backgroundModeChange(background,type,assetPath){
@@ -27,14 +26,22 @@ export function backgroundModeChange(background,type,assetPath){
 export function renderSceneSettings(form,info,settings,change,listHDR,backgroundInfo,cubeAuthoring){
     const doc=form.ownerDocument;form.replaceChildren();
     if(info)properties(form,'Archivo de escena',{Nombre:info.name,Tamaño:formatBytes(info.bytes),Modificado:info.modified,Actantes:info.count});
+    const atmosphereSettings=settings.environment.atmosphere;
+    const sharedMedium=atmosphereSettings.enabled&&atmosphereSettings.hazeEnabled&&(atmosphereSettings.visualPreset!=='manual'||atmosphereSettings.hazeDensity>0)&&!settings.environment.weather.enabled;
     function section(parent,schema,data,path){
         let hdrDraft=false,assetInput,modeInput,note,refreshAssetOptions=()=>{};
         const itemsById=new Map();
-        const isLighting=path.join('.')==='environment.lighting';
+        const sectionPath=path.join('.'),isLighting=sectionPath==='environment.lighting',isAtmosphere=sectionPath==='environment.atmosphere';
+        if(sharedMedium&&(sectionPath==='environment.fog'||sectionPath==='volumetricLighting')){
+            const info=doc.createElement('p');info.className='readonly';info.textContent=t('La atmósfera controla el medio: desactivá haze para editar la niebla y la densidad volumétrica independientes.');parent.append(info);
+            if(sectionPath==='environment.fog')return;
+        }
         for(const [key,d] of Object.entries(schema)){
             const next=[...path,key],value=data[key];
             if(!Object.hasOwn(d,'value')){const body=componentSection(parent,key,true),heading=body.previousElementSibling,icon=doc.createElement('span');icon.dataset.icon=sectionIcons[key]??'settings';icon.setAttribute('aria-hidden','true');heading.prepend(icon);section(body,d,value,next);continue;}
             if(d.manualPreset&&data[d.manualPreset]!=='manual')continue;
+            if(sharedMedium&&sectionPath==='volumetricLighting'&&['density','anisotropy'].includes(key))continue;
+            if(isAtmosphere&&key!=='enabled'&&(!data.enabled||(['sunElevation','sunAzimuth'].includes(key)&&data.sunSource!=='manual')||(key==='hazeDensity'&&!data.hazeEnabled)))continue;
             if(key==='videoUpdateHz'&&(!isLighting||data.source!=='background'||settings.environment.background.type!=='video'))continue;
             if(key.startsWith('video')&&!isLighting&&data.type!=='video'&&backgroundInfo?.projection!=='video')continue;
             let input;
@@ -57,7 +64,7 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
                 }else input.onchange=()=>commit(typeof value==='number'?Number(input.value):input.value);
             }else if(Array.isArray(value)){
                 input=doc.createElement('div');input.className='vector';input.style.gridTemplateColumns=`repeat(${value.length},minmax(0,1fr))`;
-                const fields=value.map((v,i)=>{const f=doc.createElement('input');f.type='number';f.step='any';f.min=d.min;f.max=d.max;f.value=v;f.setAttribute('aria-label',key+' '+(d.valueType==='linearColor'?'RGBA':'XYZW')[i]);input.append(f);return f;});
+                const fields=value.map((v,i)=>{const f=doc.createElement('input');f.type='number';f.step='any';f.min=d.min;f.max=d.max;f.value=v;axisControl(input,f,key,(d.valueType==='linearColor'?'RGBA':'XYZW')[i]??String(i+1));return f;});
                 for(const f of fields)f.onchange=()=>{if(fields.every(e=>e.value!==''&&e.validity.valid))commit(fields.map(e=>e.valueAsNumber));};
                 if(d.valueType==='linearColor'){const combined=doc.createElement('div');combined.className='color-vector';combined.append(colorControl(doc,key,value,commit),input);input=combined;}
             }else{input=doc.createElement('input');if(typeof value==='boolean'){input.type='checkbox';input.checked=value;input.onchange=()=>commit(input.checked);}else{input.type='number';input.step=d.integer?'1':'any';input.min=d.min;input.max=d.max;input.value=value;input.onchange=()=>{if(input.value!==''&&input.validity.valid)commit(input.valueAsNumber);};}}
@@ -66,7 +73,14 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
             }else labelControl(parent,key==='videoFrameRate'?t('FPS del fondo (0 = original)'):key==='videoUpdateHz'?t('Frecuencia IBL (Hz, 0 = auto)'):isLighting&&key==='asset'?t('Imagen IBL independiente'):key,input);
             if(input===assetInput&&backgroundInfo&&!isLighting){const kind=backgroundInfo.projection==='cube'?'Cubemap ×6':backgroundInfo.range??'HDR';const info=doc.createElement('p');info.className='readonly';info.textContent=backgroundInfo.status==='not-required'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · IBL · 0 bytes background`:backgroundInfo.status==='loading'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Cargando')}…`:backgroundInfo.status==='independent-sky-unavailable'?`${t('Fondo no disponible')} (${backgroundInfo.reason})`:backgroundInfo.status==='native'?`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Resolución original')}${backgroundInfo.format==='bc6h-rgb-ufloat'?' · BC6H':''}`:`${kind} ${backgroundInfo.width} × ${backgroundInfo.height} · ${t('Fondo IBL reducido')} (${backgroundInfo.status})`;parent.append(info);}
             if(input===modeInput)parent.append(note);
-            if(path.join('.')==='rendering.aa'&&key==='mode'){const info=doc.createElement('p');info.className='readonly';info.textContent='Temporal (TAA): activá enabled y usá la vista de cámara sin gizmos. Si hay contenido dinámico incompatible, el motor usa AA espacial. No es escalado temporal.';parent.append(info);}
+            if(isAtmosphere&&key==='enabled'){
+                const info=doc.createElement('p');info.className='readonly';info.textContent=t('Atmósfera: cielo, IBL procedural y haze. directional sigue la primera luz direccional activa; manual conserva un sol independiente. Sin luz activa se usa el sol manual guardado. Los presets visuales no cambian el presupuesto de procesamiento.');parent.append(info);
+                const {background,lighting}=settings.environment;
+                const proceduralIBL=lighting.mode==='ibl'&&(lighting.source==='procedural'||(lighting.source==='background'&&!background.asset));
+                const status=doc.createElement('p');status.className='readonly';status.textContent=t(background.type==='procedural'||proceduralIBL?'La atmósfera puede afectar al cielo procedural o al IBL seleccionados en background y lighting.':'Sin consumidor procedural: el haze puede afectar la geometría, pero el cielo y el IBL de imágenes y videos independientes no cambian.');parent.append(status);
+            }
+            if(isAtmosphere&&key==='hazeEnabled'){const info=doc.createElement('p');info.className='readonly';info.textContent=t('Haze reutiliza fog y comparte densidad y anisotropía con la volumetría activa. Weather tiene prioridad; desactivá haze para usar los ajustes independientes de fog y volumetricLighting.');parent.append(info);}
+            if(path.join('.')==='rendering.aa'&&key==='mode'){const info=doc.createElement('p');info.className='readonly';info.textContent=t('Temporal (TAA): activá enabled y usá la vista de cámara sin gizmos. Si hay contenido dinámico incompatible, el motor usa AA espacial. Con resolución interna reducida, reconstruye a la resolución de salida si hay presupuesto; si no, utiliza historial interno y escalado espacial.');parent.append(info);}
         }
         if(schema.asset?.assetKind==='environmentHDR'&&cubeAuthoring){
             const toggle=doc.createElement('button');toggle.type='button';toggle.dataset.icon='image';toggle.textContent=t('Crear cubemap…');parent.append(toggle);
@@ -81,32 +95,34 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
     }
     const {environment,rendering,physics,lightmapping,globalIllumination,shadows,volumetricLighting}=sceneSettingsSchema;
     const group=(title,parent=form)=>{const body=componentSection(parent,title,true),icon=doc.createElement('span');icon.dataset.icon=sectionIcons[title]??'settings';icon.setAttribute('aria-hidden','true');body.previousElementSibling.prepend(icon);return body;};
-    const {background,lighting,...environmentFields}=environment;
+    const {background,lighting,atmosphere,...environmentFields}=environment;
     section(group('rendering'),rendering,settings.rendering,['rendering']);
     const env=group('environment');
-    section(env,{background,lighting},settings.environment,['environment']);
+    section(env,{background,lighting,atmosphere},settings.environment,['environment']);
     for(const [key,schema] of Object.entries({shadows,globalIllumination,volumetricLighting,lightmapping}))if(schema)section(group(key,env),schema,settings[key],[key]);
     section(env,environmentFields,settings.environment,['environment']);
     section(group('physics'),physics,settings.physics,['physics']);
 }
 
+const resolutionChoices=['auto','360x640','640x360','720x1280','1280x720'];
 // Shared runtime schema, same native controls as scene settings.
 export function renderProjectRuntimeSettings(form,settings,change){
  const doc=form.ownerDocument;
  for(const [name,fields] of Object.entries(runtimeSettingsSchema)){
   const body=componentSection(form,name,true),icon=doc.createElement('span');icon.dataset.icon=name==='runtime'?'play':'settings';icon.setAttribute('aria-hidden','true');body.previousElementSibling.prepend(icon);
   for(const [key,d] of Object.entries(fields)){
-   const nativeValue=runtimeFieldValue(settings,key),value=key==='resolution'?resolutionLabel(nativeValue):nativeValue,choices=key==='fps'?null:runtimeOptions(key,value)??d.options;
+   const nativeValue=runtimeFieldValue(settings,key),value=key==='resolution'?nativeValue?.join('x')??'auto':nativeValue;
+   const choices=key==='resolution'?(resolutionChoices.includes(value)?resolutionChoices:[...resolutionChoices,value]):d.options;
    const input=choices?selectControl(doc,choices.map(v=>[String(v),String(v)]),String(value)):doc.createElement('input');
    if(!choices){input.type=typeof value==='boolean'?'checkbox':'number';if(input.type==='checkbox')input.checked=value;else{input.min=d.min;if(Number.isFinite(d.max))input.max=d.max;input.step=d.integer?'1':'any';input.value=value;input.required=true;}}
    input.dataset.projectSetting=key;labelControl(body,key,input);
    if(key==='resolutionScale'){
     const presets=doc.createElement('datalist');presets.id='projectResolutionScalePresets';
-    for(const [scale,label] of [[1,'100% · nativa'],[.85,'85%'],[.75,'75%'],[Math.SQRT1_2,'70,71% · mitad de píxeles'],[2/3,'66,67%'],[.5,'50% · cuarto de píxeles'],[.25,'25%']]){const option=doc.createElement('option');option.value=scale;option.label=label;presets.append(option);}
+    for(const [scale,label] of [[1,t('100% · nativa')],[.85,'85%'],[.75,'75%'],[Math.SQRT1_2,t('70,71% · mitad de píxeles')],[2/3,'66,67%'],[.5,t('50% · cuarto de píxeles')],[.25,'25%']]){const option=doc.createElement('option');option.value=scale;option.label=label;presets.append(option);}
     input.setAttribute('list',presets.id);body.append(presets);
-    const info=doc.createElement('p');info.className='readonly';info.textContent='Escala interna del proyecto (0.25–1). 0.70710678 = mitad de píxeles; 0.5 = cuarto de píxeles. La salida no cambia. El viewport y la calidad adaptativa pueden reducirla más. Escalado espacial.';body.append(info);
+    const info=doc.createElement('p');info.className='readonly';info.textContent=t('Escala interna del proyecto (0.25–1). 0.70710678 = mitad de píxeles; 0.5 = cuarto de píxeles. La salida no cambia. La calidad adaptativa puede reducirla más. El editor y el juego comparten esta configuración. El método depende del AA de escena y del presupuesto.');body.append(info);
    }
-   input.onchange=()=>{if(!input.checkValidity())return;const v=key==='resolution'?parseResolution(input.value):typeof value==='boolean'?input.checked:typeof value==='number'?Number(input.value):input.value;change(key,v);};
+   input.onchange=()=>{if(!input.checkValidity())return;const v=key==='resolution'?(input.value==='auto'?null:input.value.split('x').map(Number)):typeof value==='boolean'?input.checked:typeof value==='number'?Number(input.value):input.value;change(key,v);};
   }
  }
 }

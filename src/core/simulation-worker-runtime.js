@@ -13,7 +13,7 @@ import {cameraViewTarget,updateCameraController} from './camera.js';
 import {SimulationInput,cameraRelativeMove,readPlayerControls} from './input.js';
 import {PhysicsPresentation} from './physics-presentation.js';
 import {AudioClipCommands} from '../audio/audio.js';
-import {sceneModelAsset,captureWorkerAudioComponents,workerAudioTypes,sceneLimits,captureSceneComponent,captureWorkerRender,captureWorkerLight,validateWorkerControlComponent,workerDynamicComponentTypes,sceneComponentSchemas,runtimePrefabSelection} from './scene.js';
+import {sceneModelAsset,captureWorkerAudioComponents,workerAudioTypes,sceneLimits,captureSceneComponent,captureWorkerRender,captureWorkerLight,captureWorkerEffect,workerEffectTypes,validateWorkerControlComponent,workerDynamicComponentTypes,sceneComponentSchemas,validateSceneComponent,runtimePrefabSelection} from './scene.js';
 
 const WORKER_STEP_BUDGET_RATIO=.75;
 const STEP_TIMING_WINDOW=120;
@@ -53,12 +53,12 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     // Shared admission for initial definitions and subsequently prepared assets.
     // A failed prefab registration never publishes a partial logical registry.
     function stageAssets(assets,renders,models){
-        if(!Array.isArray(renders)||!Array.isArray(models)||workerRenderCount+renders.length>2*sceneLimits.maxActants||models.length>sceneLimits.maxActants)throw Error('Invalid worker asset definitions');
+        if(!Array.isArray(renders)||!Array.isArray(models)||workerRenderCount+renders.length>3*sceneLimits.maxActants||models.length>sceneLimits.maxActants)throw Error('Invalid worker asset definitions');
         const staged=new Map();let nodes=0;
         for(const definition of renders){
             if(!Array.isArray(definition)||definition.length!==2)throw Error('Invalid worker render asset definition');
             const [id,kind]=definition;
-            if(typeof id!=='string'||!id||assets.has(id)||staged.has(id)||!['mesh','material'].includes(kind))throw Error('Invalid worker render asset definition');
+            if(typeof id!=='string'||!id||assets.has(id)||staged.has(id)||!['mesh','material','gaussianSplat'].includes(kind))throw Error('Invalid worker render asset definition');
             staged.set(id,Object.freeze({id,kind}));
         }
         for(const entry of models){
@@ -84,6 +84,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                 ...(localMatrices?.[i]?{localMatrix:true}:{}),
                 ...(shape?.render?{render:shape.render}:{}),
                 ...(shape?.light?{light:shape.light,lightOrder:shape.lightOrder}:{}),
+                ...Object.fromEntries(workerEffectTypes.filter(type=>shape?.[type]).map(type=>[type,shape[type]])),
                 ...(shape?.camera?{camera:true}:{})
             };
     });}
@@ -136,7 +137,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             if(!old){rosterChanged=true;changed=true;}
             if(old&&old.parent!==a.parent)changed=true;
             const components=[...a.components],previous=old?.components??[];
-            let renderReplaced=false,lightReplaced=false;
+            let renderReplaced=false,lightReplaced=false;const effectsReplaced=new Set();
             for(const [type,c] of previous)if(a.getComponent(type)!==c){
                 if(!dynamicComponentTypes.has(type)||workerAudioTypes.includes(type)&&!engine.remoteAudio)throw Error('Worker dynamic visual/audio component changes not supported');
                 if(workerAudioTypes.includes(type))audioChanged=true;
@@ -150,6 +151,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                     if(!Array.isArray(c.scripts)||!c.scripts.length||c.scripts.some(entry=>typeof entry.type!=='function'))throw Error('Use ScriptSystem.add for dynamic scripts');
                 }else if(type==='render')renderReplaced=true;
                 else if(type==='light')lightReplaced=true;
+                else if(workerEffectTypes.includes(type))effectsReplaced.add(type);
                 else {
                     const data=captureSceneComponent(type,c,new Map());
                     validateWorkerControlComponent(type,data,!!engine.input,guid=>world.guids.has(guid)&&guid!==world.root.guid);
@@ -158,8 +160,9 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             }
             const render=a.getComponent('render'),description=!render?undefined:dataChanged||renderReplaced||!old?.render?captureWorkerRender(render,engine.workerRenderAssets,old?.render):old.render;
             const light=a.getComponent('light'),lightDescription=light?(dataChanged||lightReplaced||!old?.light?captureWorkerLight(light,old?.light):old.light):undefined,lightOrder=lightOrders.get(light),camera=!!a.getComponent('camera');
-            if(description!==old?.render||lightDescription!==old?.light||lightOrder!==old?.lightOrder||camera!==(old?.camera??false))visualChanged=true;
-            next.set(a,{parent:a.parent,components,render:description,light:lightDescription,lightOrder,camera});
+            const effects={};for(const type of workerEffectTypes){const c=a.getComponent(type);if(c)effects[type]=dataChanged||effectsReplaced.has(type)||!old?.[type]?captureWorkerEffect(type,c,old?.[type]):old[type];}
+            if(description!==old?.render||lightDescription!==old?.light||workerEffectTypes.some(type=>effects[type]!==old?.[type])||lightOrder!==old?.lightOrder||camera!==(old?.camera??false))visualChanged=true;
+            next.set(a,{parent:a.parent,components,render:description,light:lightDescription,lightOrder,...effects,camera});
             for(const child of a.children){if(child.parent!==a)throw Error('Invalid worker dynamic hierarchy');stack.push([child,depth+1]);}
         }
         for(const {members,seen} of newNative.values())if(members.size!==seen.size)throw Error('Incomplete new worker native model');
@@ -220,12 +223,16 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     // Paused debug edits do not bypass physics, animation or script contracts.
     function editableActant(a){
         return !!a&&!a.destroyed&&a!==engine.scenes.current&&a!==engine.world.root&&!getGLBSourceIdentity(a)&&!a.transform.matrixOverride&&
-            (engine.systems?.scripts===false&&engine.systems?.physics===false||!a.children.size&&[...a.components.keys()].every(type=>['npc','render','light','audioSource','audioListener','camera','cameraController'].includes(type)));
+            (engine.systems?.scripts===false&&engine.systems?.physics===false||!a.children.size&&[...a.components.keys()].every(type=>['npc','render','light','audioSource','audioListener','camera','cameraController',...workerEffectTypes].includes(type)));
     }
     function validateActantPatch(a,patch){
         if(!paused||!editableActant(a))throw Error('Worker edit requires a paused, editable Actant');
-        if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||!Object.keys(patch).length||Object.keys(patch).some(key=>!['enabled','position','rotation','scale'].includes(key)))throw Error('Invalid worker actant patch');
+        if(!patch||Object.getPrototypeOf(patch)!==Object.prototype||!Object.keys(patch).length||Object.keys(patch).some(key=>!['enabled','position','rotation','scale','effects'].includes(key)))throw Error('Invalid worker actant patch');
         if(Object.hasOwn(patch,'enabled')&&typeof patch.enabled!=='boolean')throw Error('Invalid worker enabled');
+        if(Object.hasOwn(patch,'effects')){
+            if(engine.systems?.scripts!==false||engine.systems?.physics!==false||!patch.effects||Object.getPrototypeOf(patch.effects)!==Object.prototype||!Object.keys(patch.effects).length)throw Error('Invalid Worker effect edit');
+            for(const [type,value] of Object.entries(patch.effects)){if(!workerEffectTypes.includes(type))throw Error('Unsupported Worker effect edit');if(value!==null){validateSceneComponent(type,value);if(type==='gaussianSplat'&&value.asset&&engine.workerRenderAssets.get(value.asset)?.kind!=='gaussianSplat')throw Error('Unregistered Gaussian asset');}}
+        }
         for(const key of ['position','rotation','scale'])if(Object.hasOwn(patch,key)&&(!Array.isArray(patch[key])||patch[key].length!==3||!Array.from(patch[key]).every(v=>typeof v==='number'&&Number.isFinite(Math.fround(v)))))throw Error('Invalid worker transform');
     }
     function applyActantPatch(a,patch){
@@ -234,6 +241,10 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         if(patch.rotation)t.setRotation(...patch.rotation);
         if(patch.scale)t.setScale(...patch.scale);
         if(Object.hasOwn(patch,'enabled')&&a.enabled!==patch.enabled)a.setEnabled(patch.enabled);
+        if(patch.effects)for(const [type,value] of Object.entries(patch.effects)){
+            const current=a.getComponent(type);if(value===null){a.removeComponent(type);continue;}
+            if(!current)a.addComponent(type,value);else{for(const key of Object.keys(sceneComponentSchemas[type]))if(!Object.hasOwn(value,key))delete current[key];a.updateComponent(type,value);}
+        }
     }
     function editActants(entries){
         if(!paused||!Array.isArray(entries)||!entries.length||entries.length>sceneLimits.maxActants)throw Error('Invalid Worker edit batch');
@@ -448,6 +459,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                             components:[...a.components],
                             ...(render?{render}:{}),
                             ...(light?{light:captureWorkerLight(light),lightOrder:lightOrders.get(light)}:{}),
+                            ...(!source?Object.fromEntries(workerEffectTypes.filter(type=>a.getComponent(type)).map(type=>[type,captureWorkerEffect(type,a.getComponent(type))])):{}),
                             camera:!source&&!!a.getComponent('camera')
                         }];
                     }));

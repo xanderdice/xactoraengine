@@ -1,5 +1,5 @@
 import {engineAPI} from './engine-api.js';
-const {readTextureBytes,assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT}=engineAPI;
+const {readTextureBytes,migrateEffectComponents,assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT}=engineAPI;
 export {assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT};
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
@@ -86,7 +86,7 @@ export async function openProjectKTXWriter(signal,size,publish){
 export class ProjectSession {
     constructor(request=projectRequest,onSaving=()=>{}){this.request=request;this.current=null;this.onSaving=onSaving;this.writes=Promise.resolve();this.pendingWrites=0;this.unsaved=false;}
     async defaultBase(){return (await this.request('defaultBase')).base;}
-    async open(path,scene){return this.request('open',{path,scene});}
+    async open(path,scene){const result=await this.request('open',{path,scene});result.document=migrateEffectComponents(result.document);return result;}
     async create(base,name,document){return this.enqueueWrite(()=>this.request('create',{base,name,document}));}
     adopt(result){this.current=result;delete this.current.document;this.unsaved=false;}
     call(op,data={}){if(!this.current)throw Error('Open a project first');return this.request(op,{...data,project:this.current.path});}
@@ -131,7 +131,7 @@ export class ProjectSession {
         if(!current)throw Error('Open a project first');
         return this.enqueueWrite(async()=>{const info=await this.request('projectSettings',{project:current.path,settings:snapshot});current.info=info;return info;});
     }
-    async openScene(name){return this.call('sceneOpen',{name});}
+    async openScene(name){const result=await this.call('sceneOpen',{name});result.document=migrateEffectComponents(result.document);return result;}
     async createScene(name,document){const project=this.current.path;return this.enqueueWrite(()=>this.request('sceneCreate',{project,name,document}));}
     assets(folder){return this.call('assets',{folder});}
     createAsset(folder,kind,name){return this.call('assetCreate',{folder,kind,name});}

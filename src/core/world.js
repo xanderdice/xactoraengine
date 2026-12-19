@@ -1,6 +1,6 @@
 import { compose, identity, multiply } from './math.js';
 // Secure UUID v4, including non-secure browser contexts where randomUUID is absent.
-function newGuid(){
+export function newGuid(){
     const crypto=globalThis.crypto;
     if(crypto.randomUUID)return crypto.randomUUID();
     const bytes=crypto.getRandomValues(new Uint8Array(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;
@@ -295,7 +295,7 @@ export class World {
         if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||!Number.isSafeInteger(this.origin[0]+x)||!Number.isSafeInteger(this.origin[2]+z))throw Error('Invalid horizontal origin shift');
         if(!x&&!z)return false;
         const root=this.root.transform.update();
-        if(!root.every((v,i)=>v===(i%5===0?1:0))||['render','camera','light','collider','rigidbody','character','audioSource','audioListener'].some(k=>this.root.components.has(k)))throw Error('Floating origin requires identity World root');
+        if(!root.every((v,i)=>v===(i%5===0?1:0))||['render','camera','light','particleSystem','volumeEffect','gaussianSplat','collider','rigidbody','character','audioSource','audioListener'].some(k=>this.root.components.has(k)))throw Error('Floating origin requires identity World root');
         const shift=p=>[p[0]-x,p[1],p[2]-z],transforms=[],targets=[],sleep=[];
         for(const e of this.actants.values()){
             if(e!==this.root&&(!e.parent||e.parent===this.root)){

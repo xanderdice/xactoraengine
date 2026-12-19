@@ -151,3 +151,91 @@ test('IBL profile inheritance and roughness-preserving derivative selection',asy
  const policy=new ResourcePolicy({bytes:0},4);policy.configure('performance');assert.equal(iblSize('global',policy),32);policy.configure('realistic');assert.equal(iblSize('global',policy),128);assert.equal(iblSize('balanced',policy),64);assert.equal(iblSize('manual',policy,32),32);assert.throws(()=>iblSize('manual',policy,48));
  const cube=bakeCube(()=>[4,2,1],8,8);for(const size of [2,4,8]){const result=selectIBLCube(cube,size);assert.deepEqual(result,bakeCube(()=>[4,2,1],size,8));}assert.equal(selectIBLCube(cube,8),cube);
 });
+
+
+test('static daylight scattering is finite, directional and warms the solar path near the horizon',async()=>{
+ const {daylightSky,atmosphereFields}=await import('../src/renderer/environment.js');
+ const settings=Object.fromEntries(Object.entries(atmosphereFields).map(([k,v])=>[k,v.value]));
+ const sample=daylightSky(settings),theta=settings.sunElevation*Math.PI/180;
+ const sun=sample([0,Math.sin(theta),Math.cos(theta)]),away=sample([0,Math.sin(theta),-Math.cos(theta)]);
+ assert.ok(sun.reduce((n,v)=>n+v,0)>away.reduce((n,v)=>n+v,0));
+ const noon=daylightSky({...settings,sunElevation:90})([0,-1,0]);
+ const low=daylightSky({...settings,sunElevation:5})([0,-1,0]);
+ assert.ok(low[0]/low[2]>noon[0]/noon[2]);
+ for(const elevation of [5,35,90])for(const turbidity of [1,8]){
+  const sky=daylightSky({...settings,sunElevation:elevation,turbidity});
+  for(let i=0;i<6;i++)assert.ok(sky(cubeDirection(i,0,0)).every(v=>Number.isFinite(v)&&v>=0&&v<=65504));
+ }
+ const {sceneSettings}=await import('../src/core/scene-settings.js');
+ assert.equal(sceneSettings().environment.atmosphere.enabled,false);
+ assert.throws(()=>sceneSettings({environment:{atmosphere:{sunElevation:0}}}),/Invalid scene setting/);
+});
+
+test('atmosphere reuses existing source and bake lifecycle; repeated settings do not invalidate IBL',()=>{
+ const r={world:new World(),device:{queue:{writeTexture(){},writeBuffer(){}},createBuffer:()=>({destroy(){}}),createTexture:()=>({createView(){return {};},destroy(){}}),createSampler:()=>({})}};
+ globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};r.resources=new Resources(r.device);
+ const env=new EnvironmentManager(r);env.enabled=true;env.size=4;env.prepare();const previous=env.source;
+ const revision=env.revision,bytes=r.resources.bytes;
+ env.configureAtmosphere({enabled:true});env.prepare();assert.notEqual(env.source,previous);assert.equal(env.source,env.proceduralSource);assert.equal(env.revision,revision+1);assert.equal(r.resources.bytes,bytes);
+ const sky=env.source;env.configureAtmosphere({enabled:true});env.prepare();assert.equal(env.source,sky);assert.equal(env.revision,revision+1);
+ env.configureAtmosphere({enabled:false});env.prepare();assert.equal(env.source,previous);assert.equal(env.revision,revision+2);
+ assert.throws(()=>env.configureAtmosphere({enabled:true,turbidity:99}),/Invalid atmosphere/);assert.equal(env.source,previous);r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+test('atmosphere processing and appearance are orthogonal; legacy authored skies keep their values',async()=>{
+ const {readAtmosphere,atmosphereProcessing,atmosphereVisual}=await import('../src/renderer/environment.js');
+ const {sceneSettings}=await import('../src/core/scene-settings.js');
+ const normal=readAtmosphere({enabled:true,visualPreset:'normal',qualityPreset:'performance'});
+ const cinema=readAtmosphere({...normal,visualPreset:'cinematic'});
+ assert.equal(normal.sunSource,'directional');assert.equal(normal.hazeEnabled,true);
+ assert.deepEqual(atmosphereProcessing(normal),atmosphereProcessing(cinema));
+ assert.ok(atmosphereVisual(cinema).hazeDensity>atmosphereVisual(normal).hazeDensity);
+ for(const [qualityPreset,samples,hz] of [['performance',16,.5],['balanced',32,1],['realistic',64,2],['manual',64,1]]){
+  const settings=readAtmosphere({...cinema,qualityPreset});assert.deepEqual(atmosphereProcessing(settings),{samples,hz});assert.deepEqual(atmosphereVisual(settings),atmosphereVisual(cinema));
+ }
+ assert.equal(atmosphereProcessing(readAtmosphere({...normal,qualityPreset:'global'}),{plan:{animationPreset:'performance'}}).samples,16);
+ assert.equal(atmosphereProcessing(readAtmosphere({...normal,qualityPreset:'auto'}),{memoryHint:2}).samples,16);
+ const old=sceneSettings({environment:{atmosphere:{enabled:true,sunElevation:23,sunAzimuth:-12,turbidity:3,groundAlbedo:.4}}}).environment.atmosphere;
+ assert.equal(old.sunSource,'manual');assert.equal(old.visualPreset,'manual');assert.equal(old.qualityPreset,'manual');assert.equal(old.bakeSamples,64);assert.equal(old.hazeEnabled,false);
+ assert.equal(old.turbidity,3);assert.equal(old.sunElevation,23);assert.equal(old.groundAlbedo,.4);assert.deepEqual(sceneSettings({environment:{atmosphere:old}}).environment.atmosphere,old);
+ for(const patch of [{sunSource:'bad'},{visualPreset:'performance'},{qualityPreset:'cinematic'},{anisotropy:1},{hazeDensity:-1},{updateHz:0},{rayleigh:null},{bakeSamples:12}])assert.throws(()=>readAtmosphere({...normal,...patch}),/Invalid atmosphere/);
+});
+
+test('linked atmosphere follows ray direction and radiance, coalesces updates, preserves independent environment sources',()=>{
+ const r={world:new World(),device:{queue:{writeTexture(){},writeBuffer(){}},createBuffer:()=>({destroy(){}}),createTexture:()=>({createView(){return {};},destroy(){}}),createSampler:()=>({})}};
+ globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};r.resources=new Resources(r.device);
+ const env=new EnvironmentManager(r);env.enabled=true;env.size=4;
+ const settings={enabled:true,sunSource:'directional',qualityPreset:'performance',visualPreset:'normal'};
+ env.configureAtmosphere(settings);
+ const direction=[0,-Math.SQRT1_2,-Math.SQRT1_2],white=[1,1,1];
+ env.syncAtmosphereSun(direction,white,1,0);env.prepare();
+ const first=env.proceduralSource,revision=env.revision,bytes=r.resources.bytes;
+ assert.ok(first([0,Math.SQRT1_2,Math.SQRT1_2]).reduce((a,b)=>a+b)>first([0,Math.SQRT1_2,-Math.SQRT1_2]).reduce((a,b)=>a+b));
+ assert.equal(env.atmosphereMedium.density,.002);assert.equal(env.atmosphereMedium.anisotropy,.76);
+ env.syncAtmosphereSun([0,-1,0],white,1,100);env.prepare();assert.equal(env.source,first);assert.equal(env.revision,revision);
+ env.syncAtmosphereSun([0,-1,0],white,1,2000);env.prepare();assert.notEqual(env.source,first);assert.equal(env.revision,revision+1);assert.equal(r.resources.bytes,bytes);
+ const second=env.source;env.syncAtmosphereSun([0,-1,0],white,1,4000);env.prepare();assert.equal(env.source,second);assert.equal(env.revision,revision+1);
+ env.configureAtmosphere({...settings,qualityPreset:'realistic'});assert.equal(env.source,second);assert.equal(env.atmosphereMedium.density,.002);
+ env.syncAtmosphereSun([0,-1,0],[1,.5,.25],2,5000);const warm=env.source([0,1,0]);const cool=second([0,1,0]);almost(warm[0],2*cool[0]);almost(warm[1],cool[1]);almost(warm[2],.5*cool[2]);
+ const independent=()=>[1,2,3];env.source=independent;env.dirty=false;env.syncAtmosphereSun([0,-1,0],white,1,6000);assert.equal(env.source,independent);assert.equal(env.dirty,false);
+ env.syncAtmosphereSun(null,null,null,6001);assert.equal(env.atmosphereSun,null);assert.equal(env.source,independent);
+ env.configureAtmosphere({...settings,sunSource:'manual',hazeEnabled:false});const manual=env.proceduralSource;env.syncAtmosphereSun(direction,white,10,9000);assert.equal(env.proceduralSource,manual);assert.equal(env.atmosphereMedium,null);
+ env.configureAtmosphere({...settings,enabled:false});assert.equal(env.atmosphereMedium,null);r.resources.dispose();assert.equal(r.resources.bytes,0);
+});
+
+
+test('haze and inactive manual parameters preserve the linked sky and IBL revision',()=>{
+ const r={world:new World(),device:{queue:{writeTexture(){},writeBuffer(){}},createBuffer:()=>({destroy(){}}),createTexture:()=>({createView(){return {};},destroy(){}}),createSampler:()=>({})}};
+ globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};globalThis.GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2};r.resources=new Resources(r.device);
+ const env=new EnvironmentManager(r);env.enabled=true;env.size=4;
+ const settings={enabled:true,sunSource:'directional',visualPreset:'normal',qualityPreset:'performance'};
+ env.configureAtmosphere(settings);env.syncAtmosphereSun([0,-1,0],[1,.9,.8],2,0);env.prepare();
+ const source=env.source,solar=env.atmosphereSun,revision=env.revision,bytes=r.resources.bytes;
+ env.configureAtmosphere({...settings,hazeEnabled:false});env.prepare();
+ assert.equal(env.atmosphereMedium,null);assert.equal(env.source,source);assert.equal(env.revision,revision);assert.equal(env.atmosphereSun,solar);
+ env.configureAtmosphere({...settings,hazeDensity:.7,turbidity:7,sunAzimuth:42});env.prepare();
+ assert.equal(env.atmosphereMedium.density,.002);assert.equal(env.source,source);assert.equal(env.revision,revision);assert.equal(env.atmosphereSun,solar);
+ env.configureAtmosphere({...settings,visualPreset:'cinematic'});env.prepare();
+ assert.notEqual(env.source,source);assert.equal(env.revision,revision+1);assert.equal(env.atmosphereSun,solar);assert.equal(env.atmosphereMedium.density,.006);assert.equal(r.resources.bytes,bytes);
+ r.resources.dispose();assert.equal(r.resources.bytes,0);
+});

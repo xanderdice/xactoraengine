@@ -64,10 +64,11 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
 
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
-    async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false,seekableGLB=false}={}){
-        if(source)return source.readAsset(id,Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),signal,{streamHDR,seekableGLB});
+    async function readAsset(id,maxBytes=Infinity,signal,{streamHDR=false,seekableGLB=false,seekableSplat=false}={}){
+        if(source)return source.readAsset(id,Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),signal,{streamHDR,seekableGLB,seekableSplat});
         if(!Object.hasOwn(manifest.assets,id))throw Error('Unknown packaged asset: '+id);
         const path=manifest.assets[id];
+        if(seekableSplat&&/\.(ply|xgs|sog)$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
         if(seekableGLB&&/\.glb$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
         if(streamHDR&&isEnvironmentVideoAsset(path))return {path,videoURL:new URL(safePath('assets/'+path),base).href};
         if(streamHDR&&/\.hdr$/i.test(path)){

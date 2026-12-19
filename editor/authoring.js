@@ -1,5 +1,5 @@
 import {engineAPI} from './engine-api.js';
-const {sceneSettings,sceneLimits,prefabDocument,sceneComponentSchemas,validateEditorViewport,compose,multiply,parentLocalDelta}=engineAPI;
+const {sceneSettings,sceneLimits,prefabDocument,migrateEffectComponents,sceneComponentSchemas,validateEditorViewport,compose,multiply,parentLocalDelta}=engineAPI;
 
 export const transformKeys=Object.freeze(['position','rotation','scale']);
 export const cursorPosition=document=>document.editorCursor??[0,0,0];
@@ -145,11 +145,30 @@ export function branchMarked(document,id,marks){for(let key=id;key!=null;key=doc
 // Text validation is detached. Prefab validation uses a minimal ordinary scene,
 // never the authoring World; the engine's actual loader resolves all resources.
 export function textValidationDocument(kind,source){
-    const document=JSON.parse(source);if(kind==='scene'){if(document?.version!==2||document.coordinates!=='LH-Y-up-Z-forward'||!document.entities?.[document.root])throw Error('Se requiere una escena v2 válida');return document;}
+    const document=migrateEffectComponents(JSON.parse(source));if(kind==='scene'){if(document?.version!==2||document.coordinates!=='LH-Y-up-Z-forward'||!document.entities?.[document.root])throw Error('Se requiere una escena v2 válida');return document;}
     if(kind!=='prefab')throw Error('Documento no admitido');const root=nodeDocument('Validation',null),candidate={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},settings:sceneSettings()};insertPrefab(candidate,document,candidate.root);return candidate;
 }
 export async function validateTextSession(game,candidate,previous,stage){
     let failure;try{stage(candidate);await game.load('authoring.json');}catch(e){failure=e;}
     try{stage(previous);await game.load('authoring.json');}catch(recovery){throw new AggregateError(failure?[failure,recovery]:[recovery],'No se pudo restaurar la sesión original');}
     if(failure)throw failure;
+}
+
+// A capture can describe a room around the observer. Use its robust local
+// bounds and the full parent transform. The inferred viewpoint is optional.
+export function splatInteriorPose(bounds,m){
+    if(!bounds||!m)throw Error('Splat no disponible en el visor');
+    const {low,high}=bounds,mid=low.map((v,i)=>(v+high[i])*.5);
+    const center=mid.map((_,i)=>m[12+i]+m[i]*mid[0]+m[4+i]*mid[1]+m[8+i]*mid[2]);
+    const offset=axis=>center.map((_,i)=>m[4*axis+i]*(high[axis]-low[axis])*.25);
+    const x=offset(0),z=offset(2),horizontal=v=>Math.hypot(v[0],v[2]);
+    const delta=horizontal(x)>=horizontal(z)?x:z;
+    if(!(horizontal(delta)>1e-6))throw Error('El splat no tiene extensión horizontal');
+    const position=center.map((v,i)=>v+delta[i]);
+    const {pitch,yaw}=engineAPI.viewAngles(position,center);
+    return validateEditorViewport({position,rotation:[pitch,yaw,0]});
+}
+
+export function flipSplatZ([x,y,z]){
+    return [x,y,z+(z>0?-Math.PI:Math.PI)];
 }

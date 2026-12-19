@@ -16,6 +16,7 @@ export class WorkerSceneSession {
             if(deferredPrefabs.length&&typeof preparePrefab!=='function')throw Error('Deferred prefab loader required');
             projection=createWorkerScenePresentation(engine.renderer,scene,{assets,remoteInput,interpolatePhysics,morph,interpolatePoses,remoteAudio,prefabs,deferredPrefabs});
             const clock=engine.simulationConfig,renderer=engine.renderer;
+            if(renderer.world.components.get('particleSystem')?.size||renderer.world.components.get('volumeEffect')?.size)await renderer.particles.init();
             physicsAdmission=systems.physics?renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0)):undefined;
             client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,systems,animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
@@ -165,8 +166,10 @@ export class WorkerSceneSession {
             // The accepted simulation camera drives the existing shared visual
             // planner; its cells and all GPU resources remain main-owned.
             if(streaming)engine.updateStreaming(this.camera);
-            // Transport wait and Worker CPU are not Main-thread game CPU cost.
-            if(submitPresentation(engine,this.camera,timing,now,frameTimeMs,null)){
+            // Measure main-thread apply, preparation and streaming only. Transport
+            // wait and Worker CPU remain separate telemetry.
+            const mainGameMs=performance.now()-receivedAt;
+            if(submitPresentation(engine,this.camera,timing,now,frameTimeMs,mainGameMs)){
                 this.lastPresentedFixedTime=fixedTime;this.lastPresentedUnscaledTime=unscaledTime;this.renderedTopologyRevision=this.topologyRevisions;this.lastSubmit=now;this.snapshotSubmitAgeTotalMs+=Math.max(0,performance.timeOrigin+performance.now()-state.capturedAt);this.submitted++;
             }
             if(!this.running)engine.renderer.environment?.pauseVideos?.();

@@ -11,6 +11,12 @@ export function registerSimulationScripts(scripts){
             else if(this.attributes.change==='reparent')world.root.addChild(this.actant);
             else if(this.attributes.change==='destroy')world.guids.get('worker-marker').destroy();
             else if(this.attributes.change==='component')this.actant.addComponent('audioSource');
+            else if(this.attributes.change==='particleSystem'){
+                const frame=this.engine.clock.fixedFrame;
+                if(frame===1){const a=world.createActant('VFX probe',true,{guid:'worker-particleSystem-test'});this.engine.scenes.current.addChild(a);a.addComponent('particleSystem',{preset:'smoke'});}
+                else if(frame===2){this.actant.updateComponent('particleSystem',{preset:'embers'});world.guids.get('worker-particleSystem-test').setComponentEnabled('particleSystem',false);}
+                else if(frame===3){this.actant.removeComponent('particleSystem');world.guids.get('worker-particleSystem-test').destroy();}
+            }
             else if(this.attributes.change==='origin')world.rebaseOrigin(100,0);
             else if(this.attributes.change==='nativeReparent')this.actant.addChild(resolveGLBSourceActant(world,{rootGuid:'worker-glb-a',key:'skin:0'}));
             else if(this.attributes.change==='nativeRootReparent')world.guids.get('worker-glb-b').addChild(world.guids.get('worker-glb-a'));

@@ -58,7 +58,7 @@ export class OcclusionManager {
         ]);
     }
     release(){
-        if(this.texture){this.resources.release(this.texture);this.resources.release(this.uniform);this.texture=null;this.uniform=null;this.groups=null;this.layout=null;this.depth=null;this.view=null;this.valid=false;this.generation++;for(const b of this.r.batches.values())this.resetBatch(b);}
+        if(this.texture){this.resources.release(this.texture);this.resources.release(this.uniform);this.texture=null;this.uniform=null;this.uploadedParams=null;this.groups=null;this.layout=null;this.depth=null;this.view=null;this.valid=false;this.generation++;for(const b of this.r.batches.values())this.resetBatch(b);}
     }
     prepare(){
         const r=this.r;this.drawCalls=0;this.dispatches=0;this.occluderCount=0;
@@ -79,8 +79,14 @@ export class OcclusionManager {
         }
         this.dirty=!this.cache||!this.valid||this.cachedRevision!==r.occluderRevision||!this.cachedVP.every((v,i)=>v===r.vp[i]);
         if(this.dirty)this.valid=false;
-        this.u.set([r.width,r.height,this.layout.levels.length]);this.f[3]=Number.isFinite(this.bias)?Math.max(0,this.bias):.0002;
-        this.device.queue.writeBuffer(this.uniform,0,this.data);
+        this.u[0]=r.width;this.u[1]=r.height;this.u[2]=this.layout.levels.length;
+        this.f[3]=Number.isFinite(this.bias)?Math.max(0,this.bias):.0002;
+        // Parameters depend on size and bias, not on camera or occluder motion.
+        if(!this.uploadedParams||this.u.some((v,i)=>v!==this.uploadedParams[i])){
+            this.device.queue.writeBuffer(this.uniform,0,this.data);
+            this.uploadedParams??=new Uint32Array(this.u.length);
+            this.uploadedParams.set(this.u);
+        }
     }
     resetBatch(b){delete b.occlusion;}
     groupsFor(b){

@@ -1,7 +1,7 @@
 import { CAMERA_TYPE, fogWGSL } from './fog.js';
 import { environmentLightingWGSL } from './environment.js';
 import { clusterTypes, clusterFragment } from './clusters.js';
-import { MAX_SHADOW_VIEWS, SHADOW_DATA_TYPE } from './shadows.js';
+import { SHADOW_DATA_TYPE } from './shadows.js';
 import {lodSelectionWGSL} from './lod-policy.js';
 export const sceneWGSL = /* wgsl */ `
 ${CAMERA_TYPE}
@@ -164,7 +164,7 @@ export const shadowWGSL = sceneWGSL + windDeformationWGSL + lodSelectionWGSL + /
  }
  return camera.vp*vec4f(world.xyz+offset,1.0);
 }`;
-const shadowSampling = /* wgsl */ `
+export const shadowSampling = /* wgsl */ `
 ${SHADOW_DATA_TYPE}
 @group(2) @binding(0) var<uniform> shadowData:ShadowData;
 @group(2) @binding(1) var shadowMaps:texture_depth_2d_array;

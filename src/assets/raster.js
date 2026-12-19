@@ -36,8 +36,8 @@ export function rasterDimensions(bytes,mime){
 // Keep the Canvas fallback on browsers without native RGB frame access.
 // Retain native decoder backing only while a single image is being consumed.
 // The same pixel path serves full-image callers and the BC7 regional reader.
-export async function openRaster(bytes,mimeType,{maxBytes=Infinity,direct=false,colorSpaceConversion='none'}={}){
-    if(direct&&mimeType==='image/png'&&typeof ImageDecoder!=='undefined'&&await ImageDecoder.isTypeSupported(mimeType)){
+export async function openRaster(bytes,mimeType,{maxBytes=Infinity,direct=false,colorSpaceConversion='none',rawOnly=false}={}){
+    if(direct&&(mimeType==='image/png'||rawOnly&&mimeType==='image/webp')&&typeof ImageDecoder!=='undefined'&&await ImageDecoder.isTypeSupported(mimeType)){
         const decoder=new ImageDecoder({data:bytes,type:mimeType,colorSpaceConversion:'none'});let frame,keep=false;
         try{
             frame=(await decoder.decode({frameIndex:0})).image;
@@ -54,6 +54,7 @@ export async function openRaster(bytes,mimeType,{maxBytes=Infinity,direct=false,
             }
         }finally{if(!keep){frame?.close();decoder.close();}}
     }
+    if(rawOnly)throw Error('Native raw image channels unavailable');
     const bitmap=await createImageBitmap(new Blob([bytes],{type:mimeType}),{colorSpaceConversion,premultiplyAlpha:'none'});
     const {width,height}=bitmap;if(width*height*4>maxBytes){bitmap.close();throw Error('GLB decoded image budget exceeded');}
     let canvas,ctx;

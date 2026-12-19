@@ -1,6 +1,7 @@
 import {yieldToTask} from '../core/cooperative-work.js';
 import {vertexLayouts,vertexStride,packVertices,VERTEX_CHUNK,PACK_MIN_VERTICES,createVertexVariants,meshPipeline} from '../gpu/vertex-layout.js';
 import { cameraViewTarget } from '../core/camera.js';
+import {GaussianSplatRenderer} from './gaussian-splat.js';
 import {ParticleSystem} from './particles.js';
 import {isSolidBoxGeometry,geometryBounds} from './geometry.js';
 import { SkinningManager } from './skinning.js';
@@ -96,7 +97,7 @@ export class Renderer {
         this.profiler = new GPUProfiler(device,this.resources);
         this.cpuProfiler = new CPUFrameProfiler();
         this.skinning=new SkinningManager(this);
-        this.particles=new ParticleSystem(this);
+        this.particles=new ParticleSystem(this);this.splats=new GaussianSplatRenderer(this);
         this.context = canvas.getContext('webgpu');
         if (!this.context)
             throw Error('Cannot create WebGPU context');
@@ -119,6 +120,7 @@ export class Renderer {
         this.resolutionScale = 1;
         this.pixelRatio = Math.min(devicePixelRatio || 1, 2);
         this.culling = true;
+        this.opaqueBundles = false; // enable only after a matched native comparison
         this.stableVisibility = stableVisibility !== false; // preserve source order by default
         this.lightCulling = true;
         this.geometryMetricsInterval = 0; // opt-in; milliseconds between asynchronous samples
@@ -241,7 +243,7 @@ export class Renderer {
         await checkpoint();
         this.postprocessing=new PostProcessing(this);
         await this.postprocessing.init(module);
-        this.graph = new RenderGraph().add('skinning',{enabled:()=>this.skinning.pending.length>0,run:ctx=>this.skinning.render(ctx.encoder)}).add('shadows',{after:['skinning'],run:ctx=>this.shadows.render(ctx.encoder),enabled:()=>this.shadows.views.length>0}).add('occluderDepth',{after:['shadows'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.renderDepth(ctx.encoder)}).add('hiZ',{after:['occluderDepth'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.build(ctx.encoder)}).add('visibility', { after:['hiZ'],run: ctx => this.cull(ctx.encoder), enabled: () => this.batches.size > 0 }).add('lod',{after:['visibility'],run:ctx=>this.lod.render(ctx.encoder)}).add('clusters', {after:['visibility'],enabled:()=>this.clusters.active,run:ctx=>this.clusters.render(ctx.encoder)}).add('opaque', { after: ['lod','visibility','shadows','clusters'], run: ctx => this.opaque(ctx.encoder) }).add('postprocessing',{after:['opaque'],enabled:()=>this.postprocessing.hasPasses,run:ctx=>this.postprocessing.render(ctx.encoder)}).add('present', { after: ['postprocessing'], run: ctx => this.postprocessing.present(ctx.encoder,ctx.outputView) });
+        this.graph = new RenderGraph().add('skinning',{enabled:()=>this.skinning.pending.length>0,run:ctx=>this.skinning.render(ctx.encoder)}).add('shadows',{after:['skinning'],run:ctx=>this.shadows.render(ctx.encoder),enabled:()=>this.shadows.views.length>0}).add('occluderDepth',{after:['shadows'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.renderDepth(ctx.encoder)}).add('hiZ',{after:['occluderDepth'],enabled:()=>this.occlusion.active&&this.occlusion.dirty,run:ctx=>this.occlusion.build(ctx.encoder)}).add('visibility', { after:['hiZ'],run: ctx => this.cull(ctx.encoder), enabled: () => this.batches.size > 0 }).add('lod',{after:['visibility'],run:ctx=>this.lod.render(ctx.encoder)}).add('clusters', {after:['visibility'],enabled:()=>this.clusters.active,run:ctx=>this.clusters.render(ctx.encoder)}).add('gaussianSplats',{after:['shadows'],enabled:()=>!!this.splats?.count,run:ctx=>this.splats.encode(ctx.encoder)}).add('opaque', { after: ['lod','visibility','shadows','clusters','gaussianSplats'], run: ctx => this.opaque(ctx.encoder) }).add('postprocessing',{after:['opaque'],enabled:()=>this.postprocessing.hasPasses,run:ctx=>this.postprocessing.render(ctx.encoder)}).add('present', { after: ['postprocessing'], run: ctx => this.postprocessing.present(ctx.encoder,ctx.outputView) });
         return this;
     }
     createTexture(width,height,rgba,options={}) {return this.textureManager.rgba(width,height,rgba,options);}
@@ -723,6 +725,7 @@ export class Renderer {
         this.renderFilter=filter;this.revision=-1;
     }
     releaseBatch(b) {
+        this.opaqueBundle=null;
         releaseInstanceSlots(this,b);
         this.lod?.release(b);
         this.shadows.releaseBatch(b);
@@ -1050,7 +1053,7 @@ export class Renderer {
         this.shadows.staticCasters=bake?.staticCasters??null;
         if(bake){const {staticCasters,...report}=bake;report.validationMs=performance.now()-bakeStart;this.stats.directBake=report;}else this.stats.directBake=null;
         this.volumetricSun=0;
-        let count = 0, sun = false, localRegistered = 0, localCulled = 0, localOverflow = 0;
+        let count = 0, sun = false, atmosphereDirection, atmosphereColor, atmosphereIntensity, localRegistered = 0, localCulled = 0, localOverflow = 0;
         // The staging prefix mirrors the last successful upload, not a second retained light list.
         // Invalidate before mutating it: interrupted preparation must never suppress a retry.
         const uploaded=this.lightUploadedCount??0,previousLightBuffer=this.lightBuffer;
@@ -1063,7 +1066,8 @@ export class Renderer {
             if (light.type === 'directional') {
                 if (!sun) {
                     const direction = normalize(light.direction || [mat[8], mat[9], mat[10]]);
-                    f.set([...direction, bake?.omitSun?0:intensity*(weather?.sunScale??1)], 44);
+                    atmosphereDirection=direction;atmosphereColor=color;atmosphereIntensity=intensity*(weather?.sunScale??1);
+                    f.set([...direction, bake?.omitSun?0:atmosphereIntensity], 44);
                     f.set([...color, 0], 48);
                     this.cameraU[58] = bake?.omitShadow?0:this.shadows.register(light, [mat[12],mat[13],mat[14]], direction,bake?.mask?this.directBake:null);
                     this.volumetricSun=light.volumetric&&intensity>0&&!bake?.omitSun?Math.max(0,Math.min(16,light.volumetricIntensity??1)):0;
@@ -1107,11 +1111,14 @@ export class Renderer {
         this.stats.localLightsOverflow = localOverflow;
         this.stats.localLightCapacity = this.lightData.length/16;
         this.cameraU[59] = Number(this.sampleThisFrame);
+        if(this.environment.atmosphereSettings?.enabled)this.environment.syncAtmosphereSun(atmosphereDirection,atmosphereColor,atmosphereIntensity,performance.now());
+        // Weather remains the explicit scene override; do not combine two fogs.
+        this.atmosphereMedium=weather?null:this.environment.atmosphereMedium;
         const sky=this.environment.skyVisible,far=c.far??1000;
-        const fogSettings=weather?{enabled:weather.fogDensity>0,mode:'global',density:weather.fogDensity,color:weather.fogColor,intensity:1}:this.fog;
+        const fogSettings=weather?{enabled:weather.fogDensity>0,mode:'global',density:weather.fogDensity,color:weather.fogColor,intensity:1}:this.atmosphereMedium??this.fog;
         const fog=fogUniform(fogSettings,far,this.clearColor,sky);f.set(fog.color,60);f.set(fog.params,64);
         f.set([timing?.time??this.lastGameTime??0,timing?.deltaTime??0,timing?.unscaledTime??this.lastUnscaledTime??0,timing?.unscaledDeltaTime??0],68);
-        const amount=fog.params[0]===2?0:fogAmount(far,far,fog.color,fog.params);
+        const amount=(fog.params[0]===2||fog.params[0]===4)?0:fogAmount(far,far,fog.color,fog.params);
         this.fogClear=this.clearColor.map((v,i)=>i<3?v+(fog.color[i]-v)*amount:v);
         this.stats.fogMode=fog.params[0]?(fogSettings.mode??'global'):'off';
         const wind=this.environment.wind;
@@ -1222,12 +1229,9 @@ export class Renderer {
         pass.setBindGroup(0,this.skyGroup);
         pass.draw(3);
     }
-    opaque(encoder) {
-        const pass = encoder.beginRenderPass({
-            label: 'HDR opaque',
-            colorAttachments: [{ view: this.hdrView, clearValue: this.fogClear??this.clearColor, loadOp: 'clear', storeOp: 'store' }],
-            depthStencilAttachment: { view: this.depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: this.postprocessing.depthNeeded||this.gizmos?.enabled?'store':'discard' }
-        });
+    // One command path for direct rendering and native render bundles. A bundle
+    // captures references, not instance data: indirect counts remain GPU-owned.
+    encodeOpaque(pass) {
         pass.setPipeline(this.pipeline);
         pass.setBindGroup(2, this.shadows.group);
         pass.setBindGroup(3, this.clusters.renderGroup);
@@ -1243,6 +1247,44 @@ export class Renderer {
             if(!this.lod.draw(pass,b,base,next))this.drawBatch(pass,b);
             else currentPipeline=null;
         }
+    }
+    drawOpaque(pass) {
+        const batches=this.opaqueBatches;
+        this.stats.opaqueBundleUsed=false;
+        this.stats.opaqueBundleRebuilt=false;
+        // LOD, custom pipelines and wind can change command topology. Leave them
+        // on the existing path. Opt-in until matched native measurements exist.
+        if(this.opaqueBundles!==true||!batches.length||!this.device.createRenderBundleEncoder||!pass.executeBundles||
+           batches.some(b=>b.lod||b.wind||b.material.customPipeline||b.mesh.skinAsset||b.lightmapped)){
+            this.opaqueBundle=null;
+            this.encodeOpaque(pass);
+            return;
+        }
+        let cache=this.opaqueBundle;
+        const matches=cache&&cache.shadow===this.shadows.group&&cache.cluster===this.clusters.renderGroup&&
+            cache.pipeline===this.pipeline&&cache.entries.length===batches.length&&batches.every((b,i)=>{
+                const e=cache.entries[i];
+                return e.batch===b&&e.mesh===b.mesh&&e.vertex===b.mesh.vertex&&e.index===b.mesh.index&&e.indexFormat===b.mesh.indexFormat&&e.vertexStride===b.mesh.vertexStride&&
+                    e.args===b.args&&e.group===b.renderGroup&&e.material===b.material.group;
+            });
+        if(!matches){
+            const encoder=this.device.createRenderBundleEncoder({label:'Opaque indirect commands',colorFormats:['rgba16float'],depthStencilFormat:'depth32float'});
+            this.encodeOpaque(encoder);
+            cache=this.opaqueBundle={bundle:encoder.finish(),shadow:this.shadows.group,cluster:this.clusters.renderGroup,pipeline:this.pipeline,
+                entries:batches.map(b=>({batch:b,mesh:b.mesh,vertex:b.mesh.vertex,index:b.mesh.index,indexFormat:b.mesh.indexFormat,vertexStride:b.mesh.vertexStride,args:b.args,group:b.renderGroup,material:b.material.group}))};
+            this.stats.opaqueBundleRebuilt=true;
+        }
+        pass.executeBundles([cache.bundle]);
+        this.stats.opaqueBundleUsed=true;
+    }
+    opaque(encoder) {
+        const pass = encoder.beginRenderPass({
+            label: 'HDR opaque',
+            colorAttachments: [{ view: this.hdrView, clearValue: this.fogClear??this.clearColor, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: { view: this.depthView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: this.postprocessing.depthNeeded||this.gizmos?.enabled?'store':'discard' }
+        });
+        this.drawOpaque(pass);
+        let currentPipeline;
         this.drawSky(pass);
         if(this.transparentBatches.length){
             pass.setPipeline(this.blendPipeline);pass.setBindGroup(2,this.shadows.group);pass.setBindGroup(3,this.clusters.renderGroup);
@@ -1267,6 +1309,7 @@ export class Renderer {
             }
             else for(const b of sortTransparent(this.transparentBatches,this.view)){bind(b);this.drawBatch(pass,b);}
         }
+        this.splats?.draw(pass);
         this.particles.draw(pass);
         pass.end();
     }
@@ -1287,7 +1330,7 @@ export class Renderer {
         cpu?.mark();
         const lighting=this.updateCamera(camera,timing,false);
         cpu?.mark();
-        this.particles.prepare(gameTime);
+        this.particles.prepare(gameTime);this.splats?.prepare(gameTime);
         cpu?.mark();
         // Current-frame light selection and camera frusta are available before deformation.
         const regrouped=this.skinning.resolveShared(camera,this.skinning.cullingEnabled&&this.culling?{main:this.cameraF.subarray(20,44),shadows:this.shadows.pending}:null);
@@ -1348,8 +1391,8 @@ export class Renderer {
             lodCachedBatches:this.lod.cachedBatches,
             cpuSubmitMs: performance.now() - begin,
             transparentBatches:this.transparentBatches.length,
-            drawCalls: this.particles.stats.particleDraws + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.skyVisible) + this.shadows.drawCalls + this.occlusion.drawCalls,
-            dispatches: this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches,
+            drawCalls: (this.splats?.stats.splatDraws??0) + this.particles.stats.particleDraws + (this.particles.stats.volumeDraws??0) + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.skyVisible) + this.shadows.drawCalls + this.occlusion.drawCalls,
+            dispatches: (this.splats?.stats.splatDispatches??0) + this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches,
             renderWidth: this.width,
             renderHeight: this.height,
             allocatedBytes: this.resources.bytes,
@@ -1366,7 +1409,7 @@ export class Renderer {
             ...this.impostors.stats(),
             ...this.postprocessing.stats(),
             ...this.skinning.stats,
-            ...this.particles.stats
+            ...this.particles.stats, ...this.splats?.stats
         });
         if(autoSample){
             this.geometrySampleTime=begin;
@@ -1459,12 +1502,12 @@ export class Renderer {
     async captureGeometryNow(camera,options) { this.captureGeometry=true;this.render(camera);return this.measureGeometry(options); }
     async measureVisible() { return (await this.measureGeometry()).visibleInstances; }
     dispose() {
-        this.disposed=true;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close(Error('Renderer disposed'),true);this.assetJobs?.close();
+        this.disposed=true;this.opaqueBundle=null;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close(Error('Renderer disposed'),true);this.assetJobs?.close();
         this.occlusion?.release();
         this.impostors?.clear();
         this.profiler.dispose();this.cpuProfiler.configure(false);
         this.textureIdleSince=null;
-        this.particles.dispose();
+        this.particles.dispose();this.splats?.dispose();
         this.textureManager.dispose();
         this.environment?.useProcedural();
         this.resources.dispose();

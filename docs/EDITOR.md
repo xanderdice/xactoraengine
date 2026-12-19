@@ -1,4 +1,4 @@
-# Editor guide — 0.10.11
+# Editor guide — 0.10.37
 
 The editor is an application of the engine, never an alternative simulation or renderer. Create/open projects in the local server. Save and Play; exported scripts execute only with explicit trust, in the isolated game package. Do not run the file-management server as a public hosting service.
 
@@ -13,7 +13,7 @@ The header follows the workspace in HTML; CSS grid positions it in the top row a
 
 ## Workspace
 
-Hierarchy: multi-select, component/name/tag/GUID/script search, collapsible branches, context actions, parent changes and Actant count. The inspector contains transform, enabled state, persistent identity, tags, schema-backed components, script bindings and material links. Component headers expose enable/disable (mixed selection supported), copy, compatible paste and remove, even when collapsed. The Add component section appears before Transform; selecting a type does not commit until Add is pressed. Copy is single-selection; paste can target multiple compatible nodes. Multi-object TRS edits are atomic via the existing Worker command. More complex topology/component changes still use a validated scene reload. Viewport: right mouse + WASD, Q/E, move/rotate/scale gizmos, grid, icons, group transforms and undo/redo. Preferences stores theme, text scale, statistics visibility, grid/icons and snapping locally.
+Hierarchy: multi-select, component/name/tag/GUID/script search, collapsible branches, context actions, parent changes and Actant count. The primary Actant icon becomes FX when `particleSystem` or `volumeEffect` is present (including disabled components). Removing the last effect restores the original type icon; no extra marker is added. The inspector contains transform, enabled state, persistent identity, tags, schema-backed components, script bindings and material links. Component headers expose enable/disable (mixed selection supported), copy, compatible paste and remove, even when collapsed. The Add component section appears before Transform; selecting a type does not commit until Add is pressed. Copy is single-selection; paste can target multiple compatible nodes. Multi-object TRS edits are atomic via the existing Worker command. More complex topology/component changes still use a validated scene reload. Viewport: right mouse + WASD, Q/E, move/rotate/scale gizmos, grid, icons, group transforms and undo/redo. Preferences stores theme, text scale, statistics visibility, grid/icons and snapping locally.
 
 Assets: grid or detailed list, Ctrl/Shift selection, registered asset identity, declared reference report and validated move/rename. GLB packages and linked mesh/material descriptors are not moved by the generic command. References do not include arbitrary dynamically resolved script dependencies and must not be treated as proof that deletion is safe. Material editing uses the original `.mat` and common loader; texture preview is bounded and on demand. Model statistics describe source mesh primitives (not per-frame submitted triangle count). KTX2 metadata is a header inspection, not proof of successful GPU upload. Audio uses a same-origin signed media URL and native browser controls; no additional game audio simulation. Leaving an inspector stops the audio and aborts pending property reads.
 
@@ -21,7 +21,7 @@ Project: general metadata, description, start scene and runtime settings. Scene 
 
 ## Additional tools in 0.10.4
 
-The workspace restores script editing commands, visual and graphics preferences, camera navigation settings, hierarchy branch lock/hide and sibling ordering. Locks and visibility filters are local to the current authoring scene and do not modify exported content. Hide filters geometry, not simulation or lighting. Project settings include HUD and touch layout authoring, and prefab updates preserve the registered prefab GUID. Clip selection on an authored native GLB root uses the validated scene reload. The source node hierarchy is read-only and limited to 1000 displayed entries.
+The workspace restores script editing commands, visual preferences, camera navigation settings, hierarchy branch lock/hide and sibling ordering. Locks and visibility filters are local to the current authoring scene and do not modify exported content. Hide filters geometry, not simulation or lighting. Project settings include HUD and touch layout authoring, and prefab updates preserve the registered prefab GUID. Clip selection on an authored native GLB root uses the validated scene reload. The source node hierarchy is read-only and limited to 1000 displayed entries.
 
 Model, material and KTX2 inspectors offer an explicit still capture. It creates and disposes a temporary instance of the same engine, pauses/resumes the active session as necessary, and retains only a small 2D canvas. This is not an interactive viewport or raw texture decoder. The active scene remains resident during capture: peak memory can increase, so user confirmation is required. Large streamed or animated model framing is not guaranteed. Native material capture passed in the operator 0.10.4 report. Model and KTX2 capture coverage and peak-memory measurements are still limited.
 
@@ -30,7 +30,7 @@ Device loss offers a save/reload or JSON recovery path. Play Stop closes the tab
 ## Additional tools in 0.10.5
 
 - Hierarchy: Shift range uses the currently visible order; context creation, fold/unfold branch and branch clipboard. Model/prefab drops use the existing scene recipe loader and target a selected parent or the drop row. Locked and native generated nodes are not mutated directly.
-- Viewport: local/global space, group pivot, snap, F to frame selection, reset, authored camera preview. Preview switches the active camera in a detached scene recipe and disables controllers, so it is a static camera view rather than a gameplay simulation. Fixed viewport resolution is an editor setting. The floating stats panel and explicit profiler use existing CPU/GPU samples and inventory; no duplicate render timer. Timestamp samples require adapter support and are enabled while stats are visible; detailed CPU capture is opt-in and bounded.
+- Viewport: local/global space, group pivot, snap, F to frame selection, reset, authored camera preview. Preview switches the active camera in a detached scene recipe and disables controllers, so it is a static camera view rather than a gameplay simulation. Fixed output resolution is a project setting shared with Play and export. The floating stats panel and explicit profiler use existing CPU/GPU samples and inventory; no duplicate render timer. Timestamp samples require adapter support and are enabled while stats are visible; detailed CPU capture is opt-in and bounded.
 - Scenes: project tree, file properties, double-click open, import JSON v2 with undo. In the script workspace, authored scene/prefab text is validated through a temporary session load on the active engine, then the original scene is restored before the existing optimistic-hash disk save. Active scene saves reload the validated disk document. The workspace must be paused. This does not retain a second World; complex edits can reload resources. Generated descriptors are editable copies only.
 - Assets: create form, import batches with per-file outcomes, drop from filesystem, raster pan/zoom, GLB animation/skeleton/morph descriptors. Existing GLB or texture names trigger explicit replacement confirmation, preserving their registered identity. GLB layout validation and candidate material capture use the common loader, with no writes to candidate texture derivatives. Disk replacement is done by the existing service, then the editor reloads from disk. A reload failure is reported as committed, not a successful live replacement; reopen the project to recover. Large candidates may be refused by resource limits.
 
@@ -77,7 +77,7 @@ Scale audit: the DOM fixture uses random-access synthetic providers with up to 1
 
 ## 0.10.16 — Preferences layout
 
-The full-editor dialog has four categories: Interface, Tools, Graphics and performance, and Camera. Only the selected category is rendered; each property occupies a separate labeled row. Category navigation and the property pane scroll vertically and independently when necessary. Close and Reset remain in the fixed footer. Category changes do not save or reload the scene; existing preference commits, validation, camera reloads when required, and local storage are unchanged. Reset affects all preferences, not just the current category.
+The original four-category preferences dialog was reduced to Interface, Tools and Camera in 0.10.33. Only the selected category is rendered; each property occupies a separate labeled row. Category navigation and the property pane scroll vertically and independently when necessary. Close and Reset remain in the fixed footer. Category changes do not save or reload the scene; existing preference commits, validation, camera reloads when required, and local storage are unchanged. Reset affects all preferences, not just the current category.
 
 ## 0.10.17 — Shared engine namespace
 
@@ -93,4 +93,53 @@ When a viewport returns to visibility, wait for the active Worker transition bef
 
 ### Project quality and scene AA (0.10.23)
 
-Select the project and open `quality`: `resolutionScale` caps internal width and height without changing canvas output. 0.70710678 is approximately half the pixels; 0.5 is one quarter. The viewport may apply a lower local ceiling; adaptive quality may lower it further. Scene scale from 0.10.21 is accepted for compatibility but no longer applied; set the desired value in project Quality. Select a scene to open its inspector directly (an inactive scene is loaded on selection). Scene file metadata is the first section, followed by `rendering`; there is no separate scene-name heading. Scene JSON editing is no longer offered as an inspector action. `aa.enabled` and `aa.mode` configure spatial or camera-only temporal AA; use game camera preview without gizmos to see temporal AA when eligible. The viewport statistics show performance metrics only; render dimensions and AA remain available to the native lab. With temporal AA active, reduced resolution reconstructs on the output grid; otherwise spatial scaling remains active. The GPU budget and unsupported content can trigger spatial fallback. No new editor controls.
+Select the project and open `quality`: `resolutionScale` caps internal width and height without changing canvas output. 0.70710678 is approximately half the pixels; 0.5 is one quarter. Adaptive quality may lower it further; the viewport no longer has a separate local ceiling. Scene scale from 0.10.21 is accepted for compatibility but no longer applied; set the desired value in project Quality. Select a scene to open its inspector directly (an inactive scene is loaded on selection). Scene file metadata is the first section, followed by `rendering`; there is no separate scene-name heading. Scene JSON editing is no longer offered as an inspector action. `aa.enabled` and `aa.mode` configure spatial or camera-only temporal AA; use game camera preview without gizmos to see temporal AA when eligible. The viewport statistics show performance metrics only; render dimensions and AA remain available to the native lab. With temporal AA active, reduced resolution reconstructs on the output grid; otherwise spatial scaling remains active. The GPU budget and unsupported content can trigger spatial fallback. No new editor controls.
+
+## Current graphics features and controls (0.10.35)
+
+| Feature | Authoring location or behavior |
+| --- | --- |
+| Output resolution, FPS ceiling, internal scale and adaptive flags | Project → runtime / quality; shared package schema. |
+| Viewport profile, scale and adaptive caps | Same Project → runtime / quality settings as Play; live updates without reloading. |
+| Spatial or temporal AA | Scene → rendering → aa; enable AA, choose `mode`, use camera view without incompatible helpers. Output history or internal history is selected by budget. |
+| Daylight atmosphere | Scene → environment → atmosphere; choose linked or manual sun, visual and processing presets, and optional haze. See the current guide below. |
+| GI and volume | Scene → environment → globalIllumination / volumetricLighting; manual preset fields when applicable. |
+| Compact AO and resource admission | Automatic implementation details, not new user controls. |
+| Render bundles and visibility caching | Existing engine behavior; bundles stay opt-in through the low-level renderer, not a persisted project preference. |
+
+Performance Diagnostics now adds a read-only graphics sample: actual temporal activity, history use/size, fallback and bytes; bundle use/rebuild; visibility dispatch and cache counts; AO mode, GI/volume activity and effective sample/step caps; adaptive source and effective scale. The downloadable diagnostic report includes these fields. Missing values remain unavailable, not guessed zero. This section reuses the existing renderer and quality reports; it creates no extra GPU pass and does not change the compact viewport statistics. The recent atmosphere, temporal and internal-scale help is available in English and Spanish through the existing translation catalog. Older untranslated UI text remains outside this change.
+
+## 0.10.33 — Shared project presentation
+
+The project is the only authority for the global profile, output resolution, FPS ceiling, internal resolution scale, adaptive quality and its flags/floor. The initial authoring session uses the project settings through the common package loader. Live edits save validated project settings and apply the shared presentation contract to the active engine; only the CSS aspect ratio is editor-specific. Preferences no longer has graphics controls; legacy local quality keys are ignored and removed on the next preferences save, not copied into the project. The demo uses engine defaults. Physics/script timing is still configured for Play on session creation, not a live graphics setting.
+
+Automatic output size can differ between the editor panel and game window. Adaptive quality responds to each session's own workload, and camera/gizmo eligibility, disabled authoring simulation and local hidden branches may affect the result. Use authored camera preview without helpers for the closest static preview; Play is still needed to validate gameplay. An already open Play tab is a separate package snapshot; launch a new Play session to use subsequently saved project settings.
+
+## 0.10.34 — Sky and direct light
+
+Scene → environment → atmosphere sits alongside background and lighting. It affects only procedural sky and procedural IBL consumers, not independent HDR/LDR or video sources. The inspector indicates whether a procedural consumer is selected. The first active Actant with `light.type = directional` provides direct sunlight and optional shadows. An authored `direction` points along the rays and overrides the Actant orientation; for a coherent sun, point it opposite the sky sun direction. For example, `sunElevation = 45`, `sunAzimuth = 0` corresponds to a light `direction` of approximately `[0, -0.7071, -0.7071]`. Neither modifies the other. Both inspectors explain the distinction in English and Spanish.
+
+## 0.10.35 — Linked atmosphere and independent presets
+
+Use a procedural background and procedural IBL for a fully coordinated outdoor scene. Enable atmosphere and select `sunSource = directional` to follow the first active directional light. Its `direction` points along the rays (opposite the visible sun). For independent art direction choose `manual`. If no light is active, stored manual angles provide the fallback. Only procedural environment sources follow the sun; independent images and video do not.
+
+- `qualityPreset` controls the cost of the existing bake (global/auto/performance/balanced/realistic/manual); `visualPreset` chooses normal/cinematic/manual separately. Manual fields are displayed only when their respective preset is manual.
+- Haze uses the existing fog and shares density/anisotropy with the existing volume. The editor hides inactive independent fog and volume medium controls while atmosphere owns them. Weather overrides haze. Turn haze off to restore those controls.
+- Enable `volumetricLighting` in the scene and `volumetric` on the desired light for light shafts. Volume quality still follows its own existing processing profile.
+- Older authored atmospheres keep their independent sun and original optical settings. Select `directional`, `normal` or `cinematic`, and enable haze to adopt the new behavior. Daylight sky/IBL rebakes are capped in frequency, not per frame.
+
+See [manual](../src/manual.md#linked-daylight-atmosphere) for exact settings and limitations.
+
+## VFX authoring (0.10.38 candidate)
+
+Select an Actant and add `particleSystem` or `volumeEffect` in the existing component list. Both can coexist. Select `preset`; inherited fields are shown inline, and clearing an override restores the preset. Component-only effect edits use the paused authoritative Worker transaction without reloading the scene; other structural edits retain their existing path. Enable, copy, paste, remove and save use the normal component workflow. Legacy scene and prefab `vfx` records migrate to `particleSystem` on load.
+
+Open the **Effects** workspace with a scene loaded. Choose from 15 particle and 13 volume presets, adjust the shared fields, and use Play, Pause, Restart and Apply to Actant. Right drag to orbit and use the wheel to zoom while Play is active. Restart resets the preview phase and camera. The preview is a built-in isolated scene using the same engine and a temporary Worker; the main viewport is paused but its resources remain resident. Closing the workspace disposes its preview and restores the scene. Apply writes the selected component to the selected Actant using the normal document workflow. Preview settings are not a separate project asset. Curves, ribbons, burst events, flipbooks, six-way lighting and soft intersections remain future work.
+
+## Coordinate controls (0.10.39)
+
+The shared field controls label spatial vectors X/Y/Z/W using red/green/blue/neutral, and color vectors R/G/B/A. The scene inspector, Actant components, cursor and HUD use the same axis conventions. Multi-selection and inherited values retain their existing commit semantics.
+
+### Gaussian splat assets (experimental)
+
+Import a compatible `.ply`, `.xgs` or bundled `.sog` v2/v3 file, then double-click it or drag it to the hierarchy. Alternatively add `gaussianSplat` to an Actant and select its asset. Change LOD, relighting, shadow and wind settings in the inspector. Changes may reload the scene. See [format and limits](GAUSSIAN_SPLAT.md).

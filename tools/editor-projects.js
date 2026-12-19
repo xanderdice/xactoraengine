@@ -1,3 +1,6 @@
+import {openSOGArchive} from '../src/assets/gaussian-sog.js';
+import {isGaussianSplatAsset,isStreamedSplatAsset,gaussianPLYHeader,gaussianStreamHeader,gaussianStreamIndex} from '../src/assets/gaussian-splat.js';
+import {splatDocuments} from '../src/core/scene-references.js';
 import {serveFile,mediaType} from './media-stream.js';
 import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from '../src/assets/environment-document.js';
 import {pipeline} from 'node:stream/promises';
@@ -30,7 +33,6 @@ import { parseKTX2, textureCacheRangeLimit, textureFormat } from '../src/gpu/tex
 import { readTextureRange } from './texture-cache-range.js';
 import {bc7KTX2Header} from '../src/gpu/bc7.js';
 import { decodeGLBLightmapPackage } from '../src/assets/glb-lightmap-package.js';
-import { parseGLB } from '../src/assets/glb.js';
 import {parseGLBRanges} from '../src/assets/glb-data.js';
 import {CooperativeWork} from '../src/core/cooperative-work.js';
 import { planGLBPackage, validateGLBReimport } from './glb-package.js';
@@ -40,7 +42,7 @@ import { planGLBPackage, validateGLBReimport } from './glb-package.js';
 const assetPath=(folder,name)=>folder?folder+'/'+name:name;
 const textureCacheFolder='.xactora-textures';
 const cacheRecipe=/^bc7m6-v1-(?:srgb|linear)-[01]-[01]-[a-f0-9]{64}$/;
-const importable=/\.(glb|wglm|hdr|mp4|webm|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
+const importable=/\.(ply|xgs|sog|glb|wglm|hdr|mp4|webm|png|jpe?g|webp|gif|ktx2|mat|json|js|wgsl|txt|md|html?|css)$/i;
 // Both directions belong to this request only. Validate the manifest once.
 function records(manifest){
     const registry=new Map(),paths=new Map();
@@ -58,6 +60,11 @@ async function uploadedBytes(req,limit=ASSET_LIMIT){
     const bytes=Buffer.allocUnsafe(length);let offset=0;
     for await(const chunk of req){if(offset+chunk.length>length)throw Error('Invalid upload length');chunk.copy(bytes,offset);offset+=chunk.length;}
     if(offset!==length||!req.complete)throw Error('Incomplete asset upload');return bytes;
+}
+async function validateSplatSource(name,source){
+    if(isStreamedSplatAsset(name)){const header=await source.read(0,12),{length}=gaussianStreamHeader(header,source.size);gaussianStreamIndex(header,await source.read(12,12+length),source.size);}
+    else if(/\.sog$/i.test(name))await openSOGArchive(source);
+    else gaussianPLYHeader(await source.read(0,Math.min(65536,source.size)),source.size);
 }
 async function readBinaryAsset(file,maxBytes){
     const limit=maxBytes??ASSET_LIMIT;if(!Number.isSafeInteger(limit)||limit<0||limit>ASSET_LIMIT)throw Error('Invalid asset read limit');
@@ -122,7 +129,7 @@ function projectTextMode(p,path){
     if(subassetType(path)||isEnvironmentCubeAsset(path))return 'copy';
     return 'text';
 }
-function assetIcon(name){return (isEnvironmentCubeAsset(name)||/\.hdr$/i.test(name)?'image':isPrefabAsset(name)?'group':subassetType(name))??(/\.(glb|gltf)$/i.test(name)?'mesh':/\.(js|wgsl)$/i.test(name)?'code':/\.(png|jpe?g|webp|gif|ktx2)$/i.test(name)?'image':'file');}
+function assetIcon(name){return (isEnvironmentCubeAsset(name)||/\.hdr$/i.test(name)?'image':isPrefabAsset(name)?'group':subassetType(name))??((/\.(glb|gltf)$/i.test(name)||isGaussianSplatAsset(name))?'mesh':/\.(js|wgsl)$/i.test(name)?'code':/\.(png|jpe?g|webp|gif|ktx2)$/i.test(name)?'image':'file');}
 
 // Syntax only: use the same Node parser as npm run check, without importing
 // the submitted module. Source is stdin, never a shell argument or a file path.
@@ -197,8 +204,8 @@ export class EditorProjects {
         const [project,id]=JSON.parse(Buffer.from(m[1],'base64url').toString());
         if(!this.opened.has(project))throw Error('Project not open');const p=await this.project(project);
         if(p.root!==project)throw Error('Project path changed');const path=registeredPath(p.registry,id);
-        if(!isEnvironmentVideoAsset(path)&&!isAudioAsset(path)&&!/\.glb$/i.test(path))throw Error('Expected seekable asset');
-        await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isAudioAsset(path)?({'wav':'audio/wav','mp3':'audio/mpeg','ogg':'audio/ogg','m4a':'audio/mp4','flac':'audio/flac','aac':'audio/aac'}[extname(path).slice(1).toLowerCase()]):isEnvironmentVideoAsset(path)?mediaType(path):'model/gltf-binary'});
+        if(!isEnvironmentVideoAsset(path)&&!isAudioAsset(path)&&!/\.glb$/i.test(path)&&!isGaussianSplatAsset(path))throw Error('Expected seekable asset');
+        await serveFile(req,res,await inside(p.assets,path,false),{'Content-Type':isAudioAsset(path)?({'wav':'audio/wav','mp3':'audio/mpeg','ogg':'audio/ogg','m4a':'audio/mp4','flac':'audio/flac','aac':'audio/aac'}[extname(path).slice(1).toLowerCase()]):isEnvironmentVideoAsset(path)?mediaType(path):isGaussianSplatAsset(path)?'application/octet-stream':'model/gltf-binary'});
     }
     constructor(base=null,protectedRoot=null){this.base=base;this.protectedRoot=protectedRoot;this.opened=new Set();this.queue=Promise.resolve();}
     run(op,data={},upload=null,signal){const result=this.queue.then(()=>this.execute(op,data,upload,signal));this.queue=result.catch(()=>{});return result;}
@@ -269,6 +276,7 @@ export class EditorProjects {
         const background=document.settings?.environment?.background,hdr=background?.asset;if(hdr){const path=registeredPath(registry,hdr);if(!isEnvironmentAsset(path))throw Error('Expected HDR, image or video environment asset');if(background.type!=='solid'&&(background.type==='video')!==isEnvironmentVideoAsset(path))throw Error('Environment source type mismatch');}
         const ibl=document.settings?.environment?.lighting?.asset;if(ibl){const path=registeredPath(registry,ibl);if(!isEnvironmentAsset(path)||isEnvironmentVideoAsset(path))throw Error('Independent IBL requires a static environment asset');}
         for(const script of scriptDocuments(document))for(const binding of scriptBindings(script))if(!/\.js$/i.test(registeredPath(registry,binding.asset)))throw Error('Expected a script asset');
+        for(const splat of splatDocuments(document))if(splat?.asset&&!isGaussianSplatAsset(registeredPath(registry,splat.asset)))throw Error('Expected Gaussian splat asset');
         for(const source of audioDocuments(document))if(source?.clip&&!isAudioAsset(registeredPath(registry,source.clip)))throw Error('Expected an audio asset');
         const bakes=new Map();
         for(const {model} of document.version===2?Object.values(document.entities):document.nodes)if(model?.asset){
@@ -754,8 +762,8 @@ export class EditorProjects {
             if(!Array.isArray(data.ids)||data.ids.length>64||!data.ids.every(assetIdValid))throw Error('Invalid asset path selection');
             return [...new Set(data.ids)].map(id=>({id,path:registeredPath(registry,id)}));
         }
-        if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'||op==='hdrAssets'){
-            const matches=op==='hdrAssets'?isEnvironmentAsset:op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
+        if(op==='modelAssets'||op==='materialAssets'||op==='audioAssets'||op==='scriptAssets'||op==='prefabAssets'||op==='hdrAssets'||op==='splatAssets'){
+            const matches=op==='splatAssets'?isGaussianSplatAsset:op==='hdrAssets'?isEnvironmentAsset:op==='modelAssets'?path=>/\.glb$/i.test(path):op==='audioAssets'?isAudioAsset:op==='scriptAssets'?path=>/\.js$/i.test(path):op==='prefabAssets'?isPrefabAsset:isMaterialAsset;
             const before=registry.size,items=[],queue=[''];let visited=0;
             for(const folder of queue){
                 const dir=await inside(p.assets,folder);
@@ -869,6 +877,7 @@ export class EditorProjects {
         if(op==='assetRead'||op==='materialSave'||op==='textureReplace'||op==='modelReimport'||op==='prefabSave'){
             const path=registeredPath(registry,data.id),file=await inside(p.assets,path,false);
             if(op==='assetRead'){
+                if(data.seekableSplat===true&&isGaussianSplatAsset(path)){const size=(await lstat(file)).size;if(size>ASSET_LIMIT)throw Error('Gaussian asset exceeds file limit');return {id:data.id,path,assetURL:this.mediaURL(p.root,data.id)};}
                 if(data.seekableGLB===true&&/\.glb$/i.test(path)){const size=(await lstat(file)).size;if(!Number.isSafeInteger(data.maxBytes)||data.maxBytes<1||size>Math.min(data.maxBytes,ASSET_LIMIT))throw Error('GLB exceeds asset file limit');return {id:data.id,path,assetURL:this.mediaURL(p.root,data.id)};}
                 if(data.streamHDR===true&&isEnvironmentVideoAsset(path))return {id:data.id,path,videoURL:this.mediaURL(p.root,data.id)};
                 if(data.binary&&data.streamHDR===true&&/\.hdr$/i.test(path)){
@@ -995,14 +1004,16 @@ export class EditorProjects {
                 if(data.replace===true&&textureMime(name)){const result=await this.execute('textureReplace',{...data,id:paths.get(path)},upload,signal);return {...result,name,reimported:true};}
                 throw Error('EEXIST: asset path already registered');
             }
-            if(upload&&isEnvironmentVideoAsset(name)){
-                const length=Number(upload.headers['content-length']);if(!Number.isSafeInteger(length)||length<1||length>ASSET_LIMIT)throw Error('Invalid video upload length');
+            if(upload&&(isEnvironmentVideoAsset(name)||isGaussianSplatAsset(name))){
+                const length=Number(upload.headers['content-length']);if(!Number.isSafeInteger(length)||length<1||length>ASSET_LIMIT)throw Error('Invalid streamed asset upload length');
                 const handle=await open(file,'wx');let count=0;
-                try{try{for await(const chunk of upload){signal?.throwIfAborted();count+=chunk.length;if(count>length)throw Error('Invalid upload length');await handle.writeFile(chunk);}if(count!==length||!upload.complete)throw Error('Incomplete video upload');}finally{await handle.close();}
+                try{try{for await(const chunk of upload){signal?.throwIfAborted();count+=chunk.length;if(count>length)throw Error('Invalid upload length');await handle.writeFile(chunk);}if(count!==length||!upload.complete)throw Error('Incomplete streamed asset upload');}finally{await handle.close();}
+                    if(isGaussianSplatAsset(name)){const input=await open(file,'r');try{await validateSplatSource(name,{size:length,read:async(start,end)=>{const bytes=Buffer.alloc(end-start);let offset=0;while(offset<bytes.length){const {bytesRead}=await input.read(bytes,offset,bytes.length-offset,start+offset);if(!bytesRead)throw Error('Truncated splat upload');offset+=bytesRead;}return bytes;}});}finally{await input.close();}}
                     const id=register(path);await this.saveRegistry(p,registry);return {name,id};
                 }catch(error){await unlink(file);throw error;}
             }
             const bytes=upload?await uploadedBytes(upload):importedBytes(data.base64);
+            if(isGaussianSplatAsset(name))await validateSplatSource(name,{size:bytes.length,read:async(start,end)=>bytes.subarray(start,end)});
             if(/\.wglm$/i.test(name))await decodeGLBLightmapPackage(bytes);
             if(isPrefabAsset(name)){
                 if(bytes.length>JSON_LIMIT)throw Error('Prefab JSON exceeds 2 MiB');

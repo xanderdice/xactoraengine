@@ -1,6 +1,6 @@
 import {assetIdValid} from '../assets/asset-input.js';
 import {freezeSchema,fieldValid} from './settings-schema.js';
-import {backgroundFields,lightingFields,weatherFields,applyEnvironmentSettings} from '../renderer/environment.js';
+import {backgroundFields,lightingFields,weatherFields,atmosphereFields,readAtmosphere,applyEnvironmentSettings} from '../renderer/environment.js';
 import {fogFields} from '../renderer/fog.js';
 import {windFields} from '../renderer/wind.js';
 import {physicsFields} from '../physics/physics.js';
@@ -12,7 +12,7 @@ import {lightmappingFields} from '../renderer/material-policy.js';
 
 // Scene owns composition, persistence and cross-system invariants, not effect defaults.
 export const sceneSettingsSchema=freezeSchema({
-    environment:{background:backgroundFields,lighting:lightingFields,fog:fogFields,weather:weatherFields,wind:windFields},
+    environment:{background:backgroundFields,lighting:lightingFields,atmosphere:atmosphereFields,fog:fogFields,weather:weatherFields,wind:windFields},
     physics:physicsFields,
     rendering:renderingFields,
     shadows:shadowFields,
@@ -23,6 +23,10 @@ export const sceneSettingsSchema=freezeSchema({
 const plain=v=>v&&Object.getPrototypeOf(v)===Object.prototype;
 function read(schema,input,path){
     if(!plain(input)||Object.keys(input).some(k=>!Object.hasOwn(schema,k)))throw Error('Invalid scene settings '+path);
+    if(schema===atmosphereFields){
+        try{return readAtmosphere(input);}
+        catch(error){throw Error('Invalid scene setting '+path+': '+error.message);}
+    }
     const out={};
     for(const [key,d] of Object.entries(schema)){
         const value=input[key]??d.value,name=path+'.'+key;

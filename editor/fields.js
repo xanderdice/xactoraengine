@@ -6,6 +6,15 @@ export function labelControl(parent,label,control){
     const doc=parent.ownerDocument,wrap=doc.createElement('label'),name=doc.createElement('span');
     name.textContent=t(label);wrap.append(name,control);parent.append(wrap);return wrap;
 }
+// Visible and accessible component labels; coordinates and color channels share the palette.
+export function axisLabel(element,axis){
+    element.textContent=axis;element.dataset.axis=axis;return element;
+}
+export function axisControl(parent,input,property,axis){
+    const doc=parent.ownerDocument,wrap=doc.createElement('label'),name=axisLabel(doc.createElement('span'),axis);
+    wrap.className='axis-control';input.setAttribute('aria-label',property+' '+axis);
+    wrap.append(name,input);parent.append(wrap);return wrap;
+}
 export function selectControl(doc,items,value){
     const input=doc.createElement('select');
     for(const [id,name] of items){const option=doc.createElement('option');option.value=id;option.textContent=name;input.append(option);}

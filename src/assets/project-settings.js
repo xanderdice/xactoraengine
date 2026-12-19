@@ -46,6 +46,6 @@ export function applyPresentationQuality(engine,input,{refreshProfile=true}={}){
         adaptLOD:runtimeFieldValue(settings,'adaptLOD'),
         adaptPost:runtimeFieldValue(settings,'adaptPost'),
         minResolutionScale:runtimeFieldValue(settings,'minResolutionScale'),
-        lightStart:!refreshProfile&&(engine.quality.policy?.level??0)>=3
+        lightStart:(engine.quality.policy?.level??0)>=3
     });
 }

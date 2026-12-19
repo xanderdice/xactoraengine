@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {ResourcePolicy,resourcePlan,staticLODBytes,isConstrainedHardware,physicsWorkerPlan} from '../src/gpu/resource-policy.js';
+import {fitsTrackedBudget,ResourcePolicy,resourcePlan,staticLODBytes,isConstrainedHardware,physicsWorkerPlan} from '../src/gpu/resource-policy.js';
 import {Resources} from '../src/gpu/resources.js';
 import {Renderer} from '../src/renderer/renderer.js';
 import {xactoraengine} from '../src/engine.js';
@@ -33,4 +33,18 @@ test('one public profile configures existing managers; manual preserves advanced
     }
     assert.equal(physicsWorkerPlan({cores:6,memoryHint:4,availableBytes:4096,requiredBytes:1}).lanes,2);
     assert.equal(physicsWorkerPlan({cores:5,memoryHint:4,availableBytes:4096,requiredBytes:1}).lanes,1);
+ });
+
+ test('tracked budget admission uses one inclusive limit for allocations and LOD reservations',()=>{
+    const r=resources(),p=smallPolicy(r,100);
+    const b=r.buffer('existing',900,1);
+    const reservation=p.reserveLOD(60);
+    assert.equal(p.pendingLODBytes,60);
+    assert.equal(fitsTrackedBudget(r,p,40),true);
+    assert.equal(fitsTrackedBudget(r,p,41),false);
+    reservation.close();
+    assert.equal(fitsTrackedBudget(r,p,100),true);
+    assert.equal(fitsTrackedBudget(r,p,101),false);
+    assert.equal(fitsTrackedBudget(r,undefined,100000),true);
+    r.release(b);
  });

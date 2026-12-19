@@ -52,3 +52,33 @@ test('package and interactive presentation use the same validated quality settin
  assert.deepEqual(calls[0],['resolution',640,360]);assert.deepEqual(calls[1],['scale',.5]);assert.equal(calls[2][1].targetFPS,30);assert.equal(calls[2][1].adaptResolution,false);
  assert.throws(()=>applyPresentationQuality(engine,{resolutionScale:.2}),/Invalid game setting/);
 });
+
+test('supported but unresolved GPU samples cannot hide sustained presentation pressure',()=>{
+ const r=make(),q=new AdaptiveQuality(r);q.configure({enabled:true});
+ for(let i=0;i<200;i++){
+  const now=i*30;
+  if(i%20===0)r.profiler.sample={frame:r.renderSerial,timestamp:now,gpuMs:i%40===0?0:.065536};
+  q.render(null,{now,frameTimeMs:30,cpuGameMs:1,fps:60});
+ }
+ assert.ok(q.policy.level>0);assert.equal(q.report().source,'frame-fallback');
+});
+test('adaptive optical budgets lower GI, volume and temporal workload without rewriting authored settings',()=>{
+ const r=make(),q=new AdaptiveQuality(r),p=r.postprocessing;
+ Object.assign(p,{gi:{enabled:true,qualityPreset:'realistic',samples:16,resolutionDivisor:2},volume:{enabled:true,qualityPreset:'realistic',steps:32,resolutionDivisor:2,maxLocalLights:4},aa:{enabled:true,mode:'temporal',preset:'realistic',quality:'high'}});
+ const authored=structuredClone(p);q.configure({enabled:true});q.policy.level=4;
+ const expected={gi:{samples:4,resolutionDivisor:4},volume:{steps:8,resolutionDivisor:4,maxLocalLights:1},aa:{mode:'spatial'}};
+ assert.deepEqual(q.report().postCaps,expected);
+ r.render=()=>{assert.equal(p.gi.samples,4);assert.equal(p.volume.steps,8);assert.equal(p.aa.mode,'spatial');throw Error('render failure');};
+ assert.throws(()=>q.render(null,{now:0}),/render failure/);assert.deepEqual(p,authored);
+ p.gi.qualityPreset=p.volume.qualityPreset=p.aa.preset='manual';assert.equal(qualityPlan(r,4).postCaps,undefined);
+ assert.equal(qualityPlan(r,4,{adaptPost:false}).postCaps,undefined);
+});
+test('packaged quality preserves initial constrained-hardware light start',()=>{
+ const engine={renderer:{setCanvasResolution(){},setResolutionScale(){}},quality:{policy:{level:0},configure(v){this.last=v;}},setQuality(){this.quality.policy.level=3;},setFPS(){}};
+ applyPresentationQuality(engine,{quality:'auto'});assert.equal(engine.quality.last.lightStart,true);
+});
+test('frame fallback does not attribute slow Worker simulation to GPU pressure',()=>{
+ const r=make(),q=new AdaptiveQuality(r);q.configure({enabled:true});
+ for(let i=0;i<200;i++)q.render(null,{now:i*30,frameTimeMs:40,cpuGameMs:1,fps:60,timing:{fixedHz:60,workerStepP95Ms:14}});
+ assert.equal(q.policy.level,0);
+});

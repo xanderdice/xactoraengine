@@ -168,3 +168,13 @@ test('detached group manipulation leaves presentation mirrors unchanged until Wo
  const {g,actant,other}=groupFixture();const detached=[actant,other].map(a=>gestureTarget(Object.fromEntries(['position','rotation','scale'].map(k=>[k,Array.from(a.transform[k])])),a));
  const before=[actant,other].map(a=>a.transform.update().slice());g.setSelection(other,[actant,other],detached[1],detached);g.build();const {h,p}=beginHandle(g,h=>h.axisIndex===0);assert.ok(g.move(p[0]+h.dx*.5,p[1]+h.dy*.5));assert.ok(Math.abs(detached[0].transform.position[0]+1)>.1);near(detached[0].transform.position[0]+1,detached[1].transform.position[0]-1);assert.deepEqual(actant.transform.update(),before[0]);assert.deepEqual(other.transform.update(),before[1]);g.cancel();near(detached[0].transform.position[0],-1);
 });
+
+
+test('selection bounds frame an offset Gaussian asset using its cached local bounds',()=>{
+ const {g,root,renderer}=fixture(),splat=root.world.createActant('Capture');root.addChild(splat);splat.transform.setPosition(3,0,5).setScale(2,1,1);splat.addComponent('gaussianSplat',{asset:'capture'});
+ renderer.splats={assets:new Map([['capture',{bounds:{low:[10,-2,1],high:[14,2,5]}}]])};
+ assert.deepEqual(g.selectionBounds([splat]),{low:[23,-2,6],high:[31,2,10]});
+ splat.getComponent('gaussianSplat').sourceAxes='3dgs';
+ assert.deepEqual(g.selectionBounds([splat]),{low:[-25,-2,6],high:[-17,2,10]});
+ assert.deepEqual(g.selectionBounds([splat],{framing:true}),{low:[-25,-2,6],high:[-17,2,10]});
+});

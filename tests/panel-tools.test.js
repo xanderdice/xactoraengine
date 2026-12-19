@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {hierarchyItems,hierarchyMatches,formatBytes,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/panel-tools.js';
+import {hierarchyItems,setHierarchyLabel,hierarchyMatches,formatBytes,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/panel-tools.js';
 import {newDocument,nodeDocument,insertNode} from '../editor/authoring.js';
 test('hierarchy search is accent-insensitive, combines tokens, and expands only matching ancestors',()=>{
  const doc=newDocument(),parent=insertNode(doc,nodeDocument('Parent',doc.root)),child=insertNode(doc,nodeDocument('Cámara azul',parent,{camera:{enabled:true} }));
@@ -20,4 +20,15 @@ test('subasset inspector validates source identity and describes source descript
 
 test('hierarchy search fields and smart mode can be toggled independently',()=>{
  const node=nodeDocument('Cámara azul',null,{});assert.equal(hierarchyMatches(node,'camara azul',['name']),true);assert.equal(hierarchyMatches(node,'camara azul',['name'],new Map(),false),false);assert.equal(hierarchyMatches(node,'cámara azul',['name'],new Map(),false),true);assert.equal(hierarchyMatches(node,'azul cámara',['name'],new Map(),false),false);assert.equal(hierarchyMatches(node,'cámara',[]),false);
+});
+
+test('hierarchy uses a single primary FX icon, even for disabled effects, and restores the ordinary type',()=>{
+ const button={dataset:{}};
+ const cases=[ [{},null,'group'],[{render:{}},null,'box'],[{camera:{}},null,'camera'],[{light:{}},null,'light'],[{},'model','mesh'],[{particleSystem:{enabled:false}},null,'fx'],[{volumeEffect:{enabled:true}},null,'fx'],[{render:{},particleSystem:{},volumeEffect:{}},'model','fx'] ];
+ for(const [components,model,icon] of cases){
+  setHierarchyLabel(button,{name:'Actor',components,model});
+  assert.equal(button.dataset.icon,icon);assert.equal(button.textContent,'Actor');
+  assert.equal(button.title,['particleSystem','volumeEffect'].filter(type=>Object.hasOwn(components,type)).join(' / '));
+ }
+ setHierarchyLabel(button,{name:'Actor',components:{render:{}}});assert.equal(button.dataset.icon,'box');assert.equal(button.title,'');
 });

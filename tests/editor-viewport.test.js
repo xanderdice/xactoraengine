@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {configureViewportLayout,geometryStatDisplay} from '../editor/visual-tools.js';
+import {configureViewportLayout,applyViewportQuality,geometryStatDisplay,graphicsDiagnostics} from '../editor/visual-tools.js';
 import {summarizeGeometry} from '../src/renderer/visibility-metrics.js';
 
 test('fixed viewport fits the same aspect as the renderer, including portrait and return to auto',()=>{
@@ -39,4 +39,22 @@ test('editor menu follows the isolated workspace in DOM without numerical stacki
     assert.match(css,/main\s*\{[^}]*isolation:isolate/);
     for(const selector of ['header','\\.dropdown'])assert.doesNotMatch(css.match(new RegExp('(?:^|\\n)'+selector+'\\s*\\{([^}]+)\\}'))[1],/z-index/);
     assert.doesNotMatch(main,/statVertices/);
+});
+
+ test('graphics diagnostics distinguish unavailable samples, inactive effects and limited history',()=>{
+    const absent=graphicsDiagnostics();assert.equal(absent.temporalActive,null);assert.equal(absent.temporalHistorySize,null);assert.equal(absent.opaqueBundleUsed,null);
+    const stats={temporalSupported:true,temporalActive:true,temporalHistoryUsed:true,temporalUpscaling:false,temporalResolutionLimited:true,temporalWidth:640,temporalHeight:360,temporalBytes:3686544,opaqueBundleUsed:false,visibilityDispatches:0,giBudgetDenied:false,volumeSteps:8};
+    const original=structuredClone(stats),report=graphicsDiagnostics(stats,{source:'gpu',effectiveScale:.5,postCaps:{gi:{samples:4}}});
+    assert.deepEqual(report.temporalHistorySize,[640,360]);assert.equal(report.temporalResolutionLimited,true);assert.equal(report.temporalUpscaling,false);assert.equal(report.opaqueBundleUsed,false);assert.equal(report.visibilityDispatches,0);assert.equal(report.giBudgetDenied,false);assert.equal(report.temporalBytes,3686544);assert.equal(report.effectiveScale,.5);assert.deepEqual(report.postCaps,{gi:{samples:4}});assert.deepEqual(stats,original);
+    assert.equal(graphicsDiagnostics({temporalActive:false,temporalWidth:0,temporalHeight:0}).temporalHistorySize,null);
+});
+
+test('viewport applies the entire project presentation contract without local overrides',async()=>{
+    const {applyPresentationQuality}=await import('../src/assets/project-settings.js');
+    const settings={quality:'balanced',fps:30,resolution:[720,1280],resolutionScale:.5,minResolutionScale:.25,adaptiveQuality:true,adaptResolution:false,adaptShadows:false,adaptLOD:false,adaptPost:false};
+    const calls=[],engine={setQuality:v=>calls.push(['quality',v]),setFPS:v=>calls.push(['fps',v]),renderer:{setCanvasResolution:(...v)=>calls.push(['resolution',v]),setResolutionScale:v=>calls.push(['scale',v])},quality:{configure:v=>calls.push(['adaptive',v])}};
+    const values=new Map(),host={dataset:{},style:{setProperty:(k,v)=>values.set(k,v),removeProperty:k=>values.delete(k)}};
+    applyPresentationQuality(engine,settings);const expected=calls.splice(0);
+    applyViewportQuality(engine,{parentElement:host},settings);assert.deepEqual(calls,expected);assert.equal(values.get('--aspect'),9/16);
+    calls.length=0;applyViewportQuality(engine,{parentElement:host},{...settings,resolution:null,fps:0,quality:'manual',adaptiveQuality:false});assert.deepEqual(calls[0],['quality','manual']);assert.deepEqual(calls[1],['fps',0]);assert.deepEqual(calls[2],['resolution',[null,null]]);assert.equal(Object.hasOwn(host.dataset,'aspect'),false);assert.equal(values.has('--aspect'),false);
 });

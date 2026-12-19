@@ -1,3 +1,4 @@
+import {splatFormat} from './gaussian-splat.js';
 import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from './environment-document.js';
 import {prepareEnvironmentHDRStream, prepareEnvironmentImages, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
 import { renderDocuments, referencedAssets } from '../core/scene-references.js';
@@ -165,7 +166,7 @@ export class ProjectResources {
         }
         const renderer=this.engine.renderer;
         const profileSize=renderer.device&&lighting?iblSize(lighting.qualityPreset??lightingFields.qualityPreset.value,renderer.resourcePolicy,lighting.cubeSize??lightingFields.cubeSize.value):IBL_SIZES.at(-1);
-        let file=await this.read(id,Infinity,signal,{streamHDR:true,seekableGLB:true});
+        let file=await this.read(id,Infinity,signal,{streamHDR:true,seekableGLB:true,seekableSplat:true});
         if(isEnvironmentVideoAsset(file.path)){
             if(!file.videoURL)throw Error('Expected seekable video URL, not asset bytes');
             const environment=await renderer.environment.prepareVideo(file.videoURL,{size:IBL_SIZES.at(-1),signal,dynamic:false});
@@ -183,6 +184,15 @@ export class ProjectResources {
             const item={kind:'environmentHDR',environment};this.assets.set(id,environment);this.loaded.set(id,item);return item;
         }
         signal?.throwIfAborted();
+        const format=splatFormat(file.path);
+        if(format){
+            const asset=await this.engine.loadSplat(file.assetURL??file.blob??assetBytes(file),{id,format,signal});
+            if(signal?.aborted){asset.destroy();signal.throwIfAborted();}
+            for(const warning of asset.warnings)console.warn(warning);
+            this.assets.set(id,asset);
+            this.loaded.set(id,asset);
+            return asset;
+        }
         if(isMaterialAsset(file.path)){
             const document=materialSnapshot(JSON.parse(new TextDecoder().decode(assetBytes(file)))),item=await this.buildMaterial(document,null,key=>this.read(key,Infinity,signal),signal);
             this.assets.set(id,item.material);this.loaded.set(id,item);return item;
@@ -258,6 +268,7 @@ export class ProjectResources {
         // Templates must be destroyed before materials they may borrow.
         for(const [id,item] of this.loaded){
             if(retained.has(id))continue;
+            if(item.kind==='gaussianSplat'){item.destroy();this.assets.delete(id);this.loaded.delete(id);continue;}
             if(item.kind==='environmentHDR'){if(item.environment.videoSource!==undefined)r.environment.closeVideo(item.environment);releaseEnvironmentIBL(item.environment);releaseEnvironmentSky(r,item.environment);this.assets.delete(id);this.loaded.delete(id);continue;}
             (item.kind==='model'?models:materials).push([id,item]);
         }

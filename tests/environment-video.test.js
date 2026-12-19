@@ -14,6 +14,15 @@ import {EditorProjects,editorRequest} from '../tools/editor-projects.js';
 import {captureBakeLighting,matchesBakeLighting} from '../src/renderer/mobility.js';
 const constantHDR=(rgb=[128,64,32])=>Buffer.concat([Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n'),Buffer.from(Array.from({length:8},()=>[...rgb,129]).flat())]);
 
+test('native environment video audit fixtures are present with their original containers',async()=>{
+ const webm=await readFile(new URL('../editor/audits/assets/environment-video.webm',import.meta.url));
+ const mp4=await readFile(new URL('../editor/audits/assets/environment-video.mp4',import.meta.url));
+ assert.equal(webm.readUInt32BE(0),0x1a45dfa3,'WebM EBML header');
+ assert.equal(mp4.toString('ascii',4,8),'ftyp','MP4 file type box');
+ assert.ok(mp4.includes(Buffer.from('avc1')),'H.264 sample entry');
+ assert.ok(mp4.includes(Buffer.from('mdat')),'MP4 media data');
+});
+
 test('video profile sizes, native decoder requirement and cancellation',async()=>{
  assert.deepEqual(videoOptions(),{size:32,updateHz:2,loop:true});
  assert.deepEqual([32,64,128].map(videoCubeBytes),[65520,262128,1048560]);

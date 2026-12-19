@@ -65,3 +65,7 @@ Operator confirmed .16 BUILD generates files, but the compiled editor did not st
 ## 0.10.18 — Local HTTP build launch
 
 Source ZIP releases exclude `build/`. `BUILD.bat` produces the two distribution files; `START.bat --build` generates them if missing. The generated HTML checks the file protocol before its single engine import and shows launch instructions instead of a blocked CORS request. Native HTTP delivery preserves the existing security policy. The full laboratory needs the generated files.
+
+## 0.10.32 — Documentation and editor feature visibility
+
+0.10.31 passed 17/17 native checks and 995/995 Windows product tests. The engine executable sources remain byte-identical. README and manual are in international English; obsolete manual anchors were replaced with current schemas and public exports. Editor graphics diagnostics reuse existing reports; no new runtime configuration or project migration. Preserve AGENTS.md and distribution exclusions. Validate the editor display with the native lab; no public license or npm publication authorized.

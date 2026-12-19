@@ -251,6 +251,7 @@ export class ShadowManager {
             const pass=encoder.beginRenderPass({label:'Shadow depth',colorAttachments:[],depthStencilAttachment:{view:v.depth,depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});
             let pipeline=null;
             for(const b of batches){const next=meshPipeline(r,b.material.alphaMode==='mask'?r.maskedShadowPipeline:r.shadowPipeline,b.mesh),group=b.shadow.groups.get(v);if(next!==pipeline){pass.setPipeline(next);pipeline=next;}if(b.material.alphaMode==='mask')pass.setBindGroup(1,b.material.shadowGroup);pass.setBindGroup(0,group.depth);pass.setVertexBuffer(0,b.mesh.vertex);pass.setIndexBuffer(b.mesh.index,b.mesh.indexFormat);if(group.direct){pass.drawIndexed(b.mesh.indexCount,1);this.directDraws++;}else pass.drawIndexedIndirect(b.shadow.args,0);this.drawCalls++;}
+            if(r.splats?.drawShadow(pass,v))this.drawCalls++;
             pass.end();
         }
     }

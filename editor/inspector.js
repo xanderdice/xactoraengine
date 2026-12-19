@@ -1,6 +1,6 @@
 import {engineAPI} from './engine-api.js';
-const {sceneComponentSchemas,sceneComponentOptions,validateSceneComponent,defaultFollowOffset,cameraControllerDefaults,physicsComponentError,scriptBindings,validateScriptBindings}=engineAPI;
-import {componentSection,labelControl,selectControl,inlineProperty,colorControl} from './fields.js';
+const {sceneComponentSchemas,sceneComponentOptions,validateSceneComponent,defaultFollowOffset,cameraControllerDefaults,physicsComponentError,scriptBindings,validateScriptBindings,vfxSettings,vfxDefaultPreset,volumeEffectSettings,volumeDefaultPreset,defaultSplatAxes,gaussianSplatSettings}=engineAPI;
+import {componentSection,labelControl,selectControl,inlineProperty,colorControl,axisControl,axisLabel} from './fields.js';
 import {t} from './i18n.js';
 
 // Presentation hints only; the engine's scene codec validates every resulting document.
@@ -24,17 +24,18 @@ const cameraFields={
 const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)?a.length===b.length&&a.every((v,i)=>v===b[i]):a===b;
 export function componentFields(type,components){
     const schema=sceneComponentSchemas[type];if(!schema||!components.length)return [];
+    const settings=type==='particleSystem'?components.map(c=>vfxSettings(c)):type==='volumeEffect'?components.map(c=>volumeEffectSettings(c)):type==='gaussianSplat'?components.map(c=>gaussianSplatSettings(c)):null;
     return Object.entries({enabled:'boolean',...schema}).filter(([key])=>key!=='bindings'&&!(type==='script'&&key==='asset')).map(([key,kind])=>{
-        const hint=key==='enabled'?true:suggestions[type]?.[key],authored=components.map(c=>c[key]),values=authored.map(v=>v??hint);
+        const hint=key==='enabled'?true:settings?settings[0][key]:suggestions[type]?.[key],authored=components.map(c=>c[key]),values=authored.map((v,i)=>v??(settings&&key!=='enabled'?settings[i][key]:hint));
         const dependent=type==='cameraController'&&Object.values(cameraFields).some(fields=>fields.includes(key));
         const disabled=dependent&&!components.every(c=>(cameraFields[c.mode??cameraControllerDefaults.mode]??[]).includes(key)&&(key!=='collisionRadius'||(c.collision??cameraControllerDefaults.collision)));
-        return {key,kind,hint,values,authored,disabled,options:sceneComponentOptions[type]?.[key],required:key==='enabled'||kind==='asset'||key==='type'&&['light','rigidbody'].includes(type)};
+        return {key,kind,hint,values,authored,disabled,options:sceneComponentOptions[type]?.[key],required:key==='enabled'||kind==='asset'||key==='type'&&['light','rigidbody'].includes(type)||['particleSystem','volumeEffect'].includes(type)&&key==='preset'};
     });
 }
 export function componentDefaults(type){
     if(!Object.hasOwn(sceneComponentSchemas,type))throw Error('Componente desconocido');
     const defaults=['audioSource','rigidbody','character','cameraController'].includes(type)?suggestions[type]:{};
-    return {enabled:true,...structuredClone(defaults),...({render:{mesh:'box',material:'matte'},light:{type:'point'},collider:{type:'box'},script:{bindings:[]}}[type]??{})};
+    return {enabled:true,...structuredClone(defaults),...({render:{mesh:'box',material:'matte'},particleSystem:{preset:vfxDefaultPreset},volumeEffect:{preset:volumeDefaultPreset},gaussianSplat:{asset:'',sourceAxes:defaultSplatAxes},light:{type:'point'},collider:{type:'box'},script:{bindings:[]}}[type]??{})};
 }
 // Edit authored records, not graphical mirrors. All changes are staged before
 // publication; the shared scene loader handles asset and cross-component validation.
@@ -49,6 +50,7 @@ export function patchComponents(doc,ids,type,key,value,axis=null){
         else if(axis!==null){const kind=sceneComponentSchemas[type][key],base=data[key]??field?.hint;if(!Number.isInteger(kind)||!Number.isInteger(axis)||axis<0||axis>=kind||!base||!Number.isFinite(value))throw Error('Vector inválido');next[key]=Array.from(base);next[key][axis]=value;}
         else if(key==='bindings'){next.bindings=validateScriptBindings(value);delete next.asset;}
         else next[key]=structuredClone(value);
+        if(type==='gaussianSplat'&&key==='asset'&&value&&value!==data.asset&&data.sourceAxes===undefined)next.sourceAxes=defaultSplatAxes;
         const checked=type==='render'?next:validateSceneComponent(type,next);
         if(['rigidbody','character','collider'].includes(type)){const get=key=>key===type?checked:doc.entities[id].components[key],error=physicsComponentError(get('rigidbody'),get('character'),get('collider'));if(error)throw Error(error);}
         return checked;
@@ -57,14 +59,14 @@ export function patchComponents(doc,ids,type,key,value,axis=null){
 }
 function button(parent,label,click){const b=parent.ownerDocument.createElement('button');b.type='button';b.textContent=label;b.onclick=click;parent.append(b);return b;}
 // Shared scalar/vector controls for transforms, metadata and schema fields.
-export function field(parent,label,value,onChange,options,{kind=Array.isArray(value)?value.length:typeof value,values=[value],hint,disabled=false,clear=null,unset=false,inherited=false}={}){
+export function field(parent,label,value,onChange,options,{kind=Array.isArray(value)?value.length:typeof value,values=[value],hint,disabled=false,clear=null,unset=false,inherited=false,axis=null}={}){
     const doc=parent.ownerDocument,controls=[],mixed=values.some(v=>!same(v,value));let input;
     const numeric=()=>{const f=doc.createElement('input');f.type='number';f.step='any';return f;};
     if(options){input=selectControl(doc,[...(mixed||value===undefined?[['','—']]:[]),...options.map(v=>[v,v])],mixed||value===undefined?'':value);if(mixed||value===undefined)input.options[0].disabled=true;input.onchange=()=>onChange(input.value);controls.push(input);}
     else if(typeof kind==='number'){
         input=doc.createElement('div');input.className='vector';input.style.gridTemplateColumns=`repeat(${kind},minmax(0,1fr))`;
         const base=value??hint;
-        for(let i=0;i<kind;i++){const f=numeric(),v=base?.[i];f.value=v!==undefined&&values.every(other=>other?.[i]===v)?v:'';f.placeholder='—';f.setAttribute('aria-label',label+' '+['X','Y','Z','W'][i]);input.append(f);controls.push(f);
+        for(let i=0;i<kind;i++){const f=numeric(),v=base?.[i];f.value=v!==undefined&&values.every(other=>other?.[i]===v)?v:'';f.placeholder='—';axisControl(input,f,label,(label==='color'?'RGBA':'XYZW')[i]??String(i+1));controls.push(f);
             f.onchange=()=>{if(!Number.isFinite(f.valueAsNumber))return;if(base&&values.length>1)onChange(f.valueAsNumber,i);else if(controls.slice(0,kind).every(x=>Number.isFinite(x.valueAsNumber)))onChange(controls.slice(0,kind).map(x=>x.valueAsNumber));};}
         if(label==='color'&&!mixed&&base){const picker=colorControl(doc,label,base,onChange),combined=doc.createElement('div');combined.className='color-vector';combined.append(picker,input);input=combined;controls.push(picker);}
     }else{
@@ -72,7 +74,7 @@ export function field(parent,label,value,onChange,options,{kind=Array.isArray(va
         if(kind==='boolean'){input.type='checkbox';input.checked=value===true;input.indeterminate=mixed||value===undefined;input.onchange=()=>onChange(input.checked);}
         else {input.value=mixed?'':value??'';input.placeholder=mixed?'Valores distintos':unset?'Heredado':'';input.onchange=()=>{if(kind!=='number'||Number.isFinite(input.valueAsNumber))onChange(kind==='number'?input.valueAsNumber:input.value);};}
     }
-    let row;if(typeof kind==='number'){row=doc.createElement('div');row.className='property-row vector-property';const name=doc.createElement('span');name.className='property-label';name.textContent=label;row.append(name,input);parent.append(row);}else row=labelControl(parent,label,input);inlineProperty(row,controls,{unset,disabled,reason:'Propiedad no disponible en el modo actual',clear,label,clearLabel:'Quitar valor fijado',unsetLabel:'Sin definir',inherited,inheritedLabel:'Valor sugerido, no fijado'});return row;
+    let row;if(typeof kind==='number'){row=doc.createElement('div');row.className='property-row vector-property';const name=doc.createElement('span');name.className='property-label';name.textContent=label;row.append(name,input);parent.append(row);}else {row=labelControl(parent,label,input);if(axis){axisLabel(row.firstElementChild,axis);input.setAttribute('aria-label',axis);}}inlineProperty(row,controls,{unset,disabled,reason:'Propiedad no disponible en el modo actual',clear,label,clearLabel:'Quitar valor fijado',unsetLabel:'Sin definir',inherited,inheritedLabel:'Valor sugerido, no fijado'});return row;
 }
 function scriptFields(parent,data,{commit,pick}){
     const bindings=scriptBindings(data),change=fn=>commit(next=>{const list=scriptBindings(next);fn(list);return validateScriptBindings(list);});
@@ -109,7 +111,7 @@ export function renderComponentAdd(parent,nodes,{add,paste,clipboardType}){
         const b=componentAction(body,'paste','Pegar componente',clipboardType,()=>paste(clipboardType));b.dataset.pasteComponent=clipboardType;
     }
 }
-export function renderComponents(parent,nodes,{edit,pick,remove,copy,paste,clipboardType,project,inspectMaterial}){
+export function renderComponents(parent,nodes,{edit,pick,remove,copy,paste,clipboardType,project,inspectMaterial,interior,flipZ}){
     const common=Object.keys(sceneComponentSchemas).filter(type=>nodes.every(n=>Object.hasOwn(n.components,type)));
     for(const type of common){
         const components=nodes.map(n=>n.components[type]),body=componentSection(parent,type,true);
@@ -120,17 +122,23 @@ export function renderComponents(parent,nodes,{edit,pick,remove,copy,paste,clipb
         componentAction(heading,'copy','Copiar componente',type,()=>copy(type,components[0]),nodes.length!==1||!copy).dataset.copyComponent=type;
         componentAction(heading,'paste','Pegar componente',type,()=>paste(type),!paste||clipboardType!==type).dataset.pasteComponent=type;
         componentAction(heading,'trash','Quitar componente',type,()=>remove(type),!remove).classList.add('danger','component-remove');
+        if(type==='gaussianSplat'&&nodes.length===1&&components[0].asset){
+            if(flipZ&&!nodes[0].matrix)button(body,t('Girar actante 180° en Z'),flipZ);
+            if(interior&&nodes[0].enabled&&components[0].enabled)button(body,t('Vista interior'),interior);
+        }
         for(const f of componentFields(type,components)){
             if(f.key==='enabled')continue;
             const {key,kind,values,authored,hint,options,disabled,required}=f,mixed=values.some(v=>!same(v,values[0]));
             const clear=required?null:()=>edit(type,key,undefined),state={kind,values,hint,disabled,clear,unset:values.every(v=>v===undefined),inherited:authored.every(v=>v===undefined)&&hint!==undefined};
-            const reference=kind==='actant'?'actant':kind==='asset'?key:type==='audioSource'&&key==='clip'?'audio':null;
+            const reference=type==='gaussianSplat'&&key==='asset'?'gaussianSplat':kind==='actant'?'actant':kind==='asset'?key:type==='audioSource'&&key==='clip'?'audio':null;
             if(reference&&(project||reference==='actant'||reference==='mesh'||reference==='material')){
                 const b=body.ownerDocument.createElement('button');b.type='button';b.textContent=mixed?'Valores distintos':values[0]||'Elegir…';b.onclick=()=>pick(reference,mixed?'':values[0],v=>edit(type,key,v));
                 inlineProperty(labelControl(body,key,b),[b],{...state,label:key,clearLabel:'Quitar referencia',unsetLabel:'Sin referencia'});
                 if(reference==='material'&&!mixed&&inspectMaterial&&values[0]?.startsWith('asset-')&&!values[0].includes(':'))button(body,'Inspeccionar material',()=>inspectMaterial(values[0]));
             }else field(body,key,values[0],(v,axis)=>edit(type,key,v,axis),options,state);
         }
+        if(type==='particleSystem'){const note=body.ownerDocument.createElement('p');note.className='readonly';note.textContent=t('Partículas procedurales: los valores del preset son heredados. Fijá un campo para personalizarlo.');body.append(note);}
+        if(type==='light'&&components.some(c=>c.type==='directional')){const note=body.ownerDocument.createElement('p');note.className='readonly';note.textContent=t('Luz directional: el motor usa la primera luz direccional activa como sol principal. Ilumina directamente los objetos y puede generar sombras según castShadows y la configuración de escena. direction indica hacia dónde viaja la luz y prevalece sobre la orientación del Actante cuando está definido. Si atmosphere.sunSource = directional, también controla el cielo y el IBL procedural vinculados.');body.append(note);}
         if(type==='script'&&nodes.length>1){const note=body.ownerDocument.createElement('p');note.textContent='Seleccioná un solo Actante para editar sus bindings.';body.append(note);}
         if(type==='script'&&project&&nodes.length===1)scriptFields(body,components[0],{pick,commit:fn=>edit(type,'bindings',fn)});
     }

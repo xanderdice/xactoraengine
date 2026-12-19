@@ -1,5 +1,189 @@
 # Changelog
 
+## 0.10.55 — Shared Gaussian asset loading
+
+- Add Engine.loadSOG and Engine.loadSplat. Project loading, exported games and direct callers share format dispatch, input limits, WebGPU registration, cancellation and release.
+- Reject duplicate, released and foreign handles. Recheck the live memory budget at registration and page completion. Ignore retired page requests and prevent unloading active scene assets.
+- Share color and quaternion packing between SOG and PLY. Resolve PLY accessors once per block and remove per-record temporary arrays from both decoders. Keep existing axis behavior and packed layouts.
+- Add API, ownership, concurrency, rollback, URL and quaternion regressions. Extend the native laboratory without adding another report. The 0.10.54 physical results predate these changes.
+
+## 0.10.54 — Native Gaussian source orientation
+
+- Apply 3DGS axes to the splat model only. New editor assignments use the corrected basis. Existing scenes without sourceAxes retain their authored appearance.
+- Use the same matrix for rendering, LOD, shadow views, selection and interior framing. Add an optional native cafe orientation comparison and automated transform, inspector and bounds regressions.
+
+## 0.10.53 — Gaussian interior authoring
+
+- Add explicit Z half-turn and interior viewport actions for a single assigned Gaussian splat. Preserve saved transforms on open and the standard exterior frame command. No changes to the renderer.
+- The 0.10.52 physical report passed 20 checks, including a fixed-camera cafe capture. Static contrast and motion checks do not establish orientation in an authored scene.
+
+## 0.10.52 — Gaussian capture visibility and stable GPU radix (experimental)
+
+- Replace opacity-inflating merged LOD with nested spatially stratified original anisotropic records; all levels reuse one compact allocation. XGS2 stores only the detailed prefix ordering; read XGS1 by rebuilding from detail.
+- Guard perspective projection against eye-plane intersection, work in pixel-space covariance with a stable determinant and retain native anisotropy. Use globally stable eight-pass GPU radix sorting, bounded staging, camera-independent upload order and hardware/resource-aware admission.
+- Separate SOG resident and import working-set budgets, report only present unsupported attributes, and frame dense capture bounds without using outliers as editor zoom targets.
+- Reproduce the failure with the original 997,391-record cafe SOG using a CPU reference rasterizer; the new low and balanced selections reconstruct the scene instead of a near-uniform image. This is not physical WebGPU validation. Add native radix, eye-plane and optional exact cafe SOG gates to the single laboratory report.
+
+## 0.10.51 — Gaussian WGSL compilation fix (experimental)
+
+- Rename the reserved WGSL identifier `filter` to `dilation` in Gaussian projection; no changes to covariance, quality, memory, loaders or rendering policy. Fix the reported project-open shader compilation failure.
+- Add a targeted source regression for the offending declaration; native Gaussian gate still required for full shader compilation and real-asset visibility.
+
+## 0.10.50 — Gaussian visibility and coverage (experimental)
+
+- Accept finite PLY log scales below -16 using the existing compact minimum and warn once with affected vertex count; oversized and non-finite geometry still fail.
+- Apply subpixel opacity compensation only to recorded antialiased training; preserve its flag in the existing 32-byte record and XGS1 wire layout.
+- Reserve coarse coverage for visible PLY/SOG pages before refining detail, preserve project count caps and prioritize color over shadow-only pages. Native fallback levels extend to one record per page. XGS1 retains four stored levels.
+- Frame imported Gaussian asset bounds in editor selection. Add tiny-scale PLY/SOG native pixel gates and codec, admission and framing regressions. Actual user files and physical validation are pending.
+
+## 0.10.49 — Gaussian import compatibility (experimental)
+
+- Accept exact PLY logit opacity endpoints ±Infinity, while rejecting NaN and invalid geometry with the absolute zero-based vertex index. Preserve range and page budgets.
+- Support legacy bundled SOG with per-channel quantization ranges and means.shape, plus validated shorter codebooks. Field-specific metadata errors; quantize tiny scales with a warning; preserve ZIP/CRC, image and allocation limits.
+- Add endpoint, legacy archive, codebook and server regressions; include legacy SOG in the single native Gaussian gate. No renderer shader changes. Operator assets not available for exact reproduction.
+
+## 0.10.48 — Bounded Gaussian Asset Loading (experimental)
+
+- PLY and SOG use the existing signed range transport in editor and packaged games; ordinary full asset read budgets remain unchanged. Binary splat uploads stream to disk with rollback and header/index validation.
+- PLY ranges use bounded reads and global compact partitioning when it fits, otherwise a bounded index of source pages with on-demand LOD reconstruction. Unordered PLY fallback locality is limited; prefer XGS for repeated large scene loading.
+- Bundled SOG v2/v3 supports lossless WebP base attributes using native raw ImageDecoder channels, validated ZIP lengths and CRC. Higher SH, special models, blind data and opacity above one are not represented. No dependency, no change to renderer or GPU buffers. SOG full compact working-set budget remains enforced.
+- Regression coverage includes >128 MiB range PLY, signed editor transport, archive validation, and native PLY/SOG scene gates. Physical validation of the new loading routes is pending.
+
+## 0.10.47 — Native Gaussian Splatting (experimental)
+
+- Add the Gaussian component, binary PLY DC decoder, 32-byte packed representation, local page LOD and XGS range streaming with bounded demand reads.
+- GPU covariance projection, global bitonic sorting and a shared indirect draw; approximate directional relighting, shadow-map reception and threshold depth casting, weighted wind.
+- Integrate the editor asset catalog, inspector, worker scene protocol, source and packaged runtime. Add focused tests and a separate Gaussian gate in the single Development report.
+- Native physical validation pending. SOG, SPZ, compressed PLY, glTF splats, higher SH, full relighting, Hi-Z and hardware throughput certification are not implemented in this revision.
+
+## 0.10.46 — Primary hierarchy FX icon (editor-only)
+
+- Replace the original Actant icon with FX when either effect component is present. Restore the ordinary icon when the last effect is removed; remove the secondary marker DOM and CSS. Preserve virtual rows, component-change invalidation and the frozen engine. Update regression checks and the laboratory heading.
+
+## 0.10.45 — Hierarchy FX indicator (editor-only)
+
+- Record the passing 0.10.44 physical Development report (19/19, 1019/1019). Keep 0.10.44 as the physically validated core checkpoint.
+- Show one FX marker on hierarchy rows containing `particleSystem` or `volumeEffect`, including disabled components. Preserve the existing type icon, virtual rows and component-change invalidation; add product and native DOM regressions. No runtime changes or new dependencies.
+- Gaussian splatting is a research proposal only, not a runtime feature of this delivery.
+
+## 0.10.44 — Effects consolidation (candidate)
+
+- Record 0.10.43 native Development: 19/19, 1018/1018, TAA targets and multi-volume pixel gates passed.
+- Replace the fixed three-effect allowance with footprint-scaled bounded headroom and one-sample overload admission, restore normal and higher quality as budget permits, prioritize nearer visible effects under pressure, and classify culling before budget rejection. Preserve maximum weighted budgets, packed 96-byte records, shared pipeline and draw ordering.
+- Retain existing native close-group oracles and add four-volume pressure coverage; extend product regressions to six full-screen effects, culling and quality restoration. Physical repeat pending. No new dependency, shader, pass or scene limit.
+
+## 0.10.43 — Multi-volume continuity (candidate)
+
+- Record 0.10.42 physical Development: 19/19 blocks, 1017/1017 product tests, eight close views and 1,024-volume instancing passed.
+- Fix budget starvation for two or three large visible AVI effects. Admit minimum samples before optional quality upgrades, with a bounded continuity allowance for the first three admitted effects; expose nominal target separately from actual admission budget. Preserve storage limits, 96-byte records, shader and instanced draws.
+- Add a failing-before/passing-after product regression and native per-effect pixel comparisons at far/near/far views inside the existing volume audit. Preserve one JSON, 19 blocks, and 15+15 second Development soaks. Physical validation pending.
+
+## 0.10.42 — Close-camera volume continuity (candidate)
+
+- Record 0.10.41 physical Development: 19/19 blocks, 1016/1016 product tests, TAA quality targets met; all 13 AVI presets and 1,024-volume instancing passed.
+- Fix premature rejection of AVI when its bounding sphere reaches the near plane. Use a viewport proxy with near-clipped view rays, preserving the 96-byte instance record, shared pipeline and weighted pixel budget. Depth composition remains approximate.
+- Add a CPU-side regression and close/inside native raster checks to the existing volume audit; preserve all previous gates, single JSON and 15+15 second Development soaks. Physical validation pending.
+
+## 0.10.41 — Instanced Volume Effects (candidate)
+
+- Record 0.10.40 native Development: 18/19 blocks and 1013/1013 product tests. The explosion preset failed the unchanged pixel-delta oracle; all other AVI presets passed.
+- Intersect the expanding explosion ellipsoid before sampling density, rather than sampling a small mask in the full ellipsoid. Preserve the phase envelope, preset schema and sample budgets.
+- Pack admitted AVI instances into a shared storage buffer, upload once, and issue an instanced draw per consecutive volume run. Preserve back-to-front composition with alpha emitters using a common depth key; particle emitters retain their existing per-emitter instancing. Reuse bounded scratch, retire replaced/empty buffers through the existing GPU fence, and defer inverse calculation until after admission.
+- Distinguish AVI `volumeEffectBytes` from postprocessing `volumeBytes`; expose instance counts and explicit CPU/upload bytes. The existing 10,000-Actant scene and Worker limit is unchanged. No million-Actant residency or low-end performance claim.
+- Add three product regressions (10,000 renderer records with GPU doubles, mixed alpha order/storage limits, fence retirement), plus a 1,024-volume native fixture inside the existing 19-block single-action lab. Preserve the Development 15+15 s soaks and existing pixel oracles. Physical validation pending.
+
+## 0.10.40 — Effects System (candidate)
+
+- Separate `particleSystem` from `volumeEffect`; migrate legacy authored `vfx` scene and prefab records, preserving overrides. Existing script component names must be updated.
+- Add 13 AVI presets with bounded local-space density integration on one quad, independent admission counters and shared transparency resources. Retain all 15 particle presets.
+- Add Effects workspace using the common runtime, orbital camera, live paused Worker transactions, playback controls and Apply to Actant; pause the main viewport and dispose temporary preview on close.
+- Add four product tests and a native volume Effects audit to the existing 19-block single-action lab. Development remains 15+15 seconds. No new dependencies. Physical validation, near-camera/depth improvements and low-end/visual quality measurements remain pending.
+
+## 0.10.39 — Consistent Coordinate Controls
+
+- Restore visible, accessible and color-coded vector labels in the Actant and scene inspectors, the 3D cursor and HUD coordinate controls. Share the axis presentation helper; retain existing validation, multi-selection and persistence. Color vectors use RGBA.
+- Extend the existing browser inspector and panel audits with axis-label and vector-commit assertions.
+- Record 0.10.38 physical Development acceptance; keep its particle component contract unchanged. Shader-based volumetric effects remain a separate design proposal.
+- No engine, renderer, shader or dependency changes. Physical Development validation pending.
+
+## 0.10.38 — Authored procedural VFX (candidate)
+
+- Add `vfx` to the scene codec, authoritative Worker descriptor/reconciliation and schema-driven Actant inspector. Presets inherit settings; explicit fields remain overrides.
+- 15 procedural presets share existing analytical GPU particles, screen/count/VRAM admission, fog and wind. Fire uses animated procedural noise and additive emission; smoke uses approximate view-dependent directional shading and premultiplied alpha. Emitter-level alpha ordering is approximate; no flipbooks, six-way baked lighting, soft-depth intersections or true fluids yet.
+- Add VFX product regressions and a native VFX lab block; Development remains 15+15 seconds in one JSON. Physical and low-end visual/performance validation remain pending.
+- 0.10.37 physical Development passed 17/17, 1006/1006 and `qualityTargetsMet: true`.
+
+## 0.10.37 — Stationary temporal reconstruction
+
+- Accumulate actual raster samples with output-footprint weighting in stationary reduced-resolution TAA; keep initial/moving reconstruction and history validation unchanged.
+- Preserve history allocation, API, fallback behavior and native image quality thresholds. Add a synthetic CPU sampling regression; native quality acceptance is pending.
+- Record 0.10.36 as the stable operator-approved checkpoint. No new VFX runtime, dependencies or editor changes.
+
+## 0.10.36 — Atmosphere maintenance
+
+- Preserve the linked sun and existing procedural cube on haze-only edits and inactive manual settings; rebake only for effective optical or filter-sample changes.
+- Remove intermediate RGB arrays from daylight sampling and avoid constructing unused cubemap directions. Keep the optical equations and WGSL unchanged.
+- Read atmosphere settings once per scene validation through the existing codec. Reuse effective solar intensity in camera preparation.
+- Repair stale bilingual directional-light help assertions; add haze-only source/revision checks to the existing native performance fixture.
+- Keep Development at 15 + 15 seconds, all 17 native blocks, existing presets and API. 1005/1005 Node tests passed locally; native verification pending.
+
+## 0.10.35 — Linked daylight atmosphere
+
+- Link the procedural sun to the first active directional light, including linear color/intensity, with stored manual angles as fallback. Preserve independent HDR/LDR/video sources.
+- Separate processing quality (existing profiles, bounded update cadence and prefilter sample count) from normal/cinematic/manual visual presets. Preserve legacy authored atmospheres.
+- Use existing geometry fog for optional atmospheric haze; share density and anisotropy with volume lighting. Avoid fogging the procedural sky again and suppress duplicate direct solar volume on background-only procedural sky pixels. Weather retains priority.
+- Reuse schema-driven controls; hide linked solar angles and inactive independent medium settings. Update English/Spanish help and English documentation.
+- Preserve the 17 native gates and Development default; add linked sky, visual preset and medium checks to existing blocks. 1004 Node tests passed; native verification pending.
+
+## 0.10.34 — Development and certification modes
+
+- Default native laboratory Development mode runs both sustained fixtures for 15 seconds each; Certification preserves 300 seconds of presentation and 60 seconds of physics. All other gates remain unchanged. Record mode and requested durations in the single JSON. Require functional progress, simulation continuity and sampled GPU budget; report 30 FPS target separately.
+- Place atmosphere alongside background and lighting, explain procedural consumers and directional light independence in both inspectors (English/Spanish). No automatic synchronization, schema or rendering changes.
+- Preserve engine sources and project graphics settings. Physical verification pending.
+
+## 0.10.33 — Shared project graphics settings
+
+- Remove the Graphics and performance preferences category and its local quality values. Ignore obsolete stored keys without modifying project files. Interface, tools and camera preferences remain.
+- Initialize the editor from the project presentation settings and apply validated project profile, FPS, resolution, scale and adaptive controls in place. Play and export retain the same project settings; automatic sizing and adaptive decisions remain session-specific.
+- Preserve the engine and public API; update English documentation and the existing native editor checks. Physics and script timing remain session creation settings.
+
+## 0.10.32 — International documentation and graphics diagnostics
+
+- Record the physically approved 0.10.31 checkpoint (17/17 native blocks, 995/995 product tests). Rewrite the English README and programming manual with current public entry, tested scope, schema-derived field tables and 126-export inventory. Correct the script rate example and clarify deployment and licensing limits.
+- Keep all engine JavaScript and WGSL byte-identical. Add a read-only section to the existing editor Performance Diagnostics for temporal history, visibility, bundles, GI/volume and adaptive quality; translate the latest graphics help through the existing English/Spanish catalog. No new project fields, controls or per-frame work.
+- Correct stale editor version labels. Add a regression for unavailable versus inactive graphics diagnostics. Physical validation of the updated editor is pending. No npm publication or license change.
+
+## 0.10.31 — Maintenance and clean core
+
+- Preserve the physically approved 0.10.30 (17/17 native gates, 993/993 product tests) and its shader algorithms, editor, public entry and project/scene contracts.
+- Share tracked GPU admission (including pending LOD reservations) among LOD commits, GI, volume and temporal history. Remove redundant numeric validators and reuse the existing clamp for ordered limits; remove two unused imports.
+- Consolidate optional post-pipeline validation and independent fallback handling. Simplify adaptive quality restoration and retain the frame-sampling array instead of replacing it after every observation.
+- Make the existing single-action lab runner readable, keeping all 17 gates in their original order and deriving the report version, scope prefix and filename from one local value. Add two focused regressions for admission boundaries and independent optional pipeline failures.
+- No new rendering features, UI, dependencies or broad speculative rewrite. The subsequent supplied physical report passes all 17 native blocks and 995 product tests; competitive quality, target-device certification and exhaustive debt removal are not inferred from regression tests.
+
+## 0.10.30 — Bounded graphics resources and daylight
+
+- Preserve the 0.10.29 MP4 repair and existing native gates. Prefer output-sized temporal history; if it exceeds the budget, reuse the same resolve at internal size when possible. Account for pending LOD reservations; report limited resolution explicitly. No new motion vectors or equivalent-quality claim.
+- Store AO occlusion and depth in RG16Float instead of RGBA16Float, retaining both binary16 channels. Recover safely after partial post-target allocation and handle diagnostic readback formats explicitly. Account for reserved LOD memory in optional GI and volume admission.
+- Invalidate opaque command bundles when vertex stride changes.
+- Optional static single-scattering daylight sky uses the existing procedural cubemap/SH bake, with authored sun direction, turbidity and ground albedo. No per-frame sky integration, dynamic day/night system or change to HDR assets; direct sun is authored independently. Default unchanged.
+- Extend the single-action native report with compact AO reference parity, daylight rebake/identity, temporal budget downgrade/upgrade, and one-minute 1,000-body physics soak in addition to the existing five-minute static soak. Physical confirmation pending.
+- General per-object velocities, SSR, contact shadows, virtual geometry, competitive comparisons and low-end/mobile physical certification remain open. No new dependencies or advanced PBR.
+
+## 0.10.29 — Native asset checkpoint repair
+
+- Restore the original H.264 MP4 fixture from 0.9.259 (64x32, 2 seconds), omitted from recent source distributions. Preserve WebM and all native video radiance/cadence checks; add fixture-path context to decode errors and a regression for both media containers.
+- 0.10.28 physical result: 16/17 native blocks, 986/986 product, eight performance fixtures passed. Sole failure: video environment decode in native asset audit. The missing MP4 is a concrete packaging defect; physical confirmation of the repair remains required.
+- Preserve every engine source file byte for byte. No new runtime features or speculative cleanup. 0.10.27 remains the physical rollback checkpoint.
+
+## 0.10.28 — Integrated performance candidate
+
+- Preserve 0.10.27 as the physically verified functional checkpoint (15/15, 980/980). Add opt-in native opaque Render Bundles using the existing draw encoder and resource identity invalidation; incompatible content remains on the ordinary path.
+- Extend adaptive post caps for non-manual GI, volume and temporal AA. Use sustained frame pressure and independent CPU evidence when GPU timestamps are unavailable or inadequate. Preserve authored settings and constrained-device startup policy.
+- Skip unchanged Hi-Z parameter uploads. Preserve the authoritative clock, shader reconstruction, PBR and public entry exports.
+- Integrate eight real project performance fixtures, matched cache/bundle comparisons, 100/500 lights, hybrid lighting, five-minute presentation soak, and historical texture/HDR/environment/static streaming audits into one native report.
+- No measured competitor superiority, new general motion vectors, SSR, contact shadows, atmosphere or virtual geometry. No external dependencies or excluded new features. Native qualification pending.
+
 ## 0.10.27 — Stable Core consolidation candidate
 
 - Preserve the physically validated 0.10.26 reconstruction shader, quality settings, public exports, build and editor layout. Geometry diagnostic sampling no longer invalidates stationary HDR history: the camera diagnostic flag is not a scene radiance input.

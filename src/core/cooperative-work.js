@@ -29,7 +29,7 @@ export class CooperativeWork {
     }
     releaseDecoded(bytes=this.decodedReserved){if(!Number.isSafeInteger(bytes)||bytes<0||bytes>this.decodedReserved)throw Error('Invalid decoded release');if(bytes){this.engine.renderer?.resourcePolicy?.adjustImportBytes(-bytes,true);this.decodedReserved-=bytes;}}
     abort(reason){this.controller.abort(reason);}
-    check(){if(this.engine.disposed||this.engine.renderer?.disposed)throw Error('GLB import aborted: engine disposed');if(this.engine.deviceLoss)throw this.engine.deviceLoss;this.signal.throwIfAborted();}
+    check(){if(this.engine.disposed||this.engine.renderer?.disposed)throw Error('Asset import aborted: engine disposed');if(this.engine.deviceLoss)throw this.engine.deviceLoss;this.signal.throwIfAborted();}
     run(stage,fn){this.check();const start=this.now();try{return fn();}finally{const endedAt=this.now(),ms=endedAt-start,s=this.stages[stage]??(this.stages[stage]={calls:0,totalMs:0,maxMs:0});s.calls++;s.totalMs+=ms;s.maxMs=Math.max(s.maxMs,ms);this.lastOperation={stage,ms,startedAt:start,endedAt};if(ms>=8){if(this.slowOperations.length===32){this.slowOperations.shift();this.slowOperationsDropped++;}this.slowOperations.push(this.lastOperation);}if(!this.maxOperation||ms>this.maxOperation.ms)this.maxOperation=this.lastOperation;this.sliceMs+=ms;this.maxSliceMs=Math.max(this.maxSliceMs,this.sliceMs);}}
     async wait(stage,fn,check=true){
         if(check){this.check();if(this.sliceMs>=this.budgetMs)await this.checkpoint(true);}

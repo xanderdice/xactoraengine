@@ -79,3 +79,12 @@ test('scene AA persists without changing project scale; old scene scales are acc
  assert.equal(sceneSettings({rendering:{resolutionScale:.5}}).rendering.resolutionScale,undefined);
  assert.throws(()=>sceneSettings({rendering:{resolutionScale:.1}}),/Invalid scene setting/);
 });
+
+test('adding or removing FX invalidates hierarchy rows; toggling enabled or editing the preset does not',()=>{
+ const doc=newDocument(),id=doc.entities[doc.root].children[0];
+ for(const type of ['particleSystem','volumeEffect']){
+  const added=edit(doc,d=>{d.entities[id].components[type]={enabled:true,preset:'fire'};});
+  assert.equal(hierarchyChanged(doc,added),true);assert.equal(hierarchyChanged(added,doc),true);
+  assert.equal(hierarchyChanged(added,edit(added,d=>{d.entities[id].components[type].enabled=false;d.entities[id].components[type].preset='smoke';})),false);
+ }
+});

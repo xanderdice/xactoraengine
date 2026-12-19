@@ -1,6 +1,7 @@
 import {postCommon} from './postprocessing-shaders.js';
 import {buf,makeGroup} from '../gpu/bindings.js';
 import {frustumPlanes} from '../core/math.js';
+import {fitsTrackedBudget} from '../gpu/resource-policy.js';
 
 // Camera-only reprojection: moving/deforming/transparent content uses the
 // existing spatial filter until a per-object velocity/reactive mask exists.
@@ -29,13 +30,22 @@ struct Temporal { previousVP:mat4x4f, right:vec4f, up:vec4f, back:vec4f, eye:vec
  let nearest=textureLoad(current,p,0).rgb;
  var now=nearest;
  var confidence=1.0;
+ let stationary=temporal.back.w>0.0;
  if(upscale){
-  // Reconstruct directly on the output grid. Samples close to an output
-  // pixel center contribute more than distant, interpolated samples.
   let offset=rasterUV*vec2f(dims)-(vec2f(p)+.5);
-  confidence=exp(-4.0*dot(offset,offset));
-  let filtered=textureSampleLevel(current,smp,rasterUV,0).rgb;
-  now=mix(filtered,nearest,confidence);
+  if(stationary){
+   // Accumulate actual raster samples within the output pixel footprint.
+   // A narrow soft edge limits phase flicker without importing the wider
+   // bilinear footprint into every stationary history update.
+   let halfFootprint=.5*vec2f(dims)/vec2f(historyDims);
+   let edge=abs(offset)-halfFootprint;
+   confidence=max(.02,clamp((.1-max(edge.x,edge.y))/.2,0.0,1.0));
+  }else{
+   // Bootstrap and moving-camera frames retain the spatial reconstruction.
+   confidence=exp(-4.0*dot(offset,offset));
+   let filtered=textureSampleLevel(current,smp,rasterUV,0).rgb;
+   now=mix(filtered,nearest,confidence);
+  }
  }
  let d=textureLoad(depth,p,0);
  let z=viewZ(d,temporal.projection);
@@ -44,7 +54,6 @@ struct Temporal { previousVP:mat4x4f, right:vec4f, up:vec4f, back:vec4f, eye:vec
  if(temporal.eye.w<=0.0){return vec4f(now,currentDepth);}
 
  var previous:vec3f;
- let stationary=temporal.back.w>0.0;
  if(stationary){
   previous=textureLoad(history,hp,0).rgb;
  }else{
@@ -81,7 +90,7 @@ struct Temporal { previousVP:mat4x4f, right:vec4f, up:vec4f, back:vec4f, eye:vec
  if(upscale){
   // Favor precise current samples. During camera motion cap history to
   // reduce ghosting caused by the approximate depth ray at disocclusions.
-  weight=select(min(weight,.6),1.0-(1.0-weight)*(.25+.75*confidence),stationary);
+  weight=select(min(weight,.6),1.0-(1.0-weight)*confidence,stationary);
  }
  return vec4f(mix(now,clamp(previous,lo,hi),weight),currentDepth);
 }`;
@@ -149,21 +158,25 @@ export class TemporalAA {
   if(r.gizmos?.enabled)return 'editor-overlays';
   if(r.environment?.preparedHDR?.videoSource!==undefined||r.environment?.skyPrepared?.videoSource!==undefined)return 'video';
   if(r.environment?.weather?.enabled)return 'weather';
-  if(r.transparentBatches?.length||r.particles?.active?.length||r.skinning?.meshes?.size||r.stats?.windActiveBatches)return 'dynamic-content';
+  if(r.transparentBatches?.length||r.particles?.active?.length||r.splats?.count||r.skinning?.meshes?.size||r.stats?.windActiveBatches)return 'dynamic-content';
   if(r.stats?.instanceUpdates||r.stats?.instanceUploadBytes)return 'moving-instances';
   if(r.batches)for(const b of r.batches.values())if(b.wind||b.mesh?.skinAsset||b.material?.water||b.material?.customPipeline||b.lod?.spec?.impostor)return 'dynamic-content';
   return null;
  }
  // Resource ownership stays here; no allocation in the compatible steady state.
  ensureHistory(){
-  const r=this.r,d=r.device,w=r.canvas?.width??r.width,h=r.canvas?.height??r.height;
-  const bytes=w*h*16+UNIFORM_BYTES;
-  const budget=r.resourcePolicy?.plan?.trackedTarget??Infinity;
-  if(this.history&&this.width===w&&this.height===h){
-   if(r.resources.bytes>budget){this.release();return false;}
+  const r=this.r,d=r.device,outputWidth=r.canvas?.width??r.width,outputHeight=r.canvas?.height??r.height;
+  const cost=(w,h)=>w*h*16+UNIFORM_BYTES;
+  const fits=bytes=>fitsTrackedBudget(r.resources,r.resourcePolicy,bytes);
+  const same=(w,h)=>this.history&&this.width===w&&this.height===h;
+  let w=outputWidth,h=outputHeight;
+  // Retain a compatible internal history under pressure. Only upgrade when
+  // both allocations could fit; a deferred retirement must never exceed budget.
+  if(!same(w,h)&&!fits(cost(w,h))&&same(r.width,r.height)&&fits(0)){
+   w=r.width;h=r.height;
+  }
+  if(same(w,h)&&fits(0)){
    if(this.hdrView!==r.hdrView||this.depthView!==r.depthView){
-    // Adaptive internal scaling changes the input views, not the output
-    // history allocation. Rebind and invalidate without reallocating it.
     this.valid=false;
     this.sequence=0;
     try{this.bindInputs();}catch(error){this.release();throw error;}
@@ -171,7 +184,11 @@ export class TemporalAA {
    return true;
   }
   this.release();
-  if(r.resources.bytes+bytes>budget)return false;
+  // The very same resolve shader works at raster size. This is temporal AA
+  // followed by spatial upscale, not temporal super-resolution.
+  if(!fits(cost(w,h))){w=r.width;h=r.height;}
+  const bytes=cost(w,h);
+  if(!fits(bytes))return false;
   this.width=w;
   this.height=h;
   this.history=[];
@@ -222,7 +239,7 @@ export class TemporalAA {
   this.reason=this.eligibility(aa,enabled,target);
   if(this.reason){
    // Retain allocation for a single transient transform edit, never its pixels.
-   if(this.reason==='moving-instances'&&this.history&&!this.skippedMotion&&r.resources.bytes<=(r.resourcePolicy?.plan?.trackedTarget??Infinity)){
+   if(this.reason==='moving-instances'&&this.history&&!this.skippedMotion&&fitsTrackedBudget(r.resources,r.resourcePolicy)){
     this.valid=false;
     this.skippedMotion=true;
    }else if(this.history)this.release();
@@ -259,5 +276,5 @@ export class TemporalAA {
   this.index=1-this.index;
   this.sequence++;
  }
- stats(){return {temporalActive:this.active,temporalSupported:this.supported,temporalHistoryUsed:this.usedHistory??false,temporalSamples:this.active?this.sequence:0,temporalUpscaling:this.active&&(this.width!==this.r.width||this.height!==this.r.height),temporalWidth:this.active?this.width:0,temporalHeight:this.active?this.height:0,temporalBytes:this.bytes,temporalFallback:this.reason,temporalError:this.error??null};}
+ stats(){return {temporalActive:this.active,temporalSupported:this.supported,temporalHistoryUsed:this.usedHistory??false,temporalSamples:this.active?this.sequence:0,temporalUpscaling:this.active&&(this.width!==this.r.width||this.height!==this.r.height),temporalResolutionLimited:this.active&&(this.width!==(this.r.canvas?.width??this.r.width)||this.height!==(this.r.canvas?.height??this.r.height)),temporalWidth:this.active?this.width:0,temporalHeight:this.active?this.height:0,temporalBytes:this.bytes,temporalFallback:this.reason,temporalError:this.error??null};}
 }

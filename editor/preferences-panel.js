@@ -1,5 +1,4 @@
 import {field} from './inspector.js';
-import {runtimeOptions} from './preferences.js';
 import {t} from './i18n.js';
 
 // Presentation only. The existing preferences store and editor own all commits.
@@ -9,9 +8,6 @@ const categories=[
     ]],
     ['tools','Herramientas',[
         ['stats','Estadísticas'],['grid','Grilla'],['icons','Iconos'],['cursorVisible','Cursor 3D'],['snap','Ajuste de gizmos'],['snapPosition','Paso de posición'],['snapRotation','Paso de rotación'],['snapScale','Paso de escala']
-    ]],
-    ['graphics','Gráficos y rendimiento',[
-        ['gameQuality','Perfil',['auto','performance','balanced','realistic','manual']],['gameResolution','Resolución viewport',value=>runtimeOptions('resolution',value)],['viewportFPS','Límite FPS',value=>runtimeOptions('fps',value)],['viewportScale','Escala de resolución'],['viewportMinScale','Escala mínima'],['viewportAdaptive','Calidad adaptativa'],['viewportAdaptResolution','Adaptar resolución'],['viewportAdaptShadows','Adaptar sombras'],['viewportAdaptLOD','Adaptar LOD'],['viewportAdaptPost','Adaptar postprocesado']
     ]],
     ['camera','Cámara',[
         ['speed','Velocidad de cámara'],['sensitivity','Sensibilidad']
@@ -34,14 +30,14 @@ export function renderPreferences(dialog,{read,change,reset}){
         buttons.forEach((button,index)=>button.setAttribute('aria-pressed',String(categories[index]===active)));
         host.replaceChildren();const prefs=read();
         for(const [key,label,choices] of category[2]){
-            const value=prefs[key],options=typeof choices==='function'?choices(value):choices;
+            const value=prefs[key];
             const row=field(host,label,value,async next=>{
-                await change(key,key==='viewportFPS'?Number(next):next);
+                await change(key,next);
                 if(!row.isConnected)return;
                 const current=read()[key],control=row.querySelector('input,select');
                 if(control.type==='checkbox')control.checked=current;else control.value=String(current);
                 if(key==='language'){select(category,{preserveScroll:true});host.querySelector('[data-preference="language"] select')?.focus({preventScroll:true});}
-            },options);
+            },choices);
             row.dataset.preference=key;
         }
         if(!preserveScroll)scroll.scrollTop=0;

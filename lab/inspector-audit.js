@@ -1,6 +1,7 @@
-import {renderComponents,renderComponentAdd,componentDefaults,patchComponents} from '../editor/inspector.js';
+import {renderComponents,renderComponentAdd,componentDefaults,patchComponents,field} from '../editor/inspector.js';
 import {renderMaterialFields} from '../editor/material.js';
 import {newMaterialDocument,materialDocument} from '../src/assets/material-document.js';
+import {setLanguage} from '../editor/i18n.js';
 import {scriptBindings} from '../src/core/scripts.js';
 // Exercise the real DOM controls in the same browser as the native GPU audit.
 // Detached fixtures never mutate the operator's scene or load project scripts.
@@ -14,7 +15,7 @@ export async function auditInspector(){
     try{
         draw(['a','b']);const range=control('range');checks.optional=range?.type==='number'&&range.valueAsNumber===10;
         range.value='18';range.dispatchEvent(new Event('change'));checks.groupRange=a.components.light.range===18&&b.components.light.range===18;
-        const y=host.querySelector('[aria-label="color Y"]');checks.mixed=y?.value==='';y.value='.7';y.dispatchEvent(new Event('change'));checks.groupAxis=JSON.stringify(a.components.light.color)===JSON.stringify([.1,.7,.3])&&JSON.stringify(b.components.light.color)===JSON.stringify([.4,.7,.6]);
+        const y=host.querySelector('[aria-label="color G"]');checks.mixed=y?.value==='';y.value='.7';y.dispatchEvent(new Event('change'));checks.groupAxis=JSON.stringify(a.components.light.color)===JSON.stringify([.1,.7,.3])&&JSON.stringify(b.components.light.color)===JSON.stringify([.4,.7,.6]);
         draw(['a','b']);const clear=control('range')?.closest('.inline-property')?.querySelector('button');clear?.click();checks.inheritance=!Object.hasOwn(a.components.light,'range')&&!Object.hasOwn(b.components.light,'range');
         a.components.light.enabled=false;draw(['a','b']);let header=host.querySelector('summary'),toggle=header.querySelector('.component-enabled');checks.headerMixed=toggle.indeterminate&&header.querySelector('[data-copy-component]').disabled;
         header.parentElement.open=false;toggle.click();checks.headerToggle=a.components.light.enabled&&b.components.light.enabled&&!header.parentElement.open;
@@ -24,7 +25,13 @@ export async function auditInspector(){
         draw(['b']);const add=host.querySelector('.component-add'),choice=add.querySelector('select');choice.value='camera';choice.dispatchEvent(new Event('change'));checks.addExplicit=!b.components.camera&&host.firstElementChild===add.parentElement;
         add.querySelector('button:not([data-icon])').click();checks.addComponent=!!b.components.camera;
         draw(['b']);host.querySelector('.component-add [data-paste-component]').click();checks.pasteMissing=!!b.components.light;
+        a.components.light.type='directional';draw(['a']);checks.directionalHelp=host.textContent.includes('primera luz direccional activa')&&host.textContent.includes('Si atmosphere.sunSource = directional, también controla el cielo y el IBL procedural vinculados.');
+        setLanguage('en',null);try{draw(['a']);checks.directionalHelpEnglish=host.textContent.includes('first active directional light')&&host.textContent.includes('If atmosphere.sunSource = directional, it also controls the linked procedural sky and IBL.');}finally{setLanguage('es',null);}
         a.components={script:{enabled:true,asset:id}};draw(['a']);[...host.querySelectorAll('button')].find(x=>x.textContent==='Añadir script')?.click();checks.bindings=scriptBindings(a.components.script).length===2&&!Object.hasOwn(a.components.script,'asset');
+        host.replaceChildren();let position;const vector=field(host,'position',[1,2,3],v=>{position=v;});
+        const axes=[...vector.querySelectorAll('.axis-control')];checks.vectorAxisLabels=axes.map(e=>e.firstElementChild.textContent).join('')==='XYZ'&&axes.every((e,i)=>e.firstElementChild.dataset.axis==='XYZ'[i]&&e.querySelector('input').getAttribute('aria-label')==='position '+'XYZ'[i]);
+        const z=axes[2].querySelector('input');z.value='4';z.dispatchEvent(new Event('change'));checks.vectorAxisCommit=JSON.stringify(position)==='[1,2,4]';
+        checks.colorChannelLabels=y.previousElementSibling?.dataset.axis==='G';
         host.replaceChildren();let saved;renderMaterialFields(host,newMaterialDocument(),[],async next=>{saved=materialDocument(next);return true;},v=>v,()=>{},null);
         const roughness=control('roughness');roughness.value='.25';await host.querySelector('fieldset').onchange();checks.material=saved?.roughness===.25&&saved.metallic===0;
         return {scope:'Real browser DOM: component headers and explicit add/paste, optional fields, group axis edits, inherited values, script bindings, material codec; no project changes',checks,passed:Object.values(checks).every(Boolean)};

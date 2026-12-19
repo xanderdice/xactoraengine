@@ -1,5 +1,5 @@
 import { TemporalAA } from './temporal-aa.js';
-import {resolveQualityPreset} from '../gpu/resource-policy.js';
+import {fitsTrackedBudget,resolveQualityPreset} from '../gpu/resource-policy.js';
 import { screenFlags, SCREEN_FLAGS, SCREEN_AA, SCREEN_SHARP, screenWGSL } from './screen-filter.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { volumeWGSL, volumeDefaults, volumeQuality, packVolume, VOLUME_BYTES } from './volumetric.js';
@@ -7,6 +7,16 @@ import { lutWGSL, postCommon, giWGSL, GI_FLAG, VOLUME_FLAG, POST_UNIFORM_BYTES, 
 import { ColorLUT, uploadLUT, parseCube } from './color-lut.js';
 import { half } from './environment.js';
 import { POST_PRESETS, applyPostPreset, streakStride, GI_PROFILES, giFields } from './post-presets.js';
+// Optional pipelines are initialized sequentially: every validation scope is
+// drained before opening the next one, and a failure leaves other effects intact.
+async function optionalPipeline(device,create){
+ let pipeline,error=null;
+ device.pushErrorScope?.('validation');
+ try{pipeline=await create();}
+ catch(e){error=e;}
+ finally{const validation=await device.popErrorScope?.();if(validation&&!error)error=validation;}
+ return {pipeline,error:error?String(error.message??error):null};
+}
 const COMPOSE_FLAGS=255|GI_FLAG|VOLUME_FLAG;
 const modes={linear:0,none:0,reinhard:1,aces:2,neutral:3,agx:4};
 const clamp=(v,min,max,fallback=min)=>Number.isFinite(v)?Math.max(min,Math.min(max,v)):fallback;
@@ -43,7 +53,7 @@ export class PostProcessing {
   let error=null;d.pushErrorScope?.('validation');
   try{
    const [ao,bright,blur,visibility,compose]=await Promise.all([[aoWGSL,'SSAO'],[brightWGSL,'HDR bloom extract'],[blurWGSL,'HDR blur'],[visibilityWGSL,'Lens flare visibility'],[composeWGSL,'HDR composition']].map(([code,label])=>module(code,label)));
-   [this.aoPipeline,this.brightPipeline,this.horizontalPipeline,this.verticalPipeline,this.streakSeedPipeline,this.streakPipeline,this.visibilityPipeline,this.composePipeline]=await Promise.all([pipeline(ao),pipeline(bright),pipeline(blur,'horizontal'),pipeline(blur,'vertical'),pipeline(blur,'streakSeed'),pipeline(blur,'streak'),pipeline(visibility),pipeline(compose,'fs',this.r.format)]);
+   [this.aoPipeline,this.brightPipeline,this.horizontalPipeline,this.verticalPipeline,this.streakSeedPipeline,this.streakPipeline,this.visibilityPipeline,this.composePipeline]=await Promise.all([pipeline(ao,'fs','rg16float'),pipeline(bright),pipeline(blur,'horizontal'),pipeline(blur,'vertical'),pipeline(blur,'streakSeed'),pipeline(blur,'streak'),pipeline(visibility),pipeline(compose,'fs',this.r.format)]);
    const adaptation=await module(adaptWGSL,'GPU eye adaptation');this.adaptPipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:adaptation,entryPoint:'adapt'}});
   }catch(e){error=e;}
   finally{const validation=await d.popErrorScope?.();if(validation&&!error)error=validation;}
@@ -51,29 +61,36 @@ export class PostProcessing {
   if(error){console.warn('Optional postprocessing unavailable; base HDR remains active:',this.error);return;}
   this.eye=r.buffer('post exposure state',16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC,new Float32Array([1,1,.18,0]));
   this.black=r.texture('post fallback',{size:[1,1],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},8);d.queue.writeTexture({texture:this.black},new Uint16Array(4),{bytesPerRow:8},[1,1,1]);this.blackView=this.black.createView();this.lut.init();
-  // Failure to prepare optional GI must not disable existing HDR effects.
-  d.pushErrorScope?.('validation');let giError=null;
-  try{this.giPipeline=await pipeline(await module(giWGSL,'Screen-space diffuse GI'));}
-  catch(e){giError=e;}finally{const validation=await d.popErrorScope?.();if(validation&&!giError)giError=validation;}
-  this.giSupported=!giError;this.giError=giError?String(giError.message??giError):null;
-  if(giError)console.warn('Optional screen-space GI unavailable:',this.giError);
-  d.pushErrorScope?.('validation');let volumeError=null;
-  try{this.volumePipeline=await pipeline(await module(volumeWGSL,'Volumetric lighting'));}
-  catch(e){volumeError=e;}finally{const validation=await d.popErrorScope?.();if(validation&&!volumeError)volumeError=validation;}
-  this.volumeSupported=!volumeError;this.volumeError=volumeError?String(volumeError.message??volumeError):null;
-  if(volumeError)console.warn('Optional volumetric lighting unavailable:',this.volumeError);
-  // Independent optional pipeline: a spatial-filter failure must not disable HDR effects.
-  d.pushErrorScope?.('validation');let screenError=null;
-  try{this.screenPipeline=await pipeline(await module(screenWGSL,'Spatial AA and sharpening'),'fs',this.r.format);}
-  catch(e){screenError=e;}finally{const validation=await d.popErrorScope?.();if(validation&&!screenError)screenError=validation;}
-  this.screenSupported=!screenError;this.screenError=screenError?String(screenError.message??screenError):null;
-  if(screenError)console.warn('Optional spatial filter unavailable:',this.screenError);
+  // Each optional pipeline has its own diagnostic and fallback.
+  const gi=await optionalPipeline(d,async()=>pipeline(await module(giWGSL,'Screen-space diffuse GI')));
+  this.giPipeline=gi.pipeline;
+  this.giSupported=gi.error===null;
+  this.giError=gi.error;
+  if(gi.error)console.warn('Optional screen-space GI unavailable:',gi.error);
+
+  const volume=await optionalPipeline(d,async()=>pipeline(await module(volumeWGSL,'Volumetric lighting')));
+  this.volumePipeline=volume.pipeline;
+  this.volumeSupported=volume.error===null;
+  this.volumeError=volume.error;
+  if(volume.error)console.warn('Optional volumetric lighting unavailable:',volume.error);
+
+  const screen=await optionalPipeline(d,async()=>pipeline(await module(screenWGSL,'Spatial AA and sharpening'),'fs',this.r.format));
+  this.screenPipeline=screen.pipeline;
+  this.screenSupported=screen.error===null;
+  this.screenError=screen.error;
+  if(screen.error)console.warn('Optional spatial filter unavailable:',screen.error);
   await this.temporal.init(module);
  }
- target(name,w,h,format='rgba16float'){let t=this.targets.get(name);if(t?.w===w&&t.h===h&&t.format===format)return t;
-  if(t)this.resources.release(t.texture);
-  const texture=this.resources.texture('post '+name,{size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC},w*h*(format==='rgba16float'?8:4));
-  t={texture,view:texture.createView(),w,h,format,bytes:w*h*(format==='rgba16float'?8:4)};this.targets.set(name,t);this.dirty=true;return t;
+ target(name,w,h,format='rgba16float'){
+  const existing=this.targets.get(name);
+  if(existing?.w===w&&existing.h===h&&existing.format===format)return existing;
+  if(existing){this.resources.release(existing.texture);this.targets.delete(name);this.dirty=true;}
+  const bytes=w*h*(format==='rgba16float'?8:4);
+  const texture=this.resources.texture('post '+name,{size:[w,h],format,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_SRC},bytes);
+  try{
+   const target={texture,view:texture.createView(),w,h,format,bytes};
+   this.targets.set(name,target);this.dirty=true;return target;
+  }catch(error){this.resources.release(texture);throw error;}
  }
  chooseFlare(camera){
   const r=this.r,m=camera.transform.update(),eye=[m[12],m[13],m[14]];let best=null;
@@ -96,12 +113,12 @@ export class PostProcessing {
   const giRequested=active&&this.gi.enabled&&this.gi.intensity>0;
   const [giW,giH]=giRequested?postDimensions(r.width,r.height,this.gi.resolutionDivisor):[0,0];
   const previousGI=this.targets.get('gi'),giAdditional=previousGI?.w===giW&&previousGI?.h===giH?0:giW*giH*8;
-  this.giBudgetDenied=!!(giRequested&&this.resources.bytes+giAdditional>(r.resourcePolicy?.plan.trackedTarget??Infinity));
+  this.giBudgetDenied=!!(giRequested&&!fitsTrackedBudget(this.resources,r.resourcePolicy,giAdditional));
   const gi=giRequested&&this.giSupported&&!this.giBudgetDenied;
-  const volumeRequested=active&&this.volume.enabled&&this.volume.intensity>0&&this.volume.density>0&&this.volumeSupported;
+  const volumeRequested=active&&this.volume.enabled&&this.volume.intensity>0&&(r.atmosphereMedium?.density??this.volume.density)>0&&this.volumeSupported;
   const [volumeW,volumeH]=volumeRequested?postDimensions(r.width,r.height,this.volume.resolutionDivisor):[0,0];
   const previousVolume=this.targets.get('volume'),volumeAdditional=(previousVolume?.w===volumeW&&previousVolume?.h===volumeH?0:volumeW*volumeH*8)+(this.volumeBuffer?0:VOLUME_BYTES);
-  this.volumeBudgetDenied=!!(volumeRequested&&this.resources.bytes+volumeAdditional+(gi?giAdditional:0)>(r.resourcePolicy?.plan.trackedTarget??Infinity));
+  this.volumeBudgetDenied=!!(volumeRequested&&!fitsTrackedBudget(this.resources,r.resourcePolicy,volumeAdditional+(gi?giAdditional:0)));
   const volume=!!(volumeRequested&&!this.volumeBudgetDenied&&packVolume(this.volumeData,r,this.volume));
   if(volume){if(!this.volumeBuffer){this.volumeBuffer=this.resources.buffer('volume uniforms',VOLUME_BYTES,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.dirty=true;}d.queue.writeBuffer(this.volumeBuffer,0,this.volumeData);}
   else if(this.volumeBuffer){this.resources.release(this.volumeBuffer);this.volumeBuffer=null;this.dirty=true;}
@@ -118,8 +135,9 @@ export class PostProcessing {
   const streakDiv=this.streak.quality==='high'?2:4;const sourceWidth=this.temporal.active?this.temporal.width:r.width,sourceHeight=this.temporal.active?this.temporal.height:r.height;
   const resourceKey=`${sourceWidth}:${sourceHeight}:${this.flags&(15|GI_FLAG|VOLUME_FLAG|SCREEN_FLAGS)}:${r.width}:${r.height}:${aoDiv}:${divisor}:${streakDiv}:${gi?this.gi.resolutionDivisor:0}:${volume?this.volume.resolutionDivisor:0}`;
   if(this.resourceKey!==resourceKey){
-   this.resourceKey=resourceKey;const wanted=new Set(),add=(name,w,h,format)=>{wanted.add(name);return this.target(name,w,h,format);};
-   if(ao)add('ao',...postDimensions(r.width,r.height,aoDiv));
+   this.resourceKey=null; // a partially rebuilt target set must never be treated as complete
+   const wanted=new Set(),add=(name,w,h,format)=>{wanted.add(name);return this.target(name,w,h,format);};
+   if(ao)add('ao',...postDimensions(r.width,r.height,aoDiv),'rg16float');
    if(gi)add('gi',giW,giH);
    if(volume)add('volume',volumeW,volumeH);
    if(bloom){const size=postDimensions(r.width,r.height,divisor);add('bright',...size);add('blur',...size);}
@@ -128,6 +146,7 @@ export class PostProcessing {
    if(this.flags&SCREEN_FLAGS)add('screen',sourceWidth,sourceHeight,r.format);
    for(const [name,t] of this.targets)if(!wanted.has(name)){this.resources.release(t.texture);this.targets.delete(name);this.dirty=true;}
    this.postBytes=[...this.targets.values()].reduce((n,t)=>n+t.bytes,0);
+   this.resourceKey=resourceKey;
   }
   this.f[0]=clamp(r.exposure,.001,100,1)*(adapt?2**clamp(this.autoExposure.compensation,-4,4,0):1);this.u[1]=modes[r.tonemap]??3;this.u[2]=Number(!r.format.endsWith('-srgb'));const sameSize=!!(this.flags&SCREEN_FLAGS)||(target?target.width===sourceWidth&&target.height===sourceHeight:r.canvas?.width===sourceWidth&&r.canvas?.height===sourceHeight);
   this.exactTexelActive=this.exactTexel!==false&&sameSize&&!(this.flags&COMPOSE_FLAGS);
@@ -268,8 +287,25 @@ export class PostProcessing {
   }finally{for(const texture of owned)r.release(texture);}
  }
  async readTarget(name){if(name==='bloom'){if(!(this.flags&2))return null;name='bright';}const t=this.targets.get(name);return t?this.readTextureTarget(t):null;}
- async readTextureTarget(t){const row=Math.ceil(t.w*8/256)*256,staging=this.resources.buffer('post audit staging',row*t.h,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
-  try{const enc=this.device.createCommandEncoder();enc.copyTextureToBuffer({texture:t.texture},{buffer:staging,bytesPerRow:row},[t.w,t.h]);this.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);const src=new Uint16Array(staging.getMappedRange()),data=new Uint16Array(t.w*t.h*4);for(let y=0;y<t.h;y++)data.set(src.subarray(y*row/2,y*row/2+t.w*4),y*t.w*4);staging.unmap();return {width:t.w,height:t.h,data};}finally{this.resources.release(staging);}
+ async readTextureTarget(t){
+  const format=t.format??'rgba16float',channels=format==='rg16float'?2:4;
+  const unorm=/^(rgba|bgra)8unorm(-srgb)?$/.test(format);
+  if(!unorm&&format!=='rg16float'&&format!=='rgba16float')throw Error('Unsupported post readback format '+format);
+  const row=Math.ceil(t.w*channels*(unorm?1:2)/256)*256,staging=this.resources.buffer('post audit staging',row*t.h,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
+  try{
+   const enc=this.device.createCommandEncoder();enc.copyTextureToBuffer({texture:t.texture},{buffer:staging,bytesPerRow:row},[t.w,t.h]);this.device.queue.submit([enc.finish()]);await staging.mapAsync(GPUMapMode.READ);
+   try{
+    const mapped=staging.getMappedRange(),src=unorm?new Uint8Array(mapped):new Uint16Array(mapped),data=new Uint16Array(t.w*t.h*4);
+    for(let y=0;y<t.h;y++){
+     const offset=y*row/(unorm?1:2);
+     if(unorm){const bgra=format.startsWith('bgra');for(let x=0;x<t.w;x++){const i=(y*t.w+x)*4,j=offset+x*4;data[i]=half(src[j+(bgra?2:0)]/255);data[i+1]=half(src[j+1]/255);data[i+2]=half(src[j+(bgra?0:2)]/255);data[i+3]=half(src[j+3]/255);}}
+     else if(channels===4)data.set(src.subarray(offset,offset+t.w*4),y*t.w*4);
+     else for(let x=0;x<t.w;x++){
+      const i=(y*t.w+x)*4;data[i]=src[offset+x*2];data[i+1]=src[offset+x*2+1];data[i+3]=0x3c00;
+     }
+    }
+    return {width:t.w,height:t.h,data};
+   }finally{staging.unmap();}
+  }finally{this.resources.release(staging);}
  }
 }
-

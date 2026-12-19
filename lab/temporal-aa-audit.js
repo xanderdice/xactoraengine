@@ -163,12 +163,24 @@ async function auditTemporalScene(dense=false){
   await draw();row.afterMoveHistory=r.stats.temporalHistoryUsed;
   await draw();row.recovered=r.stats.temporalHistoryUsed;await game.editActant('camera',{position:[.1,0,-3]});row.cameraReprojected=r.stats.temporalActive;
   post.aa.mode='spatial';await draw();row.releasedHistory=r.stats.temporalBytes===0&&!r.stats.temporalActive;
+  // Exercise both admission tiers without changing the production budget policy.
+  r.setResolutionScale(.5);await draw();
+  const plan=r.resourcePolicy.plan,budget=plan.trackedTarget,internalCost=r.width*r.height*16+144;
+  try{
+   plan.trackedTarget=r.resources.bytes+r.resourcePolicy.pendingLODBytes+internalCost;
+   post.aa.mode='temporal';await draw();
+   const first={limited:r.stats.temporalResolutionLimited,active:r.stats.temporalActive,upscaling:r.stats.temporalUpscaling,bytes:r.stats.temporalBytes,size:[r.stats.temporalWidth,r.stats.temporalHeight]};
+   await draw();const reused=r.stats.temporalHistoryUsed;
+   plan.trackedTarget=budget;await draw();
+   const restored=r.stats.temporalActive&&!r.stats.temporalResolutionLimited&&r.stats.temporalWidth===WIDTH&&r.stats.temporalHeight===HEIGHT&&!r.stats.temporalHistoryUsed;
+   row.budgetHistory={...first,reused,restored,passed:first.active&&first.limited&&!first.upscaling&&first.bytes===internalCost&&reused&&restored};
+  }finally{plan.trackedTarget=budget;post.aa.mode='spatial';await draw();}
   row.passed=row.cases.every(x=>x.activeSamples===(x.mode==='temporal'?SAMPLES:0)&&
    (x.mode!=='temporal'||x.historySamples>0&&x.historySize[0]===WIDTH&&x.historySize[1]===HEIGHT&&x.temporalBytes===WIDTH*HEIGHT*16+144)&&
    x.upscaleSamples===(x.mode==='temporal'&&x.scale<1?SAMPLES:0)&&x.internal[0]===Math.round(WIDTH*x.scale)&&x.internal[1]===Math.round(HEIGHT*x.scale)&&
    x.output[0]===WIDTH&&x.output[1]===HEIGHT&&x.cpuSubmitMs.samples===SAMPLES&&Number.isFinite(x.spatialReferenceMAE))&&
    (!dense||row.cameraMotion.length===2&&row.cameraMotion.every(x=>x.referenceMAE.samples===8&&Number.isFinite(x.referenceMAE.mean))&&row.cameraMotion[1].activeFrames===8)&&
-   row.geometrySamplingHistory&&row.geometrySamplingRestored&&row.beforeMove&&row.moveFallback==='moving-instances'&&!row.afterMoveHistory&&row.recovered&&row.cameraReprojected&&row.releasedHistory;
+   row.geometrySamplingHistory&&row.geometrySamplingRestored&&row.beforeMove&&row.moveFallback==='moving-instances'&&!row.afterMoveHistory&&row.recovered&&row.cameraReprojected&&row.releasedHistory&&row.budgetHistory.passed;
  }catch(error){row.passed=false;row.error=String(error.message??error);}
  finally{try{await game?.dispose();row.released=!!game&&game.engine.renderer.resources.bytes===0;}catch(error){row.released=false;row.cleanup=String(error.message??error);}canvas.remove();image.width=image.height=1;}
  row.passed=!!(row.passed&&row.released);return row;

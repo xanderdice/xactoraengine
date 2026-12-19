@@ -14,6 +14,7 @@ export { AnimationSystem, animationPresets } from './animation/animator.js';
 export { createSkeleton, createAnimationClip, samplePose, getSkeletonDefinition, getAnimationTracks } from './animation/pose.js';
 export { diffuseSH,bakeCube,cubeSampler } from './renderer/environment.js';
 export { fogPreset } from './renderer/fog.js';
+import {loadSplat} from './assets/splat-loader.js';
 import { loadGLB } from './assets/glb.js';
 import { World } from './core/world.js';
 export { SceneManager } from './core/scene-manager.js';
@@ -130,6 +131,7 @@ export class xactoraengine {
             const cleanupErrors=[];
             const clean=fn=>{try{fn();}catch(error){cleanupErrors.push(error);}};
             for(const work of this._activeGLBImports)clean(()=>work.abort(loss));
+            clean(()=>this.renderer.splats?.abortImports?.(loss));
             clean(()=>this.stop());
             clean(()=>this._input?.dispose());
             clean(()=>this.renderer.lodJobs?.close(loss,true));
@@ -189,6 +191,8 @@ export class xactoraengine {
     get wind(){return this.renderer.environment.wind;}
     // Assets are inactive recipes; only the Worker can admit an authored scene.
     loadGLB(input,options={}) {return loadGLB(this,input,{...options,activate:false});}
+    loadSplat(input,options={}) {return loadSplat(this,input,options);}
+    loadSOG(input,options={}) {return this.loadSplat(input,{...options,format:'sog'});}
     // One public profile; existing subsystem controls remain optional advanced overrides.
     setQuality(profile='auto') {
         const r=this.renderer, policy=r.resourcePolicy, plan=policy.configure(profile);
@@ -292,13 +296,15 @@ export class xactoraengine {
             workerSnapshotMainBytes:(snapshot?.byteLength??0)+(delta!==snapshot?delta?.byteLength??0:0),workerDeltaLastReportedBytes:session?.deltaWorkerBytes??0,
             animationFrameAssetBytes:0,animationFramePoseBytes:0,
             skinPaletteScratchBytes:r.skinning?.paletteScratch?.byteLength??0,
+            gaussianSplatSourceBytes:r.splats?.sourceBytes??0,gaussianSplatCPUBytes:r.splats?.cpuBytes??0,
+            volumeEffectCPUBytes:r.particles?.volumeCPUBytes??0,
             physicsGridRangeBytes:physicsGridRangeBytes(this.presentationPhysics),
             workerTimingBufferBytes:session?.timing?.workerTimingBufferBytes??null,
             workerSnapshotRetainedBytes:session?.timing?.workerSnapshotRetainedBytes??null,
             workerPhysicsGridRangeBytes:session?.timing?.workerPhysicsGridRangeBytes??null,
             workerAnimationFrameAssetBytes:session?.timing?.workerAnimationFrameAssetBytes??null,workerAnimationFramePoseBytes:session?.timing?.workerAnimationFramePoseBytes??null,
             workerPhysicsAuxSharedBytes:session?.timing?.workerPhysicsAuxSharedBytes??null,workerPhysicsAuxScratchBytes:session?.timing?.workerPhysicsAuxScratchBytes??null,
-            activeGLBImports:this._activeGLBImports?.size??0,resourceWorkerJobs:r.assetJobs?.active??0,lodWorkerJobs:r.lodJobs?.active??0,
+            activeGLBImports:this._activeGLBImports?.size??0,activeSplatImports:r.splats?.imports?.size??0,resourceWorkerJobs:r.assetJobs?.active??0,lodWorkerJobs:r.lodJobs?.active??0,
             importSourcePendingBytes:r.resourcePolicy.pendingImportBytes,importDecodedPendingBytes:r.resourcePolicy.pendingDecodedBytes,
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak,gpuTrackedRetiringBytes:r.resources.retiringBytes??0};
     }
@@ -312,6 +318,7 @@ export class xactoraengine {
         if(this._workerSceneOpening)this._workerSceneOpening.cancelled=true;
         if(!this.device)return this._disposePromise=Promise.resolve();
         for(const work of this._activeGLBImports)work.abort(Error('GLB import aborted: engine disposed'));
+        this.renderer?.splats?.abortImports?.(Error('Gaussian import aborted: engine disposed'));
         // Share completion even when cleanup is called again during an async close.
         this._disposePromise=Promise.resolve().then(async()=>{
             const errors=[];

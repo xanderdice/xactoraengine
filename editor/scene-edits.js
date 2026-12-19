@@ -15,9 +15,14 @@ export function planSceneEdit(previous,next,cursorId=null){
     for(const [guid,node] of Object.entries(a)){
         const candidate=b[guid];if(same(node,candidate))continue;
         if(node.model||node.matrix||candidate.model||candidate.matrix)return {kind:'reload'};
-        const other=n=>Object.fromEntries(Object.entries(n).filter(([key])=>!poseKeys.includes(key)));
+        const effectTypes=['particleSystem','volumeEffect'];
+        const other=n=>({...Object.fromEntries(Object.entries(n).filter(([key])=>!poseKeys.includes(key)&&key!=='components')),components:Object.fromEntries(Object.entries(n.components).filter(([type])=>!effectTypes.includes(type)))});
         if(!same(other(node),other(candidate)))return {kind:'reload'};
         const patch=Object.fromEntries(poseKeys.filter(key=>!same(node[key],candidate[key])).map(key=>[key,candidate[key]]));
+        const effects=Object.fromEntries(effectTypes.filter(type=>!same(node.components[type],candidate.components[type])).map(type=>[type,candidate.components[type]??null]));
+        if(Object.keys(effects).length)patch.effects=effects;
+        // Root edits are not accepted by the paused Worker inspector.
+        if(patch.effects&&guid===previous.root)return {kind:'reload'};
         if(Object.keys(patch).length)entries.push({guid,patch});
     }
     if(!same(cursorPosition(previous),cursorPosition(next))){if(!cursorId)return {kind:'reload'};entries.push({guid:cursorId,patch:{position:cursorPosition(next)}});}

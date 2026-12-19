@@ -32,7 +32,7 @@ test('drawIndexed uses ordered firstInstance offsets, preserving global blend or
  const a=batch('a',[9,2],[1,3]),b=batch('b',[5],[2]),t=prepare([a,b]);t.frame();const draws=[];
  const pass={setPipeline(){},setBindGroup(){},setVertexBuffer(){},setIndexBuffer(){},drawIndexed(...args){draws.push(args);},end(){}};
  const r={hdrView:1,depthView:2,postprocessing:{depthNeeded:false},shadows:{group:1},clusters:{renderGroup:1},opaqueBatches:[],transparentBatches:[a,b],orderedTransparency:true,transparentOrder:t.order,particles:{draw(){}},environment:{enabled:false}};
- r.drawSky=Renderer.prototype.drawSky;Renderer.prototype.opaque.call(r,{beginRenderPass:()=>pass});assert.deepEqual(draws,[[6,1,0,0,0],[6,1,0,0,0],[6,1,0,0,1]]);
+ r.stats={};r.drawOpaque=Renderer.prototype.drawOpaque;r.encodeOpaque=Renderer.prototype.encodeOpaque;r.drawSky=Renderer.prototype.drawSky;Renderer.prototype.opaque.call(r,{beginRenderPass:()=>pass});assert.deepEqual(draws,[[6,1,0,0,0],[6,1,0,0,0],[6,1,0,0,1]]);
 });
 test('Hi-Z remains on old route; only identical mesh/material can share blend buffers',()=>{
  const r={culling:true,occlusion:{enabled:true}};assert.equal(useOrderedTransparency(r,true),false);assert.equal(useOrderedTransparency(r,false),true);r.culling=false;assert.equal(useOrderedTransparency(r,true),true);r.transparentBatchingEnabled=false;assert.equal(useOrderedTransparency(r,false),false);

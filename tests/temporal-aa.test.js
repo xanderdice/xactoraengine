@@ -63,7 +63,7 @@ test('reduced raster resolves directly into output history and reuses allocation
  const history=t.history,groups=t.groups;t.submitted();frame();assert.equal(t.groups,groups);assert.ok(t.usedHistory);t.submitted();
  r.width=453;r.height=255;r.hdrView={};r.depthView={};frame();assert.equal(t.history,history);assert.notEqual(t.groups,groups);assert.equal(t.usedHistory,false);assert.equal(t.bytes,640*360*16+144);t.submitted();
  r.canvas.width=800;r.canvas.height=450;frame();assert.ok(history.every(x=>x.texture.destroyed));assert.equal(t.bytes,800*450*16+144);assert.equal(t.usedHistory,false);
- r.resourcePolicy.plan.trackedTarget=320*180*16+144;frame();assert.equal(t.reason,'budget');assert.equal(t.active,false);assert.equal(t.bytes,0);
+ r.resourcePolicy.plan.trackedTarget=453*255*16+143;frame();assert.equal(t.reason,'budget');assert.equal(t.active,false);assert.equal(t.bytes,0);
 });
 
 
@@ -84,4 +84,49 @@ test('geometry diagnostic sampling does not invalidate temporal history, but lig
  u[59]=0;frame();assert.equal(t.usedHistory,true);t.submitted();
  r.cameraF[47]=2;frame();assert.equal(t.usedHistory,false);t.submitted();
  t.release();assert.equal(r.resources.bytes,0);
+});
+
+
+test('constrained temporal history uses raster size without claiming output reconstruction',async()=>{
+ const {r,t,frame}=fixture();r.canvas={width:640,height:360};await t.init(async()=>({}));
+ const rasterBytes=320*180*16+144;r.resourcePolicy.plan.trackedTarget=rasterBytes;frame();
+ assert.ok(t.active);assert.equal(t.bytes,rasterBytes);assert.equal(t.stats().temporalUpscaling,false);assert.equal(t.stats().temporalResolutionLimited,true);t.submitted();
+ const history=t.history;frame();assert.equal(t.history,history);assert.equal(t.usedHistory,true);t.submitted();
+ r.resourcePolicy.plan.trackedTarget=Infinity;frame();assert.equal(t.stats().temporalUpscaling,true);assert.equal(t.stats().temporalResolutionLimited,false);assert.equal(t.usedHistory,false);assert.ok(history.every(h=>h.texture.destroyed));
+ t.submitted();r.resourcePolicy.plan.trackedTarget=rasterBytes;frame();assert.ok(t.active);assert.equal(t.bytes,rasterBytes);assert.equal(t.usedHistory,false);
+ r.resourcePolicy.pendingLODBytes=1;frame();assert.equal(t.reason,'budget');assert.equal(r.resources.bytes,0);
+});
+
+// CPU sampling model for a stationary binary edge. It does not execute WGSL
+// or replace the native image oracle; it guards the footprint weighting idea.
+test('stationary output footprint reduces interpolation error on synthetic edges',()=>{
+ const size=96,raster=Math.round(size*Math.SQRT1_2),clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+ const phases=Array.from({length:8},(_,i)=>{const [x,y]=temporalJitter(i,raster,raster);return [x*.5,-y*.5];});
+ const patterns=[(x,y)=>Number(Math.abs((x-.5)*.94+(y-.5)*.342)<.27&&Math.abs((y-.5)*.94-(x-.5)*.342)<.23),
+  (x,y)=>Number(((x+.15*y)*19)%1<.18&&y>.13&&y<.88)];
+ assert.match(temporalWGSL,/halfFootprint=\.5\*vec2f\(dims\)\/vec2f\(historyDims\)/);
+ for(const scene of patterns){
+  let oldError=0,newError=0;
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+   const u=(x+.5)/size,v=(y+.5)/size;
+   let ref=0;for(const dx of [-.25,.25])for(const dy of [-.25,.25])ref+=scene(u+dx/size,v+dy/size)*.25;
+   const samples=phases.map(([jx,jy])=>{
+    const rx=(u+jx)*raster,ry=(v+jy)*raster,px=clamp(Math.floor(rx),0,raster-1),py=clamp(Math.floor(ry),0,raster-1);
+    const sample=(a,b)=>scene((clamp(a,0,raster-1)+.5)/raster-jx,(clamp(b,0,raster-1)+.5)/raster-jy);
+    const nearest=sample(px,py),ix=Math.floor(rx-.5),iy=Math.floor(ry-.5),fx=rx-.5-ix,fy=ry-.5-iy;
+    const bil=(sample(ix,iy)*(1-fx)+sample(ix+1,iy)*fx)*(1-fy)+(sample(ix,iy+1)*(1-fx)+sample(ix+1,iy+1)*fx)*fy;
+    let lo=nearest,hi=nearest;for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const c=sample(px+i,py+j);lo=Math.min(lo,c);hi=Math.max(hi,c);}
+    const ox=rx-px-.5,oy=ry-py-.5,oldConfidence=Math.exp(-4*(ox*ox+oy*oy));
+    const confidence=Math.max(.02,clamp((.1-Math.max(Math.abs(ox),Math.abs(oy))+.5*raster/size)/.2,0,1));
+    return {nearest,now:bil*(1-oldConfidence)+nearest*oldConfidence,lo,hi,oldWeight:.1*(.25+.75*oldConfidence),weight:.1*confidence};
+   });
+   let old=samples[0].now,next=old;
+   for(let i=1;i<104;i++){
+    const s=samples[i%8];old=clamp(old,s.lo,s.hi)*(1-s.oldWeight)+s.now*s.oldWeight;
+    next=clamp(next,s.lo,s.hi)*(1-s.weight)+s.nearest*s.weight;
+    if(i>=96){oldError+=Math.abs(old-ref);newError+=Math.abs(next-ref);}
+   }
+  }
+  assert.ok(newError<oldError,`footprint error ${newError} vs ${oldError}`);
+ }
 });

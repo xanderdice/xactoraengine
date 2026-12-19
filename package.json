@@ -1,6 +1,6 @@
 {
   "name": "xactora-engine",
-  "version": "0.10.27",
+  "version": "0.10.55",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,5 +1,7 @@
 import {number,freezeSchema} from '../core/settings-schema.js';
 import {DEFAULT_PRESENTATION_FPS} from '../core/clock.js';
+import {GI_PROFILES} from './post-presets.js';
+import {VOLUME_PROFILES} from './volumetric.js';
 
 // Optional feedback controller. No GPU readback beyond the existing asynchronous profiler.
 // Levels are ceilings relative to the application's own settings, not device classifications.
@@ -47,8 +49,8 @@ export const QUALITY_LEVELS=Object.freeze([
  {scale:.70,postLow:true,shadowCap:512,lod:'performance'},
  {scale:.50,postLow:true,shadowCap:256,lod:'performance'}
 ].map(Object.freeze));
-const POST_SIGNATURE_EFFECTS=['ao','bloom','streak','flare','vignette','autoExposure','grading','lut','aa','sharpen'];
-const POST_SIGNATURE_FIELDS=['enabled','preset','quality','intensity','strength','resolution','radius','length','threshold','mode','look'];
+const POST_SIGNATURE_EFFECTS=['ao','bloom','streak','flare','vignette','autoExposure','grading','lut','aa','sharpen','gi','volume'];
+const POST_SIGNATURE_FIELDS=['enabled','preset','quality','intensity','strength','resolution','radius','length','threshold','mode','look','qualityPreset','samples','resolutionDivisor','steps','maxLocalLights','density'];
 const SIGNATURE_GROUPS=[['canvas',['clientWidth','clientHeight']],['shadows',['enabled','resolution','softness']],['lod',['mode','profile']],['postprocessing',['enabled']]];
 const SIGNATURE_ROOT=['pixelRatio','resolutionScale','canvasResolution'];
 const valid=v=>Number.isFinite(v)&&v>0;
@@ -92,8 +94,25 @@ export function qualityPlan(renderer,level,{adaptPost=true,adaptShadows=true,ada
   const effect=post?.[name];if(effect?.enabled&&effect.preset!=='manual'&&effect.quality==='high')changes.push(name);
  }
  const scale=bestEffort&&level>=LIGHT_QUALITY_LEVEL?(level===LIGHT_QUALITY_LEVEL?LIGHT_RESOLUTION_SCALE:MIN_BEST_EFFORT_RESOLUTION_SCALE):tier.scale;
+ // Optional effects keep their authored settings; only automatic quality is capped.
+ const caps={};
+ if(adaptPost&&level>=LIGHT_QUALITY_LEVEL&&post?.enabled!==false){
+  for(const [name,profiles] of [['gi',GI_PROFILES],['volume',VOLUME_PROFILES]]){
+   const effect=post?.[name];
+   if(!effect?.enabled||effect.qualityPreset==='manual'||effect.debug)continue;
+   const cap=profiles[level===MIN_QUALITY_LEVEL?'performance':'balanced'],fields={};
+   for(const [key,value] of Object.entries(cap)){
+    const current=effect[key];
+    if(Number.isFinite(current)&&(key==='resolutionDivisor'?current<value:current>value))fields[key]=value;
+   }
+   if(Object.keys(fields).length)caps[name]=fields;
+  }
+  // The output-sized temporal history is expensive on shared-memory GPUs.
+  // At maximum automatic pressure, use the existing spatial path, not a second TAA.
+  if(level===MIN_QUALITY_LEVEL&&post?.aa?.enabled&&post.aa.mode==='temporal'&&post.aa.preset!=='manual')caps.aa={mode:'spatial'};
+ }
  const ceiling=renderer.resolutionScale;
- return {scale:adaptResolution?Math.min(ceiling,Math.max(minResolutionScale,ceiling*scale)):ceiling,...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?tier.lod:null,postLow:changes};
+ return {...(Object.keys(caps).length?{postCaps:caps}:{}),scale:adaptResolution?Math.min(ceiling,Math.max(minResolutionScale,ceiling*scale)):ceiling,...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?tier.lod:null,postLow:changes};
 }
 export class AdaptiveQuality {
  constructor(renderer){this.r=renderer;this.policy=new QualityPolicy();this.enabled=false;this.targetFPS=DEFAULT_PRESENTATION_FPS;this.adaptPost=true;this.adaptShadows=true;this.adaptLOD=true;this.adaptResolution=true;this.minResolutionScale=MIN_RESOLUTION_SCALE;this.bestEffort=false;this.suspended=0;this.transitions=[];this.signature=[];this.resetSampling();}
@@ -103,9 +122,9 @@ export class AdaptiveQuality {
   this.enabled=!!enabled;this.targetFPS=targetFPS;this.adaptPost=!!adaptPost;this.adaptShadows=!!adaptShadows;this.adaptLOD=!!adaptLOD;this.adaptResolution=!!adaptResolution;this.minResolutionScale=minResolutionScale;
   this.bestEffort=!!bestEffort;this.policy.level=this.enabled&&this.bestEffort&&lightStart?LIGHT_QUALITY_LEVEL:BASE_QUALITY_LEVEL;this.effectiveTargetFPS=this.targetFPS;this.policy.lastChange=-Infinity;this.transitions=[];this.resetSampling();return this;
  }
- resetSampling(){this.policy.reset();this.headroomFrames=0;this.minFrame=this.r.renderSerial+1;this.lastFrame=-1;this.nextFallback=0;this.fallback=[];this.signatureValid=false;this.lastSource=null;this.lastMs=null;}
+ resetSampling(){this.policy.reset();this.headroomFrames=0;this.minFrame=this.r.renderSerial+1;this.lastFrame=-1;this.nextFallback=0;this.fallback=[];this.framePressure=false;this.signatureValid=false;this.lastSource=null;this.lastMs=null;}
  suspend(){this.suspended++;this.resetSampling();let released=false;return ()=>{if(!released){released=true;this.suspended--;this.resetSampling();}};}
- report(){const active=this.enabled&&!this.suspended;const p=qualityPlan(this.r,active?this.policy.level:BASE_QUALITY_LEVEL,this);return {enabled:this.enabled,active,level:this.policy.level,targetFPS:this.targetFPS,effectiveTargetFPS:this.effectiveTargetFPS??this.targetFPS,source:active?(this.lastSource??'waiting'):'off',lastMs:this.lastMs,effectiveScale:p.scale,...(this.bestEffort?{shadowDistanceScale:p.shadowDistanceScale,headroomFrames:this.headroomFrames}:{}),shadowResolution:p.shadowResolution,lodProfile:p.lodProfile??this.r.lod?.profile,postLow:p.postLow,transitions:this.transitions.slice()};}
+ report(){const active=this.enabled&&!this.suspended;const p=qualityPlan(this.r,active?this.policy.level:BASE_QUALITY_LEVEL,this);return {enabled:this.enabled,active,level:this.policy.level,targetFPS:this.targetFPS,effectiveTargetFPS:this.effectiveTargetFPS??this.targetFPS,source:active?(this.lastSource??'waiting'):'off',lastMs:this.lastMs,effectiveScale:p.scale,...(this.bestEffort?{shadowDistanceScale:p.shadowDistanceScale,headroomFrames:this.headroomFrames}:{}),shadowResolution:p.shadowResolution,lodProfile:p.lodProfile??this.r.lod?.profile,postLow:p.postLow,postCaps:p.postCaps??{},transitions:this.transitions.slice()};}
  // Compare authored values in reusable storage; no transient arrays or joined string per frame.
  settingsChanged(target){
   const r=this.r,a=this.signature;let i=0,changed=!this.signatureValid;
@@ -121,14 +140,25 @@ export class AdaptiveQuality {
   const target=fps>0?Math.min(fps,this.targetFPS):this.targetFPS,budget=1000/target;this.effectiveTargetFPS=target;
   // Settings or viewport edits invalidate old timings. The controller only sees gameplay frames.
   if(this.settingsChanged(target)){this.resetSampling();this.signatureValid=true;}
-  let observation=p.supported?this.gpuObservation(budget,now):this.fallbackObservation(frameTimeMs,cpuGameMs,budget,now);
+  // A supported query feature does not guarantee a usable sample (zero,
+  // truncated, stale or pending). Sustained frame misses with CPU headroom
+  // remain useful evidence even when GPU timestamps cannot resolve the work.
+  const gpu=p.supported?this.gpuObservation(budget,now):null;
+  const worker=timing?.workerStepP95Ms,fixedHz=timing?.fixedHz;
+  const workerBusy=valid(worker)&&valid(fixedHz)&&worker>=1000/fixedHz*FALLBACK_CPU_HEADROOM_RATIO;
+  const fallback=this.fallbackObservation(frameTimeMs,workerBusy?null:cpuGameMs,budget,now);
+  let observation=gpu;
+  if(p.supported&&this.framePressure&&gpu&&gpu.ms<=budget*GPU_DOWNGRADE_RATIO)observation=null;
+  if(fallback&&fallback.ms>budget*FRAME_DOWNGRADE_RATIO&&(!gpu||gpu.ms<=budget*GPU_DOWNGRADE_RATIO))observation=fallback;
+  else if(!p.supported)observation=fallback;
+
   if(this.bestEffort)observation=this.workerObservation(timing,budget,now)??observation;
   if(observation)this.acceptObservation(observation);
   return this.renderWithPlan(camera,timing);
  }
  gpuObservation(budget,now){
   const p=this.r.profiler,s=p.sample;
-  if(!s||!(s.frame>=this.minFrame)||s.frame===this.lastFrame||!freshGpuSample(s,this.minFrame,now))return null;
+  if(!freshGpuSample(s,this.minFrame,now)||s.frame===this.lastFrame)return null;
   this.lastFrame=s.frame;
   return {ms:s.gpuMs,budget,now,source:'gpu'};
  }
@@ -136,16 +166,17 @@ export class AdaptiveQuality {
   // Without timestamps, react only when measured CPU work is below budget.
   if(valid(frameTimeMs)&&frameTimeMs<=FALLBACK_MAX_FRAME_MS&&Number.isFinite(cpuGameMs)
     &&Number.isFinite(this.r.stats.cpuSubmitMs)&&cpuGameMs+this.r.stats.cpuSubmitMs<budget*FALLBACK_CPU_HEADROOM_RATIO){
-   this.fallback.push(frameTimeMs);
+   if(this.fallback.length<240)this.fallback.push(frameTimeMs);
   }else this.fallback.length=0;
   if(!(now>=this.nextFallback))return null;
   this.nextFallback=now+SAMPLE_INTERVAL_MS;
   let observation=null;
   if(this.fallback.length>=FALLBACK_MIN_SAMPLES){
-   const sorted=this.fallback.sort((a,b)=>a-b);
-   observation={ms:sorted[Math.floor(sorted.length/2)],budget,now,source:'frame-fallback'};
+   this.fallback.sort((a,b)=>a-b);
+   observation={ms:this.fallback[Math.floor(this.fallback.length/2)],budget,now,source:'frame-fallback'};
   }
-  this.fallback=[];
+  this.fallback.length=0;
+  this.framePressure=!!(observation&&observation.ms>budget*FRAME_DOWNGRADE_RATIO);
   return observation;
  }
  workerObservation(timing,budget,now){
@@ -164,18 +195,49 @@ export class AdaptiveQuality {
   this.transitions.push(event);
   if(this.transitions.length>MAX_RECORDED_TRANSITIONS)this.transitions.shift();
   this.minFrame=this.r.renderSerial+1;
-  this.fallback=[];
+  this.fallback.length=0;
   this.headroomFrames=0;
  }
  renderWithPlan(camera,timing){
-  const r=this.r,p=r.profiler;
-  const plan=qualityPlan(r,this.policy.level,this),shadows=r.shadows,lod=r.lod,saved={scale:r.resolutionScale,shadow:shadows?.resolution,shadowDistanceScale:shadows?.distanceScale,lod:lod?.adaptiveProfile,interval:p.interval};
-  // Apply only during regular rendering. Direct render() calls/audits see authored settings.
-  // No authored intensity, preset, enabled state, or manual thresholds are modified.
-  r.resolutionScale=plan.scale;if(shadows){shadows.resolution=plan.shadowResolution;if(this.bestEffort)shadows.distanceScale=plan.shadowDistanceScale;}if(lod)lod.adaptiveProfile=plan.lodProfile;
-  for(const name of plan.postLow)r.postprocessing[name].quality='low';
-  if(p.supported)p.interval=p.interval>0?Math.min(p.interval,SAMPLE_INTERVAL_MS):SAMPLE_INTERVAL_MS;
-  try{return r.render(camera,timing);}
-  finally{r.resolutionScale=saved.scale;if(shadows){shadows.resolution=saved.shadow;if(this.bestEffort)shadows.distanceScale=saved.shadowDistanceScale;}if(lod)lod.adaptiveProfile=saved.lod;p.interval=saved.interval;for(const name of plan.postLow)r.postprocessing[name].quality='high';}
+  const r=this.r,p=r.profiler,shadows=r.shadows,lod=r.lod;
+  const plan=qualityPlan(r,this.policy.level,this);
+  const saved={
+   scale:r.resolutionScale,
+   shadow:shadows?.resolution,
+   shadowDistanceScale:shadows?.distanceScale,
+   lod:lod?.adaptiveProfile,
+   interval:p.interval
+  };
+  // Adapt only the current presentation, never the authored configuration.
+  const restored=plan.postCaps?[]:null;
+  try{
+   r.resolutionScale=plan.scale;
+   if(shadows){
+    shadows.resolution=plan.shadowResolution;
+    if(this.bestEffort)shadows.distanceScale=plan.shadowDistanceScale;
+   }
+   if(lod)lod.adaptiveProfile=plan.lodProfile;
+   if(restored)for(const [name,fields] of Object.entries(plan.postCaps)){
+    const effect=r.postprocessing[name];
+    for(const [key,value] of Object.entries(fields)){
+     restored.push([effect,key,effect[key]]);
+     effect[key]=value;
+    }
+   }
+   for(const name of plan.postLow)r.postprocessing[name].quality='low';
+   if(p.supported)p.interval=p.interval>0?Math.min(p.interval,SAMPLE_INTERVAL_MS):SAMPLE_INTERVAL_MS;
+   return r.render(camera,timing);
+  }finally{
+   r.resolutionScale=saved.scale;
+   if(shadows){
+    shadows.resolution=saved.shadow;
+    if(this.bestEffort)shadows.distanceScale=saved.shadowDistanceScale;
+   }
+   if(lod)lod.adaptiveProfile=saved.lod;
+   p.interval=saved.interval;
+   // postLow contains only effects that were originally high.
+   for(const name of plan.postLow)r.postprocessing[name].quality='high';
+   if(restored)for(const [effect,key,value] of restored)effect[key]=value;
+  }
  }
 }

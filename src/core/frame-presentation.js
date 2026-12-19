@@ -7,7 +7,7 @@ export function updateUnscaledSystems(engine,elapsed){
 export function needsPresentationRetirement(engine,topologyChanged=false){
     const r=engine.renderer;
     return !!(engine.visualStreaming?.enabled||engine.staticStreaming?.sources?.size||topologyChanged||
-        (r.batches?.size||r.shadows?.texture)&&r.revision!==engine.world?.revision);
+        (r.batches?.size||r.shadows?.texture||r.particles?.records?.size||r.splats?.buffers)&&r.revision!==engine.world?.revision);
 }
 
 export function preparePresentation(engine,timing){

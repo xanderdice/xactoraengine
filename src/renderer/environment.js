@@ -1,5 +1,5 @@
 import {VideoIBL,openEnvironmentVideo,videoOptions,videoRadianceWGSL} from './environment-video.js';
-import {number,integer,choice,color,manual,freezeSchema} from '../core/settings-schema.js';
+import {number,integer,choice,color,manual,freezeSchema,fieldValid} from '../core/settings-schema.js';
 import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {WindField} from './wind.js';
 import {captureBakeLighting,matchesBakeLighting} from './mobility.js';
@@ -14,7 +14,17 @@ import {openRaster,rasterDimensions} from '../assets/raster.js';
 import {ENVIRONMENT_FACES,validateEnvironmentFaces} from '../assets/environment-document.js';
 const PI=Math.PI, TAU=2*PI;
 const unit=(x,y,z)=>{const l=Math.hypot(x,y,z)||1;return [x/l,y/l,z/l];};
-export function cubeDirection(face,u,v){return unit(...[[1,-v,-u],[-1,-v,u],[u,1,v],[u,-1,-v],[u,-v,1],[-u,-v,-1]][face]);}
+export function cubeDirection(face,u,v){
+    switch(face){
+        case 0:return unit(1,-v,-u);
+        case 1:return unit(-1,-v,u);
+        case 2:return unit(u,1,v);
+        case 3:return unit(u,-1,-v);
+        case 4:return unit(u,-v,1);
+        case 5:return unit(-u,-v,-1);
+        default:throw Error('Invalid cubemap face');
+    }
+}
 export function half(value){ // nonnegative finite radiance, saturated at binary16 maximum
     const x=Math.max(0,Math.min(65504,Number.isFinite(value)?value:0));if(x<2**-14)return Math.round(x/2**-24);
     const e=Math.floor(Math.log2(x));return Math.min(0x7bff,((e+15)<<10)+Math.round((x/2**e-1)*1024));
@@ -22,6 +32,35 @@ export function half(value){ // nonnegative finite radiance, saturated at binary
 export function proceduralSky([x,y,z]){
     const t=Math.max(0,y),h=Math.exp(-Math.abs(y)*7),g=Math.max(0,-y);
     return [.12+.30*h+.13*t+.10*g,.16+.32*h+.36*t+.06*g,.22+.32*h+.76*t];
+}
+// Static daylight: single scattering in an exponential, plane-parallel
+// atmosphere. Optical depths and radiance are approximate RGB values, not
+// spectral simulation. Clamp the grazing path to approximate curvature.
+// Evaluate only during the existing SH/cubemap bake, never per rendered pixel.
+export function daylightSky({sunElevation,sunAzimuth,turbidity,groundAlbedo,rayleigh:rayleighScale=1,mie=1,anisotropy:g=.76,sunRadiance=[1,1,1]}){
+    const elevation=sunElevation*PI/180,azimuth=sunAzimuth*PI/180;
+    const muSun=Math.max(.035,Math.sin(elevation));
+    const sun=[Math.cos(elevation)*Math.sin(azimuth),Math.sin(elevation),Math.cos(elevation)*Math.cos(azimuth)];
+    const rayleigh=[.058,.135,.331].map(v=>v*rayleighScale),aerosol=.035*turbidity*mie;
+    const daylight=Math.max(0,Math.min(1,Math.sin(elevation)/Math.sin(5*PI/180)));
+    const extinction=rayleigh.map(v=>v+aerosol);
+    const solarPath=extinction.map(v=>Math.exp(-v/muSun));
+    const ground=solarPath.map(v=>groundAlbedo*v*muSun*.35);
+    return ([x,y,z])=>{
+        const mu=Math.max(.035,y),cos=Math.max(-1,Math.min(1,x*sun[0]+y*sun[1]+z*sun[2]));
+        const rayleighPhase=3*(1+cos*cos)/(16*PI);
+        const miePhase=(1-g*g)/(4*PI*(1+g*g-2*g*cos)**1.5);
+        // A bounded Lambertian ground approximation with a soft horizon.
+        const blend=Math.min(1,Math.max(0,-y*12));
+        const radiance=[0,0,0];
+        for(let i=0;i<3;i++){
+            const a=extinction[i]/mu,b=extinction[i]/muSun,delta=b-a;
+            const integrated=Math.abs(delta)<1e-5?Math.exp(-a):(Math.exp(-a)-solarPath[i])/delta;
+            const sky=12*(rayleigh[i]*rayleighPhase+aerosol*miePhase)*integrated/mu;
+            radiance[i]=(sky*(1-blend)+ground[i]*blend)*sunRadiance[i]*daylight;
+        }
+        return radiance;
+    };
 }
 // The brightest isolated HDR feature is only a candidate, not necessarily the sun.
 export function dominantHDRSource(width,height,pixels){
@@ -646,6 +685,69 @@ export class EnvironmentManager {
         if(prepared.videoSource!==undefined){this.video=prepared.producer;prepared.videoError=null;this.data.fill(0,0,36);this.allocate(()=>[0,0,0],1);}
 
     }
+    configureAtmosphere(input){
+        const settings=readAtmosphere(input),previous=this.atmosphereSettings;
+        if(previous&&Object.keys(settings).every(key=>settings[key]===previous[key]))return;
+        this.atmosphereSettings=settings;
+        const linked=settings.enabled&&settings.sunSource==='directional';
+        const sourceChanged=previous?.sunSource!==settings.sunSource;
+        if(!linked||sourceChanged){
+            this.atmosphereSun=null;
+            this.atmosphereUpdateTime=-Infinity;
+        }
+        const visual=atmosphereVisual(settings);
+        const oldVisual=previous&&atmosphereVisual(previous);
+        // Only optical changes invalidate the sky. Haze and hidden manual
+        // values must not regenerate the cubemap or reset the linked sun.
+        const skyChanged=previous?.enabled!==settings.enabled||settings.enabled&&(
+            sourceChanged||(!this.atmosphereSun&&(settings.sunElevation!==previous.sunElevation||settings.sunAzimuth!==previous.sunAzimuth))||
+            ['rayleigh','mie','turbidity','groundAlbedo','anisotropy'].some(key=>visual[key]!==oldVisual[key])
+        );
+        this.publishAtmosphere(settings,skyChanged);
+        if(!skyChanged&&settings.enabled&&atmosphereProcessing(previous,this.r.resourcePolicy).samples!==atmosphereProcessing(settings,this.r.resourcePolicy).samples){
+            if(this.source===this.proceduralSource)this.dirty=true;
+            if(this.backgroundPrepared===null)this.releaseIndependentSky();
+        }
+    }
+    publishAtmosphere(settings,rebuildSky=true){
+        const oldSource=this.proceduralSource,visual=atmosphereVisual(settings),sun=this.atmosphereSun;
+        const sunAzimuth=sun?Math.atan2(-sun.direction[0],-sun.direction[2])*180/PI:settings.sunAzimuth;
+        if(rebuildSky){
+            const sunElevation=sun?Math.asin(Math.max(-1,Math.min(1,-sun.direction[1])))*180/PI:settings.sunElevation;
+            const sunRadiance=sun?sun.color.map(v=>Math.max(0,v*sun.intensity)):[1,1,1];
+            this.proceduralSource=settings.enabled?daylightSky({...settings,...visual,sunElevation,sunAzimuth,sunRadiance}):proceduralSky;
+        }
+        // Reuse geometry fog for ambient aerial perspective. Sample away
+        // from the forward solar lobe; no second extinction pass is needed.
+        const azimuth=sunAzimuth*PI/180;
+        this.atmosphereMedium=settings.enabled&&settings.hazeEnabled&&visual.hazeDensity>0?{
+            enabled:true,mode:'atmosphere',density:visual.hazeDensity,anisotropy:visual.anisotropy,
+            color:this.proceduralSource([Math.cos(azimuth),0,-Math.sin(azimuth)]),intensity:1,start:0,end:1
+        }:null;
+        if(oldSource===this.proceduralSource)return;
+        if(this.source===oldSource){this.source=this.proceduralSource;this.dirty=true;}
+        if(this.backgroundPrepared===null)this.releaseIndependentSky();
+    }
+    // Presentation cadence only: no second simulation clock or bake queue.
+    syncAtmosphereSun(direction,color,intensity,now){
+        const settings=this.atmosphereSettings;
+        if(!settings?.enabled||settings.sunSource!=='directional')return;
+        const previous=this.atmosphereSun;
+        if(!direction||!(Math.hypot(...direction)>.5)){
+            if(previous){
+                this.atmosphereSun=null;
+                this.atmosphereUpdateTime=-Infinity;
+                this.publishAtmosphere(settings);
+            }
+            return;
+        }
+        if(previous&&direction.every((v,i)=>Math.abs(v-previous.direction[i])<.001)&&color.every((v,i)=>Math.abs(v-previous.color[i])<.001)&&Math.abs(intensity-previous.intensity)<.001)return;
+        const {hz}=atmosphereProcessing(settings,this.r.resourcePolicy);
+        if(now-this.atmosphereUpdateTime<1000/hz)return;
+        this.atmosphereSun={direction:Array.from(direction),color:Array.from(color),intensity};
+        this.atmosphereUpdateTime=now;
+        this.publishAtmosphere(settings);
+    }
     useProcedural(){this.backgroundRequest?.abort();this.replaceEnvironmentSource(this.proceduralSource,null,this.size);}
     // Only recoverable panoramas may be evicted; callers supplying one-shot data
     // retain their existing ownership. The IBL is independent of sky residency.
@@ -727,7 +829,8 @@ export class EnvironmentManager {
         this.probes=next;this.bakedProbeLighting=lighting;this.bakedProbesValid=lighting?this.enabled&&this.r.bakingLights!=='off':undefined;this.probeOrigin=null;
     }
     stageCube(next,sample,size,prepared,includeProbes=true){
-        const precompressed=prepared?.compressedCubes?.[size],baked=precompressed??(prepared?selectIBLCube(prepared.cube,size):bakeCube(sample,size)),compressed=!!prepared&&supportsBC6H(this.device,size,size),cubeBytes=baked.reduce((n,l)=>n+6*(compressed?bc6hBytes(l.size,l.size):l.size*l.size*8),0),cubes=[baked],layers=[];
+        const samples=sample===this.proceduralSource&&this.atmosphereSettings?.enabled?atmosphereProcessing(this.atmosphereSettings,this.r.resourcePolicy).samples:64;
+        const precompressed=prepared?.compressedCubes?.[size],baked=precompressed??(prepared?selectIBLCube(prepared.cube,size):bakeCube(sample,size,samples)),compressed=!!prepared&&supportsBC6H(this.device,size,size),cubeBytes=baked.reduce((n,l)=>n+6*(compressed?bc6hBytes(l.size,l.size):l.size*l.size*8),0),cubes=[baked],layers=[];
         const limit=this.device.limits?.maxTextureArrayLayers??256,target=this.r.resourcePolicy?.plan.trackedTarget??Infinity,constrained=!!prepared?.reopenIBL||!includeProbes,pending=constrained?(this.r.resourcePolicy?.pendingLODBytes??0):0;
         const probes=includeProbes&&this.enabled?this.probes:[];
         for(const p of probes){if(p.reflection?.[0].size===size&&(cubes.length+1)*6<=limit&&this.resources.bytes+pending+(cubes.length+1)*cubeBytes<=target){layers.push(cubes.length);cubes.push(p.reflection);}else layers.push(0);}
@@ -904,6 +1007,31 @@ export const videoSkyWGSL=videoRadianceWGSL.replaceAll('@group(0)','@group(1)')+
     'color=videoRadiance(dir);');
 
 export const backgroundFields=freezeSchema({type:choice('solid',['solid','procedural','hdr','video']),color:color([.035,.055,.09,1]),asset:{value:'',assetKind:'environmentHDR'},intensity:number(1,0,64),videoLoop:{value:true},videoFrameRate:integer(0,0,60)});
+// Processing controls update cadence and prefilter samples; appearance is a separate authored choice.
+const ATMOSPHERE_PROCESSING=freezeSchema({performance:{hz:.5,samples:16},balanced:{hz:1,samples:32},realistic:{hz:2,samples:64}});
+const ATMOSPHERE_VISUAL=freezeSchema({normal:{turbidity:2,groundAlbedo:.2,rayleigh:1,mie:1,anisotropy:.76,hazeDensity:.002},cinematic:{turbidity:3.5,groundAlbedo:.25,rayleigh:1.15,mie:1.2,anisotropy:.8,hazeDensity:.006}});
+export const atmosphereFields=freezeSchema({
+    enabled:{value:false},sunSource:choice('directional',['directional','manual']),
+    sunElevation:number(35,5,90),sunAzimuth:number(0,-180,180),
+    qualityPreset:subsystemQualityField,updateHz:manual(number(1,.1,4),'qualityPreset'),bakeSamples:manual(choice(64,[16,32,64]),'qualityPreset'),
+    visualPreset:choice('normal',['normal','cinematic','manual']),hazeEnabled:{value:true},
+    turbidity:manual(number(2,1,8),'visualPreset'),groundAlbedo:manual(number(.2,0,1),'visualPreset'),
+    rayleigh:manual(number(1,0,4),'visualPreset'),mie:manual(number(1,0,4),'visualPreset'),
+    anisotropy:manual(number(.76,-.9,.9),'visualPreset'),hazeDensity:manual(number(.002,0,2),'visualPreset')
+});
+export function atmosphereProcessing(settings,policy){const profile=resolveQualityPreset(settings.qualityPreset,policy);return profile==='manual'?{hz:settings.updateHz,samples:settings.bakeSamples}:ATMOSPHERE_PROCESSING[profile];}
+export function atmosphereVisual(settings){return ATMOSPHERE_VISUAL[settings.visualPreset]??settings;}
+// Old scenes keep their independent sun, authored optical parameters and fog.
+export function readAtmosphere(input={}){
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).some(key=>!Object.hasOwn(atmosphereFields,key)))throw Error('Invalid atmosphere settings');
+    const legacy=!Object.hasOwn(input,'sunSource')&&!Object.hasOwn(input,'visualPreset')&&['sunElevation','sunAzimuth','turbidity','groundAlbedo'].some(key=>Object.hasOwn(input,key));
+    const data=legacy?{sunSource:'manual',visualPreset:'manual',qualityPreset:'manual',hazeEnabled:false,...input}:input;
+    return Object.fromEntries(Object.entries(atmosphereFields).map(([key,d])=>{
+        const value=Object.hasOwn(data,key)?data[key]:d.value;
+        if(!fieldValid(d,value))throw Error('Invalid atmosphere setting '+key);
+        return [key,value];
+    }));
+}
 export const lightingFields=freezeSchema({
     mode:choice('ambient',['none','ambient','ibl']),
     source:choice('background',['background','asset','procedural']),
@@ -924,7 +1052,8 @@ export const weatherFields=freezeSchema({
 });
 
 export function applyEnvironmentSettings(r,settings,assets){
-    const {background:b,lighting:l,fog,weather,wind}=settings,e=r.environment;
+    const {background:b,lighting:l,fog,weather,wind,atmosphere}=settings,e=r.environment;
+    e.configureAtmosphere?.(atmosphere);
     const background=b.asset?assets.get(b.asset):null;
     const source=l.source==='asset'?assets.get(l.asset):l.source==='procedural'?null:background;
     if(e.setSources){if(!source&&!e.preparedHDR&&e.source!==e.proceduralSource)e.useProcedural();e.setSources(background,source);}else if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();

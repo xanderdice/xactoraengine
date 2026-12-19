@@ -43,7 +43,7 @@ La comparación de la rama 0.10 con 0.9.259 debe conservar escenas, resoluciones
 
 ### Presentation contracts (0.10.24)
 
-`applyPresentationQuality(engine, settings, {refreshProfile})` validates the shared project settings, applies output size and internal scale and configures adaptive quality. The packaged loader already selects the initial profile and FPS, so it uses `refreshProfile:false`. The editor selects its presentation preferences and applies its own CSS layout, not a second quality implementation.
+`applyPresentationQuality(engine, settings, {refreshProfile})` validates the shared project settings, applies output size and internal scale and configures adaptive quality. The packaged loader already selects the initial profile and FPS, so it uses `refreshProfile:false`. The editor loads the same project presentation settings through the package loader and applies the same contract when project settings change. It owns only the canvas CSS layout and authoring preferences, not a second graphics configuration.
 
 `engine.applySceneGraphics(before, after)` is the synchronous graphics-only update contract for a live session with scripts and physics disabled. It validates both documents, refuses physics changes, reuses the session's resolved assets and restores previous graphics settings on failure. `engine.sceneGeneration` is a monotonic scene-open counter for invalidating presentation diagnostics without accessing Worker internals. File metadata (`editorCursor`, `editorViewport`) remains validated at the document codec boundary for backward compatibility; it is not a simulation component. White-box laboratory tests may inspect internals and are not shipped in the editor bundle.
 
@@ -69,3 +69,25 @@ Per-object motion evaluation: existing packed instance matrices contain current 
 ### Stable core boundary (0.10.27)
 
 The production editor consumes the shared entry and owns presentation and authoring preferences; renderer quality, history ownership and frame scheduling remain runtime concerns. Geometry measurement is observational: the camera uniform slot used to request geometry counters is excluded from the temporal radiance signature, unlike lighting, fog and world/material revision. The post path suppresses spatial AA when temporal resolve is active without disabling sharpening or creating a new temporary settings object each frame. The existing temporal pass callback is bound once per post-processing instance. No new shader, clock, public API, or resource owner.
+
+### Maintenance boundary (0.10.31)
+
+`fitsTrackedBudget(resources, policy, additional)` centralizes the inclusive admission rule for optional GPU allocations: live tracked bytes (including resources awaiting retirement), pending LOD reservations and the additional request must fit the same tracked target. LOD retains its separate subsystem limit. GI, volume and TAA continue to own their targets and fallback decisions. The helper does not allocate or release resources and is not added to the public entry.
+
+Optional GI, volumetric and spatial pipelines share the sequential validation-scope helper inside PostProcessing; an individual failure remains observable and independent. Adaptive quality applies temporary settings inside its existing try/finally and restores authored values. The lab executes the same ordered checks without a second controller or simulation clock. No shader or scene-format change.
+
+## 0.10.35 — Shared daylight medium
+
+EnvironmentManager consumes the same directional light selected during renderer camera preparation, with no additional light query or clock. The existing procedural sampler, cubemap prefilter and SH bake remain the only sky/IBL source. Processing and visual presets are separate. Haze maps to an internal exponential fog mode that excludes the sky; the existing volume uniform takes the same density and phase parameter when active. No new render pass, GPU allocation class or public API export. Legacy fog, weather and independent environment sources remain available.
+
+## 0.10.36 — Maintaining the atmosphere
+
+For a new maintainer, start at `core/scene-settings.js` (document validation and composition), then `renderer/environment.js` (atmosphere schema, appearance presets, source lifecycle and cube/SH bake). `renderer/renderer.js` selects the first active directional light and calls `syncAtmosphereSun` before `environment.prepare()`. `renderer/fog.js` packs the effective medium; `renderer/volumetric.js` and `postprocessing.js` consume the same density and phase. The editor reads the scene schema through the public engine API; it does not own another renderer or time source.
+
+`configureAtmosphere` compares effective optical values and processing samples, not just authored fields. Haze-only edits reuse the existing sky source and linked sun. `publishAtmosphere` updates the medium, and changes source identity only when the sky needs rebuilding. `syncAtmosphereSun` limits admissions using presentation time, not a second simulation clock. Keep authored manual fallback values intact when a linked light exists. Regression tests live in `tests/environment.test.js`; real browser checks are in `lab/performance-audit.js`.
+
+## Authored effects
+
+The authoritative Worker owns `particleSystem` and `volumeEffect` descriptors; presentation reconciles both in the shared renderer. An emitter creates analytical particle instances, while AVI evaluates a local animated field on a single billboard. The two share the transparent pass, resource tracking and scene clock, not an emitter simulation. The editor uses the same runtime and validation in the scene and its temporary Effects preview. No engine dependency on editor modules is introduced. Legacy scene/prefab `vfx` migrates at document boundaries.
+
+AVI admission packs only selected fields into shared storage, sorted back-to-front with alpha emitters. The existing particle shader indexes a single record for particles or an array for volume instances. Consecutive volume runs share one draw; other transparent emitters can split the runs. No new renderer, clock or pass is introduced. The renderer still traverses resident components; a million-effect catalogue would require partitioned placement/streaming and a bounded Worker working set, not merely increasing scene limits.

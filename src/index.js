@@ -17,10 +17,18 @@ export {SimulationInput,touchLayout} from './core/input.js';
 export {compose,multiply,parentLocalDelta,worldBounds} from './core/math.js';
 export {audioDocuments,referencedAssets,renderDocuments,sceneCount,scriptDocuments} from './core/scene-references.js';
 export {validateSceneSettingsAssets} from './core/scene-settings.js';
-export {isPrefabAsset,prefabDocument,validateEditorViewport} from './core/scene.js';
+export {isPrefabAsset,prefabDocument,validateEditorViewport,migrateEffectComponents} from './core/scene.js';
 export {scriptBindings,validateScriptBindings} from './core/scripts.js';
 export {Transform,World} from './core/world.js';
 export {toLinear,toSRGB} from './gpu/textures.js';
 export {Physics,physicsComponentError} from './physics/physics.js';
 export {adaptiveTargetFPS} from './renderer/adaptive-quality.js';
 export {gizmoSnapDefaults} from './renderer/gizmos.js';
+
+export {vfxSettings,vfxPresetNames,vfxDefaultPreset} from './renderer/particle-settings.js';
+
+export {volumeEffectSettings,volumePresetNames,volumeDefaultPreset,volumeQualityPresets} from './renderer/volume-settings.js';
+
+export {decodeGaussianPLY,gaussianPLYHeader,isGaussianSplatAsset,isStreamedSplatAsset,encodeGaussianStream,openGaussianStream,SPLAT_BYTES} from './assets/gaussian-splat.js';
+export {gaussianSplatSettings,gaussianSplatPresets,splatModelMatrix,splatSourceAxes,defaultSplatAxes} from './renderer/gaussian-splat-settings.js';
+export {splatDocuments} from './core/scene-references.js';

@@ -3,8 +3,7 @@
 import { SpatialGrid,bounds } from './spatial.js';
 import { partShapes } from './compound.js';
 import {capsuleDistance} from './casts.js';
-import {dot,vectorLength,lengthExceeds} from '../core/math.js';
-const clamp=(v,lo,hi)=>Math.min(hi,Math.max(lo,v));
+import {clamp,dot,vectorLength,lengthExceeds} from '../core/math.js';
 const finite=(v,fallback)=>Number.isFinite(v)?v:fallback;
 const SLOP=.0005;
 export function primitiveContact(a,b,out=null){

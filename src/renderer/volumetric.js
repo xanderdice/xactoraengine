@@ -12,8 +12,8 @@ export function volumeQuality(settings,policy){const profile=resolveQualityPrese
 // Fixed-size uniform, borrowing the active camera and the existing local-light
 // and shadow buffers. Local-light selection is bounded, with no extra geometry.
 export function packVolume(data,renderer,settings){
- const f=new Float32Array(data),u=new Uint32Array(data),v=renderer.view;
- f.set([v[0],v[4],v[8],settings.density,v[1],v[5],v[9],settings.intensity,v[2],v[6],v[10],settings.anisotropy,settings.maxDistance,settings.steps,renderer.volumetricSun??0,0]);
+ const f=new Float32Array(data),u=new Uint32Array(data),v=renderer.view,medium=renderer.atmosphereMedium;
+ f.set([v[0],v[4],v[8],medium?.density??settings.density,v[1],v[5],v[9],settings.intensity,v[2],v[6],v[10],medium?.anisotropy??settings.anisotropy,settings.maxDistance,settings.steps,renderer.volumetricSun??0,Number(!!(medium&&renderer.environment?.skyVisible&&!renderer.environment.skyPrepared))]);
  let count=0;for(let i=0;i<(renderer.lightUploadedCount??0)&&count<settings.maxLocalLights;i++)if(renderer.lightData[i*16+15]>0)u[16+count++]=i;
  u[20]=count;return count>0||f[14]>0;
 }
@@ -41,13 +41,14 @@ fn sunVisibility(p:vec3f)->f32 {
 }
 fn phase(c:f32,g:f32)->f32 {return (1.0-g*g)/(12.5663706*pow(max(1.0+g*g-2.0*g*c,.001),1.5));}
 @fragment fn fs(v:Out)->@location(0) vec4f {
- let z=viewZ(textureLoad(depth,pixel(v.uv,textureDimensions(depth)),0),post.projection);
+ let rawDepth=textureLoad(depth,pixel(v.uv,textureDimensions(depth)),0);
+ let z=viewZ(rawDepth,post.projection);
  let ndc=v.uv*vec2f(2,-2)+vec2f(-1,1);let ray=normalize(volume.right.xyz*ndc.x/post.projection.z+volume.up.xyz*ndc.y/post.projection.w-volume.back.xyz);
  let end=min(volume.config.x,z/max(dot(ray,-volume.back.xyz),.001));let count=u32(volume.config.y);let ds=end/f32(count);
  let transmit=exp(-volume.right.w*ds);var t=1.0;var sum=vec3f(0);let sunPhase=phase(dot(ray,-camera.sun.xyz),volume.back.w);
  for(var i=0u;i<count;i++){
   let p=camera.eye.xyz+ray*((f32(i)+.5)*ds);var light=vec3f(0);
-  if(volume.config.z>0.0&&camera.sun.w>0.0){light+=camera.sunColor.rgb*camera.sun.w*volume.config.z*sunPhase*sunVisibility(p);}
+  if(volume.config.z>0.0&&camera.sun.w>0.0&&!(volume.config.w>0.0&&rawDepth>=1.0)){light+=camera.sunColor.rgb*camera.sun.w*volume.config.z*sunPhase*sunVisibility(p);}
   for(var j=0u;j<volume.counts.x;j++){
    let l=lights[volume.indices[j]];let delta=l.position.xyz-p;let d=length(delta);if(d>=l.position.w||d<.001){continue;}let toLight=delta/d;
    let falloff=max(1.0-d*d/(l.position.w*l.position.w),0.0);var cone=1.0;if(l.params.x>.5){cone=smoothstep(l.direction.w,l.params.y,dot(-toLight,l.direction.xyz));}
@@ -56,7 +57,7 @@ fn phase(c:f32,g:f32)->f32 {return (1.0-g*g)/(12.5663706*pow(max(1.0+g*g-2.0*g*c
   }
   sum+=light*t*(1.0-transmit);t*=transmit;if(t<.005){break;}
  }
- // Additive in-scattering; the independent scene fog owns extinction.
+ // Additive direct in-scattering. Geometry fog owns extinction and ambient tint.
  return vec4f(min(sum*volume.up.w,vec3f(65504.0)),min(z,65504.0));
 }`;
 

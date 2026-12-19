@@ -1,3 +1,4 @@
+import {splatModelMatrix} from './gaussian-splat-settings.js';
 import { compose, fromEuler, quatToEuler, rotateVectorQuat, multiplyQuat, cross3, dot, normalize, worldBounds, parentLocalDelta, add3 as add, sub3 as subtract } from '../core/math.js';
 
 const axes=[[1,0,0],[0,1,0],[0,0,1]], colors=[[1,.25,.25,1],[.28,.9,.38,1],[.3,.57,1,1]];
@@ -116,21 +117,23 @@ export class Gizmos {
         }
         return true;
     }
-    selectionBounds(entities){
+    selectionBounds(entities,{framing=false}={}){
         const low=[Infinity,Infinity,Infinity],high=[-Infinity,-Infinity,-Infinity];
         for(const e of entities){
             let found=false;
             // A selected model/group includes its active render descendants, in world axes.
             for(const child of hierarchy(e,this.renderer.renderFilter)){
                 if(child===this.cursor)continue;
-                const render=child.getComponent('render'),mesh=render?.mesh;if(!render?.enabled||!mesh)continue;
-                let bounds=mesh.bounds;
-                if(!bounds){const radius=mesh.solidBox ? .5 : mesh.boundsRadius??mesh.radius,center=mesh.boundsCenter??[0,0,0];
-                    if(!Number.isFinite(radius)||radius<0)continue;
-                    bounds={low:center.map(v=>v-radius),high:center.map(v=>v+radius)};
+                const render=child.getComponent('render'),mesh=render?.enabled?render.mesh:null;
+                const splat=child.getComponent('gaussianSplat'),asset=splat?.enabled?this.renderer.splats?.assets.get(splat.asset):null,splatBounds=framing?(asset?.framingBounds??asset?.bounds):asset?.bounds;
+                let meshBounds=mesh?.bounds;
+                if(mesh&&!meshBounds){const radius=mesh.solidBox ? .5 : mesh.boundsRadius??mesh.radius,center=mesh.boundsCenter??[0,0,0];
+                    if(Number.isFinite(radius)&&radius>=0)meshBounds={low:center.map(v=>v-radius),high:center.map(v=>v+radius)};
                 }
-                const b=worldBounds(bounds,child.transform.update());if(!b.low.every(Number.isFinite)||!b.high.every(Number.isFinite))continue;found=true;
-                for(let i=0;i<3;i++){low[i]=Math.min(low[i],b.low[i]);high[i]=Math.max(high[i],b.high[i]);}
+                for(const bounds of [meshBounds,splatBounds]){if(!bounds)continue;
+                    const world=child.transform.update(),b=worldBounds(bounds,bounds===splatBounds?splatModelMatrix(world,splat.sourceAxes):world);if(!b.low.every(Number.isFinite)||!b.high.every(Number.isFinite))continue;found=true;
+                    for(let i=0;i<3;i++){low[i]=Math.min(low[i],b.low[i]);high[i]=Math.max(high[i],b.high[i]);}
+                }
             }
             // Non-rendering actants have no mesh AABB: show a small world-space marker.
             if(!found){

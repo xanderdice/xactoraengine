@@ -375,7 +375,9 @@ export async function auditVideoEnvironment(engine){
         canvas.width=8;canvas.height=4;const ctx=canvas.getContext('2d');ctx.fillStyle=`rgb(${staticRGB.join(',')})`;ctx.fillRect(0,0,8,4);
         const staticImage=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
         await env.loadEnvironment(staticImage,{size:32,target:'lighting'});
-        await env.loadBackgroundVideo(new URL('assets/environment-video.webm',import.meta.url),{frameRate:2,loop:false});
+        const backgroundURL=new URL('assets/environment-video.webm',import.meta.url);
+        try{await env.loadBackgroundVideo(backgroundURL,{frameRate:2,loop:false});}
+        catch(error){throw Error(`Video background fixture ${backgroundURL}: ${error.message??error}`,{cause:error});}
         env.prepare();await env.iblTask;await resources.waitForRetirements();
         const hybridProducer=env.skyVideo,hybridVideo=hybridProducer.media.video,staticCube=env.texture,staticSH=Array.from(env.data.slice(0,36));
         env.prepare();hybridProducer.playRequested=true;canvas.width=64;canvas.height=32;
@@ -398,7 +400,9 @@ export async function auditVideoEnvironment(engine){
         const hybrid={passed:true,first:hybridFirst,held:hybridHeld,next:hybridNext,staticFormat:hybridFormat,sameCube:true,closed:true,dynamicUpdates:0};
         for(const [ext,mime] of [['webm','video/webm; codecs="vp8"'],['mp4','video/mp4; codecs="avc1.64000a"']]){
             if(ext==='mp4'&&!document.createElement('video').canPlayType(mime)){results.push({ext,status:'unsupported',reason:'Browser does not advertise H.264'});continue;}
-            await env.loadVideo(new URL('assets/environment-video.'+ext,import.meta.url),{size:32,updateHz:2,loop:false});
+            const source=new URL('assets/environment-video.'+ext,import.meta.url);
+            try{await env.loadVideo(source,{size:32,updateHz:2,loop:false});}
+            catch(error){throw Error(`Video IBL fixture ${source}: ${error.message??error}`,{cause:error});}
             const producer=env.video,video=producer.media.video;producer.playRequested=true; // deterministic seek, not wall-time playback
             const expected=()=>{const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(video,0,0);return Array.from(ctx.getImageData(16,16,1,1).data.subarray(0,3),linear);};
             await seek(video,.3);const a=expected(),first=await measure(0,a,1),cube=env.texture;

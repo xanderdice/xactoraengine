@@ -14,16 +14,17 @@ test('flare projection is perspective correct and rejects behind/offscreen sourc
 test('detect dominant bright HDR feature once, do not mark uniformly bright panoramas as solar discs',()=>{
  const p=new Float32Array(16*8*3).fill(.1);assert.equal(dominantHDRSource(16,8,p),null);p.set([100,80,50],(4*16+8)*3);const source=dominantHDRSource(16,8,p);assert.ok(source.direction[0]>.9);assert.ok(Math.abs(Math.hypot(...source.direction)-1)<1e-5);assert.deepEqual(source.color,[1,.8,.5]);assert.equal(dominantHDRSource(16,8,new Float32Array(p.length).fill(10)),null);
 });
-async function fixture(){
+async function fixture(configureDevice=null,compile=async(code,label)=>({code,label})){
  globalThis.GPUTextureUsage={RENDER_ATTACHMENT:1,TEXTURE_BINDING:2,COPY_DST:4,COPY_SRC:8};globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4,COPY_SRC:8};
  const resource=()=>({destroy(){this.destroyed=true;},createView(){return {resource:this};}});let groups=0;const d={queue:{writeBuffer(){},writeTexture(){}},createBuffer:resource,createTexture:resource,createSampler(){return {};},createRenderPipelineAsync:async(desc)=>({desc,getBindGroupLayout(){return {};}}),createComputePipelineAsync:async(desc)=>({desc,getBindGroupLayout(){return {};}}),createBindGroup(desc){groups++;return desc;}};
  const r={device:d,resources:new Resources(d),format:'bgra8unorm',width:1920,height:1080,depthView:{},hdrView:{},proj:perspective(Math.PI/3,16/9,.1,100),vp:perspective(Math.PI/3,16/9,.1,100),exposure:1,tonemap:'neutral',lod:{debug:false},environment:{enabled:false},world:{query(){return [];}}};
  const camera={transform:{update:()=>new Float32Array(16)},getComponent:()=>({near:.1,far:100})};
- const post=new PostProcessing(r);await post.init(async(code,label)=>({code,label}));return {r,post,camera,groups:()=>groups};
+ configureDevice?.(d);
+ const post=new PostProcessing(r);await post.init(compile);return {r,post,camera,groups:()=>groups};
 }
 test('disabled effects use no render targets and do not store scene depth; low profiles allocate only requested targets',async()=>{
  const {r,post,camera,groups}=await fixture();post.prepare(camera);const base=r.resources.bytes,binds=groups();assert.equal(post.flags,0);assert.equal(post.stats().postBytes,0);assert.equal(post.depthNeeded,false);post.prepare(camera);assert.equal(groups(),binds);
- post.ao.enabled=true;post.bloom.enabled=true;post.prepare(camera);assert.equal(post.flags,3);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postTargets,3);assert.equal(post.stats().postBytes,480*270*8*3);
+ post.ao.enabled=true;post.bloom.enabled=true;post.prepare(camera);assert.equal(post.flags,3);assert.equal(post.depthNeeded,true);assert.equal(post.stats().postTargets,3);assert.equal(post.stats().postBytes,480*270*(4+8*2));
  post.prepare(camera);assert.equal(post.stats().postTargets,3);post.streak.enabled=true;post.prepare(camera);assert.equal(post.flags,7);assert.equal(post.stats().postTargets,4);
  post.enabled=false;post.prepare(camera);assert.equal(post.stats().postBytes,0);assert.equal(r.resources.bytes,base);assert.equal(post.depthNeeded,false);
 });
@@ -195,4 +196,73 @@ test('temporal AA suppresses only the spatial AA flags, preserving independent s
  assert.equal(screenFlags(null,sharpen),SCREEN_SHARP);
  assert.equal(screenFlags(null,sharpen,false),0);
  assert.equal(screenFlags(null,{enabled:false}),0);
+});
+
+
+test('AO stores the same binary16 occlusion and depth in a two-channel target',async()=>{
+ const {r,post,camera}=await fixture();post.ao.enabled=true;post.prepare(camera);
+ const target=post.targets.get('ao');assert.equal(target.format,'rg16float');assert.equal(target.bytes,480*270*4);
+ assert.equal(post.aoPipeline.desc.fragment.targets[0].format,target.format);
+ post.ao.quality='high';post.prepare(camera);assert.equal(post.targets.get('ao').bytes,960*540*4);assert.ok(target.texture.destroyed);
+ const previous=post.targets.get('ao'),create=r.device.createTexture;post.ao.quality='low';
+ r.device.createTexture=()=>({destroy(){this.destroyed=true;},createView(){throw Error('view creation failed');}});
+ const before=r.resources.bytes;assert.throws(()=>post.prepare(camera),/view creation failed/);assert.equal(r.resources.bytes,before-previous.bytes);assert.ok(!post.targets.has('ao'));
+ r.device.createTexture=create;post.ao.quality='high';post.prepare(camera);assert.equal(post.targets.get('ao').bytes,960*540*4);
+ post.ao.quality='low';post.prepare(camera);assert.equal(post.targets.get('ao').bytes,480*270*4);
+});
+
+test('optional GI respects pending LOD reservations instead of stealing their GPU budget',async()=>{
+ const {r,post,camera}=await fixture();const {ResourcePolicy}=await import('../src/gpu/resource-policy.js');
+ r.resourcePolicy=new ResourcePolicy(r.resources,4);post.prepare(camera);
+ const needed=480*270*8;r.resourcePolicy.plan.trackedTarget=r.resources.bytes+needed;r.resourcePolicy.pendingLODBytes=1;
+ post.configureGI({enabled:true,qualityPreset:'manual',samples:4,resolutionDivisor:4,radius:1,intensity:1});post.prepare(camera);
+ assert.equal(post.stats().giBudgetDenied,true);assert.equal(post.stats().giBytes,0);
+ r.resourcePolicy.pendingLODBytes=0;post.prepare(camera);assert.equal(post.stats().giBytes,needed);
+});
+
+test('post readback retains RGBA half-code contract for compact AO and display targets',async()=>{
+ globalThis.GPUBufferUsage={MAP_READ:1,COPY_DST:2};globalThis.GPUMapMode={READ:1};
+ const {half}=await import('../src/renderer/environment.js');
+ const bytes=new ArrayBuffer(512),words=new Uint16Array(bytes),octets=new Uint8Array(bytes);
+ let copies=0,releases=0;
+ const staging={async mapAsync(){},getMappedRange(){return bytes;},unmap(){}};
+ const post={resources:{buffer(label,size){assert.equal(size,512);return staging;},release(b){assert.equal(b,staging);releases++;}},device:{queue:{submit(){}},createCommandEncoder(){return {copyTextureToBuffer(src,dst,size){assert.equal(dst.bytesPerRow,256);assert.deepEqual(size,[1,2]);copies++;},finish(){return {};}};}}};
+ const read=format=>PostProcessing.prototype.readTextureTarget.call(post,{texture:{},w:1,h:2,format});
+ words.set([half(.5),half(4)]);words.set([half(.25),half(2)],128);
+ assert.deepEqual([...(await read('rg16float')).data],[half(.5),half(4),0,half(1),half(.25),half(2),0,half(1)]);
+ octets.set([255,0,128,255]);octets.set([0,255,0,128],256);
+ assert.deepEqual([...(await read('bgra8unorm')).data],[half(128/255),0,half(1),half(1),0,half(1),0,half(128/255)]);
+ assert.equal(copies,2);assert.equal(releases,2);
+});
+
+test('optional pipeline errors drain their own scopes without disabling other effects',async()=>{
+ const stack=[];let scope=0;
+ const {post,r,camera}=await fixture(d=>{
+  d.pushErrorScope=()=>{stack.push(++scope);assert.equal(stack.length,1);};
+  d.popErrorScope=async()=>stack.pop()===3?{message:'volume validation'}:null;
+ },async(code,label)=>{
+  if(label==='Screen-space diffuse GI')throw Error('GI compile');
+  return {code,label};
+ });
+ assert.equal(stack.length,0);
+ assert.equal(post.available,true);
+ assert.equal(post.giSupported,false);
+ assert.equal(post.giError,'GI compile');
+ assert.equal(post.volumeSupported,false);
+ assert.equal(post.volumeError,'volume validation');
+ assert.equal(post.screenSupported,true);
+ assert.equal(post.temporal.supported,true);
+ post.bloom.enabled=true;post.prepare(camera);
+ assert.ok(post.flags&2);
+ r.resources.dispose();
+});
+
+test('atmospheric medium shares volume density and phase without mutating authored settings',async()=>{
+ const {r,post,camera}=await fixture();const {volumeDefaults}=await import('../src/renderer/volumetric.js');
+ r.view=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);r.volumetricSun=1;r.cameraBuffer={};r.lightBuffer={};r.shadows={uniform:{},arrayView:{},sampler:{}};
+ r.atmosphereMedium={density:.006,anisotropy:.8};r.environment={skyVisible:true,skyPrepared:null};
+ post.configureVolume({...volumeDefaults,enabled:true,density:0,anisotropy:.2});post.prepare(camera);
+ const f=new Float32Array(post.volumeData);assert.equal(post.stats().volumeActive,true);assert.equal(f[3],Math.fround(.006));assert.equal(f[11],Math.fround(.8));assert.equal(f[15],1);assert.equal(post.volume.density,0);assert.equal(post.volume.anisotropy,.2);
+ r.environment.skyPrepared={};post.prepare(camera);assert.equal(f[15],0);
+ r.atmosphereMedium=null;post.prepare(camera);assert.equal(post.stats().volumeActive,false);assert.equal(post.stats().volumeBytes,0);
 });

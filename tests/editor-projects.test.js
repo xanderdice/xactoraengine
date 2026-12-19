@@ -917,3 +917,15 @@ test('global assets search matches nested paths, keeps GUIDs distinct, excludes 
  const outside=join(dir,'search-outside');await mkdir(outside);await writeFile(join(outside,'Same.txt'),'outside');await symlink(outside,join(p.path,'assets','link'),process.platform==='win32'?'junction':'dir');
  assert.equal((await call('assets',{query:'Same'})).length,2);await assert.rejects(call('assets',{query:123}),/Invalid asset search/);
 });
+
+test('Gaussian PLY and SOG use signed seekable assets, including a file above the full-read budget',async t=>{
+ const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Splats',document}),call=(op,data={})=>service.run(op,{project:p.path,...data});
+ const {gaussianFixture}=await import('../lab/gaussian-fixture.js'),{sogFixture}=await import('../lab/sog-fixture.js'),{gaussianPLYHeader}=await import('../src/assets/gaussian-splat.js'),{truncate}=await import('node:fs/promises');
+ const server=createServer((req,res)=>{if(req.url.startsWith('/__editor/media'))return service.serveAsset(req,res,new URL(req.url,'http://localhost')).catch(()=>{res.statusCode=400;res.end();});return editorRequest(req,res,service);});server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
+ const url=`http://127.0.0.1:${server.address().port}`,upload=(name,bytes)=>fetch(url,{method:'POST',headers:{'X-WebGPU-Editor':'1','Content-Type':'application/octet-stream','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify({op:'assetImport',data:{project:p.path,name}}))},body:new Blob([bytes])});
+ const ply=gaussianFixture(1),response=await upload('street.ply',ply);assert.equal(response.status,200,await response.clone().text());const a=await response.json();const s=await upload('street.sog',sogFixture(2));assert.equal(s.status,200,await s.clone().text());const b=await s.json();const legacy=await upload('legacy.sog',sogFixture(1));assert.equal(legacy.status,200,await legacy.clone().text());const c=await legacy.json();
+ const h=gaussianPLYHeader(ply),count=2000000,header=Buffer.from(new TextDecoder().decode(ply.subarray(0,h.end)).replace('vertex 1','vertex '+count));const path=join(p.path,'assets','street.ply');await writeFile(path,header);await truncate(path,header.length+count*h.stride);assert.ok(header.length+count*h.stride>128*1048576);
+ await assert.rejects(call('assetRead',{id:a.id,binary:true,maxBytes:128*1048576}),/read budget/);
+ for(const [item,name] of [[a,'street.ply'],[b,'street.sog'],[c,'legacy.sog']]){const info=await call('assetRead',{id:item.id,binary:true,seekableSplat:true,maxBytes:128*1048576});assert.equal(info.path,name);assert.ok(info.assetURL);assert.equal(info.bytes,undefined);const r=await fetch(url+info.assetURL,{headers:{'sec-fetch-site':'same-origin',Range:'bytes=0-11'}});assert.equal(r.status,206);assert.equal((await r.arrayBuffer()).byteLength,12);assert.ok(r.headers.get('etag'));}
+ assert.equal((await call('splatAssets')).length,3);const invalid=await upload('invalid.sog',new Uint8Array(64));assert.equal(invalid.status,400);assert.equal((await call('splatAssets')).length,3);
+});

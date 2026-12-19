@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {World} from '../src/core/world.js';import {Resources} from '../src/gpu/resources.js';import {ResourcePolicy} from '../src/gpu/resource-policy.js';
 import {ParticleSystem,particleSettings,particlePhase,PARTICLE_BYTES} from '../src/renderer/particles.js';
-globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2};
+globalThis.GPUBufferUsage={UNIFORM:1,COPY_DST:2,STORAGE:4};
 function fixture(){const world=new World(),writes=[],draws=[],device={createBuffer:()=>({destroy(){this.destroyed=true;}}),createBindGroup:x=>x,queue:{writeBuffer(b,o,d){writes.push(d.slice());}}},resources=new Resources(device),r={world,device,resources,resourcePolicy:new ResourcePolicy(resources,4),cameraF:new Float32Array(72),proj:new Float32Array(16),cameraBuffer:{},culling:true};r.proj[0]=2;r.proj[5]=3;const p=new ParticleSystem(r);p.pipeline={getBindGroupLayout:()=>({})};return {r,p,writes,draws,actant:()=>world.createActant(),pass:{setPipeline(){},setBindGroup(){},draw(...x){draws.push(x);}}};}
 test('Particle settings reject invalid values; clock phase retains precision',()=>{for(const o of [{count:-1},{lifetime:0},{size:Infinity},{seed:16777216},{spread:[1,-1,1]},{color:[0,1,NaN,1]}])assert.throws(()=>particleSettings(o));assert.equal(particlePhase(1e9+.25,2),.125);assert.equal(particlePhase(-.25,2),.875);});
 test('Particle draw uses constant emitter memory and upload regardless of count',async()=>{const {p,r,actant,writes,draws,pass}=fixture(),e=actant(),c=await p.create(e,{count:100});p.prepare(.25);p.draw(pass);assert.equal(r.resources.bytes,PARTICLE_BYTES);assert.deepEqual(draws,[[6,100]]);assert.equal(writes[0][11],.125);c.count=10000;p.prepare(.25);p.draw(pass);assert.equal(r.resources.bytes,PARTICLE_BYTES);assert.deepEqual(draws[1],[6,10000]);assert.deepEqual(writes[0],writes[1]);assert.equal(p.stats.particleUploadBytes,PARTICLE_BYTES);e.destroy();p.prepare(0);assert.equal(r.resources.bytes,0);assert.equal(p.stats.particleDraws,0);});
@@ -112,4 +112,94 @@ test('weather processing presets change admitted precipitation independently of 
  r.resourcePolicy.configure('realistic');weather.refreshQuality(r.resourcePolicy);p.prepare(0);assert.equal(p.stats.rainInstances,3600);assert.equal(p.stats.particleBytes,PARTICLE_BYTES);
  weather.configureQuality('manual',r.resourcePolicy,{rainCount:42,snowCount:20,cloudOctaves:1});p.prepare(0);assert.equal(p.stats.rainInstances,42);assert.equal(weather.frame.rain,1);
  weather.disable();p.prepare(0);assert.equal(r.resources.bytes,0);
+});
+
+test('authored VFX presets reuse bounded emitter buffers, screen admission and render filter',async()=>{
+ const {vfxPresetNames,vfxSettings,vfxStyles}=await import('../src/renderer/particle-settings.js');
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r);p.maxScreenCoverage=Infinity;p.maxScreenSize=Infinity;
+ const actors=vfxPresetNames.map((preset,i)=>{const a=actant();a.transform.setPosition(i*.1,0,3);a.addComponent('particleSystem',{preset,count:3});return a;});
+ p.prepare(.25);p.draw(pass);assert.equal(p.stats.particleEmitters,actors.length);assert.equal(p.stats.particleInstances,actors.length*3);assert.equal(r.resources.bytes,actors.length*PARTICLE_BYTES);assert.equal(draws.length,actors.length);
+ assert.deepEqual(writes.map(x=>x[23]),vfxPresetNames.map(x=>vfxStyles[vfxSettings({preset:x}).style]));
+ assert.ok(p.active.slice(0,5).every(x=>x.smoke));
+ p.maxParticles=2;p.prepare(.3);assert.equal(p.stats.particleInstances,2);
+ r.renderFilter=()=>false;p.prepare(.4);assert.equal(p.stats.particleInstances,0);
+ for(const a of actors)a.destroy();p.prepare(.5);assert.equal(r.resources.bytes,0);
+});
+
+test('AVI uses one instanced quad and a packed record, independent of particle count',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r);r.lod={profile:'performance'};
+ const actor=actant();actor.transform.setPosition(0,0,-6);actor.addComponent('volumeEffect',{preset:'fireball',size:[.4,.4,.4]});
+ p.prepare(.25);p.draw(pass);
+ assert.deepEqual(draws,[[6,1,0,0]]);assert.equal(p.stats.particleInstances,0);assert.equal(p.stats.volumeDraws,1);assert.equal(p.stats.volumeEffectBytes,PARTICLE_BYTES);assert.equal(p.stats.volumeSamples,2);assert.equal(p.stats.particleBytes,0);assert.ok(p.stats.volumeEstimatedPixels<=p.stats.volumeBudgetPixels);
+ const uniform=writes.at(-1);assert.equal(uniform[23],10);assert.ok(Math.abs(uniform[4]-2.5)<1e-6);actor.transform.setRotation(0,Math.PI/2,0);p.prepare(.5);assert.notEqual(writes.at(-1)[4],uniform[4]);assert.equal(r.resources.bytes,PARTICLE_BYTES);
+ actor.setEnabled(false);p.prepare(.6);assert.equal(p.stats.volumeDraws,0);actor.destroy();p.prepare(.7);assert.equal(r.resources.bytes,0);
+});
+
+
+test('AVI batches 10000 visible logical effects in one draw and one upload with bounded shared storage',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ const actors=[];for(let i=0;i<10000;i++){const a=actant();a.transform.setPosition((i%100-50)*.2,(Math.floor(i/100)-50)*.2,-100);a.addComponent('volumeEffect',{preset:i%2?'smoke':'fireball',size:[.01,.01,.01],seed:i});actors.push(a);}
+ p.prepare(.25);p.draw(pass);
+ assert.equal(p.stats.volumeInstances,10000);assert.equal(p.stats.volumeDraws,1);assert.deepEqual(draws,[[6,10000,0,0]]);assert.equal(writes.length,1);assert.equal(writes[0].length,10000*24);assert.equal(r.resources.live.size,1);assert.equal(p.stats.volumeEffectUploadBytes,10000*PARTICLE_BYTES);assert.equal(p.stats.volumeEffectBytes,10000*PARTICLE_BYTES);assert.ok(p.stats.volumeEstimatedPixels<=p.stats.volumeBudgetPixels);
+ assert.equal(writes[0][7],0);assert.equal(writes[0].at(-17),9999);
+ for(const a of actors)a.destroy();p.prepare(.5);assert.equal(p.stats.volumeInstances,0);assert.equal(r.resources.bytes,0);assert.equal(p.volumeScratch,null);assert.equal(p.volumeOrder,null);assert.equal(p.volumeSwap,null);
+});
+
+test('AVI batches preserve depth order across intervening alpha emitters and respect storage limits',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ const volume=(z,seed)=>{const a=actant();a.transform.setPosition(0,0,z);a.addComponent('volumeEffect',{preset:'fireball',size:[.1,.1,.1],seed});return a;};
+ volume(-5,1);volume(-10,2);volume(-12,3);const smoke=actant();smoke.transform.setPosition(0,0,-8);smoke.addComponent('particleSystem',{preset:'smoke',count:3});
+ p.prepare(0);p.draw(pass);assert.deepEqual(draws,[[6,2,0,0],[6,3],[6,1,0,2]]);assert.equal(p.stats.volumeDraws,2);assert.equal(p.stats.particleDraws,1);const data=writes.at(-1);assert.deepEqual([data[7],data[31],data[55]],[3,2,1]);
+ p.dispose();r.device.limits={maxStorageBufferBindingSize:2*PARTICLE_BYTES,maxBufferSize:2*PARTICLE_BYTES};p.pipeline={getBindGroupLayout:()=>({})};smoke.destroy();p.prepare(0);assert.equal(p.stats.volumeInstances,2);assert.equal(p.stats.volumeClipped,1);assert.equal(p.stats.volumeEffectBytes,2*PARTICLE_BYTES);p.dispose();assert.equal(r.resources.bytes,0);
+});
+
+test('AVI growth and removal retire shared storage only after the submitted queue completes',async()=>{
+ const {r,p,actant}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ const fences=[];r.device.queue.onSubmittedWorkDone=()=>new Promise(resolve=>fences.push(resolve));
+ const add=()=>{const a=actant();a.transform.setPosition(0,0,-10);a.addComponent('volumeEffect',{size:[.1,.1,.1]});return a;};
+ const a=add();p.prepare(0);const old=p.volumeBatch.buffer;const b=add();p.prepare(.1);assert.notEqual(p.volumeBatch.buffer,old);assert.equal(old.destroyed,undefined);assert.equal(r.resources.retiringBytes,PARTICLE_BYTES);fences.shift()();await r.resources.waitForRetirements();assert.equal(old.destroyed,true);
+ a.destroy();b.destroy();const current=p.volumeBatch.buffer;p.prepare(.2);assert.equal(p.stats.volumeEffectBytes,0);assert.equal(current.destroyed,undefined);fences.shift()();await r.resources.waitForRetirements();assert.equal(current.destroyed,true);assert.equal(r.resources.bytes,0);
+});
+
+test('AVI retains near, intersecting and interior views without extra draws or memory',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ // Actual near distance is .1; use a tall ellipsoid whose bound exceeds its depth radius.
+ r.proj[10]=-100/99.9;r.proj[14]=-.1*100/99.9;
+ const a=actant();a.addComponent('volumeEffect',{preset:'fire',size:[.4,1,.4]});
+ for(const [depth,close] of [[3,false],[1.2,false],[1.05,true],[.7,true],[.2,true],[0,true],[-.1,true],[3,false]]){
+  a.transform.setPosition(0,0,-depth);draws.length=0;p.prepare(.25);p.draw(pass);
+  assert.equal(p.stats.volumeInstances,1,`depth ${depth}`);assert.deepEqual(draws,[[6,1,0,0]]);
+  assert.equal(p.stats.volumeEffectBytes,PARTICLE_BYTES);assert.equal(p.stats.volumeEffectUploadBytes,PARTICLE_BYTES);
+  assert.equal(writes.at(-1)[3]<0,close);assert.ok(p.stats.volumeEstimatedPixels<=p.stats.volumeBudgetPixels);
+  if(close)assert.equal(p.stats.volumeEstimatedPixels,480*270*2);
+ }
+ a.transform.setPosition(0,0,2);p.prepare(.25);assert.equal(p.stats.volumeInstances,0);assert.equal(r.resources.bytes,0);
+});
+
+test('AVI preserves three close volumes and degrades larger groups before clipping',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ const screen=r.width*r.height;r.proj[10]=-100/99.9;r.proj[14]=-.1*100/99.9;
+ const actors=[];
+ for(let i=0;i<4;i++){
+  const a=actant();a.transform.setPosition((i-1)*.15,0,-.8);a.addComponent('volumeEffect',{preset:i%2?'smoke':'fireball',size:[.6,1,.6],seed:i});actors.push(a);
+  if(i<3){p.prepare(0);draws.length=0;p.draw(pass);assert.equal(p.stats.volumeInstances,i+1);assert.deepEqual(draws,[[6,i+1,0,0]]);assert.equal(p.stats.volumeSamples,2*(i+1));assert.equal(p.stats.volumeEstimatedPixels,2*screen*(i+1));assert.equal(p.stats.volumeBudgetPixels,2*screen*(i+1));assert.equal(p.stats.volumeTargetPixels,2*screen);assert.equal(writes.at(-1).length,24*(i+1));}
+ }
+ p.prepare(0);assert.equal(p.stats.volumeInstances,4);assert.equal(p.stats.volumeClipped,0);assert.equal(p.stats.volumeBudgetPixels,6*screen);assert.equal(p.stats.volumeSamples,6);assert.deepEqual([0,1,2,3].map(i=>writes.at(-1)[i*24+22]).sort(),[1,1,2,2]);draws.length=0;p.draw(pass);assert.deepEqual(draws,[[6,4,0,0]]);
+ actors[3].destroy();r.lod.profile='quality';r.resourcePolicy.plan.tier='large';p.prepare(0);
+ assert.equal(p.stats.volumeInstances,3);assert.equal(p.stats.volumeBudgetPixels,8*screen);assert.equal(p.stats.volumeSamples,8);assert.equal(p.stats.volumeClipped,0);
+ for(const a of actors.slice(0,3))a.destroy();p.prepare(0);assert.equal(r.resources.bytes,0);
+});
+
+test('AVI overload preserves the nearest six full-screen effects, culls invisible candidates, and restores quality',()=>{
+ const {r,p,actant,writes,draws,pass}=fixture();viewport(r,480,270);r.lod={profile:'performance'};
+ r.proj[10]=-100/99.9;r.proj[14]=-.1*100/99.9;
+ const actors=[];
+ for(let i=0;i<8;i++){
+  const a=actant();a.transform.setPosition(0,0,-1.05+i*.05);a.addComponent('volumeEffect',{preset:'fireball',size:[1.2,1.2,1.2],seed:i});actors.push(a);
+ }
+ const hidden=actant();hidden.transform.setPosition(0,0,5);hidden.addComponent('volumeEffect',{size:[.1,.1,.1]});
+ p.prepare(0);p.draw(pass);assert.equal(p.stats.volumeInstances,6);assert.equal(p.stats.volumeClipped,2);assert.equal(p.stats.volumeCulled,1);assert.equal(p.stats.volumeSamples,6);assert.equal(p.stats.volumeEstimatedPixels,6*480*270);assert.deepEqual(draws,[[6,6,0,0]]);
+ const data=writes.at(-1);assert.deepEqual(Array.from({length:6},(_,i)=>data[24*i+7]),[2,3,4,5,6,7]);
+ for(const a of actors.slice(0,7))a.destroy();p.prepare(0);assert.equal(p.stats.volumeInstances,1);assert.equal(p.stats.volumeSamples,2);assert.equal(p.stats.volumeClipped,0);
+ actors[7].destroy();hidden.destroy();p.prepare(0);assert.equal(r.resources.bytes,0);
 });
