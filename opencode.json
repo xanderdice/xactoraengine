@@ -1,0 +1,396 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "strata/qwen4-35b-a3b-balanced",
+  "default_agent": "build",
+  "update": "disable",
+  "share": "disabled",
+  "snapshots": true,
+  "formatter": true,
+  "providers": {
+    "strata": {
+      "name": "Strata Local - Qwen4 Balanced",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "strata-local"
+      },
+      "models": {
+        "qwen4-35b-a3b-balanced": {
+          "name": "Qwen4 35B-A3B Balanced (PLE Q8 / Loop / 512K)",
+          "modelID": "qwen4-35b-a3b-balanced",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "limit": {
+            "context": 524288,
+            "input": 491520,
+            "output": 32768
+          },
+          "body": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "seed": 666,
+            "reasoning_effort": "xhigh"
+          },
+          "variants": [
+            {
+              "id": "profundo",
+              "body": {
+                "reasoning_effort": "xhigh"
+              }
+            },
+            {
+              "id": "normal",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "breve",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "compaction": {
+    "auto": true,
+    "background": false,
+    "keep": {
+      "tokens": 16000
+    },
+    "buffer": "20%"
+  },
+  "tool_output": {
+    "max_lines": 100,
+    "max_bytes": 12000
+  },
+  "experimental": {
+    "todo": true,
+    "subagent_depth": 1
+  },
+  "agents": {
+    "build": {
+      "steps": 12
+    },
+    "plan": {
+      "steps": 8
+    },
+    "general": {
+      "steps": 8
+    },
+    "explore": {
+      "steps": 6
+    }
+  },
+  "watcher": {
+    "ignore": [
+      ".git/**",
+      "node_modules/**",
+      "dist/**",
+      "build/**",
+      "coverage/**",
+      ".next/**",
+      ".cache/**",
+      "tmp/**",
+      "temp/**",
+      "logs/**"
+    ]
+  },
+  "permissions": [
+    {
+      "action": "read",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "glob",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "grep",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "subagent",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "question",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "websearch",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "external_directory",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "opencode_list_mcp_resources",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "opencode_read_mcp_resource",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "context7_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "gh_grep_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "memory_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "deepwiki_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "openapi-search_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "playwright_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "playcanvas_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "sequential-thinking_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "github_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "sentry_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "ask"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "ask"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git clean -fd*",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "rmdir /s /q *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "Remove-Item *",
+      "effect": "ask"
+    }
+  ],
+  "mcp": {
+    "timeout": {
+      "startup": 60000,
+      "catalog": 60000,
+      "execution": 180000
+    },
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://mcp.context7.com/mcp",
+        "disabled": false,
+        "codemode": true
+      },
+      "gh_grep": {
+        "type": "remote",
+        "url": "https://mcp.grep.app",
+        "disabled": false,
+        "codemode": true
+      },
+      "memory": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@modelcontextprotocol/server-memory"
+        ],
+        "disabled": false,
+        "codemode": true
+      },
+      "deepwiki": {
+        "type": "remote",
+        "url": "https://mcp.deepwiki.com/mcp",
+        "disabled": true,
+        "codemode": true
+      },
+      "openapi-search": {
+        "type": "remote",
+        "url": "https://openapi-mcp.openapisearch.com/mcp",
+        "disabled": true,
+        "codemode": true
+      },
+      "playwright": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@playwright/mcp@latest"
+        ],
+        "disabled": true,
+        "codemode": true
+      },
+      "playcanvas": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@playcanvas/editor-mcp-server"
+        ],
+        "disabled": true,
+        "codemode": true
+      },
+      "sequential-thinking": {
+        "type": "local",
+        "command": [
+          "npx",
+          "-y",
+          "@modelcontextprotocol/server-sequential-thinking"
+        ],
+        "disabled": true,
+        "codemode": true
+      },
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "disabled": true,
+        "codemode": true,
+        "headers": {
+          "X-MCP-Readonly": "true",
+          "X-MCP-Toolsets": "repos,issues,pull_requests"
+        }
+      },
+      "sentry": {
+        "type": "remote",
+        "url": "https://mcp.sentry.dev/mcp",
+        "disabled": true,
+        "codemode": true
+      }
+    }
+  },
+  "commands": {
+    "programar": {
+      "description": "Programacion experta con razonamiento profundo",
+      "template": "TAREA: $ARGUMENTS. Trabaja como ingeniero senior especializado en arquitectura, JavaScript, Node.js, algoritmos, seguridad, rendimiento y debugging. Primero identifica los archivos relevantes mediante glob o grep. Lee solo lo necesario y no todo el proyecto. Identifica la causa raiz, implementa una solucion precisa y conserva la compatibilidad existente. No inventes APIs ni resultados. Verifica los cambios con pruebas. Si una estrategia falla dos veces, cambia de hipotesis. No repitas lecturas o comandos sin nueva evidencia. Usa los MCP solo cuando sean necesarios. Responde de forma concisa y especifica los cambios, pruebas y pendientes."
+    },
+    "analizar": {
+      "description": "Analisis eficiente sin gastar contexto innecesario",
+      "template": "TAREA: $ARGUMENTS. Inspecciona primero la estructura del proyecto y los nombres de los archivos. Identifica los modulos relevantes y lee solo fragmentos necesarios. No leas archivos completos de forma masiva, no recorras node_modules, no vuelques logs enormes y no consultes MCP si la respuesta ya esta en el repositorio. Separa hechos comprobados de hipotesis. No modifiques archivos. Entrega una conclusion clara, breve y fundamentada."
+    },
+    "guardar_estado": {
+      "description": "Guardar progreso persistente del proyecto",
+      "template": "Actualiza docs/AI_PROGRESS.md con objetivo, requisitos, restricciones, arquitectura, decisiones vigentes, archivos modificados, pruebas ejecutadas y sus resultados, tareas pendientes y siguiente accion. Verifica el estado de los archivos y Git antes de documentar. No inventes resultados ni incluyas secretos. Evita duplicaciones y conserva las decisiones importantes."
+    },
+    "retomar": {
+      "description": "Retomar trabajo sin repetir investigaciones",
+      "template": "Lee AGENTS.md y docs/AI_PROGRESS.md si existen. Comprueba Git y solo los archivos relevantes. Recupera las decisiones vigentes y contrasta el resumen con el codigo real. No repitas tareas completadas. Continua con la siguiente accion verificable."
+    },
+    "verificar": {
+      "description": "Verificar codigo y encontrar regresiones",
+      "template": "Revisa exclusivamente los archivos modificados y sus dependencias inmediatas. Ejecuta pruebas relevantes y distingue errores nuevos de errores preexistentes. No anuncies exito sin pruebas y no repitas indefinidamente intentos fallidos. Resume los resultados."
+    },
+    "desbloquear": {
+      "description": "Romper bucles de programacion",
+      "template": "Deten las acciones repetitivas. Inspecciona los ultimos errores y cambios. Si una misma solucion fallo dos veces, no vuelvas a intentarla sin nueva evidencia. Recupera informacion desde los archivos y docs/AI_PROGRESS.md. Identifica la causa raiz y una prueba minima para validarla. No consumas contexto repitiendo razonamientos anteriores."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import { cameraViewTarget } from '../core/camera.js';
 import {lookAt,perspective,multiply,frustumPlanes} from '../core/math.js';
 import {boxOcclusionCone,sphereOccludedByBoxCones} from '../renderer/box-occlusion.js';
-import {canOcclude} from '../renderer/material-policy.js';
+import {canOcclude,depthSourceEnabled} from '../renderer/material-policy.js';
 // Streaming visibility is deliberately a scheduling hint, not a residency veto.
 // Bounded CPU work, no GPU readback, no new depth targets, no physics decisions.
 export const StreamingHint=Object.freeze({visible:0,outside:1,occluded:2});
@@ -21,6 +21,7 @@ export function classifyStreamingBounds(snapshot,b){
  // Keep imminent/near objects at normal priority even if behind camera.
  if(d<=radius*radius)return StreamingHint.visible;
  for(let i=0;i<24;i+=4){let x=planes[i+3],margin=1e-5;for(let a=0;a<3;a++){const n=planes[i+a],p=n>=0?b.high[a]:b.low[a];x+=n*p;margin+=Math.abs(n*p)*1e-5;}if(x < -margin)return StreamingHint.outside;}
+ if(snapshot.cells?.containsHiddenBounds(eye,b))return StreamingHint.occluded;
  if(cones.length){const m=new Float64Array(16);for(let a=0;a<3;a++)m[12+a]=(b.low[a]+b.high[a])*.5;if(sphereOccludedByBoxCones(cones,m,radius))return StreamingHint.occluded;}
  return StreamingHint.visible;
 }
@@ -37,15 +38,16 @@ export class StreamingVisibility{
   const c=camera?.getComponent('camera');if(!camera?.active||!c?.enabled)return null;
   const m=camera.transform.update(),eye=[m[12],m[13],m[14]],target=Array.from(cameraViewTarget(camera,m)),fov=c.fov??60,near=c.near??.1,far=c.far??1000,width=this.r.width||1,height=this.r.height||1,enabled=this.r.culling!==false,occlusion=enabled&&this.r.occlusion?.enabled===true;
   const forward=target.map((v,i)=>v-eye[i]),length=Math.hypot(...forward);if(!eye.every(Number.isFinite)||!target.every(Number.isFinite)||!Number.isFinite(length)||!length||!Number.isFinite(fov)||fov<=0||fov>=180||!Number.isFinite(near)||!Number.isFinite(far)||near<=0||far<=near||width<=0||height<=0)return null;
-  const sig=[...eye,...target,fov,near,far,width,height,enabled,occlusion].join(',');const changed=this.cached?.signature!==sig;
+  const cells=occlusion?this.r.occlusion.cells:null;
+  const sig=[...eye,...target,fov,near,far,width,height,enabled,occlusion,cells?.generation,cells?.current?.row.length].join(',');const changed=this.cached?.signature!==sig;
   if(!changed&&(!occlusion||now-this.lastScan<100))return this.cached;
   const planes=enabled?frustumPlanes(multiply(perspective(fov*Math.PI/180,width/height,near,far),lookAt(eye,target))):null,pixelScale=height/(2*Math.tan(fov*Math.PI/360));const cones=[];
   if(occlusion&&planes){
-   const valid=item=>item.enabled&&item.actant.active&&item.mesh?.solidBox&&this.r.meshes.has(item.mesh)&&this.r.materials.has(item.material)&&canOcclude(item)&&!item.material.customPipeline;
+   const valid=item=>item.enabled&&item.actant.active&&item.mesh?.solidBox&&this.r.meshes.has(item.mesh)&&this.r.materials.has(item.material)&&depthSourceEnabled(this.r,item)&&canOcclude(item)&&!item.material.customPipeline;
    if(now-this.lastScan>=100||!this.cached?.occlusion){this.lastScan=now;this.occluderCandidates=[];let visited=0;for(const item of this.world.components.get('render')??[]){if(++visited>128||this.occluderCandidates.length>=8)break;if(valid(item))this.occluderCandidates.push(item);}this.scanCount++;}
    for(const item of this.occluderCandidates){if(!valid(item))continue;const cone=boxOcclusionCone(item.actant.transform.update(),eye,planes,pixelScale);if(cone)cones.push(cone);}
   }else this.occluderCandidates=[];
   const coneSig=JSON.stringify(cones);if(!changed&&this.cached?.coneSignature===coneSig)return this.cached;
-  return this.cached={signature:sig,coneSignature:coneSig,occlusion,revision:++this.revision,planes,eye,forward:forward.map(v=>v/length),cones,pixelScale};
+  return this.cached={signature:sig,coneSignature:coneSig,occlusion,cells,revision:++this.revision,planes,eye,forward:forward.map(v=>v/length),cones,pixelScale};
  }
 }

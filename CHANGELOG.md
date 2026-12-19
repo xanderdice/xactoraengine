@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.10.62 — Mixed-batch occlusion maintenance
+
+- Exclude proven hidden instances from automatic depth selection even when other members of the same batch remain visible. Preserve explicit sources, shadows and realtime-only selection.
+- Share packed visibility constants between JavaScript and WGSL. Separate cell selection from GPU uploads and reuse the six-float upload buffer.
+- Write transformed bounds directly into the retained target array. Preserve the public worldBounds result.
+- Test depth selection across cached camera returns and reflected, sheared transforms. Extend the native viewport audit with a partially hidden GLB batch. Physical validation pending.
+
+## 0.10.61 — Rigid GLB occlusion bounds
+
+- Use local mesh bounds across rigid LODs for visibility cells and Hi-Z. Keep frustum, shadow and LOD selection independent.
+- Store six floats per rigid batch after the visibility masks. Use conservative spheres for wind, skinning, billboards and missing bounds.
+- Extend the viewport audit with an imported GLB behind a box, using hybrid and realtime modes and a reveal check. Hardware verification pending.
+
+## 0.10.60 — Occlusion and viewport statistics
+
+- Keep explicit opaque depth sources active during adaptive Hi-Z decisions. Complete partial hybrid proofs after edits and when loading baked hints.
+- Refresh the three viewport geometry counters together when GPU results arrive. Check all nine statistics rows in the editor audit.
+- Add a native camera round trip with an explicit wall and shared batch. Physical validation pending.
+
+## 0.10.59 - Core maintenance (incremental)
+
+- Share scene/project chunk-size resolution between the Worker and scene settings.
+- Reject non-finite or inverted streaming visibility hint bounds before using cached proofs.
+- Add regression tests for both changes. Native hardware validation remains pending.
+
+## 0.10.58 — Worker floating origin
+
+- Add opt-in scene rebasing on X and Z, shared with physics and presentation through absolute offsets and revisions.
+- Reset interpolation, delta baselines, temporal accumulation and visibility proofs across origin changes.
+- Keep editor authoring coordinates stable and exercise scene reload and occlusion after rebasing in the native viewport audit. Hardware confirmation pending.
+
+## 0.10.57 — Hybrid visibility and shared world grid
+
+- Share project and scene chunk sizing between visual streaming and camera cells.
+- Add bounded static visibility proofs, scene baking, local reuse and a conservative WebGPU fallback with profile-based depth reduction and optional timing comparisons.
+- Integrate rigid GLB depth selection, whole-batch omission and per-instance masks. Preserve independent shadow visibility.
+- Add scene controls, bake and clear operations, XZ diagnostics and a camera-return check in the viewport audit. See [limits and configuration](docs/OCCLUSION.md). Native validation pending.
+
+## 0.10.56 — Automatic box occlusion and mesh counters
+
+- Use eligible opaque boxes as automatic depth sources and allow them to be culled behind other objects. Test transformed corners against finer conservative Hi-Z cells. Preserve explicit overrides.
+- Show nonempty mesh draws and Hi-Z rejects alongside triangles and total draw commands. Count LOD levels and ordered transparent runs separately.
+- Exercise an unmarked wall, 25 hidden boxes and subsequent reveal in the existing viewport audit. Physical validation pending.
+
 ## 0.10.55 — Shared Gaussian asset loading
 
 - Add Engine.loadSOG and Engine.loadSplat. Project loading, exported games and direct callers share format dispatch, input limits, WebGPU registration, cancellation and release.

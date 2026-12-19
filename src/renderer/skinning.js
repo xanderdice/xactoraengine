@@ -1,6 +1,6 @@
 import {motionClips,motionClipsKey} from '../animation/motion-sample.js';
 import {boxOcclusionCone,sphereOccludedByBoxCones} from './box-occlusion.js';
-import {canOcclude} from './material-policy.js';
+import {canOcclude,depthSourceEnabled} from './material-policy.js';
 import {chooseSkinLOD,skinLODCamera,skinLODThresholds,skinProjectedPixels,skinWorldScale,suppressMorphLOD} from './skin-lod-policy.js';
 import {frustumPlanes,cross3} from '../core/math.js';
 import {skinSphereVisible} from './skin-visibility.js';
@@ -145,7 +145,7 @@ export class SkinningManager{
   const main=visibility?.main,wallCam=main&&this.boxOcclusionEnabled&&r.occlusion?.enabled?(cam??skinLODCamera(camera,r.height)):null,wallCones=[],shadowPlanes=main?(visibility.shadows??[]).map(v=>frustumPlanes(v.vp)):[];
   if(!main&&!this.shared.size){for(const m of this.meshes)if(m.culled){m.culled=false;changed=true;}return changed;}
   for(const c of r.world.query('render')){
-   if(wallCam&&wallCones.length<8&&c.mesh?.solidBox&&r.meshes.has(c.mesh)&&r.materials.has(c.material)&&canOcclude(c)){const mat=c.actant.transform.update();if(skinSphereVisible(main,mat,skinWorldScale(mat)*c.mesh.radius)){const cone=boxOcclusionCone(mat,[wallCam.x,wallCam.y,wallCam.z],main,wallCam.scale);if(cone)wallCones.push(cone);}}
+   if(wallCam&&wallCones.length<8&&c.mesh?.solidBox&&(!r.renderFilter||r.renderFilter(c.actant))&&r.meshes.has(c.mesh)&&r.materials.has(c.material)&&depthSourceEnabled(r,c)&&canOcclude(c)){const mat=c.actant.transform.update();if(skinSphereVisible(main,mat,skinWorldScale(mat)*c.mesh.radius)){const cone=boxOcclusionCone(mat,[wallCam.x,wallCam.y,wallCam.z],main,wallCam.scale);if(cone)wallCones.push(cone);}}
    if(!this.meshes.has(c.mesh)||!r.materials.has(c.material))continue;
    if(!main&&!c.mesh.sharePose)continue;
    let items=itemsByMesh.get(c.mesh);if(!items)itemsByMesh.set(c.mesh,items=[]);items.push(c);

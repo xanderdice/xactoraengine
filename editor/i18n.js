@@ -1,5 +1,10 @@
 // UI labels only; actant names, paths, code and authored data are never translated.
 const en={
+'worldChunkSize en 0 hereda el proyecto. Streaming necesita una fuente de contenido. El origen flotante se aplica al jugar. originThreshold se mide en unidades de escena. El editor conserva las coordenadas originales.':'Set worldChunkSize to 0 to inherit the project. Streaming requires a content source. Floating origin applies during play. originThreshold uses scene units. The editor keeps authored coordinates.',
+'Celdas recorridas':'Cells visited','Con oclusión':'With occlusion','Parcial':'Partial','Celda':'Cell','Precálculo':'Bake','Caché':'Cache','Sin celdas activas':'No active cells',
+'Precalcular oclusión':'Bake occlusion','Borrar precálculo':'Clear bake','Vaciar caché':'Clear runtime cache','Ver celdas':'Visualize cells','Ver visibilidad':'Visualize visibility',
+'Rojo oculto · Amarillo oclusor · Verde candidato':'Red hidden · Yellow occluder · Green candidate','Azul celda actual':'Blue current cell',
+'Draws de malla':'Mesh draws',
 'Girar actante 180° en Z':'Rotate Actant 180° around Z','Vista interior':'Interior view',
 'Funciones gráficas · última muestra':'Graphics features · latest sample',
  'Atmósfera: cielo, IBL procedural y haze. directional sigue la primera luz direccional activa; manual conserva un sol independiente. Sin luz activa se usa el sol manual guardado. Los presets visuales no cambian el presupuesto de procesamiento.':'Atmosphere: procedural sky, IBL and haze. directional follows the first active directional light; manual retains an independent sun. Without an active light, the saved manual sun is used. Visual presets do not change the processing budget.',

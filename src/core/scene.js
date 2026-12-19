@@ -477,7 +477,10 @@ function scenePlan(engine, scene, {assets,parent,maxActants,workerPresentation=f
         validateDocumentMetadata(scene);
     }
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');
-    if (!vector(scene.origin,3).every((v,i) => v === world.origin[i])) fail('origin mismatch');
+    // A replacement game is validated before the previous session closes.
+    // Worker prefabs are authored at zero and instantiate in parent-local space.
+    const authoredOrigin=workerPresentation||runtimePrefab&&engine.workerRenderAssets;
+    if (!vector(scene.origin,3).every((v,i) => v === (authoredOrigin?0:world.origin[i]))) fail('origin mismatch');
     if (!Array.isArray(scene.nodes) || !scene.nodes.length || scene.nodes.length > maxActants) fail('invalid node count');
     // Validate and resolve the whole descriptor before touching the World.
     const depths = [], plan = [], cameraReferences=[];let expanded=0;
@@ -641,8 +644,9 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
     scene=migrateEffectComponents(scene);
     if(!renderer?.world||renderer.disposed)fail('presentation renderer unavailable');
     const {world}=renderer,root=world.root;
-    const validRoot=()=>!world.originShifts&&root.active&&root.transform.updateSimulation().every((v,i)=>v===(i%5===0?1:0));
-    if(!validRoot())fail('presentation requires identity World root and zero origin');
+    let ownedShifts=world.originShifts,originRevision=0;
+    const validRoot=()=>world.originShifts===ownedShifts&&root.active&&root.transform.updateSimulation().every((v,i)=>v===(i%5===0?1:0));
+    if(!validRoot()||world.origin.some(Boolean))fail('presentation requires identity World root and zero origin');
     const {plan,documentOrder}=scenePlan({world,renderer},scene,{assets,parent:root,maxActants:MAX_ACTANTS,workerPresentation:true,remoteInput,remoteAudio});
     runtimePrefabEntries(prefabs);runtimePrefabSelection(deferredPrefabs);
     if(prefabs.length+deferredPrefabs.length>1000||prefabs.some(([id])=>deferredPrefabs.includes(id)))fail('invalid deferred prefab catalog');
@@ -764,6 +768,28 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
     // valid when the caller returns its transfer buffer to the Worker.
     let previous=null,current=null,scratch=null,sampleSerial=0,topologyRevision=0,liveGuids=null,issuedGuids=null;
     const publicationChanges=[];
+    function originChanged(state){
+        const {origin,originRevision:revision}=state;
+        if(revision===undefined&&origin===undefined&&!originRevision)return false;
+        if(!Number.isSafeInteger(revision)||revision<originRevision||
+            !Array.isArray(origin)||origin.length!==3||origin[1]!==0||!origin.every(Number.isSafeInteger)||
+            !Number.isSafeInteger(origin[0]-world.origin[0])||!Number.isSafeInteger(origin[2]-world.origin[2])||
+            revision===originRevision&&origin.some((v,i)=>v!==world.origin[i]))
+            fail('invalid or stale Worker origin');
+        return revision!==originRevision;
+    }
+    function syncOrigin(state){
+        if(closed||!validRoot())fail('presentation unavailable');
+        if(!originChanged(state))return;
+        const [x,,z]=state.origin;
+        world.rebaseOrigin(x-world.origin[0],z-world.origin[2]);
+        ownedShifts=world.originShifts;
+        originRevision=state.originRevision;
+        // An out-and-back trip can leave the same offset with a new epoch.
+        previous=current=null;
+        if(renderer.postprocessing?.temporal)renderer.postprocessing.temporal.valid=false;
+        renderer.occlusion?.cells?.invalidate();
+    }
     function hasRenderedOwners(actors){
         if(!actors.length||!renderer.batches?.size)return false;
         const removed=new Set(actors);
@@ -779,6 +805,10 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         if(retire&&(typeof onError!=='function'||typeof renderer.resources?.deferReleases!=='function'||typeof renderer.device?.queue?.onSubmittedWorkDone!=='function'))fail('worker GPU retirement unavailable');
         closed=true;const destroyOwners=()=>{for(const a of owners)a.destroy();if(rebuild)renderer.rebuild();};
         if(retire)renderer.resources.deferReleases(destroyOwners,onError);else destroyOwners();
+        if(originRevision&&world.originShifts===ownedShifts){
+            world.rebaseOrigin(-world.origin[0],-world.origin[2]);
+            if(renderer.postprocessing?.temporal)renderer.postprocessing.temporal.valid=false;
+        }
         owners.length=0;
         mirrors.clear();
         expected.clear();
@@ -838,7 +868,10 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
             if(types.length)audioActors.push({a,types,stopRevision:0});
         }
         if(remoteAudio)simulationOptions.remoteAudio=true;
-        simulationDocument=structuredClone({version:scene.version,coordinates:scene.coordinates,origin:scene.origin,root:scene.root,entities:scene.entities,...(scene.settings?{settings:scene.settings}:{})});
+        // Visibility records belong to presentation. Never clone them into the simulation.
+        const settings=scene.settings?.occlusion?.bake
+            ?{...scene.settings,occlusion:{...scene.settings.occlusion,bake:''}}:scene.settings;
+        simulationDocument=structuredClone({version:scene.version,coordinates:scene.coordinates,origin:scene.origin,root:scene.root,entities:scene.entities,...(settings?{settings}:{})});
     }catch(error){dispose();throw error;}
     function deformationLayout(targetCount,byGuid,poses,morphs,morphDescriptions){
         if(!Array.isArray(poses)||!Array.isArray(morphs))fail('invalid worker topology deformation layout');
@@ -914,6 +947,7 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
     }
     function reconcileTopology(state,{onRemove,onError}={}){
         if(closed||!indices||!Number.isSafeInteger(state?.topologyRevision)||state.topologyRevision<topologyRevision)fail('invalid or stale worker topology revision');
+        originChanged(state);
         if(state.topologyRevision===topologyRevision){if(state.targets!==undefined)fail('duplicate worker topology layout');return 0;}
         const targets=state.targets;
         if(!Array.isArray(targets)||!targets.length||targets.length>MAX_ACTANTS||targets.some(t=>!validGuid(t?.guid)||typeof t.name!=='string')||new Set(targets.map(t=>t.guid)).size!==targets.length)fail('invalid worker topology layout');
@@ -1182,13 +1216,24 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         const frame=snapshot?.timing?.fixedFrame,buffer=snapshot?.buffer;
         if(!Number.isSafeInteger(frame)||frame<0||frame<lastFrame||!(buffer instanceof ArrayBuffer)||buffer.byteLength!==snapshotFloats*4)fail('invalid or stale presentation snapshot');
         const values=new Float32Array(buffer);
-        if(!interpolatePoses)return publish(snapshot,values);
+        const changed=originChanged(snapshot);
+        if(!interpolatePoses){
+            if(changed){
+                validatePublication(snapshot,values,0);
+                syncOrigin(snapshot);
+            }
+            return publish(snapshot,values);
+        }
         const epoch=snapshot.poseEpoch;
         if(snapshot.visual&&!combinedInterpolation||!Number.isSafeInteger(epoch)||epoch<0||current&&epoch<current.poseEpoch)fail('invalid or stale pose epoch');
         validateMatrixPayload(values,matrixFloats,true,'invalid interpolation matrix');
         for(const [,o,,,skeleton,local,flag] of poseIndices)validateLocalInterpolation(values,skeleton,o,local,flag,current?.values);
         const sampled=validateCombinedPayload(snapshot,values,matrixFloats,visualMatrixOffset,combinedInterpolation),visual=sampled!==null;
         if(visual)validateCameraData(snapshot.visualCamera);
+        if(changed){
+            validatePublication(snapshot,values,sampleSerial+1,true);
+            syncOrigin(snapshot);
+        }
         const sameFrame=current&&frame===current.timing.fixedFrame,sameEpoch=sameFrame&&epoch===current.poseEpoch;
         if(sameFrame){
             // A pause/resume may change continuity flags without advancing the
@@ -1261,6 +1306,8 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
             return simulationOptions;
         },
         bindTargets,
+        syncOrigin,
+        get originRevision(){return originRevision;},
         apply,
         reconcileTopology,
         ...(deferredPrefabs.length?{stagePrefab}:{}),

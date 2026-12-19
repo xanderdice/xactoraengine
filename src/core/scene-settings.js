@@ -1,3 +1,5 @@
+import {worldFields,resolveChunkSize} from '../streaming/world-grid.js';
+import {occlusionFields,readBake} from '../renderer/visibility-cells.js';
 import {assetIdValid} from '../assets/asset-input.js';
 import {freezeSchema,fieldValid} from './settings-schema.js';
 import {backgroundFields,lightingFields,weatherFields,atmosphereFields,readAtmosphere,applyEnvironmentSettings} from '../renderer/environment.js';
@@ -13,6 +15,8 @@ import {lightmappingFields} from '../renderer/material-policy.js';
 // Scene owns composition, persistence and cross-system invariants, not effect defaults.
 export const sceneSettingsSchema=freezeSchema({
     environment:{background:backgroundFields,lighting:lightingFields,atmosphere:atmosphereFields,fog:fogFields,weather:weatherFields,wind:windFields},
+    world:worldFields,
+    occlusion:occlusionFields,
     physics:physicsFields,
     rendering:renderingFields,
     shadows:shadowFields,
@@ -56,6 +60,7 @@ export function sceneSettings(input={}){
         input={...input,environment:{...env,background,lighting:{videoUpdateHz,...env.lighting}}};
     }
     const out=read(sceneSettingsSchema,input,'settings');
+    if(out.occlusion.bake)readBake(out.occlusion.bake);
     if(out.rendering.autoExposure.max<out.rendering.autoExposure.min)throw Error('Invalid auto exposure interval');
     if(out.environment.fog.end<=out.environment.fog.start)throw Error('Invalid fog interval');
     if(out.environment.background.type==='procedural'&&out.environment.background.asset)throw Error('Procedural background cannot use an HDR asset');
@@ -85,7 +90,12 @@ export function applyValidatedSceneSettings(engine,s,assets){
         applyRenderingSettings(r,s.rendering,s.globalIllumination,s.volumetricLighting);
         if(r.shadows.configureQuality)r.shadows.configureQuality(s.shadows);else r.shadows.enabled=s.shadows.enabled;
         r.bakingLights=s.lightmapping.bakingLights;
+        const size=resolveChunkSize(s.world,r.projectChunkSize);
+        engine.visualStreaming?.applyWorld?.(s.world,size);
+        r.worldChunkSize=size;
+        r.occlusion?.configure?.(s.occlusion,s.world,size);
     }
+    engine.worldSettings=s.world;
     if(engine.physics)engine.physics.gravity=s.physics.gravity.slice();
     return s;
 }

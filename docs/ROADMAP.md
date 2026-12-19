@@ -1,10 +1,10 @@
-# Remaining work — 0.10.55
+# Remaining work — 0.10.62
 
 The editor and games use the same engine. Authoring UI belongs in the editor; shared runtime behavior belongs in the engine. 0.10.36 is the previous operator-approved physical development checkpoint (17/17 native gates, 1005/1005 product tests); the supplied 0.10.37 report also passes physical Development (17/17, 1006/1006 and temporal quality targets); 0.10.30 and 0.10.27 remain rollback references. 0.10.32 updates documentation and editor diagnostics without changing the engine. 0.10.33 removes independent viewport quality preferences and applies the project presentation contract in the editor and Play. 0.10.34 adds selectable sustained validation durations and clarifies sky/direct light controls without modifying the engine.
 
 1. Native verification of in-place scene settings and cursor, new camera controls, text saves, imports/replacements, profiler, device recovery, and preview peaks; HUD, material preview and web example passed in 0.10.4. compare memory peaks with 0.9.259, particularly on physical low-end/mobile devices.
 2. Remaining editor-only polish: complete localization and preferences, richer preview controls where the current API permits, usability verification of hierarchy and prefab workflows. See [EDITOR.md](EDITOR.md).
-3. API limitations to report, not bypass: incremental topology/component/native-model commands, live animation control, hot resource replacement, automatic floating origin. Future engine changes require operator direction.
+3. API limitations to report, not bypass: incremental topology/component/native-model commands, live animation control, hot resource replacement. Future engine changes require operator direction.
 4. Migrate remaining historical tests and the single-action 16-gate Unified Update Lab, including .184 A/B, long soak, environment, import and resource checks without weakening oracles. Repeat physical comparative measurements.
 5. Add actual repository screenshots when supplied. The consolidated available changelog remains; redundant historical documents are omitted by operator request.
 

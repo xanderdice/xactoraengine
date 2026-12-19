@@ -37,7 +37,7 @@ fn selectInstanceLOD(inst:Instance,depth:f32,eye:vec3f,params:Params)->u32 {
  if(params.levels<2u){return 0u;}
  let diameter=inst.bounds.w*params.scale/max(0.0001,depth-inst.bounds.w);
  var level=0u;
- if(inst.flags.y<0.5 && inst.flags.w!=1.0 && depth>inst.bounds.w){
+ if((inst.flags.y<0.5 || inst.flags.y==3.0) && inst.flags.w!=1.0 && depth>inst.bounds.w){
   let hasImpostor=(params.flags&1u)!=0u;
   let distanceMode=(params.flags&2u)!=0u;
   let impostorDistance=(params.flags&4u)!=0u;

@@ -20,7 +20,7 @@ export class TransparentOrder {
     }
     prepare(batches,view,planes,queue){
         this.visible.length=0;this.draws=0;this.uploadedBytes=0;
-        for(const b of batches){b.nextCount=0;b.orderDirty=false;}
+        for(const b of batches){b.nextCount=0;b.orderDraws=0;b.orderDirty=false;}
         for(const e of this.entries){
             const d=e.b.data,j=e.i*28,x=d[j+20],y=d[j+21],z=d[j+22],radius=d[j+23];
             // Conservative rounding margin for f32 GPU plane dot products.
@@ -41,7 +41,7 @@ export class TransparentOrder {
             if(b.order[offset]!==e.i){b.order[offset]=e.i;b.orderDirty=true;}
             if(!run||run.batch!==b){
                 run=this.runs[this.draws]??(this.runs[this.draws]={});this.draws++;
-                run.batch=b;run.start=offset;run.count=0;
+                b.orderDraws++;run.batch=b;run.start=offset;run.count=0;
             }
             run.count++;
         }

@@ -68,7 +68,7 @@ export class LODManager {
         this.set(mesh,levels,distances.map((_,i)=>levels.length-i));
         mesh.lod.thresholds=[...distances];mesh.lod.distanceMode=true;mesh.lod.impostorDistance=impostorDistance;
     }
-    release(b){if(!b.lod)return;if(b.wind&&b.castShadows&&b.lod.spec.impostor){this.r.casterRevision++;this.r.shadows.resetBatch(b);}for(const key of ['visible','args','params'])this.r.resources.release(b.lod[key]);delete b.lod;}
+    release(b){if(!b.lod)return;this.r.occlusion?.cells?.invalidate();if(b.wind&&b.castShadows&&b.lod.spec.impostor){this.r.casterRevision++;this.r.shadows.resetBatch(b);}for(const key of ['visible','args','params'])this.r.resources.release(b.lod[key]);delete b.lod;}
     prepare(){
         const r=this.r,u=GPUBufferUsage;this.dispatches=0;this.drawCalls=0;this.drawnBatches=0;this.cachedBatches=0;
         for(const b of r.batches.values()){
@@ -90,13 +90,21 @@ export class LODManager {
             const scale=r.height*r.proj[5];
             if(l.policyRevision!==this.policyRevision||l.scale!==scale||l.adaptiveProfile!==this.adaptiveProfile){
                 const data=l.data,f=new Float32Array(data),ints=new Uint32Array(data);f.set(this.effectiveThresholds(spec));f[4]=scale;ints[5]=l.words;ints[6]=spec.meshes.length;ints[7]=Number(!!spec.impostor)| (spec.distanceMode?2:0) | (spec.impostor&&spec.impostorDistance!=null?4:0);
+                // The first transition bounds the range in which the original
+                // mesh is guaranteed for every orientation in a camera cell.
+                l.fullRange=spec.distanceMode?f[0]:f[4]/f[0]+1;
+                r.occlusion?.cells?.invalidate();
                 l.cacheFrame=-1;r.device.queue.writeBuffer(l.params,0,data);if(b.wind&&b.castShadows&&spec.impostor)r.casterRevision++;l.policyRevision=this.policyRevision;l.adaptiveProfile=this.adaptiveProfile;l.scale=scale;
             }
         }
     }
     render(encoder){
         const r=this.r,frame=r.renderSerial,camera=r.cameraF,batches=[];
-        for(const b of r.batches.values())if(b.lod)batches.push(b);
+        for(const b of r.batches.values())if(b.lod){
+            if(r.occlusion?.active&&b.cellHidden&&!r.sampleThisFrame){
+                for(let i=0;i<b.lod.spec.meshes.length;i++)encoder.clearBuffer(b.lod.args,i*INDIRECT_BYTES+4,4);
+            }else batches.push(b);
+        }
         if(!batches.length){this.cacheFrame=-1;return;}
         // Only reuse a submitted result of pure frustum visibility. Hi-Z can
         // change with unrelated occluders; it always runs the original path.

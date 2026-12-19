@@ -291,14 +291,30 @@ export class World {
     // Global coordinates are Number precision. Scene transforms remain local f32.
     toLocal(p) {return Array.from(p,(v,i)=>v-this.origin[i]);}
     toGlobal(p) {return Array.from(p,(v,i)=>v+this.origin[i]);}
-    rebaseOrigin(x,z) {
+    // Preserve the identity parents required by the local physics solver.
+    // Move each spatial branch once, including nested native model roots.
+    originAnchors(sceneRoot){
+        const anchors=new Set();
+        const group=a=>a.transform.updateSimulation().every((v,i)=>v===(i%5===0?1:0))&&
+            [...a.components.keys()].every(type=>type==='script');
+        if(group(sceneRoot))anchors.add(sceneRoot);
+        for(const type of ['rigidbody','character'])for(const c of this.components.get(type)??[]){
+            if(type==='rigidbody'&&c.type!=='dynamic')continue;
+            for(let a=c.actant.parent;a&&a!==this.root&&!anchors.has(a);a=a.parent){
+                if(!group(a))throw Error('Floating origin requires identity grouping parents for moving bodies');
+                anchors.add(a);
+            }
+        }
+        return anchors;
+    }
+    rebaseOrigin(x,z,anchors=null) {
         if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||!Number.isSafeInteger(this.origin[0]+x)||!Number.isSafeInteger(this.origin[2]+z))throw Error('Invalid horizontal origin shift');
         if(!x&&!z)return false;
         const root=this.root.transform.update();
         if(!root.every((v,i)=>v===(i%5===0?1:0))||['render','camera','light','particleSystem','volumeEffect','gaussianSplat','collider','rigidbody','character','audioSource','audioListener'].some(k=>this.root.components.has(k)))throw Error('Floating origin requires identity World root');
         const shift=p=>[p[0]-x,p[1],p[2]-z],transforms=[],targets=[],sleep=[];
         for(const e of this.actants.values()){
-            if(e!==this.root&&(!e.parent||e.parent===this.root)){
+            if(e!==this.root&&!anchors?.has(e)&&(!e.parent||e.parent===this.root||anchors?.has(e.parent))){
                 const t=e.transform,p=shift(t.position),m=t.matrixOverride;
                 if(!p.every(v=>Number.isFinite(Math.fround(v)))||m&&(!Number.isFinite(Math.fround(m[12]-x))||!Number.isFinite(Math.fround(m[14]-z))))throw Error('Origin shift outside transform range');
                 transforms.push([t,p]);

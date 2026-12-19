@@ -18,10 +18,11 @@ export class WorkerSceneSession {
             const clock=engine.simulationConfig,renderer=engine.renderer;
             if(renderer.world.components.get('particleSystem')?.size||renderer.world.components.get('volumeEffect')?.size)await renderer.particles.init();
             physicsAdmission=systems.physics?renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0)):undefined;
-            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,systems,animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
+            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,floatingOrigin:engine.floatingOriginOverride,projectChunkSize:renderer.projectChunkSize,systems,animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.systems=systems;session.settingsAssets=assets;
-            if(scene.settings)applyValidatedSceneSettings(engine,settings,assets);
+            engine.renderer?.occlusion?.setScene?.(scene.root);
+            if(scene.settings||engine.renderer?.occlusion?.configure)applyValidatedSceneSettings(engine,settings,assets);
             await session.initialize();
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             return session;
@@ -40,6 +41,18 @@ export class WorkerSceneSession {
             if(!globalThis.document?.hidden||!this.running)return;
             void this.pause({when:()=>globalThis.document?.hidden===true}).catch(error=>this.fault(error));
         };
+    }
+    updateAudio(state,live){
+        const engine=this.engine;
+        if(this.projection.applyAudio){
+            for(const a of this.projection.applyAudio(state.audio)){engine.audio.cancelPendingClip(a);engine.audio.stop(a);}
+            if(state.audioCommands!==undefined){
+                const {sequence,commands}=state.audioCommands;
+                if(sequence!==this.audioSequence+1||!Array.isArray(commands)||!commands.length)throw Error('Invalid worker audio command sequence');
+                if(this.systems?.audio!==false)engine.audio.acceptClipCommands(commands,true);this.audioSequence=sequence;
+            }
+            engine.audio.update({allowPlayback:live&&this.running&&this.systems?.audio!==false});
+        }
     }
     async initialize(){
         this.projection.bindTargets(this.client.targets,this.client.poses,this.client.morphs);
@@ -129,26 +142,23 @@ export class WorkerSceneSession {
         if(state.settings)applySceneSettings(engine,state.settings,this.settingsAssets);
         this.retiredMirrors+=this.projection.reconcileTopology(state,{onRemove:a=>{engine.audio.cancelPendingClip(a);engine.audio.stop(a);},onError:error=>this.fault(error)});
         this.topologyRevisions=state.topologyRevision;
-        if(this.projection.applyAudio){
-            for(const a of this.projection.applyAudio(state.audio)){engine.audio.cancelPendingClip(a);engine.audio.stop(a);}
-            if(state.audioCommands!==undefined){
-                const {sequence,commands}=state.audioCommands;
-                if(sequence!==this.audioSequence+1||!Array.isArray(commands)||!commands.length)throw Error('Invalid worker audio command sequence');
-                if(this.systems?.audio!==false)engine.audio.acceptClipCommands(commands,true);this.audioSequence=sequence;
-            }
-            engine.audio.update({allowPlayback:live&&this.running&&this.systems?.audio!==false});
+        const publish=capture&&(force||this.running&&!globalThis.document?.hidden);
+        if(!publish){
+            this.projection.syncOrigin?.(state);
+            this.updateAudio(state,live);
         }
         if(!capture){this.polls++;this.pollRoundTripTotalMs+=receivedAt-requestedAt;return;}
         this.snapshotRoundTripTotalMs+=receivedAt-requestedAt;
         this.snapshotPackTotalMs+=state.packMs;
         this.snapshotReceiveAgeTotalMs+=Math.max(0,performance.timeOrigin+receivedAt-state.capturedAt);
         this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;this.wireSnapshotBytes+=state.wireBytes??state.buffer.byteLength;if(state.snapshotEncoding==='delta')this.deltaSnapshots++;else this.fullSnapshots++;this.deltaWorkerBytes=state.deltaWorkerBytes??0;
-        if(!force&&(!this.running||globalThis.document?.hidden))return;
+        if(!publish)return;
         if(live&&this.projection.applyAndSample){
             const alpha=state.visual?state.alpha:Math.min(1,Math.max(0,state.timing.physicsDebt*this.client.fixedHz));
             const sample=this.projection.applyAndSample(state,alpha);this.camera=sample.camera;this.combinedSamples++;
             if(sample.interpolatedRigs){this.interpolatedRigs+=sample.interpolatedRigs;this.interpolatedSamples++;}
         }else this.camera=this.projection.apply(state);
+        this.updateAudio(state,live);
         this.published++;
         const now=performance.now();this.snapshotApplyTotalMs+=now-receivedAt;
         if(!this.camera||!admit||globalThis.document?.hidden)return;

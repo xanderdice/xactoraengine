@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {alphaPolicy,materialBatch,canOcclude,sortTransparent,pbrLayout} from '../src/renderer/material-policy.js';
+import {alphaPolicy,materialBatch,canOcclude,occluderFlag,sortTransparent,pbrLayout} from '../src/renderer/material-policy.js';
 import {maskedShadowWGSL,renderWGSL,pbrShader} from '../src/renderer/shaders.js';
 import {lodFlags} from '../src/renderer/mobility.js';
 import {World} from '../src/core/world.js';
@@ -69,4 +69,18 @@ test('shared derivative tangent basis recovers tiny UV scales without altering s
   assert.match(code,/if\(abs\(det\)<=1e-6\)\{det=0.0;\}/);assert.match(code,/textureSampleGrad\(normalTexture,baseSampler,uv,ux,uy\)/);
   assert.match(code,/dot\(cross\(n,tangent\),rawB\)>=0.0/);
  }
+});
+
+test('automatic depth is restricted to rigid opaque canonical boxes and respects opt-out',()=>{
+    const box={mesh:{solidBox:true},material:{alphaMode:'opaque'}};
+    assert.equal(occluderFlag(box),2);
+    assert.equal(occluderFlag({...box,occluder:true}),1);
+    assert.equal(canOcclude({...box,occluder:false}),false);
+    assert.equal(canOcclude({...box,occlusionCull:false}),true);
+    assert.equal(canOcclude(box,.2),false);
+    for(const mesh of [{},{solidBox:true,lod:{}},{solidBox:true,skinAsset:{}}])
+        assert.equal(canOcclude({...box,mesh}),false);
+    for(const material of [{alphaMode:'mask'},{alphaMode:'blend'},{customPipeline:{}},{water:true}])
+        assert.equal(canOcclude({...box,material}),false);
+    assert.equal(canOcclude({...box,mesh:{},occluder:true}),true);
 });

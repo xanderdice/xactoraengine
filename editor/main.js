@@ -34,7 +34,7 @@ const menu=new ContextMenu($('panelContextMenu'));
 let prefs=readPreferences(localStorage);
 let viewportTimer=null,viewportPending=false,viewportResumePending=false;
 let gizmoMode='translate',gizmoSpace='world',gizmoPivot='center';
-function applyPreferences(){setLanguage(prefs.language);document.documentElement.dataset.theme=prefs.theme;document.documentElement.dataset.fontScale=prefs.fontScale;for(const key of ['grid','icons']){ $(key).setAttribute('aria-pressed',String(prefs[key]));if(gizmos)gizmos[key]=prefs[key];} if(gizmos)gizmos.cursorVisible=prefs.cursorVisible; $('viewStats').hidden=!prefs.stats;$('snap').setAttribute('aria-pressed',String(prefs.snap));if(gizmos){for(const key of ['snapPosition','snapRotation','snapScale'])gizmos[key]=prefs[key];const profiler=gizmos.renderer.profiler;profiler.interval=prefs.stats&&profiler.supported?600:0;const renderer=gizmos.renderer;if(prefs.stats&&!renderer.geometryMetricsInterval){statsSession=null;const triangles=$('statTriangles');triangles.textContent='—';triangles.removeAttribute('title');}renderer.geometryMetricsInterval=prefs.stats?600:0;}}
+function applyPreferences(){setLanguage(prefs.language);document.documentElement.dataset.theme=prefs.theme;document.documentElement.dataset.fontScale=prefs.fontScale;for(const key of ['grid','icons']){ $(key).setAttribute('aria-pressed',String(prefs[key]));if(gizmos)gizmos[key]=prefs[key];} if(gizmos)gizmos.cursorVisible=prefs.cursorVisible; $('viewStats').hidden=!prefs.stats;$('snap').setAttribute('aria-pressed',String(prefs.snap));if(gizmos){for(const key of ['snapPosition','snapRotation','snapScale'])gizmos[key]=prefs[key];const profiler=gizmos.renderer.profiler;profiler.interval=prefs.stats&&profiler.supported?600:0;const renderer=gizmos.renderer;if(prefs.stats&&!renderer.geometryMetricsInterval){statsSession=null;for(const id of ['statTriangles','statMeshDraws','statRejected'])$(id).textContent='—';$('statTriangles').removeAttribute('title');}renderer.geometryMetricsInterval=prefs.stats?600:0;}}
 function setPreferences(patch){prefs=normalizePreferences({...prefs,...patch});writePreferences(localStorage,prefs);applyPreferences();}
 function applyVisibility(engine){engine.renderer.setRenderFilter(hiddenBranches.size?actant=>{for(let e=actant;e;e=e.parent)if(hiddenBranches.has(e.guid))return false;return true;}:null);}
 async function configurePreference(key,value){
@@ -128,7 +128,7 @@ async function newGame(path,doc,settings={}){
     configureViewportLayout(canvas,source.manifest.settings.resolution??null);
     try{
         game=await openProjectGame(canvas,null,{source,systems:{scripts:false,physics:false,animation:false,audio:false},createEngine:async(canvas,options)=>{
-            const engine=await xactoraengine.create(canvas,options);
+            const engine=await xactoraengine.create(canvas,{...options,floatingOrigin:false});
             try{gizmos=await Gizmos.create(engine.renderer);gizmos.root=engine.root;gizmos.pickFilter=a=>a.guid===cursorId||!!authoredPickId(a);gizmos.setMode(gizmoMode);gizmos.setSpace(gizmoSpace);gizmos.setPivot(gizmoPivot);gizmos.grid=$('grid').getAttribute('aria-pressed')==='true';gizmos.icons=$('icons').getAttribute('aria-pressed')==='true';engine.unscaledSystems.add(stats);applyPreferences();return engine;}catch(e){await engine.dispose();throw e;}
         },onError:e=>{error(e);notice(String(e.message??e),'error');if(game?.engine.deviceLoss)showDeviceRecovery();}});
         await game.waitForPresentation();authored=doc;applyVisibility(game.engine);syncSelection();await game.play();
@@ -306,7 +306,18 @@ function renderInspectorContent(){
     inspector.replaceChildren();if(!authored)return;
     if(scenePanel==='cursor'){const value=cursorPosition(authored);properties(inspector,'Cursor 3D',{Uso:'Origen de nuevos Actantes y prefabs'});field(inspector,'Posición',value,v=>run(()=>structural(d=>{d.editorCursor=v;}),{refreshOnError:true}),null,{kind:3});actionButton(inspector,'Restablecer cursor',()=>run(()=>structural(d=>{d.editorCursor=[0,0,0];})));return;}
     if(scenePanel==='project'){projectFields(inspector,{...project.current.info,path:project.current.path},project.current.scenes,patch=>run(()=>project.saveSettings(patch),{refresh:true}));renderProjectRuntimeSettings(inspector,project.current.info.gameSettings,(key,value)=>run(async()=>{const patch={[key]:value};if(key==='resolutionScale'&&runtimeFieldValue(project.current.info.gameSettings,'minResolutionScale')>value)patch.minResolutionScale=value;await project.saveSettings({gameSettings:patch});if(game&&key!=='physicsHz'&&key!=='scriptHz')applyViewportQuality(game.engine,canvas,project.current.info.gameSettings);status('Configuración del juego guardada');},{refresh:true}));void projectPrefabSettings(inspectorAbort.signal);actionButton(inspector,'Interfaz del juego / HUD',()=>run(editGameInterface));return;}
-    if(scenePanel==='scene'){const info=project.current?.scenes.find(x=>x.name===project.current.scene);renderSceneSettings(inspector,info,sceneSettings(authored.settings),(path,value)=>run(()=>structural(d=>{d.settings=sceneSettings(d.settings);let o=d.settings;for(const key of path.slice(0,-1))o=o[key];o[path.at(-1)]=value;}),{refreshOnError:true}),()=>project.current?project.call('hdrAssets'):[],game?.engine.renderer.environment?.backgroundReport,project.current?{choose:(apply,id)=>void chooseTexture(id,apply,false,'environmentFace').catch(error),create:async(name,faces)=>{let item;const ok=await run(async()=>{if(!name.trim())throw Error('Nombre de cubemap requerido');const recipe=environmentCubeDocument({version:1,faces});item=await project.call('assetImport',{folder,name:name.trim().replace(/\.env\.json$/i,'')+'.env.json',file:new Blob([JSON.stringify(recipe)],{type:'application/json'})});await refreshAssets();});return ok?item:null;}}:null);return;}
+    if(scenePanel==='scene'){const info=project.current?.scenes.find(x=>x.name===project.current.scene);renderSceneSettings(inspector,info,sceneSettings(authored.settings),(path,value)=>run(()=>structural(d=>{d.settings=sceneSettings(d.settings);let o=d.settings;for(const key of path.slice(0,-1))o=o[key];o[path.at(-1)]=value;
+        if(path[0]==='world'&&['worldChunkSize','subdivision','maxSubdivisionDepth'].includes(path[1]))d.settings.occlusion.bake='';
+    }),{refreshOnError:true}),()=>project.current?project.call('hdrAssets'):[],game?.engine.renderer.environment?.backgroundReport,project.current?{choose:(apply,id)=>void chooseTexture(id,apply,false,'environmentFace').catch(error),create:async(name,faces)=>{let item;const ok=await run(async()=>{if(!name.trim())throw Error('Nombre de cubemap requerido');const recipe=environmentCubeDocument({version:1,faces});item=await project.call('assetImport',{folder,name:name.trim().replace(/\.env\.json$/i,'')+'.env.json',file:new Blob([JSON.stringify(recipe)],{type:'application/json'})});await refreshAssets();});return ok?item:null;}}:null,{
+        snapshot:()=>game.engine.renderer.occlusion.snapshot(),
+        bake:progress=>run(async()=>{
+            const result=await game.engine.renderer.occlusion.bake({onProgress:progress});
+            await structural(d=>{d.settings=sceneSettings(d.settings);d.settings.occlusion.bake=result.data;});
+            notice(t('Celdas recorridas')+' '+result.visited+' / '+result.total+' · '+t('Con oclusión')+' '+result.covered+(result.partial?' · '+t('Parcial'):''));
+        }),
+        clearBake:()=>run(()=>structural(d=>{d.settings=sceneSettings(d.settings);d.settings.occlusion.bake='';})),
+        clearRuntime:()=>run(()=>game.engine.renderer.occlusion.clearRuntime(),{refresh:true})
+    });return;}
     if(assetSelection){
         const entries=assetSelected.size>1?assetItems.filter(x=>x.assetId&&assetSelected.has(x.id)):assetSelection?.assetId?[assetSelection]:[];
         if(entries.length>1){properties(inspector,'Assets seleccionados',{Cantidad:entries.length,Tamaño:formatBytes(entries.reduce((n,x)=>n+(x.bytes??0),0))});actionButton(inspector,'Consultar referencias',()=>run(()=>assetReferences(entries)));actionButton(inspector,'Mover selección',()=>run(()=>moveAssets(entries)));return;}
@@ -612,7 +623,39 @@ window.addEventListener('keydown',e=>{
     else if(e.target===canvas&&!ctrl){const mode={w:'translate',e:'rotate',r:'scale'}[key];if(mode)document.querySelector(`[data-mode="${mode}"]`)?.click();else if(key==='x')$('space').click();else if(key==='p')$('pivot').click();}
 });
 // No independent animation timer: use the common presentation callbacks for UI counters.
-let lastStat=0,statsSession=null,statsMinFrame=0;function stats(){if(!game||!prefs.stats)return;const e=game.engine,r=e.renderer,now=performance.now(),ms=e.frameTimeMs;if(statsSession!==e.sceneGeneration){statsSession=e.sceneGeneration;statsMinFrame=r.renderSerial+1;lastStat=-Infinity;}if(now-lastStat<500)return;lastStat=now;$('statFPS').textContent=ms>0?(1000/ms).toFixed(1):'—';const s=r.stats;$('statDraws').textContent=s?.drawCalls??'—';$('statFrame').textContent=ms>0?ms.toFixed(2):'—';$('statCPU').textContent=Number.isFinite(r.stats?.cpuSubmitMs)?r.stats.cpuSubmitMs.toFixed(2):'—';$('statGPU').textContent=Number.isFinite(r.stats?.gpuTiming?.gpuMs)&&performance.now()-r.stats.gpuTiming.timestamp<=2500?r.stats.gpuTiming.gpuMs.toFixed(2):'—';const geometry=geometryStatDisplay(r,now,statsMinFrame,prefs.language);const triangles=$('statTriangles');triangles.textContent=geometry.triangles;triangles.title=geometry.title;$('statVRAM').textContent=(r.resources.bytes/1048576).toFixed(2)+' MiB';$('statHeap').textContent=performance.memory?(performance.memory.usedJSHeapSize/1048576).toFixed(2)+' MiB':'—';}
+let lastStat=0,statsSession=null,statsMinFrame=0,lastGeometryFrame=null;
+function stats(){
+    if(!game||!prefs.stats)return;
+    const e=game.engine,r=e.renderer,now=performance.now(),ms=e.frameTimeMs;
+    if(statsSession!==e.sceneGeneration){
+        statsSession=e.sceneGeneration;
+        statsMinFrame=r.renderSerial+1;
+        lastStat=-Infinity;
+    }
+    // Show completed GPU samples immediately, without scheduling more readbacks.
+    const frame=r.geometryMetrics?.frame;
+    const refresh=now-lastStat>=500;
+    if(refresh||frame!==lastGeometryFrame){
+        lastGeometryFrame=frame;
+        const geometry=geometryStatDisplay(r,now,statsMinFrame,prefs.language);
+        $('statTriangles').textContent=geometry.triangles;
+        $('statTriangles').title=geometry.title;
+        $('statMeshDraws').textContent=geometry.draws;
+        $('statRejected').textContent=geometry.rejected;
+    }
+    if(!refresh)return;
+    lastStat=now;
+    const s=r.stats,gpu=s?.gpuTiming;
+    $('statFPS').textContent=ms>0?(1000/ms).toFixed(1):'—';
+    $('statDraws').textContent=s?.drawCalls??'—';
+    $('statFrame').textContent=ms>0?ms.toFixed(2):'—';
+    $('statCPU').textContent=Number.isFinite(s?.cpuSubmitMs)?s.cpuSubmitMs.toFixed(2):'—';
+    $('statGPU').textContent=Number.isFinite(gpu?.gpuMs)&&now-gpu.timestamp<=2500?gpu.gpuMs.toFixed(2):'—';
+    $('statMeshDraws').title=prefs.language==='en'?'Nonempty scene mesh draws after culling and LOD':'Draws de malla con instancias después de culling y LOD';
+    $('statDraws').title=prefs.language==='en'?'All passes, including empty indirect draws':'Todos los pases, incluidos los draws indirectos vacíos';
+    $('statVRAM').textContent=(r.resources.bytes/1048576).toFixed(2)+' MiB';
+    $('statHeap').textContent=performance.memory?(performance.memory.usedJSHeapSize/1048576).toFixed(2)+' MiB':'—';
+}
 $('closeStats').onclick=()=>setPreferences({stats:false});bindFloatingDrag($('viewStats'),$('viewStats'),$('viewStats').parentElement);
 let profileReport=null;async function showProfiler(){const engine=game.engine;const host=$('profilerReport');profileReport=await renderProfiler(host,engine,{undoStates:undo.length,redoStates:redo.length,historyJSONChars:historyChars,pendingWrites:project.pendingWrites});$('cpuProfileCapture').textContent=engine.renderer.cpuProfiler.enabled?'Detener registro CPU':'Iniciar registro CPU';if(!$('profilerDialog').open)$('profilerDialog').show();}
 $('profiler').onclick=()=>run(showProfiler);$('refreshProfiler').onclick=()=>run(showProfiler);$('cpuProfileCapture').onclick=()=>run(async()=>{const profiler=game.engine.renderer.cpuProfiler;if(profiler.enabled){await showProfiler();profiler.configure(false);$('cpuProfileCapture').textContent='Iniciar registro CPU';}else{profiler.configure(true);$('profilerDialog').close();}});$('downloadProfiler').onclick=()=>{if(profileReport)download(JSON.stringify(profileReport,null,2),'xactora-editor-performance.json');};

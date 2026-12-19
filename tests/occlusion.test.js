@@ -27,7 +27,7 @@ function hiddenRect(w,h,p,lo,hi,nearest,bias=.0002){
     const a=lo.map((v,i)=>Math.max(0,Math.floor(v*[w,h][i])-1));
     const b=hi.map((v,i)=>Math.min([w,h][i]-1,Math.ceil(v*[w,h][i])+1));
     if(a.some((v,i)=>v>b[i]))return false;
-    const level=Math.min(p.l.levels.length-1,Math.max(0,Math.ceil(Math.log2(Math.max(...b.map((v,i)=>v-a[i]+1))))-1));
+    const level=Math.min(p.l.levels.length-1,Math.max(0,Math.ceil(Math.log2(Math.max(...b.map((v,i)=>v-a[i]+1))))-2));
     const scale=2*2**level, [mw,mh]=p.l.levels[level];
     let far=0;
     for(let y=Math.floor(a[1]/scale);y<=Math.floor(b[1]/scale);y++)for(let x=Math.floor(a[0]/scale);x<=Math.floor(b[0]/scale);x++){
@@ -93,7 +93,8 @@ test('Hi-Z resources are demand allocated, reused, resized and released when dis
     const b={occluderCount:0},r={device,resources:new Resources(device),width:128,height:96,vp:new Float32Array(16),occluderRevision:1,depth:{},depthView:{},culling:true,batches:new Map([[1,b]])};
     const o=new OcclusionManager(r),pipe={getBindGroupLayout:()=>({})};o.base=o.reduce=pipe;
     o.prepare();assert.equal(o.active,false);assert.equal(r.resources.bytes,0);
-    b.occluderCount=1;o.prepare();assert.equal(o.active,true);const old=o.texture;assert.equal(r.resources.bytes,o.layout.bytes+16);
+    b.occluderCount=1;r.stats={instances:1};o.prepare();assert.equal(o.active,false);assert.equal(r.resources.bytes,0);
+    r.stats.instances=2;o.prepare();assert.equal(o.active,true);const old=o.texture;assert.equal(r.resources.bytes,o.layout.bytes+16);
     o.prepare();assert.equal(o.texture,old);
     const enc={beginComputePass:()=>({setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}})};
     o.build(enc);assert.equal(o.valid,false);o.prepare();assert.equal(o.dirty,true);
@@ -123,4 +124,13 @@ test('Certified rigid occluders bind three resources and use their own depth pip
  const encoder={beginRenderPass:()=>({setPipeline(p){events.push(p)},setBindGroup(i,g){assert.equal(g,groups.depth)},end(){}})};
  o.renderDepth(encoder);assert.deepEqual(events,[rigid,'draw']);
  const entry=shadowWGSL.split('@vertex fn rigid(')[1].split('@vertex fn vs(')[0];assert.match(entry,/camera\.vp\*instances\[visible\[index\]\]/);assert.doesNotMatch(entry,/windBend|shadowLOD/);
+});
+
+test('tighter mip cells reject a covered rectangle near an uncovered wall edge',()=>{
+    const depth=new Float32Array(128*128).fill(1);
+    for(let y=56;y<72;y++)depth.fill(.3,y*128+56,y*128+72);
+    const covered=()=>hiddenRect(128,128,referencePyramid(128,128,depth),[59/128,59/128],[69/128,69/128],.6);
+    assert.equal(covered(),true);
+    depth[64*128+64]=1;
+    assert.equal(covered(),false);
 });

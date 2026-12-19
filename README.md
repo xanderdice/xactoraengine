@@ -6,7 +6,7 @@
 
 Xactora is a JavaScript and WGSL 3D game engine for the web, with an integrated visual scene editor. It combines real-time rendering, physics, animation, scripting, audio and asset streaming in a single engine. Its design emphasizes bounded resource use, responsive gameplay and scalable rendering, including devices with limited CPU and GPU capacity.
 
-**Version 0.10.55** · [Get started](#get-started) · [Programming manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md) · [Changelog](CHANGELOG.md)
+**Version 0.10.62** · [World grid and visibility](docs/OCCLUSION.md) · [Get started](#get-started) · [Programming manual](src/manual.md) · [API](docs/API.md) · [Editor](docs/EDITOR.md) · [Performance](docs/PERFORMANCE.md) · [Changelog](CHANGELOG.md)
 
 | Native technologies | Development status |
 | --- | --- |

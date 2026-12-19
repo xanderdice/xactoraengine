@@ -3,6 +3,7 @@ import {lightmapRect,LIGHTMAP_MATERIAL_BYTES} from '../renderer/material-policy.
 import {VisualChunkJobs} from './chunk-jobs.js';
 import {staticLODBytes} from '../gpu/resource-policy.js';
 import {StreamingVisibility,classifyStreamingBounds,chunkDirectionHint,requestPriority,worldBounds,cameraReach} from './visibility-priority.js';
+import {gridIndex,chunkSizeField} from './world-grid.js';
 const key=(x,z)=>`${x},${z}`;
 import {finite3,compose} from '../core/math.js';
 import {useSimplifiedProxy,terrainLevelBytes,materializeHeightfieldLOD} from './simplified-pages.js';
@@ -53,16 +54,35 @@ export class VisualStreaming{
         this.cacheEvicted=0;
         this.nextCacheExpiry=Infinity;
     }
-    configure({source,chunkSize=64,contains=()=>true,worker=null,bounds=null,heightfieldLOD=false}={}){
+    configure({source,chunkSize=this.r.worldChunkSize??this.r.projectChunkSize??chunkSizeField.value,contains=()=>true,worker=null,bounds=null,heightfieldLOD=false}={}){
         if(typeof source!=='function'||typeof contains!=='function'||bounds!==null&&typeof bounds!=='function'||!Number.isFinite(chunkSize)||chunkSize<=0)throw Error('Invalid visual streaming configuration');
+        if(this.sceneWorld?.worldChunkSize)chunkSize=this.sceneWorld.worldChunkSize;
+        if(this.sceneWorld?.streaming==='disabled'){
+            this.disable();
+            this.configuration={source,contains,worker,bounds,heightfieldLOD};
+            return this;
+        }
         let jobs=null;
         if(worker){
             const plan=this.r.resourcePolicy.plan,cores=globalThis.navigator?.hardwareConcurrency,workers=plan.tier==='small'||(Number.isFinite(cores)&&cores<=4)?1:2,maxBytes=Math.max(1,Math.min(8*1048576,Math.floor(plan.trackedTarget/32/workers)));
             jobs=new VisualChunkJobs({...worker,workers,maxBytes});
         }
         this.disable();
+        this.configuration={source,contains,worker,bounds,heightfieldLOD};
+        this.r.worldChunkSize=chunkSize;
         Object.assign(this,{source,chunkSize,contains,bounds,enabled:true,jobs,heightfieldLOD:heightfieldLOD===true});
         return this;
+    }
+    applyWorld(world,size){
+        this.sceneWorld=world;
+        const config=this.configuration;
+        if(config&&world.streaming==='disabled'&&this.enabled){
+            this.disable();
+            this.configuration=config;
+        }else if(config&&world.streaming!=='disabled'&&(!this.enabled||this.chunkSize!==size)){
+            this.configure({...config,chunkSize:size});
+        }
+        this.r.worldChunkSize=size;
     }
     preparedBytes(){let bytes=0;for(const p of this.pending.values())bytes+=p.preparedBytes??0;return bytes;}
     async waitForPreparation(){const pending=[...this.pending.values()];if(!pending.length||pending.some(p=>p.done))return;await Promise.race(pending.map(p=>p.promise));}
@@ -180,6 +200,7 @@ export class VisualStreaming{
     }
     cancel(k){const p=this.pending.get(k);if(!p)return;p.controller.abort();this.pending.delete(k);this.cancelled++;}
     disable(){
+        this.configuration=null;
         for(const k of this.pending.keys())this.cancel(k);
         for(const k of this.tiles.keys())this.release(k);
         this.jobs?.close();
@@ -231,7 +252,7 @@ export class VisualStreaming{
         if(!camera?.active)return null;
         const reach=cameraReach(camera.getComponent('camera'),this.r);
         if(!reach)return null;
-        const m=camera.transform.update(),size=this.chunkSize,x=Math.floor((m[12]+this.world.origin[0])/size),z=Math.floor((m[14]+this.world.origin[2])/size);
+        const m=camera.transform.update(),size=this.chunkSize,x=gridIndex(m[12]+this.world.origin[0],size),z=gridIndex(m[14]+this.world.origin[2],size);
         if(!Number.isSafeInteger(x)||!Number.isSafeInteger(z)||Math.abs(x)>Number.MAX_SAFE_INTEGER-maxRadius-2||Math.abs(z)>Number.MAX_SAFE_INTEGER-maxRadius-2)return null;
     // Include horizontal/vertical frustum corner reach, not just forward depth.
     const requested=Math.ceil(reach/size)+1,radius=Math.min(maxRadius,requested);return {x,z,radius,requested};}
@@ -466,7 +487,7 @@ export class VisualStreaming{
                     lod:item.geometry?false:item.lod??false,
                     impostor:item.geometry?false:item.impostor??false,
                     castShadows:item.castShadows!==false,
-                    occluder:item.occluder===true
+                    occluder:item.occluder
                 });
                 if(item.wind)e.addComponent('wind',item.wind);
                 if(item.lightmap&&material!==item.material)this.r.setLightmapChart(e,item.lightmap.rect);

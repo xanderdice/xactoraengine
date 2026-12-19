@@ -13,8 +13,8 @@ export function summarizeTimestamps(ticks, labels) {
 }
 export class GPUProfiler {
     constructor(device,resources){this.device=device;this.resources=resources;this.supported=device.features?.has('timestamp-query')??false;this.interval=0;this.last=-Infinity;this.pending=false;this.sample=null;this.maxPasses=128;}
-    begin(encoder,frame,now){
-        if(!this.supported||!this.interval||this.pending||now-this.last<this.interval)return null;
+    begin(encoder,frame,now,probe=false){
+        if(!this.supported||this.pending||!probe&&(!this.interval||now-this.last<this.interval))return null;
         if(!this.query){const u=GPUBufferUsage;this.query=this.device.createQuerySet({type:'timestamp',count:this.maxPasses*2});this.resolve=this.resources.buffer('profiler resolve',this.maxPasses*16,u.QUERY_RESOLVE|u.COPY_SRC);this.read=this.resources.buffer('profiler readback',this.maxPasses*16,u.COPY_DST|u.MAP_READ);}
         const labels=[],self=this;let truncated=false;
         const wrapped=new Proxy(encoder,{get(target,key){const value=target[key];if(key==='beginRenderPass'||key==='beginComputePass')return (descriptor={})=>{

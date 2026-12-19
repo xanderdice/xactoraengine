@@ -86,7 +86,8 @@ export class xactoraengine {
         this.bakeMethod=options.bakeMethod??'normal';
         this.bakeQuality=options.bakeQuality??'balanced';
         if(!['autobake','off'].includes(options.bakingLights??'autobake'))throw Error('bakingLights must be autobake or off');
-        if(options.floatingOrigin)throw Error('Worker scene floating origin not supported');
+        if(options.floatingOrigin!==undefined&&typeof options.floatingOrigin!=='boolean')throw Error('Invalid floatingOrigin option');
+        this.floatingOriginOverride=options.floatingOrigin;
         this.frameDiagnostics=options.frameDiagnostics===true?new FrameDiagnostics():null;
         const config=clockConfiguration({runtimePolicy:'best-effort',...options});
         this.world = new World();
@@ -167,6 +168,7 @@ export class xactoraengine {
         return this.world.createActant(name);
     }
     get origin(){return this.world.origin;}
+    get floatingOrigin(){return this.floatingOriginOverride??this.worldSettings?.floatingOrigin??false;}
     toLocal(p){return this.world.toLocal(p);}
     toGlobal(p){return this.world.toGlobal(p);}
     get camera(){return this._workerScene?.camera??null;}
@@ -309,7 +311,7 @@ export class xactoraengine {
             gpuTrackedBytes:r.resources.bytes,gpuTrackedPeakBytes:r.resources.peak,gpuTrackedRetiringBytes:r.resources.retiringBytes??0};
     }
     audit() {
-        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:false,offset:this.origin,shifts:this.world.originShifts}, lastGLBImport:this.lastGLBImport, timing:this._workerScene?.timing??null,...(this._workerScene?{workerScene:this._workerScene.report()}:{}),framePipeline:this.framePipelineReport(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), presentationQueries: {...this.presentationPhysics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.actants.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
+        return { ...this.renderer.stats, wind:this.wind.report(), weather:this.weather.report(), origin:{enabled:this.floatingOrigin,offset:this.origin,shifts:this._workerScene?.projection.originRevision??0}, lastGLBImport:this.lastGLBImport, timing:this._workerScene?.timing??null,...(this._workerScene?{workerScene:this._workerScene.report()}:{}),framePipeline:this.framePipelineReport(), frameTimeMs:this.frameTimeMs, cpuGameMs:this.cpuGameMs, quality: this.quality.report(), resourcePolicy:this.renderer.resourcePolicy.report(), presentationQueries: {...this.presentationPhysics.stats}, visualStreaming:this.visualStreaming.report(), staticStreaming:this.staticStreaming.report(), geometry: this.renderer.geometryMetrics, frames: this.frameCount, entities: this.world.actants.size, textures: this.renderer.textureManager.report(), memory: this.renderer.resources.report() };
     }
     dispose() {
         if(this._disposePromise)return this._disposePromise;

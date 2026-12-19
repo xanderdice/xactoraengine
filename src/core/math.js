@@ -133,8 +133,24 @@ export function maxAxisScale(m){return Math.max(Math.hypot(m[0],m[1],m[2]),Math.
 // Conservative spectral-norm bound for affine transforms, including shear.
 export function matrixScaleBound(m){const x=m[0]**2+m[1]**2+m[2]**2,y=m[4]**2+m[5]**2+m[6]**2,z=m[8]**2+m[9]**2+m[10]**2,ab=Math.abs(m[0]*m[4]+m[1]*m[5]+m[2]*m[6]),ac=Math.abs(m[0]*m[8]+m[1]*m[9]+m[2]*m[10]),bc=Math.abs(m[4]*m[8]+m[5]*m[9]+m[6]*m[10]);return Math.sqrt(Math.max(x+ab+ac,y+ab+bc,z+ac+bc));}
 
-export function worldBounds(b,m){
- const low=[0,0,0],high=[0,0,0];for(let a=0;a<3;a++){let l=m[12+a],h=l;for(let k=0;k<3;k++){const x=m[k*4+a]*b.low[k],y=m[k*4+a]*b.high[k];l+=Math.min(x,y);h+=Math.max(x,y);}low[a]=l;high[a]=h;}return {low,high};
+// Accept separate min/max arrays or two ranges of the same packed output.
+export function writeWorldBounds(bounds,matrix,offset,low,high,highOffset=0){
+    for(let axis=0;axis<3;axis++){
+        let min=matrix[offset+12+axis],max=min;
+        for(let k=0;k<3;k++){
+            const scale=matrix[offset+k*4+axis];
+            const a=scale*bounds.low[k],b=scale*bounds.high[k];
+            min+=Math.min(a,b);
+            max+=Math.max(a,b);
+        }
+        low[axis]=min;
+        high[highOffset+axis]=max;
+    }
+}
+export function worldBounds(bounds,matrix){
+    const low=[0,0,0],high=[0,0,0];
+    writeWorldBounds(bounds,matrix,0,low,high);
+    return {low,high};
 }
 
 // Solve A*x=v for a parent affine linear basis; reject singular parents.

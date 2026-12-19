@@ -1,3 +1,4 @@
+import {CELL_BITS,CELLS_PER_WORD,CELL_DEPTH,CELL_HIDDEN,BOUNDS_WORDS} from './visibility-metrics.js';
 import { CAMERA_TYPE, fogWGSL } from './fog.js';
 import { environmentLightingWGSL } from './environment.js';
 import { clusterTypes, clusterFragment } from './clusters.js';
@@ -59,20 +60,43 @@ fn emitVisible(i:u32){let dst=atomicAdd(&args.instanceCount,1u);visible[dst]=i;}
  if(camera.options.y==0u){visible[i]=i;if(i==0u){atomicStore(&args.instanceCount,arrayLength(&instances));}return;}
  if(inFrustum(instances[i].bounds)){emitVisible(i);}
 }
+// The compacted prefix has N entries. The disjoint tail stores two
+// bits per instance (selected depth source, proven hidden) for this cell.
+fn cellFlags(i:u32)->u32 {
+ let word=visible[arrayLength(&instances)+i/${CELLS_PER_WORD}u];
+ let shift=(i%${CELLS_PER_WORD}u)*${CELL_BITS}u;
+ return (word>>shift)&${CELL_DEPTH|CELL_HIDDEN}u;
+}
+fn writesOcclusionDepth(inst:Instance,i:u32)->bool {
+ return inst.flags.y==1.0 || (inst.flags.y>1.0 && cellFlags(i)==${CELL_DEPTH}u);
+}
 @compute @workgroup_size(64) fn occluders(@builtin(global_invocation_id) id:vec3u){
  let i=id.x;if(i>=arrayLength(&instances)){return;}
- if(instances[i].flags.y>0.5 && inFrustum(instances[i].bounds)){emitVisible(i);}
+ if(writesOcclusionDepth(instances[i],i) && inFrustum(instances[i].bounds)){emitVisible(i);}
 }
 @group(0) @binding(4) var pyramid:texture_2d<f32>;
 struct HiZParams { size:vec2u, levels:u32, bias:f32 }
 @group(0) @binding(5) var<uniform> hiz:HiZParams;
-fn hidden(s:vec4f)->bool {
- // Project an enclosing world-space cube, never just the center of the sphere.
+fn hidden(inst:Instance)->bool {
+ // Only the filter binding exposes the optional local bounds after the masks.
+ let count=arrayLength(&instances);
+ let offset=count+(count+${CELLS_PER_WORD-1}u)/${CELLS_PER_WORD}u;
+ let rigid=arrayLength(&visible)==offset+${BOUNDS_WORDS}u;
+ var localMin=vec3f(-0.5);var localMax=vec3f(0.5);
+ if(rigid){
+  localMin=bitcast<vec3f>(vec3u(visible[offset],visible[offset+1u],visible[offset+2u]));
+  localMax=bitcast<vec3f>(vec3u(visible[offset+3u],visible[offset+4u],visible[offset+5u]));
+ }
+ let s=inst.bounds;
  // Near-plane intersections, invalid projections, and uncertain depth stay visible.
  var lo=vec2f(1e20);var hi=vec2f(-1e20);var nearest=1.0;
  for(var j=0u;j<8u;j++){
   let corner=vec3f(f32(j&1u),f32((j>>1u)&1u),f32((j>>2u)&1u))*2.0-1.0;
-  let clip=camera.vp*vec4f(s.xyz+corner*s.w,1.0);
+  var world=vec4f(s.xyz+corner*s.w,1.0);
+  if(rigid || inst.flags.y==2.0){
+   world=inst.model*vec4f(select(localMin,localMax,corner>vec3f(0.0)),1.0);
+  }
+  let clip=camera.vp*world;
   if(clip.w<=0.00001 || clip.z<=0.00001){return false;}
   let ndc=clip.xyz/clip.w;
   let uv=ndc.xy*vec2f(0.5,-0.5)+0.5;
@@ -85,9 +109,10 @@ fn hidden(s:vec4f)->bool {
  let b=min(ceil(hi*sz)+1.0,sz-1.0);
  if(any(a>b)){return false;}
  let extent=max(b.x-a.x+1.0,b.y-a.y+1.0);
- // Level zero already represents 2x2 full-resolution depth pixels.
- let level=min(hiz.levels-1u,u32(max(0.0,ceil(log2(max(1.0,extent)))-1.0)));
- let scale=f32(2u<<level);
+ // Level zero covers 2x2 pixels. Use up to 3x3 cells to reduce leakage at wall edges.
+ let baseShift=hiz.levels>>16u;
+ let level=min((hiz.levels&65535u)-1u,u32(max(0.0,ceil(log2(max(1.0,extent)))-1.0-f32(baseShift))));
+ let scale=f32(1u<<(baseShift+level));
  let firstCell=vec2i(floor(a/scale));let lastCell=vec2i(floor(b/scale));
  var farthest=0.0;
  for(var y=firstCell.y;y<=lastCell.y;y++){for(var x=firstCell.x;x<=lastCell.x;x++){
@@ -95,20 +120,25 @@ fn hidden(s:vec4f)->bool {
  }}
  return nearest>farthest+hiz.bias;
 }
+// A box cannot hide itself: its nearest bound is in front of its depth.
+// Explicit occluders keep the original always-visible contract.
+fn passesOcclusion(inst:Instance,i:u32)->bool {
+ if(inst.flags.y==1.0 || inst.flags.z>=0.5){return true;}
+ if(cellFlags(i)==${CELL_HIDDEN}u){return false;}
+ return hiz.levels==0u || !hidden(inst);
+}
 @compute @workgroup_size(64) fn occlusion(@builtin(global_invocation_id) id:vec3u){
  let i=id.x;if(i>=arrayLength(&instances)){return;}
  let inst=instances[i];if(!inFrustum(inst.bounds)){return;}
  if(camera.options.w!=0u){atomicAdd(&args.frustumCount,1u);}
- // Never reject occluders themselves, nor explicitly exempt objects.
- if(inst.flags.y<0.5 && inst.flags.z<0.5 && hidden(inst.bounds)){return;}
- emitVisible(i);
+ if(passesOcclusion(inst,i)){emitVisible(i);}
 }`;
 // Separate module/entry points: the default shader has no ordered scratch,
 // barriers or mode checks. Compile these only on explicit opt-in.
 export const orderedCullingWGSL=cullingWGSL+orderedCompactionWGSL+
  orderedCull("orderedFrustum","inside")+
- orderedCull("orderedOccluders","inside && inst.flags.y>0.5")+
- orderedCull("orderedOcclusion","inside && (inst.flags.y>=0.5 || inst.flags.z>=0.5 || !hidden(inst.bounds))",true)+/* wgsl */ `
+ orderedCull("orderedOccluders","inside && writesOcclusionDepth(inst,i)")+
+ orderedCull("orderedOcclusion","inside && passesOcclusion(inst,i)",true)+/* wgsl */ `
 @compute @workgroup_size(64) fn orderedMain(@builtin(local_invocation_index) lane:u32){orderedFrustum(lane);}
 @compute @workgroup_size(64) fn orderedSelect(@builtin(local_invocation_index) lane:u32){orderedOccluders(lane);}
 @compute @workgroup_size(64) fn orderedFilter(@builtin(local_invocation_index) lane:u32){orderedOcclusion(lane);}

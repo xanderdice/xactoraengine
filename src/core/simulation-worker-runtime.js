@@ -1,6 +1,7 @@
 import {deltaEligible,encodeSnapshotDelta} from './snapshot-delta.js';
 import {createHeadlessGLBTemplate,getHeadlessGLBMorphs,headlessGLBMembers} from '../assets/glb-instance-nodes.js';
 import {getGLBSourceIdentity} from '../assets/glb-identity.js';
+import {chunkSizeField,resolveChunkSize} from '../streaming/world-grid.js';
 import {World,validGuid} from './world.js';
 import {Clock} from './clock.js';
 import {ScriptSystem} from './scripts.js';
@@ -49,6 +50,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             workerPhysicsAuxSharedBytes:(helper?.data?.byteLength??0)+(helper?.control?.byteLength??0),workerPhysicsAuxScratchBytes:helper?.scratchBytes()??0,
             ...engine.clock.report(),workerStepMeanMs:stepCount?stepSum/Math.min(stepCount,stepSamples.length):null,workerStepP95Ms:stepP95,workerStepSamples:Math.min(stepCount,stepSamples.length),workerSleepingBodies:engine.physics.stats.sleepingBodies??0,workerDynamicBodies:engine.physics.stats.dynamicBodies??0};
     }
+    let originRevision=0,originOverride,projectChunkSize=chunkSizeField.value;
     let deltaBase=null,deltaScratch=null,deltaId=null,deltaTopology=-1,deltaCooldown=0;
     // Shared admission for initial definitions and subsequently prepared assets.
     // A failed prefab registration never publishes a partial logical registry.
@@ -93,6 +95,10 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     function topologyState(){
         if(!sceneShape)return {};
         const state={topologyRevision,...(topologyDirty?{targets:describeTargets(),poses:[],morphs:[],...describePoses(),...describeMorphs()}: {})};
+        if(originRevision||engine.floatingOrigin){
+            state.origin=engine.world.origin;
+            state.originRevision=originRevision;
+        }
         topologyDirty=false;
         if(settingsRevision!==engine.scenes.settingsRevision){state.settings=engine.scenes.settings;settingsRevision=engine.scenes.settingsRevision;}
         return state;
@@ -180,7 +186,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             changed=true;
         }else if(changed)engine.physics.validateGameplay(sceneRoot);
         if(engine.remoteAudio&&(rosterChanged||audioChanged))refreshAudioActors();
-        if(rosterChanged||visualChanged){topologyRevision++;topologyDirty=true;deltaBase=deltaScratch=null;deltaId=null;deltaTopology=-1;deltaCooldown=0;}
+        if(rosterChanged||visualChanged){topologyRevision++;topologyDirty=true;resetSnapshotDelta();}
         if(changed){engine.physicsPresentation?.reset();if(interpolatePoses)poseEpoch++;}
         sceneShape=next;sceneRevision=world.revision;sceneDataRevision=world.componentDataRevision;
     }
@@ -216,7 +222,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     function validateSceneTopology(){
         if(!sceneShape)return;
         const {world}=engine;
-        if(world.originShifts)throw Error('Worker scene origin changes not supported');
+        if(world.originShifts!==originRevision)throw Error('Unscheduled Worker scene origin changes not supported');
         if(sceneRevision===world.revision)return;
         validateDynamicTopology();
     }
@@ -253,7 +259,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         // Validate the entire batch first; publish exactly once.
         for(const [a,patch] of staged)applyActantPatch(a,patch);
         engine.physicsPresentation?.reset();if(interpolatePoses)poseEpoch++;
-        validateSceneTopology();if(audioActors.length)trackAudio();
+        validateSceneTopology();updateOrigin();if(audioActors.length)trackAudio();
         return staged.map(([a])=>a);
     }
     function inspection(a){
@@ -305,8 +311,28 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         const commands=engine.audio?.drain();
         return commands?{audioCommands:{sequence:++audioSequence,commands}}:{};
     }
+    function resetSnapshotDelta(){
+        deltaBase=deltaScratch=null;deltaId=null;deltaTopology=-1;deltaCooldown=0;
+    }
+    // Shift between steps or during paused setup. Absolute offsets let
+    // presentation skip any number of intermediate publications.
+    function updateOrigin(){
+        if(!sceneShape||!engine.floatingOrigin||!engine.camera?.active)return;
+        const {world,worldSettings}=engine;
+        const m=engine.camera.transform.updateSimulation(),threshold=worldSettings.originThreshold;
+        if(Math.max(Math.abs(m[12]),Math.abs(m[14]))<threshold)return;
+        const quantum=Math.min(threshold,resolveChunkSize(worldSettings,projectChunkSize));
+        const x=Math.round(m[12]/quantum)*quantum,z=Math.round(m[14]/quantum)*quantum;
+        const anchors=world.originAnchors(sceneRoot);
+        world.rebaseOrigin(x,z,anchors);
+        originRevision=world.originShifts;
+        engine.physics.streaming.syncOrigin();
+        engine.physicsPresentation?.reset();
+        if(interpolatePoses)poseEpoch++;
+        resetSnapshotDelta();
+    }
     function step(dt,timing){
-        const start=performance.now();stepSimulation(engine,dt,timing);validateSceneTopology();if(audioActors.length)trackAudio();
+        const start=performance.now();stepSimulation(engine,dt,timing);validateSceneTopology();updateOrigin();if(audioActors.length)trackAudio();
         const slot=stepCount++%stepSamples.length,ms=performance.now()-start;stepSum+=ms-stepSamples[slot];stepSamples[slot]=ms;
     }
     function tick(){
@@ -376,6 +402,9 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                 if(engine||initializing)throw Error('Simulation already initialized');
                 initializing=true;
                 const authored=message.scene!==undefined;
+                originOverride=message.options?.floatingOrigin;
+                projectChunkSize=message.options?.projectChunkSize??chunkSizeField.value;
+                if(originOverride!==undefined&&typeof originOverride!=='boolean'||!Number.isInteger(projectChunkSize)||projectChunkSize<chunkSizeField.min||projectChunkSize>chunkSizeField.max)throw Error('Invalid Worker world options');
                 interpolatePoses=message.options?.interpolatePoses===true;
                 if(interpolatePoses&&!authored)throw Error('Consumer pose interpolation requires authored scene');
                 combinedInterpolation=interpolatePoses&&message.options?.interpolatePhysics===true;
@@ -390,6 +419,10 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                     world,
                     systems,
                     root:world.root,
+                    get floatingOrigin(){return originOverride??this.worldSettings?.floatingOrigin??false;},
+                    get origin(){return world.origin;},
+                    toGlobal:p=>world.toGlobal(p),
+                    toLocal:p=>world.toLocal(p),
                     clock,
                     scriptHz:message.clock?.scriptHz,
                     physics:new Physics(world,{autoSleep:clock.bestEffort}),
@@ -482,6 +515,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                 buildDeformationLayout(poseActors,authored);
                 engine.animation.update(0,engine.camera,{simulationHz:1/clock.step,deferRenderPoses:authored});
                 if(authored&&engine.camera?.getComponent('cameraController')?.target)updateCameraController(engine.camera,null,0,engine.physics);
+                if(authored){validateSceneTopology();updateOrigin();}
                 if(!message.startPaused)resume();
                 post({
                     id,

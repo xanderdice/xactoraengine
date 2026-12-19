@@ -106,7 +106,7 @@ async function auditPreview(){
     try{canvas=await captureAssetPreview({id:'sample.mat',assetId:id},{readAsset:async key=>{if(key!==id)throw Error('Unexpected asset');return {path:'sample.mat',bytes:new TextEncoder().encode(JSON.stringify({...newMaterialDocument(),unlit:true,baseColor:[0,1,0,1]}))};}});const ctx=canvas.getContext('2d'),center=Array.from(ctx.getImageData(128,128,1,1).data),corner=Array.from(ctx.getImageData(5,5,1,1).data);return {scope:'Explicit on-demand material preview via common Worker/WebGPU loader, temporary engine disposed before return',center,corner,passed:center[1]>100&&center[1]>center[0]+40&&center[1]>center[2]+40&&center.some((v,i)=>v!==corner[i])};}
     catch(e){return {passed:false,error:String(e.message??e)};}finally{if(canvas)canvas.width=canvas.height=1;}
 }
-const version='0.10.55';
+const version='0.10.62';
 const checks=[
  ['packagedRuntime',auditPackagedRuntime],
  ['parity',parity],

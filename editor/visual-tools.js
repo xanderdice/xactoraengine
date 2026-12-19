@@ -28,10 +28,11 @@ export function applyViewportQuality(engine,canvas,settings){
 export function geometryStatDisplay(renderer,now,minFrame=0,language='es'){
     const g=renderer.geometryMetrics,age=now-(g?.timestamp??-Infinity),en=language==='en';
     const unavailable=renderer.geometryMetricsError??(en?'No recent GPU geometry sample':'Sin muestra GPU reciente');
-    if(renderer.geometryMetricsError||!g||!Number.isSafeInteger(g.frame)||g.frame<minFrame||!Number.isFinite(age)||age<0||age>2500||!Number.isSafeInteger(g.submittedTriangles)||g.submittedTriangles<0)return {triangles:'—',title:unavailable};
+    if(renderer.geometryMetricsError||!g||!Number.isSafeInteger(g.frame)||g.frame<minFrame||!Number.isFinite(age)||age<0||age>2500||!Number.isSafeInteger(g.submittedTriangles)||g.submittedTriangles<0)return {triangles:'—',draws:'—',rejected:'—',title:unavailable};
     const number=n=>n.toLocaleString(en?'en-US':'es-AR'),on=v=>v?(en?'on':'activo'):(en?'off':'inactivo');
-    const title=en?`Scene mesh submission sample, frame ${g.frame}, ${Math.round(age)} ms ago. Frustum/culling: ${on(g.culling)}; Hi-Z: ${on(g.occlusion)}. Occlusion rejected: ${g.occlusionRejected??'—'} instances. Excludes extra passes and helpers.`:`Muestra de geometría de escena, frame ${g.frame}, hace ${Math.round(age)} ms. Culling: ${on(g.culling)}; Hi-Z: ${on(g.occlusion)}. Oclusión: ${g.occlusionRejected??'—'} instancias descartadas. No incluye pases adicionales ni ayudas.`;
-    return {triangles:number(g.submittedTriangles),title};
+    const title=en?`Scene mesh submission sample, frame ${g.frame}, ${Math.round(age)} ms ago. Frustum/culling: ${on(g.culling)}; Hi-Z: ${on(g.hiZ??g.occlusion)}. Occlusion rejected: ${g.occlusionRejected??'—'} instances. Excludes extra passes and helpers.`:`Muestra de geometría de escena, frame ${g.frame}, hace ${Math.round(age)} ms. Culling: ${on(g.culling)}; Hi-Z: ${on(g.hiZ??g.occlusion)}. Oclusión: ${g.occlusionRejected??'—'} instancias descartadas. No incluye pases adicionales ni ayudas.`;
+    const count=n=>Number.isSafeInteger(n)&&n>=0?number(n):'—';
+    return {triangles:number(g.submittedTriangles),draws:count(g.nonEmptyMeshDraws),rejected:count(g.occlusionRejected),title};
 }
 // Read the latest renderer counters; never enable an effect or allocate GPU work here.
 export function graphicsDiagnostics(stats={},quality={}){
@@ -48,7 +49,7 @@ export function graphicsDiagnostics(stats={},quality={}){
 export async function renderProfiler(host,engine,editor={}){
     const r=engine.renderer,geometry=await r.measureGeometry(),report={scope:'Engine-accounted resources and sampled GPU time; not physical VRAM or display FPS',memory:engine.memoryReport(),pipeline:engine.framePipelineReport(),geometry,quality:engine.quality.report(),gpuTiming:r.stats?.gpuTiming??null,inventory:r.resources.inventory(),cpu:r.cpuProfiler.report(),editor};
     report.graphics=graphicsDiagnostics(r.stats,report.quality);
-    host.replaceChildren();properties(host,'Render',{Frame:ms(engine.frameTimeMs),'CPU envío ms':ms(r.stats?.cpuSubmitMs),'GPU muestra ms':ms(report.gpuTiming?.gpuMs),'Draw calls':r.stats?.drawCalls,'Instancias registradas':geometry?.registeredInstances,'Instancias visibles':geometry?.visibleInstances,'Triángulos enviados':geometry?.submittedTriangles,'Frustum':geometry?.frustumRejected,'Oclusión':geometry?.occlusionRejected,'LOD':geometry?.lodInstances?.join(' / '),'Impostores':geometry?.impostorInstances});
+    host.replaceChildren();properties(host,'Render',{Frame:ms(engine.frameTimeMs),'CPU envío ms':ms(r.stats?.cpuSubmitMs),'GPU muestra ms':ms(report.gpuTiming?.gpuMs),'Draw calls':r.stats?.drawCalls,'Draws de malla':geometry?.nonEmptyMeshDraws,'Instancias registradas':geometry?.registeredInstances,'Instancias visibles':geometry?.visibleInstances,'Triángulos enviados':geometry?.submittedTriangles,'Frustum':geometry?.frustumRejected,'Oclusión':geometry?.occlusionRejected,'LOD':geometry?.lodInstances?.join(' / '),'Impostores':geometry?.impostorInstances});
     if(report.gpuTiming?.passes)properties(host,'GPU · pases (ms)',Object.fromEntries(Object.entries(report.gpuTiming.passes).map(([k,v])=>[k,ms(v)])));
     properties(host,'Pipeline',report.pipeline);const {heap,...memory}=report.memory;properties(host,'Memoria contabilizada · no RAM/VRAM física',{'Heap JS':formatBytes(heap?.usedBytes),...Object.fromEntries(Object.entries(memory).map(([k,v])=>[k,/Bytes$/.test(k)?formatBytes(v):v]))});
     properties(host,'Inventario GPU',Object.fromEntries(Object.entries(report.inventory.categories).map(([k,v])=>[k,formatBytes(v)])));properties(host,'Editor',editor);properties(host,'Calidad',{Nivel:report.quality.level,Activa:report.quality.active});

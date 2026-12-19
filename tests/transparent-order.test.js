@@ -13,7 +13,7 @@ function prepare(batches){const order=new TransparentOrder(),writes=[];order.res
 function flat(runs){return runs.flatMap(r=>Array.from(r.batch.order.slice(r.start,r.start+r.count),i=>r.batch.items[i].actant.id));}
 test('compatible adjacent sorted instances merge, incompatible interleaving stays separate',()=>{
  const a=batch('a',[9,8,2],[1,2,5]),b=batch('b',[6,4],[3,4]),t=prepare([a,b]);
- const runs=t.frame();assert.deepEqual(runs.map(r=>[r.batch.name,r.start,r.count]),[['a',0,2],['b',0,2],['a',2,1]]);assert.deepEqual(flat(runs),[1,2,3,4,5]);assert.equal(t.order.draws,3);assert.equal(t.order.uploadedBytes,28);
+ const runs=t.frame();assert.deepEqual(runs.map(r=>[r.batch.name,r.start,r.count]),[['a',0,2],['b',0,2],['a',2,1]]);assert.deepEqual(flat(runs),[1,2,3,4,5]);assert.equal(t.order.draws,3);assert.equal(a.orderDraws,2);assert.equal(b.orderDraws,1);assert.equal(t.order.uploadedBytes,28);
  t.writes.length=0;t.frame();assert.equal(t.writes.length,0);assert.equal(t.order.uploadedBytes,0);
  const reversed=view.slice();reversed[10]=-1;assert.deepEqual(flat(t.frame(null,reversed)),[5,4,3,2,1]);assert.ok(t.writes.length>0);
 });

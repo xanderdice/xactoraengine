@@ -15,9 +15,9 @@ test('viewport displays submitted geometry, not registered totals, with Hi-Z and
     const mesh={count:26,indexCount:36,vertexCount:24},sample=(visible,occlusion)=>({frame:7,timestamp:1000,occlusion,culling:true,...summarizeGeometry([mesh],[visible,26],true)});
     let renderer={geometryMetrics:sample(26,false)};
     assert.equal(geometryStatDisplay(renderer,1200,7).triangles,'312');assert.equal(Object.hasOwn(geometryStatDisplay(renderer,1200,7),'vertices'),false);
-    renderer.geometryMetrics=sample(1,true);const hidden=geometryStatDisplay(renderer,1200,7);assert.equal(hidden.triangles,'12');assert.match(hidden.title,/25 instancias descartadas/);
+    renderer.geometryMetrics=sample(1,true);const hidden=geometryStatDisplay(renderer,1200,7);assert.equal(hidden.triangles,'12');assert.equal(hidden.draws,'1');assert.equal(hidden.rejected,'25');assert.match(hidden.title,/25 instancias descartadas/);
     renderer.geometryMetrics={frame:8,timestamp:1000,occlusion:false,culling:true,...summarizeGeometry([{count:4,indexCount:3000,vertexCount:800,levels:[{indexCount:3000,vertexCount:800},{indexCount:300,vertexCount:90}]}],[4,4],true,[[1,3]])};
-    const lod=geometryStatDisplay(renderer,1200,7,'en');assert.equal(lod.triangles,'1,300');assert.match(lod.title,/Excludes extra passes and helpers/);
+    const lod=geometryStatDisplay(renderer,1200,7,'en');assert.equal(lod.draws,'2');assert.equal(lod.triangles,'1,300');assert.match(lod.title,/Excludes extra passes and helpers/);
 });
 
 test('viewport never replaces a missing, old or failed GPU measurement with a guessed zero',()=>{
@@ -57,4 +57,16 @@ test('viewport applies the entire project presentation contract without local ov
     applyPresentationQuality(engine,settings);const expected=calls.splice(0);
     applyViewportQuality(engine,{parentElement:host},settings);assert.deepEqual(calls,expected);assert.equal(values.get('--aspect'),9/16);
     calls.length=0;applyViewportQuality(engine,{parentElement:host},{...settings,resolution:null,fps:0,quality:'manual',adaptiveQuality:false});assert.deepEqual(calls[0],['quality','manual']);assert.deepEqual(calls[1],['fps',0]);assert.deepEqual(calls[2],['resolution',[null,null]]);assert.equal(Object.hasOwn(host.dataset,'aspect'),false);assert.equal(values.has('--aspect'),false);
+});
+
+test('empty batches and empty LOD levels add no mesh draws after culling',()=>{
+    const mesh={count:25,indexCount:36,vertexCount:24},wall={...mesh,count:1};
+    const sample=n=>summarizeGeometry([wall,mesh],[1,1,n,25],true);
+    assert.equal(sample(25).nonEmptyMeshDraws,2);
+    assert.equal(sample(0).nonEmptyMeshDraws,1);
+    assert.equal(sample(0).submittedTriangles,12);
+    assert.equal(sample(1).nonEmptyMeshDraws,2);
+    const lod={...mesh,levels:[mesh,{indexCount:6,vertexCount:4}]};
+    assert.equal(summarizeGeometry([lod],[0,25],true,[[0,0]]).nonEmptyMeshDraws,0);
+    assert.equal(summarizeGeometry([lod],[3,25],true,[[0,3]]).nonEmptyMeshDraws,1);
 });

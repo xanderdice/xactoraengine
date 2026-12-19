@@ -8,7 +8,7 @@ const suggestions={
     camera:{followPlayer:false,followOffset:defaultFollowOffset,near:.1,far:1000,fov:60},
     cameraController:cameraControllerDefaults,
     light:{type:'point',color:[1,1,1],intensity:1,range:10,innerAngle:20,outerAngle:35,bakeMode:'auto',castShadows:false,shadowCascades:1,shadowDistance:40,shadowCasterDistance:40,shadowSplitLambda:.75,shadowBias:.001,shadowNormalBias:.025,shadowSoftness:1,shadowStrength:1,shadowNear:.1,volumetric:false,volumetricIntensity:1,shadowFilter:'pcf',shadowAngularRadius:.27,shadowMaxPenumbra:12},
-    render:{color:[1,1,1,1],castShadows:true,receiveShadows:true,lod:true,impostor:true,occluder:false,occlusionCull:true,mobility:'static'},
+    render:{color:[1,1,1,1],castShadows:true,receiveShadows:true,lod:true,impostor:true,occlusionCull:true,mobility:'static'},
     collider:{type:'box',radius:.5,halfExtents:[.5,.5,.5],trigger:false,layer:1,mask:0xffffffff},
     rigidbody:{type:'dynamic',mass:1,gravityScale:1,restitution:0,friction:.5,allowSleep:false,angular:false,angularDamping:.05},
     character:{playerInput:false,cameraRelative:false,radius:.35,height:1.8,skin:.02,stepHeight:.28,slopeLimit:45,groundSnap:.12,gravityScale:1,speed:4,jumpSpeed:5,layer:1,mask:0xffffffff},
@@ -26,7 +26,12 @@ export function componentFields(type,components){
     const schema=sceneComponentSchemas[type];if(!schema||!components.length)return [];
     const settings=type==='particleSystem'?components.map(c=>vfxSettings(c)):type==='volumeEffect'?components.map(c=>volumeEffectSettings(c)):type==='gaussianSplat'?components.map(c=>gaussianSplatSettings(c)):null;
     return Object.entries({enabled:'boolean',...schema}).filter(([key])=>key!=='bindings'&&!(type==='script'&&key==='asset')).map(([key,kind])=>{
-        const hint=key==='enabled'?true:settings?settings[0][key]:suggestions[type]?.[key],authored=components.map(c=>c[key]),values=authored.map((v,i)=>v??(settings&&key!=='enabled'?settings[i][key]:hint));
+        const fallback=i=>{
+            if(key==='enabled')return true;
+            if(type==='render'&&key==='occluder')return components[i].mesh==='box';
+            return settings?settings[i][key]:suggestions[type]?.[key];
+        };
+        const hint=fallback(0),authored=components.map(c=>c[key]),values=authored.map((v,i)=>v??fallback(i));
         const dependent=type==='cameraController'&&Object.values(cameraFields).some(fields=>fields.includes(key));
         const disabled=dependent&&!components.every(c=>(cameraFields[c.mode??cameraControllerDefaults.mode]??[]).includes(key)&&(key!=='collisionRadius'||(c.collision??cameraControllerDefaults.collision)));
         return {key,kind,hint,values,authored,disabled,options:sceneComponentOptions[type]?.[key],required:key==='enabled'||kind==='asset'||key==='type'&&['light','rigidbody'].includes(type)||['particleSystem','volumeEffect'].includes(type)&&key==='preset'};

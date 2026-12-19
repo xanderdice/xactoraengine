@@ -23,7 +23,7 @@ export function backgroundModeChange(background,type,assetPath){
     return {...background,type};
 }
 // The authoring schema supplies every field; this is presentation, not validation.
-export function renderSceneSettings(form,info,settings,change,listHDR,backgroundInfo,cubeAuthoring){
+export function renderSceneSettings(form,info,settings,change,listHDR,backgroundInfo,cubeAuthoring,visibility){
     const doc=form.ownerDocument;form.replaceChildren();
     if(info)properties(form,'Archivo de escena',{Nombre:info.name,Tamaño:formatBytes(info.bytes),Modificado:info.modified,Actantes:info.count});
     const atmosphereSettings=settings.environment.atmosphere;
@@ -39,6 +39,7 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
         for(const [key,d] of Object.entries(schema)){
             const next=[...path,key],value=data[key];
             if(!Object.hasOwn(d,'value')){const body=componentSection(parent,key,true),heading=body.previousElementSibling,icon=doc.createElement('span');icon.dataset.icon=sectionIcons[key]??'settings';icon.setAttribute('aria-hidden','true');heading.prepend(icon);section(body,d,value,next);continue;}
+            if(sectionPath==='occlusion'&&key==='bake')continue;
             if(d.manualPreset&&data[d.manualPreset]!=='manual')continue;
             if(sharedMedium&&sectionPath==='volumetricLighting'&&['density','anisotropy'].includes(key))continue;
             if(isAtmosphere&&key!=='enabled'&&(!data.enabled||(['sunElevation','sunAzimuth'].includes(key)&&data.sunSource!=='manual')||(key==='hazeDensity'&&!data.hazeEnabled)))continue;
@@ -96,7 +97,16 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
     const {environment,rendering,physics,lightmapping,globalIllumination,shadows,volumetricLighting}=sceneSettingsSchema;
     const group=(title,parent=form)=>{const body=componentSection(parent,title,true),icon=doc.createElement('span');icon.dataset.icon=sectionIcons[title]??'settings';icon.setAttribute('aria-hidden','true');body.previousElementSibling.prepend(icon);return body;};
     const {background,lighting,atmosphere,...environmentFields}=environment;
-    section(group('rendering'),rendering,settings.rendering,['rendering']);
+    const render=group('rendering');
+    section(render,rendering,settings.rendering,['rendering']);
+    const occlusion=group('Occlusion Culling',render);
+    section(occlusion,sceneSettingsSchema.occlusion,settings.occlusion,['occlusion']);
+    if(visibility)visibilityTools(occlusion,visibility,settings.occlusion);
+    const world=group('World');
+    section(world,sceneSettingsSchema.world,settings.world,['world']);
+    const hint=doc.createElement('p');hint.className='readonly';
+    hint.textContent=t('worldChunkSize en 0 hereda el proyecto. Streaming necesita una fuente de contenido. El origen flotante se aplica al jugar. originThreshold se mide en unidades de escena. El editor conserva las coordenadas originales.');
+    world.append(hint);
     const env=group('environment');
     section(env,{background,lighting,atmosphere},settings.environment,['environment']);
     for(const [key,schema] of Object.entries({shadows,globalIllumination,volumetricLighting,lightmapping}))if(schema)section(group(key,env),schema,settings[key],[key]);
@@ -125,4 +135,45 @@ export function renderProjectRuntimeSettings(form,settings,change){
    input.onchange=()=>{if(!input.checkValidity())return;const v=key==='resolution'?(input.value==='auto'?null:input.value.split('x').map(Number)):typeof value==='boolean'?input.checked:typeof value==='number'?Number(input.value):input.value;change(key,v);};
   }
  }
+}
+
+// On-demand XZ inspection. The scene remains untouched and the diagram
+// uses the same visibility snapshot that the runtime submits.
+function visibilityTools(parent,actions,settings){
+    const doc=parent.ownerDocument,info=doc.createElement('p'),chart=doc.createElement('canvas');
+    info.className='readonly';chart.hidden=true;chart.width=chart.height=320;chart.style.width='100%';
+    const button=(name,fn,disabled=false)=>{
+        const el=doc.createElement('button');el.type='button';el.textContent=t(name);
+        el.onclick=fn;el.disabled=disabled;parent.append(el);
+    };
+    const view=actions.snapshot();
+    info.textContent=view?view.chunkSize+' m · '+t('Celda')+' '+view.size+' m · '+t('Precálculo')+' '+view.baked+' · '+t('Caché')+' '+view.cached:t('Sin celdas activas');
+    button('Precalcular oclusión',()=>actions.bake((i,total)=>{info.textContent=t('Celdas recorridas')+' '+i+' / '+total;}),!settings.enabled||!view);
+    button('Borrar precálculo',actions.clearBake,!settings.bake);
+    button('Vaciar caché',actions.clearRuntime);
+    function draw(showObjects){
+        const v=actions.snapshot();if(!v)return;
+        const [x,y,z]=v.cell,size=v.size,scale=320/Math.max(size*5,v.chunkSize*1.5);
+        const px=n=>160+(n-x-size/2)*scale,pz=n=>160-(n-z-size/2)*scale;
+        chart.hidden=false;
+        const ctx=chart.getContext('2d');ctx.fillStyle='#101924';ctx.fillRect(0,0,320,320);
+        for(const step of [size,v.chunkSize]){
+            if(step*scale<3)continue;
+            ctx.strokeStyle=step===size?'#314458':'#6484a6';
+            const count=Math.ceil(160/(step*scale))+1;
+            for(let i=-count;i<=count;i++){
+                const u=px((Math.floor(x/step)+i)*step),w=pz((Math.floor(z/step)+i)*step);
+                ctx.beginPath();ctx.moveTo(u,0);ctx.lineTo(u,320);ctx.moveTo(0,w);ctx.lineTo(320,w);ctx.stroke();
+            }
+        }
+        ctx.fillStyle='#428bc9';ctx.fillRect(px(x),pz(z+size),size*scale,size*scale);
+        if(showObjects)for(const item of v.objects){
+            ctx.fillStyle=item.hidden?'#ff806c':item.source?'#ffcf65':'#8adfc4';
+            ctx.fillRect(px(item.x)-2,pz(item.z)-2,4,4);
+        }
+        info.textContent='XZ · Y '+y+'…'+(y+size)+' m · '+(showObjects?t('Rojo oculto · Amarillo oclusor · Verde candidato'):t('Azul celda actual'));
+    }
+    button('Ver celdas',()=>draw(false),!view);
+    button('Ver visibilidad',()=>draw(true),!view);
+    parent.append(info,chart);
 }

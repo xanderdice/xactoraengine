@@ -140,7 +140,17 @@ export function materialBatch(c,mesh=c.mesh,groupBlend=false){
     const castShadows=mode!=='blend'&&c.castShadows!==false;const wind=windStrength(c)>0;
     return {castShadows,wind,key:`${mesh.id}:${c.material.id}:${Number(castShadows)}${mode==='blend'?(groupBlend?':ordered':':'+c.actant.id):''}${wind?':wind':''}`};
 }
-export const canOcclude=(c,bend)=>c.occluder===true&&!c.mesh?.skinAsset&&(c.material?.alphaMode??'opaque')==='opaque'&&!(bend??windStrength(c));
+// Packed flags.y: negative wind, 0 ordinary, 1 explicit, 2 automatic box, 3 automatic GLB.
+// A GLB contributes its actual triangles, never its enclosing box.
+export function occluderFlag(c,bend){
+    if(c.occluder===false||c.mesh?.skinAsset||(c.material?.alphaMode??'opaque')!=='opaque'||(bend??windStrength(c)))return 0;
+    if(c.occluder===true)return 1;
+    if(c.occluder!==undefined||c.material?.customPipeline||c.material?.water)return 0;
+    if(c.mesh?.solidBox)return !c.mesh.lod||c.lod===false?2:0;
+    return c.mesh?.rigidGLB&&c.mobility!=='dynamic'?3:0;
+}
+export const canOcclude=(c,bend)=>occluderFlag(c,bend)>0;
+export const depthSourceEnabled=(r,c)=>c.occluder===true||r.occlusion?.settings?.automaticOccluders!==false;
 export function sortTransparent(batches,view){
     const depth=b=>{const m=b.data;return -(view[2]*m[20]+view[6]*m[21]+view[10]*m[22]+view[14]);};
     return batches.sort((a,b)=>depth(b)-depth(a)||a.items[0].actant.id-b.items[0].actant.id);

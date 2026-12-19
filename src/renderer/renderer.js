@@ -8,7 +8,7 @@ import { SkinningManager } from './skinning.js';
 import { skinWorldScale } from './skin-lod-policy.js';
 import {windStrength,windLODFlag,windBatchBounds,windBatchMayDeform,windBatchOnlyImpostors} from './wind.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES, fogPreset, fogUniform, fogAmount } from './fog.js';
-import { lightmappingFields, SPECULAR_COLOR, SPECULAR_FACTOR, SPECULAR_MODE, SPECULAR_MAP, SPECULAR_COLOR_MAP, specularPolicy, alphaPolicy, materialBatch, canOcclude, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
+import { lightmappingFields, SPECULAR_COLOR, SPECULAR_FACTOR, SPECULAR_MODE, SPECULAR_MAP, SPECULAR_COLOR_MAP, specularPolicy, alphaPolicy, materialBatch, canOcclude, depthSourceEnabled, occluderFlag, sortTransparent, pbrLayout, customSurfaceShader, lightmapRect, bakedReceiver, writeLightmapChart, directBakeState } from './material-policy.js';
 import { TransparentOrder, useOrderedTransparency } from './transparent-order.js';
 import { PostProcessing } from './postprocessing.js';
 import {renderingFields} from './post-presets.js';
@@ -28,7 +28,7 @@ import { RenderGraph } from './graph.js';
 import { cullingWGSL, orderedCullingWGSL, renderWGSL, pbrShader, shadowWGSL, maskedShadowWGSL } from './shaders.js';
 import { ShadowManager, extendShadowBounds, resetShadowBounds } from './shadows.js';
 import { OcclusionManager } from './occlusion.js';
-import { INDIRECT_BYTES, INDIRECT_FRUSTUM_OFFSET, indirectData, summarizeGeometry } from './visibility-metrics.js';
+import { INDIRECT_BYTES, INDIRECT_FRUSTUM_OFFSET, indirectData, summarizeGeometry, visibilityWords } from './visibility-metrics.js';
 const STRIDE = 112, INITIAL_LIGHTS = 32;
 const bufferUsage = () => GPUBufferUsage;
 // The ordered texture list is also the ownership/residency dependency list.
@@ -65,7 +65,7 @@ function meshUV2(geometry){
     if(uv2!==undefined&&(!(uv2 instanceof Float32Array)||uv2.length!==geometry.vertices.length/4))throw Error('Invalid UV2');
     return uv2;
 }
-function publishMesh(renderer,geometry,bounds,vertex,index,uv2Buffer,{autoLOD=false,lodOptions={},consumeGeometry=false},vertexStride=32){
+function publishMesh(renderer,geometry,bounds,vertex,index,uv2Buffer,{autoLOD=false,lodOptions={},consumeGeometry=false,rigidGLB=false},vertexStride=32){
     const mesh={
         id:renderer.nextId++,
         vertex,
@@ -80,6 +80,7 @@ function publishMesh(renderer,geometry,bounds,vertex,index,uv2Buffer,{autoLOD=fa
     };
     if(uv2Buffer)mesh.uv2=uv2Buffer;
     if(isSolidBoxGeometry(geometry))mesh.solidBox=true;
+    if(rigidGLB)mesh.rigidGLB=true;
     renderer.meshes.add(mesh);
     if(autoLOD)mesh.lodReady=geometry.uv2&&lodOptions.allowUV2!==true?Promise.resolve([]):renderer.generateLOD(mesh,geometry,lodOptions,consumeGeometry).catch(error=>{
         mesh.lodError=String(error.message||error);
@@ -753,7 +754,7 @@ export class Renderer {
                 continue;
             const mesh=this.skinning.resolveMesh(c.mesh);if(!mesh)continue;
             if(c.material.alphaMode==='blend')blends.push([c,mesh]);
-            else{add(c,mesh);hasOccluders||=canOcclude(c);}
+            else{add(c,mesh);hasOccluders||=depthSourceEnabled(this,c)&&canOcclude(c);}
         }
         this.hasOccluders=hasOccluders;
         this.orderedTransparency=useOrderedTransparency(this,hasOccluders);
@@ -778,7 +779,7 @@ export class Renderer {
                 for(let i=0;i<count&&same;i++){
                     const c=g.items[i],j=i*(STRIDE/4),color=c.color,bend=g.wind?windStrength(c):0;
                     same=c===b.items[i]&&b.versions[i]>=0&&!c.mesh.skinAsset&&
-                        b.data[j+24]===Number(c.receiveShadows!==false)&&b.data[j+25]===(bend>0?Math.fround(-bend):Number(canOcclude(c,bend)))&&
+                        b.data[j+24]===Number(c.receiveShadows!==false)&&b.data[j+25]===(bend>0?Math.fround(-bend):occluderFlag(c,bend))&&
                         b.data[j+26]===Math.fround(windLODFlag(c,bend))&&b.data[j+27]===lodFlags(c);
                     for(let k=0;k<4&&same;k++)same=b.data[j+16+k]===Math.fround(color?color[k]:1);
                     if(same&&b.atlasBuffer){
@@ -806,7 +807,7 @@ export class Renderer {
                     data: new Float32Array(capacity * STRIDE / 4),
                     versions: new Float64Array(capacity),
                     instances: this.resources.buffer('instances', capacity * STRIDE, u.STORAGE | u.COPY_DST),
-                    visible: this.resources.buffer('visible indices', capacity * 4, u.STORAGE | (g.material.alphaMode==='blend'&&this.orderedTransparency?u.COPY_DST:0)),
+                    visible: this.resources.buffer('visible indices', (g.material.alphaMode==='blend'&&this.orderedTransparency?capacity:visibilityWords(capacity,g.mesh.rigidGLB))*4, u.STORAGE | u.COPY_DST),
                     args: this.resources.buffer('indirect args', INDIRECT_BYTES, u.STORAGE | u.INDIRECT | u.COPY_DST | u.COPY_SRC, indirectData(g.mesh.indexCount))
                 };
                 this.batches.set(key, b);
@@ -828,7 +829,11 @@ export class Renderer {
                 b.lodEligible+=Number(flag!==1);b.impostorEligible+=Number(flag===0);
             }
             this.lod?.release(b);
-            b.occluderCount = g.items.reduce((n,c)=>n+Number(canOcclude(c)),0);
+            b.occluderCount=b.explicitDepth=0;
+            for(const c of g.items)if(canOcclude(c)){
+                b.occluderCount++;
+                if(c.occluder===true)b.explicitDepth++;
+            }
             this.occlusion.resetBatch(b);
             b.versions.fill(-1);b.shadowBoundsDirty=true;b.visibilityFrame=-1;
             b.fullInstanceUpload=true;b.dirtyIndices??=new Set();b.dirtyIndices.clear();
@@ -852,6 +857,7 @@ export class Renderer {
         if(this.stats)Object.assign(this.stats,{rebuildRetainedBatches:retainedBatches,rebuildRetainedInstances:retainedInstances,rebuildUpdatedBatches:groups.size-retainedBatches});
         if(casterChanged)this.casterRevision++;
         this.occluderRevision++;
+        this.occlusion?.cells?.invalidate();
     }
     updateInstances(lighting) {
         let bytes = 0, atlasBytes=0,atlasUploads=0, instances = 0, windBytes=0,windInstances=0,windBatches=0, casterChanged = false, occluderChanged = false;
@@ -904,6 +910,7 @@ export class Renderer {
                     flush(i);
                     continue;
                 }
+                if(this.occlusion?.cells?.indexed?.has(c))this.occlusion.cells.invalidate();
                 updated++;const previousVersion=b.versions[i];
                 b.versions[i] = t.version;
                 if (start < 0)
@@ -919,10 +926,10 @@ export class Renderer {
                         }
                     }
                 }
-                const bend=windStrength(c),occluder=canOcclude(c,bend);
-                occluderChanged||=occluder;
+                const bend=windStrength(c),occluder=occluderFlag(c,bend);
+                occluderChanged||=occluder>0;
                 b.data[j + 24] = Number(c.receiveShadows !== false);
-                b.data[j + 25] = bend>0?-bend:Number(occluder);
+                b.data[j + 25] = bend>0?-bend:occluder;
                 b.data[j + 26] = windLODFlag(c,bend);
                 b.data.set(m, j);
                 if(b.atlasBuffer)writeLightmapChart(c,m,b.atlasData,i*4);
@@ -1174,7 +1181,15 @@ export class Renderer {
         this.visibilityDispatches=0;this.visibilityCachedBatches=0;
         if(o.active){
             this.visibilityFrame=-1;
-            this.visibilityDispatches=this.dispatchVisibility(encoder,o.filter,b=>o.groupsFor(b).filter,undefined,'GPU frustum + Hi-Z culling',o.orderedFilter);
+            // Keep diagnostic frustum counts exact on sample frames. Otherwise
+            // fully rejected batches need neither visibility compute nor a draw.
+            if(o.skippedDraws&&!this.sampleThisFrame){
+                for(const b of this.opaqueBatches)if(b.cellHidden){
+                    encoder.clearBuffer(b.args,4,4);
+                }
+            }
+            this.visibilityDispatches=this.dispatchVisibility(encoder,o.filter,b=>o.groupsFor(b).filter,
+                b=>this.sampleThisFrame||!b.cellHidden,'GPU frustum + Hi-Z culling',o.orderedFilter);
             return;
         }
         if(this.orderedTransparency&&!this.opaqueBatches.length){this.visibilityFrame=-1;return;}
@@ -1237,6 +1252,7 @@ export class Renderer {
         pass.setBindGroup(3, this.clusters.renderGroup);
         let currentPipeline=this.pipeline;
         for (const b of this.opaqueBatches) {
+            if(this.occlusion?.active&&b.cellHidden)continue;
             const base=b.lightmapped?(b.atlasBuffer?this.atlasPipeline:this.lightmapPipeline):b.windActive?this.windPipeline:(b.material.customPipeline??this.pipeline),next=meshPipeline(this,base,b.mesh);
             if(next!==currentPipeline){
                 pass.setPipeline(next);
@@ -1254,7 +1270,7 @@ export class Renderer {
         this.stats.opaqueBundleRebuilt=false;
         // LOD, custom pipelines and wind can change command topology. Leave them
         // on the existing path. Opt-in until matched native measurements exist.
-        if(this.opaqueBundles!==true||!batches.length||!this.device.createRenderBundleEncoder||!pass.executeBundles||
+        if(this.occlusion?.skippedDraws||this.opaqueBundles!==true||!batches.length||!this.device.createRenderBundleEncoder||!pass.executeBundles||
            batches.some(b=>b.lod||b.wind||b.material.customPipeline||b.mesh.skinAsset||b.lightmapped)){
             this.opaqueBundle=null;
             this.encodeOpaque(pass);
@@ -1362,12 +1378,12 @@ export class Renderer {
         }else if(this.windShadowKey){this.windShadowKey=null;this.casterRevision++;}
         this.shadows.prepare(this.casterRevision);
         cpu?.mark();
-        this.occlusion.prepare();
+        this.occlusion.prepare(target);
         if(this.orderedTransparency&&this.transparentBatches.length)this.transparentOrder.prepare(this.transparentBatches,this.view,this.culling?this.cameraF.subarray(20,44):null,this.device.queue);
         this.postprocessing.prepare(camera,timing,target);
         cpu?.mark();
         const encoder = this.device.createCommandEncoder();
-        const gpuTiming=target?null:this.profiler.begin(encoder,this.renderSerial,begin);
+        const gpuTiming=target?null:this.profiler.begin(encoder,this.renderSerial,begin,this.occlusion.probe);
         this.environment.prepareVideos(gpuTiming?.encoder??encoder,(timing?.unscaledTime??performance.now()/1000));
         this.graph.execute({ encoder:gpuTiming?.encoder??encoder,outputView:target?.view });
         this.profiler.encode(encoder,gpuTiming);
@@ -1391,7 +1407,7 @@ export class Renderer {
             lodCachedBatches:this.lod.cachedBatches,
             cpuSubmitMs: performance.now() - begin,
             transparentBatches:this.transparentBatches.length,
-            drawCalls: (this.splats?.stats.splatDraws??0) + this.particles.stats.particleDraws + (this.particles.stats.volumeDraws??0) + this.opaqueBatches.length + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.skyVisible) + this.shadows.drawCalls + this.occlusion.drawCalls,
+            drawCalls: (this.splats?.stats.splatDraws??0) + this.particles.stats.particleDraws + (this.particles.stats.volumeDraws??0) + this.opaqueBatches.length - this.occlusion.skippedDraws + transparentDraws - this.lod.drawnBatches + this.lod.drawCalls + this.postprocessing.drawCalls + (this.gizmos?.stats.draws??0) + Number(this.environment.skyVisible) + this.shadows.drawCalls + this.occlusion.drawCalls,
             dispatches: (this.splats?.stats.splatDispatches??0) + this.skinning.stats.skinDispatches + visibilityDispatches + this.lod.dispatches + this.shadows.dispatches + this.occlusion.dispatches + this.clusters.dispatches + this.postprocessing.dispatches,
             renderWidth: this.width,
             renderHeight: this.height,
@@ -1427,6 +1443,7 @@ export class Renderer {
     async measureGeometry({details=false}={}) {
         const batches = [...this.batches.values()];
         const metadata=batches.map(b=>({
+            orderedDraws:this.orderedTransparency&&b.material?.alphaMode==='blend'?b.orderDraws:undefined,
             count:b.items.length,
             indexCount:b.mesh.indexCount,
             vertexCount:b.mesh.vertexCount,
@@ -1435,7 +1452,7 @@ export class Renderer {
         }));
         const slots=metadata.reduce((n,m)=>n+2+(m.levels?.length??0),0);
         const frustumMeasured=!this.occlusion.active || this.sampleThisFrame;
-        const sample={frame:this.renderSerial, timestamp:performance.now(), occlusion:this.occlusion.active, culling:this.culling};
+        const sample={frame:this.renderSerial, timestamp:performance.now(), occlusion:this.occlusion.active, hiZ:!!(this.occlusion.active&&this.occlusion.depthEnabled), culling:this.culling};
         if (!batches.length) return {...sample,...summarizeGeometry(metadata,[],true),...(details?{heaviestBatches:[]}:{})};
         const descriptions=details?batches.map(b=>({
             meshId:b.mesh.id,
@@ -1503,7 +1520,7 @@ export class Renderer {
     async measureVisible() { return (await this.measureGeometry()).visibleInstances; }
     dispose() {
         this.disposed=true;this.opaqueBundle=null;this.renderFilter=null;this.gizmos?.dispose();this.lodJobs?.close(Error('Renderer disposed'),true);this.assetJobs?.close();
-        this.occlusion?.release();
+        this.occlusion?.dispose();
         this.impostors?.clear();
         this.profiler.dispose();this.cpuProfiler.configure(false);
         this.textureIdleSince=null;

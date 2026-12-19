@@ -1,10 +1,11 @@
+import {chunkSizeField} from '../streaming/world-grid.js';
 import {qualityField} from '../gpu/resource-policy.js';
 import {DEFAULT_PRESENTATION_FPS,DEFAULT_FIXED_HZ,validPresentationFPS} from '../core/clock.js';
 import {adaptiveQualityFields,adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
 import {number,integer,freezeSchema,fieldValid} from '../core/settings-schema.js';
 // Persistent game contract: timing bounds are package policy, not Clock limits.
 // Resolution is a nullable pair, never a list of UI choices.
-export const runtimeSettingsSchema=freezeSchema({runtime:{fps:number(DEFAULT_PRESENTATION_FPS,0,Infinity),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)},quality:{quality:qualityField,resolution:{value:null},...adaptiveQualityFields}});
+export const runtimeSettingsSchema=freezeSchema({runtime:{fps:number(DEFAULT_PRESENTATION_FPS,0,Infinity),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)},quality:{quality:qualityField,resolution:{value:null},...adaptiveQualityFields},world:{worldChunkSize:chunkSizeField}});
 export const validGameResolution=value=>value===null||Array.isArray(value)&&value.length===2&&value.every(n=>Number.isInteger(n)&&n>0&&n<=4096);
 const descriptors=Object.assign({},...Object.values(runtimeSettingsSchema));
 export function runtimeFieldValue(settings,key){
@@ -34,6 +35,11 @@ export function gameSettings(input={}){
 // One application path for package runtime and interactive presentation.
 export function applyPresentationQuality(engine,input,{refreshProfile=true}={}){
     const settings=gameSettings(input),r=engine.renderer;
+    r.projectChunkSize=runtimeFieldValue(settings,'worldChunkSize');
+    if(r.occlusion?.world&&!r.occlusion.world.worldChunkSize){
+        engine.visualStreaming?.applyWorld?.(r.occlusion.world,r.projectChunkSize);
+        r.worldChunkSize=r.projectChunkSize;
+    }
     if(refreshProfile){engine.setQuality(settings.quality);engine.setFPS(settings.fps);}
     if(settings.resolution||refreshProfile)r.setCanvasResolution(...(settings.resolution??[null,null]));
     if(!engine.quality)return; // injected headless engine

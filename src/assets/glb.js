@@ -630,7 +630,7 @@ async function importGLB(engine,input,{
         catch(error){diagnostic.reason='error';warnings.push(`Skin LOD conserva niveles válidos: ${error.message}`);}finally{reservation?.close();}}
 
     async function createRigidMesh(geometry,consumeGeometry=false){
-        const options={autoLOD,lodOptions,consumeGeometry};
+        const options={autoLOD,lodOptions,consumeGeometry,rigidGLB:true};
         if(typeof Worker==='function')options.packChunk=async(scratch,stride,count)=>{
             const size=scratch.byteLength,result=await assetTask(r,work,{kind:'packVertices',scratch,stride,count},[scratch.buffer],size,true);
             if(!(result instanceof Uint8Array)||result.byteLength!==size)throw Error('Invalid packed vertex worker result');return result;

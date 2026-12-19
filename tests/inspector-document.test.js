@@ -41,3 +41,10 @@ test('component menu offers only common valid additions and excludes native mode
  assert.ok(availableComponents([a]).includes('camera'));assert.ok(!availableComponents([a]).includes('cameraController'));assert.ok(!availableComponents([a,b]).includes('light'));assert.ok(!availableComponents([a,b]).includes('camera'));assert.ok(availableComponents([b]).includes('cameraController'));
  assert.deepEqual(availableComponents([a,{model:{asset},components:{}}]),[]);assert.deepEqual(availableComponents([]),[]);
 });
+
+test('box depth defaults are inherited per selection and authored false wins',()=>{
+    const components=[{mesh:'box'},{mesh:'sphere'},{mesh:'box',occluder:false}];
+    const field=componentFields('render',components).find(f=>f.key==='occluder');
+    assert.deepEqual(field.values,[true,false,false]);
+    assert.deepEqual(field.authored,[undefined,undefined,false]);
+});
