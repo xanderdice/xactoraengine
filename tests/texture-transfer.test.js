@@ -6,7 +6,7 @@ import {CooperativeWork} from '../src/core/cooperative-work.js';
 import {VisualChunkJobs} from '../src/streaming/chunk-jobs.js';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
 import {loadRasterTexture} from '../src/assets/glb.js';
-import {projectRequest} from '../editor/projects.js';
+import {projectRequest} from '../editor/public/projects.js';
 
 test('adaptive RGBA upload covers every row exactly, backs off after slow calls and bounds outstanding bytes',async()=>{
     const width=4096,height=81,row=width*4,data=Uint8Array.from({length:row*height},(_,i)=>Math.floor(i/row)%251);

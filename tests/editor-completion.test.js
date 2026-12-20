@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {gameInterfaceDraft,interfaceDocument} from '../editor/game-interface.js';
-import {previewSource,previewPose} from '../editor/asset-preview.js';
-import {newDocument,viewportDocument,reorderSibling,branchMarked,branchPrefab,textValidationDocument,validateTextSession} from '../editor/authoring.js';
+import {gameInterfaceDraft,interfaceDocument} from '../editor/public/game-interface.js';
+import {previewSource,previewPose} from '../editor/public/asset-preview.js';
+import {newDocument,viewportDocument,reorderSibling,branchMarked,branchPrefab,textValidationDocument,validateTextSession} from '../editor/public/authoring.js';
 import {validateGameManifest} from '../src/assets/project-game.js';
 import {compose} from '../src/core/math.js';
 const id='asset-00000000-0000-4000-8000-000000000001';

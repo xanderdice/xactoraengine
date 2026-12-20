@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { EditorProjects, editorRequest } from '../tools/editor-projects.js';
-import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, JSON_LIMIT, ProjectSession, absoluteProjectInput, projectRequest, readProject, writeProject, clearProject } from '../editor/projects.js';
-import { t, setLanguage } from '../editor/i18n.js';
+import { EditorProjects, editorRequest } from '../editor/editor-projects.js';
+import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, PREVIEW_SIZE, JSON_LIMIT, ProjectSession, absoluteProjectInput, projectRequest, readProject, writeProject, clearProject } from '../editor/public/projects.js';
+import { t, setLanguage } from '../editor/public/i18n.js';
 import { World } from '../src/core/world.js';
 import { serializeScene } from '../src/core/scene.js';
 async function fixture(t){const dir=await mkdtemp(join(tmpdir(),'webgpu-project-'));t.after(()=>rm(dir,{recursive:true,force:true}));const base=join(dir,'projects webgpu'),service=new EditorProjects(base),world=new World(),root=world.createActant('Main'),document={...serializeScene(root,{format:'entities'}),assets:[]};return {dir,base,service,document};}
@@ -209,7 +209,7 @@ test('GLB package writes original, embedded images, PBR and indexed subassets un
     await request('assetCreate',{kind:'folder',name:'Characters'});
     const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
     for(const name of ['animated-robot.glb','morph-robot.glb','material-ao.glb','material-emissive.glb']){
-        const bytes=await readFile(new URL('../editor/audits/assets/'+name,import.meta.url)),parsed=parseGLB(bytes),j=parsed.json,folder='Characters/'+name.slice(0,-4);
+        const bytes=await readFile(new URL('../editor/public/audits/assets/'+name,import.meta.url)),parsed=parseGLB(bytes),j=parsed.json,folder='Characters/'+name.slice(0,-4);
         const result=await request('assetImport',{folder:'Characters',name,base64:bytes.toString('base64')});assert.equal(result.folder,folder);assert.equal(result.path,folder+'/'+name);
         assert.deepEqual(Buffer.from((await request('assetRead',{id:result.id})).base64,'base64'),bytes);
         const entries=await request('assets',{folder});assert.equal(entries.length,Object.values(result.counts).reduce((a,b)=>a+b,0));assert.equal(result.counts.animations,j.animations?.length??0);assert.equal(result.counts.skeletons,j.skins?.length??0);assert.equal(result.counts.meshes,j.meshes?.length??0);assert.equal(result.counts.textures,j.images?.length??0);assert.equal(result.counts.materials,(j.materials?.length??0)+Number(j.meshes?.some(m=>m.primitives.some(p=>p.material===undefined))??false));
@@ -228,7 +228,7 @@ test('GLB package writes original, embedded images, PBR and indexed subassets un
 
 test('GLB package failure leaves no partial folder or registry entries; existing destination is never overwritten',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const bytes=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),data={name:'Model.glb',base64:bytes.toString('base64')};
+    const bytes=await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url)),data={name:'Model.glb',base64:bytes.toString('base64')};
     const before=await readFile(join(p.path,p.info.file));
     const save=service.saveRegistry;service.saveRegistry=async()=>{throw Error('Injected manifest failure');};
     await assert.rejects(request('assetImport',data),/Injected manifest failure/);assert.deepEqual(await request('assets'),[]);assert.deepEqual(await readFile(join(p.path,p.info.file)),before);
@@ -239,7 +239,7 @@ test('GLB package failure leaves no partial folder or registry entries; existing
 
 test('new .mat is JSON, legacy material extension works, model badges follow actual references and texture replacement keeps ID',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'A',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')});
+    const glb=await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')});
     const items=await request('assets',{folder:'Model'}),linkedMat=items.find(x=>x.icon==='material'&&x.linked),linkedTex=items.find(x=>x.icon==='image'&&x.linked);
     assert.ok(linkedMat&&linkedTex);assert.ok(linkedMat.id.endsWith('.mat'));assert.ok((await request('modelLinks',{id:model.id})).length);
     const {id}=await request('assetCreate',{kind:'material',name:'Unlinked'});assert.equal((await request('assets')).find(x=>x.assetId===id).linked,undefined);
@@ -274,7 +274,7 @@ test('binary project transport imports and reads a GLB with an embedded image la
     const w=2304,h=2048,ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=6;
     const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc((w*4+1)*h),{level:0})),chunk('IEND',Buffer.alloc(0))]);
     assert.ok(png.length>LEGACY_ASSET_LIMIT);
-    const {json,bin}=parseGLB(await readFile(new URL('../editor/audits/assets/material-ao.glb',import.meta.url)));
+    const {json,bin}=parseGLB(await readFile(new URL('../editor/public/audits/assets/material-ao.glb',import.meta.url)));
     assert.ok(json.images.length);const index=json.images[0].bufferView;json.images[0].mimeType='image/png';
     json.bufferViews[index]={buffer:0,byteOffset:bin.length,byteLength:png.length};
     const rawLength=bin.length+png.length,binLength=(rawLength+3)&~3;json.buffers[0].byteLength=rawLength;
@@ -347,7 +347,7 @@ test('binary preview writes preserve pixels, enforce preview budget and reject s
 
 test('model and mesh preview keys follow linked material and texture changes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Preview',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Model'});
+    const glb=await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url)),model=await request('assetImport',{name:'Model.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Model'});
     const mesh=items.find(x=>x.icon==='mesh'&&x.id.endsWith('.mesh.json')),mat=items.find(x=>x.icon==='material'&&x.linked),tex=items.find(x=>x.icon==='image'&&x.linked);
     const keys=async()=>Promise.all([model.id,mesh.assetId,mat.assetId].map(async id=>(await request('previewRead',{id})).key));
     const before=await keys();assert.equal(new Set(before).size,3);
@@ -358,14 +358,14 @@ test('model and mesh preview keys follow linked material and texture changes',as
 
 test('clip preview cache is distinct per original animation and follows source changes',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Animation',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'}),clips=items.filter(x=>x.id.endsWith('.animation.json'));
+    const glb=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url)),model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'}),clips=items.filter(x=>x.id.endsWith('.animation.json'));
     assert.equal(clips.length,2);const keys=async()=>Promise.all([model.id,...clips.map(x=>x.assetId)].map(async id=>(await request('previewRead',{id})).key));const before=await keys();assert.equal(new Set(before).size,3);
     const material=items.find(x=>x.id.endsWith('.mat'));const old=JSON.parse(Buffer.from((await request('assetRead',{id:material.assetId})).base64,'base64'));await request('materialSave',{id:material.assetId,document:{...old,roughness:old.roughness===.123?.321:.123}});const after=await keys();for(let i=0;i<3;i++)assert.notEqual(after[i],before[i]);
 });
 
 test('selective preview dependencies match disk cache keys across independent and linked assets',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Selective',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const glb=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),other=await request('assetImport',{name:'Other.glb',base64:glb.toString('base64')});
     const items=await request('assets',{folder:'Robot'}),otherItems=await request('assets',{folder:'Other'});
     const mat=items.find(x=>x.id.endsWith('.mat')),views=entries=>entries.filter(x=>/\.(mesh|animation)\.json$/i.test(x.id)).map(x=>x.assetId);
@@ -387,7 +387,7 @@ test('selective preview dependencies match disk cache keys across independent an
 test('compatible binary GLB reimport preserves IDs, resets authored materials, leaves closed scenes and invalidates previews',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Reimport',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
     const {parseGLB,viewBytes}=await import('../src/assets/glb.js');
-    const original=await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url));
+    const original=await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url));
     const model=await request('assetImport',{name:'Model.glb',base64:original.toString('base64')}),items=await request('assets',{folder:'Model'}),mesh=items.find(x=>x.id.endsWith('.mesh.json')),mat=items.find(x=>x.id.endsWith('.mat')),tex=items.find(x=>x.icon==='image');
     const authored=JSON.parse(Buffer.from((await request('assetRead',{id:mat.assetId})).base64,'base64'));await request('materialSave',{id:mat.assetId,document:{...authored,roughness:.123}});
     const manifest=await readFile(join(p.path,p.info.file)),scene=await readFile(join(p.path,'scenes','Main.json')),material=await request('assetRead',{id:mat.assetId}),texture=await request('assetRead',{id:tex.assetId});
@@ -402,7 +402,7 @@ test('compatible binary GLB reimport preserves IDs, resets authored materials, l
     const after=await keys();assert.notEqual(after[0],before[0]);assert.notEqual(after[1],before[1]);assert.equal(after[2],resetKeys[2]);
     const imageChanged=Buffer.from(edited),image=parseGLB(imageChanged);viewBytes(image,image.json.images[0].bufferView)[0]^=1;
     await assert.rejects(reimport(imageChanged),/embedded images/);
-    const incompatible=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));await assert.rejects(reimport(incompatible),/unchanged indexed layout/);await assert.rejects(reimport(Buffer.from('bad')),/GLB/);
+    const incompatible=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));await assert.rejects(reimport(incompatible),/unchanged indexed layout/);await assert.rejects(reimport(Buffer.from('bad')),/GLB/);
     await assert.rejects(request('modelReimport',{id:mat.assetId,name:'Edited.glb',base64:edited.toString('base64')}),/Expected GLB/);
     assert.deepEqual(await readFile(join(p.path,'assets',model.path)),edited);assert.deepEqual(await readFile(join(p.path,p.info.file)),manifest);assert.deepEqual(await keys(),after);
 });
@@ -427,7 +427,7 @@ test('scene assets are derived from actual references, with material values and 
 
 test('native model dependencies appear in scene assets and unused model packages do not',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Models',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const importModel=async name=>request('assetImport',{name,base64:(await readFile(new URL('../editor/audits/assets/'+name,import.meta.url))).toString('base64')});
+    const importModel=async name=>request('assetImport',{name,base64:(await readFile(new URL('../editor/public/audits/assets/'+name,import.meta.url))).toString('base64')});
     const model=await importModel('animated-robot.glb'),unused=await importModel('material-emissive.glb');
     const doc=structuredClone(document);doc.entities[doc.root].model={asset:model.id,clip:0};
     await request('sceneSave',{name:'Main.json',document:doc});
@@ -448,14 +448,14 @@ test('queued writes preserve order and captured scene, keep indicator visible, a
 });
 
 test('file lock retries only transient errors, with a finite timeout',async()=>{
-    const {retryBusy}=await import('../tools/editor-projects.js');let attempts=0;
+    const {retryBusy}=await import('../editor/editor-projects.js');let attempts=0;
     assert.equal(await retryBusy(()=>{if(++attempts<3)throw Object.assign(Error('locked'),{code:'EBUSY'});return 'saved';},{timeout:1000,interval:1}),'saved');assert.equal(attempts,3);
     attempts=0;await assert.rejects(retryBusy(()=>{attempts++;throw Object.assign(Error('missing'),{code:'ENOENT'});},{interval:1}),/missing/);assert.equal(attempts,1);
     await assert.rejects(retryBusy(()=>{throw Object.assign(Error('locked'),{code:'EPERM'});},{timeout:0,interval:1}),/locked/);
 });
 
 test('10000 actants persist over HTTP, retain GUIDs and material sync under a separate bounded scene budget',async t=>{
-    const {service,base}=await fixture(t),{SCENE_LIMIT,JSON_LIMIT}=await import('../editor/projects.js');
+    const {service,base}=await fixture(t),{SCENE_LIMIT,JSON_LIMIT}=await import('../editor/public/projects.js');
     const {instantiateScene,sceneLimits}=await import('../src/core/scene.js');
     const world=new World(),root=world.createActant('Large scene');
     for(let i=1;i<sceneLimits.maxActants;i++)root.addChild(world.createActant('Actant '+i));
@@ -485,7 +485,7 @@ test('10000 actants persist over HTTP, retain GUIDs and material sync under a se
 });
 
 test('oversized chunked JSON is discarded without invoking project operations',async t=>{
-    const {JSON_LIMIT}=await import('../editor/projects.js');
+    const {JSON_LIMIT}=await import('../editor/public/projects.js');
     const {request}=await import('node:http');let calls=0;
     const server=createServer((req,res)=>editorRequest(req,res,{run(){calls++;throw Error('Unexpected project operation');}}));
     server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>new Promise(r=>server.close(r)));
@@ -614,7 +614,7 @@ test('project settings use FIFO patches, snapshot input and keep saving visible 
 test('GLB materials retain source GUID, defaults, optional extensions, textures and provenance across saves and restart',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Materials',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
     const {parseGLB}=await import('../src/assets/glb.js');
-    const a=parseGLB(await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url))),j=a.json;
+    const a=parseGLB(await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url))),j=a.json;
     const guid='6be1eafa-7c7d-4f95-9d49-d78e851c32f7';
     j.materials[0].extras={GUID:guid,nested:{arbitrary:[1,'x',null]}};
     j.materials[0].doubleSided=true;
@@ -710,7 +710,7 @@ test('viewport-only and full scene saves share FIFO, preserve authored data and 
 
 test('preview dependency operations read each mesh descriptor once and revalidate on the next operation',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'DescriptorReads',document}),request=(op,data)=>service.run(op,{project:p.path,...data});
-    const glb=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const glb=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const model=await request('assetImport',{name:'Robot.glb',base64:glb.toString('base64')}),items=await request('assets',{folder:'Robot'});
     const meshes=items.filter(x=>/\.mesh\.json$/i.test(x.id)),mat=items.find(x=>x.id.endsWith('.mat'));
     const fs=(await import('node:fs')).default,{syncBuiltinESMExports}=await import('node:module'),original=fs.promises.readFile,reads=new Map();
@@ -736,7 +736,7 @@ test('reference report scans saved scenes, authoritative materials, prefabs and 
     const world=new World(),root=world.createActant('Template'),prefab=serializeScene(root);
     prefab.nodes[0].components.push({type:'script',data:{enabled:true,asset:script}});
     await request('assetImport',{name:'Template.prefab.json',base64:Buffer.from(JSON.stringify(prefab)).toString('base64')});
-    const model=await request('assetImport',{name:'Model.glb',base64:(await readFile(new URL('../editor/audits/assets/material-emissive.glb',import.meta.url))).toString('base64')});
+    const model=await request('assetImport',{name:'Model.glb',base64:(await readFile(new URL('../editor/public/audits/assets/material-emissive.glb',import.meta.url))).toString('base64')});
     const files=await request('assets',{folder:'Model'}),mesh=files.find(f=>/\.mesh\.json$/.test(f.id)),linked=files.find(f=>/\.mat$/.test(f.id));
     const paths=['References.xac','scenes/Main.json','scenes/Closed.json','assets/Paint.mat','assets/Template.prefab.json'];
     const snapshot=()=>Promise.all(paths.map(path=>readFile(join(p.path,path))));const before=await snapshot();
@@ -862,7 +862,7 @@ test('product audit rejects caller supplied parameters',async t=>{
 
 test('asset inspector reads GLB metadata without retaining BIN and preserves registered identity',async t=>{
     const {service,base,document}=await fixture(t),p=await service.run('create',{base,name:'Metadata',document}),request=(op,data={})=>service.run(op,{project:p.path,...data});
-    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const bytes=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const result=await request('assetImport',{folder:'',name:'Robot.glb',base64:bytes.toString('base64')});
     const info=await request('assetInfo',{id:result.id});assert.equal(info.bytes,bytes.length);assert.equal(info.path,result.path);assert.ok(info.model.vertices>0);assert.ok(info.model.triangles>0);assert.ok(info.model.animations.length>0);assert.ok(info.model.metadataBytes<bytes.length);assert.ok(info.model.metadataBytes<=JSON_LIMIT);
     await assert.rejects(request('assetInfo',{id:'asset-00000000-0000-4000-8000-000000000001'}),/Unknown asset/);
@@ -879,10 +879,10 @@ test('asset inspector exposes KTX2 header and signed audio preview, not binary p
 
 test('catalogue uses the Documents project folder and lists only valid direct projects without opening scenes',async t=>{
     const {dir,base,service}=await fixture(t);
-    const {defaultProjectBase}=await import('../tools/editor-projects.js');
+    const {defaultProjectBase}=await import('../editor/editor-projects.js');
     assert.equal(await defaultProjectBase({documents:join(dir,'Documentos redirigidos')}),join(dir,'Documentos redirigidos','xactora proyects'));
     assert.deepEqual(await service.run('projectCatalogue'),{base,projects:[],unavailable:[]});
-    const {newDocument}=await import('../editor/authoring.js');
+    const {newDocument}=await import('../editor/public/authoring.js');
     const first=await service.run('create',{base,name:'Juego uno',document:newDocument()});
     const second=await service.run('create',{base,name:'Juego dos',document:newDocument()});
     await service.run('projectSettings',{project:first.path,settings:{description:'Mi mundo'}});

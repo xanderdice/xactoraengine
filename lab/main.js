@@ -1,3 +1,5 @@
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+async function fixturePublication(){const manifest=await (await fetch(new URL('./runtime-package/game.json',import.meta.url))).json();return {manifest,baseURL:new URL('./runtime-package/assets/',import.meta.url)};}
 import {auditVFX} from './vfx-audit.js';
 import {auditGaussianSplats} from './gaussian-splat-audit.js';
 import {auditVolumeEffects} from './volume-effects-audit.js';
@@ -9,18 +11,18 @@ import {auditVideoLoop} from './video-loop-audit.js';
 import {auditEditorScale} from './editor-scale-audit.js';
 import {auditProjectBrowser} from './project-browser-audit.js';
 import {auditViewport} from './viewport-audit.js';
-import {renderProfiler,applyViewportQuality} from '../editor/visual-tools.js';
-import {captureAssetPreview} from '../editor/asset-preview.js';
-import {newMaterialDocument} from '../src/assets/material-document.js';
+import {renderProfiler,applyViewportQuality} from '../editor/public/visual-tools.js';
+import {captureAssetPreview} from '../editor/public/asset-preview.js';
+const {newMaterialDocument}=__xactoraModule('src/assets/material-document.js');
 import {auditPanels} from './panel-audit.js';
 import {proceduralSource} from './procedural-source.js';
 import {auditInspector} from './inspector-audit.js';
 import {auditPackagedRuntime} from './packaged-runtime-audit.js';
-import {projectRequest} from '../editor/projects.js';
-import {openProjectGame} from '../src/assets/project-game.js';
-import {planSceneEdit} from '../editor/scene-edits.js';
-import {viewportDocument,readViewportPose} from '../editor/authoring.js';
-import {insertPrimitive} from '../editor/panel-tools.js';
+import {projectRequest} from '../editor/public/projects.js';
+import {openProjectGame} from '../build/xactora-engine.min.js';
+import {planSceneEdit} from '../editor/public/scene-edits.js';
+import {viewportDocument,readViewportPose} from '../editor/public/authoring.js';
+import {insertPrimitive} from '../editor/public/panel-tools.js';
 const button=document.querySelector('button'),output=document.querySelector('pre'),mode=document.querySelector('#soakMode');
 for(const [key,durations] of Object.entries(soakDurations)){
  const option=document.createElement('option');option.value=key;
@@ -35,7 +37,7 @@ async function parity(){
   for(const active of [false,true]){
    const row={scripts:active,physics:active};let game;
    try{
-    game=await openProjectGame(canvas,new URL('./runtime-package/game.json',import.meta.url),{allowProjectScripts:active,systems:{scripts:active,physics:active,audio:false}});
+    game=await openProjectGame(canvas,null,{publication:await fixturePublication(),allowProjectScripts:active,systems:{scripts:active,physics:active,audio:false}});
     const actor=game.inspectorTargets.find(a=>a.name==='Script actor');const start=(await game.inspectActant(actor.guid)).actant.transform.position[0],r=game.engine.renderer,render=r.render,own=Object.hasOwn(r,'render');let captures=0;
     r.render=function(camera,timing,target){const result=render.call(this,camera,timing,target);if(!target){ctx.drawImage(canvas,0,0,320,180);captures++;}return result;};
     try{const before=game.presentation().submitted;await game.step();await game.waitForPresentation({after:before});}finally{if(own)r.render=render;else delete r.render;}
@@ -55,7 +57,7 @@ async function authoringBatch(){
  const canvas=document.createElement('canvas');canvas.style.cssText='width:320px;height:180px;display:block';document.body.append(canvas);let game;
  let row={scope:'Native GPU, same packaged fixture, paused Worker, atomic TRS batch and fresh presentation'};
  try{
-  game=await openProjectGame(canvas,new URL('./runtime-package/game.json',import.meta.url),{systems:{scripts:false,physics:false,audio:false}});
+  game=await openProjectGame(canvas,null,{publication:await fixturePublication(),systems:{scripts:false,physics:false,audio:false}});
   const cube=game.inspectorTargets.find(a=>a.name==='Green cube'),actor=game.inspectorTargets.find(a=>a.name==='Script actor'),session=game.engine._workerScene;
   const previous=await game.inspectActant(cube.guid),before=game.presentation().submitted;
   const result=await game.editActants([{guid:cube.guid,patch:{position:[.2,0,0]}},{guid:actor.guid,patch:{position:[11,0,0]}}]);await game.waitForPresentation({after:before});

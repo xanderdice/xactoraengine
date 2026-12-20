@@ -10,13 +10,13 @@ import {EnvironmentManager,prepareEnvironmentHDR} from '../src/renderer/environm
 import {Resources} from '../src/gpu/resources.js';
 import {World} from '../src/core/world.js';
 import {serializeScene} from '../src/core/scene.js';
-import {EditorProjects,editorRequest} from '../tools/editor-projects.js';
+import {EditorProjects,editorRequest} from '../editor/editor-projects.js';
 import {captureBakeLighting,matchesBakeLighting} from '../src/renderer/mobility.js';
 const constantHDR=(rgb=[128,64,32])=>Buffer.concat([Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 4\n'),Buffer.from(Array.from({length:8},()=>[...rgb,129]).flat())]);
 
 test('native environment video audit fixtures are present with their original containers',async()=>{
- const webm=await readFile(new URL('../editor/audits/assets/environment-video.webm',import.meta.url));
- const mp4=await readFile(new URL('../editor/audits/assets/environment-video.mp4',import.meta.url));
+ const webm=await readFile(new URL('../editor/public/audits/assets/environment-video.webm',import.meta.url));
+ const mp4=await readFile(new URL('../editor/public/audits/assets/environment-video.mp4',import.meta.url));
  assert.equal(webm.readUInt32BE(0),0x1a45dfa3,'WebM EBML header');
  assert.equal(mp4.toString('ascii',4,8),'ftyp','MP4 file type box');
  assert.ok(mp4.includes(Buffer.from('avc1')),'H.264 sample entry');
@@ -55,7 +55,7 @@ test('video GUID, streamed import and authenticated byte ranges, standalone expo
  const base=await mkdtemp(join(tmpdir(),'xe-video-'));t.after(()=>rm(base,{recursive:true,force:true}));
  const service=new EditorProjects(base),world=new World(),root=world.createActant('Main'),doc=serializeScene(root,{format:'entities'});
  const project=await service.run('create',{base,name:'Video',document:doc}),call=(op,data)=>service.run(op,{project:project.path,...data});
- const bytes=await readFile(new URL('../editor/audits/assets/environment-video.webm',import.meta.url));
+ const bytes=await readFile(new URL('../editor/public/audits/assets/environment-video.webm',import.meta.url));
  const server=createServer(async(req,res)=>{const url=new URL(req.url,'http://localhost');if(url.pathname==='/__editor/media'){try{await service.serveAsset(req,res,url);}catch{if(!res.headersSent)res.writeHead(403);res.end();}}else await editorRequest(req,res,service);});server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();return new Promise(r=>server.close(r));});
  const origin='http://127.0.0.1:'+server.address().port,upload=await fetch(origin,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-WebGPU-Editor':'1','X-WebGPU-Asset':'1','X-WebGPU-Asset-Meta':encodeURIComponent(JSON.stringify({op:'assetImport',data:{project:project.path,name:'Sky.webm'}}))},body:bytes});
  const item=await upload.json();assert.equal(upload.status,200,JSON.stringify(item));assert.ok(item.id);
@@ -69,17 +69,17 @@ test('video GUID, streamed import and authenticated byte ranges, standalone expo
  assert.equal((await fetch(url+'0',{headers})).status,403);
  doc.settings={environment:{background:{type:'video',asset:item.id,videoLoop:false,videoUpdateHz:2},lighting:{mode:'ibl'}}};await call('sceneSave',{name:'Main.json',document:doc});
  const wrong=structuredClone(doc);wrong.settings.environment.background.type='hdr';await assert.rejects(call('sceneSave',{name:'Main.json',document:wrong}),/type mismatch/);
- const result=await call('gameExport',{name:'Build',startScene:'Main.json',scenes:['Main.json'],settings:{quality:'performance',fps:30,resolution:[360,640],touch:true}});
- assert.deepEqual(await readFile(join(result.path,'toolbar.css')),await readFile(new URL('../editor/toolbar.css',import.meta.url)));
- const manifest=JSON.parse(await readFile(join(result.path,'game.json')));assert.equal(manifest.assets[item.id],'Sky.webm');assert.deepEqual(await readFile(join(result.path,'assets','Sky.webm')),bytes);
- const saved=JSON.parse(await readFile(join(result.path,'scenes','Main.json')));assert.equal(saved.settings.environment.background.type,'video');assert.equal(saved.settings.environment.background.videoLoop,false);assert.equal(saved.settings.environment.background.videoUpdateHz,2);await assert.rejects(stat(join(result.path,'editor')),{code:'ENOENT'});
+ const result=await call('projectBuild',{trustedScripts:true});
+ assert.ok((await stat(join(result.path,'run.bat'))).isFile());
+ const manifest=JSON.parse((await readFile(join(result.path,'index.html'),'utf8')).match(/window\.__XACTORA_CONFIG__=(.*);<\/script>/)?.[1]??'null');assert.equal(manifest.assets[item.id],'Sky.webm');assert.deepEqual(await readFile(join(result.path,'assets','Sky.webm')),bytes);
+ const saved=JSON.parse(await readFile(join(result.path,'assets','scenes','Main.json')));assert.equal(saved.settings.environment.background.type,'video');assert.equal(saved.settings.environment.background.videoLoop,false);assert.equal(saved.settings.environment.background.videoUpdateHz,2);await assert.rejects(stat(join(result.path,'editor')),{code:'ENOENT'});
  const hdr=constantHDR();
  const light=await call('assetImport',{name:'Light.hdr',base64:hdr.toString('base64')});
  const hybrid=structuredClone(doc);hybrid.settings={environment:{background:{type:'video',asset:item.id,videoFrameRate:5},lighting:{mode:'ibl',source:'asset',asset:light.id}}};
  await call('sceneSave',{name:'Main.json',document:hybrid});
  const invalid=structuredClone(hybrid);invalid.settings.environment.lighting.asset=item.id;await assert.rejects(call('sceneSave',{name:'Main.json',document:invalid}),/static/);
- const exported=await call('gameExport',{name:'Hybrid',startScene:'Main.json',scenes:['Main.json'],settings:{quality:'performance',fps:30,resolution:[360,640],touch:true}});
- const hybridManifest=JSON.parse(await readFile(join(exported.path,'game.json')));assert.equal(hybridManifest.assets[light.id],'Light.hdr');assert.equal(hybridManifest.assets[item.id],'Sky.webm');
+ const exported=await call('projectBuild',{trustedScripts:true});
+ const hybridManifest=JSON.parse((await readFile(join(exported.path,'index.html'),'utf8')).match(/window\.__XACTORA_CONFIG__=(.*);<\/script>/)?.[1]??'null');assert.equal(hybridManifest.assets[light.id],'Light.hdr');assert.equal(hybridManifest.assets[item.id],'Sky.webm');
  assert.deepEqual(await readFile(join(exported.path,'assets','Light.hdr')),hdr);assert.deepEqual(await readFile(join(exported.path,'assets','Sky.webm')),bytes);
 });
 

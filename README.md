@@ -1,4 +1,4 @@
-<p align="center"><img src="editor/xactoraengine.webp" width="240" alt="Xactora Engine"></p>
+<p align="center"><img src="editor/public/xactoraengine.webp" width="240" alt="Xactora Engine"></p>
 
 # Xactora Engine — JavaScript 3D game engine for WebGPU
 
@@ -17,11 +17,11 @@ npm run build
 npm start
 ```
 
-1. Open the [local editor](http://127.0.0.1:8918/editor/) and create a project.
+1. Open the [local editor](http://127.0.0.1:8918/editor/public/) and create a project.
 2. Add a cube or import a glTF 2.0 binary model (`.glb`). Make sure the scene has an active camera and a light.
 3. Save the scene and press **Play**. The game opens in a separate tab.
 
-On Windows, run `BUILD.bat` followed by `START.bat`. Use `START.bat --build` to open the compiled editor. The editor requires the local Node.js service. Serve exported games over HTTPS or localhost. Opening the files directly with `file://` will not work.
+On Windows, run `START.bat`: it builds the runtime when missing or outdated and opens the editor. The editor requires the local Node.js service. Serve exported games over HTTPS or localhost. Opening the files directly with `file://` will not work.
 
 ## Why use Xactora?
 

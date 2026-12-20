@@ -1,11 +1,11 @@
 import {editorStyles} from './editor-styles.js';
-import {projectBrowser} from '../editor/project-browser.js';
-import {readProject,writeProject} from '../editor/projects.js';
+import {projectBrowser} from '../editor/public/project-browser.js';
+import {readProject,writeProject} from '../editor/public/projects.js';
 
 // Use the real dialog markup and controller with a deterministic catalogue.
 // The product suite exercises the actual filesystem service in temp folders.
 export async function auditProjectBrowser(){
-    const response=await fetch('/editor/index.html');if(!response.ok)throw Error('Editor markup unavailable');
+    const response=await fetch('/editor/public/index.html');if(!response.ok)throw Error('Editor markup unavailable');
     const markup=new DOMParser().parseFromString(await response.text(),'text/html'),dialog=document.importNode(markup.querySelector('#projectDialog'),true),checks={},calls=[],saved=new Map(),storage={getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value),removeItem:key=>saved.delete(key)};
     const base='/Documents/xactora proyects',path=base+'/Sample',catalogue={base,projects:[{name:'Sample',path,file:'Sample.xac',description:'<script>safe</script>',startScene:'Main.json',modified:'2026-01-01T00:00:00Z'}],unavailable:[]};
     writeProject(storage,{name:'Sample',path,scene:'Second.json'});

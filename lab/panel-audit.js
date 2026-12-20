@@ -1,10 +1,11 @@
-import {renderSceneSettings,renderProjectRuntimeSettings} from '../editor/scenes.js';
-import {gameSettings} from '../src/assets/project-settings.js';
-import {sceneSettings} from '../src/core/scene-settings.js';
-import {openGameInterface} from '../editor/game-interface.js';
-import {hierarchyItems,setHierarchyLabel,projectFields,properties,actionButton,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/panel-tools.js';
-import {newDocument,nodeDocument,insertNode} from '../editor/authoring.js';
-import {setLanguage} from '../editor/i18n.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+import {renderSceneSettings,renderProjectRuntimeSettings} from '../editor/public/scenes.js';
+const {gameSettings}=__xactoraModule('src/assets/project-settings.js');
+const {sceneSettings}=__xactoraModule('src/core/scene-settings.js');
+import {openGameInterface} from '../editor/public/game-interface.js';
+import {hierarchyItems,setHierarchyLabel,projectFields,properties,actionButton,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/public/panel-tools.js';
+import {newDocument,nodeDocument,insertNode} from '../editor/public/authoring.js';
+import {setLanguage} from '../editor/public/i18n.js';
 export async function auditPanels(){
     const host=document.createElement('section');document.body.append(host);const checks={};
     try{

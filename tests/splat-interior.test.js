@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {splatInteriorPose,flipSplatZ} from '../editor/authoring.js';
+import {splatInteriorPose,flipSplatZ} from '../editor/public/authoring.js';
 import {compose,multiply} from '../src/core/math.js';
 import {flyAxes} from '../src/core/camera.js';
 const bounds={low:[-10,-6,-7],high:[6,3,4]};
@@ -18,7 +18,7 @@ test('Interior view follows a transformed parent and a longer Z axis',()=>{
 });
 
 import {splatModelMatrix,gaussianSplatSettings} from '../src/renderer/gaussian-splat-settings.js';
-import {componentDefaults,patchComponents} from '../editor/inspector.js';
+import {componentDefaults,patchComponents} from '../editor/public/inspector.js';
 import {validateSceneComponent} from '../src/core/scene.js';
 test('New Gaussian assignments use 3DGS axes, old scenes and explicit native choices retain their basis',()=>{
  const asset='asset-00000000-0000-4000-8000-000000000052',old={enabled:true,asset};

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readAssetBytes} from '../src/assets/asset-input.js';
 import {CooperativeWork} from '../src/core/cooperative-work.js';
-import {observeMemoryRelease} from '../editor/memory-trace.js';
+import {observeMemoryRelease} from '../editor/public/memory-trace.js';
 import {xactoraengine} from '../src/engine.js';
 
 test('known HTTP length assembles once; mismatched and encoded lengths preserve bytes',async()=>{
@@ -76,7 +76,7 @@ test('range GLB cancels a pending read, rolls back reservations and rejects malf
 });
 test('runtime GLB drops redundant raw TRS tracks but preserves compiled clips and morph metadata',async()=>{
  const {readFile}=await import('node:fs/promises'),{parseGLB,prepareGLBSkins,loadGLB}=await import('../src/assets/glb.js'),{World}=await import('../src/core/world.js');
- const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),asset=parseGLB(bytes),prepared=prepareGLBSkins(asset,asset.json.scenes[0]),expected=prepared.animations.reduce((n,a)=>n+a.tracks.reduce((sum,t)=>sum+t.times.byteLength+t.values.byteLength,0),0);assert.ok(expected>0);
+ const bytes=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url)),asset=parseGLB(bytes),prepared=prepareGLBSkins(asset,asset.json.scenes[0]),expected=prepared.animations.reduce((n,a)=>n+a.tracks.reduce((sum,t)=>sum+t.times.byteLength+t.values.byteLength,0),0);assert.ok(expected>0);
  const world=new World(),renderer={createMaterial:o=>o,skinning:{createAsset:(g,j,w,s)=>({g,j,w,s}),createMesh:(a,actor)=>({skinAsset:a,skinActor:actor}),releaseMesh(){},releaseAsset(){}}};
  const engine={world,renderer,createActant:n=>world.createActant(n)},model=await loadGLB(engine,new Blob([bytes]));
  assert.equal(model.importPerformance.input.mode,'blob-ranges');assert.equal(model.importPerformance.input.animationRawTrackBytesReleased,expected);assert.equal(model.importPerformance.input.animationCompiledClipBytes,prepared.rigs.get(0).clips.reduce((n,c)=>n+c.byteLength,0));assert.equal(model.getAnimationClip(1).trackCount,prepared.rigs.get(0).clips[1].trackCount);assert.deepEqual(model.animations.map(a=>a.name),prepared.animations.map(a=>a.name));model.destroy();
@@ -84,7 +84,7 @@ test('runtime GLB drops redundant raw TRS tracks but preserves compiled clips an
 
 test('range GLB preserves interleaved indexed sample and overlapping view union in both consumers',async()=>{
  const {readFile}=await import('node:fs/promises'),{loadGLB}=await import('../src/assets/glb.js'),{parseGLBBlob,glbViewRanges,withGLBViews,viewBytes}=await import('../src/assets/glb-data.js'),{BrowserWorkerAdapter}=await import('./helpers/browser-worker.js');
- const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url)),old=globalThis.Worker;
+ const bytes=await readFile(new URL('../editor/public/audits/assets/lod-sample.glb',import.meta.url)),old=globalThis.Worker;
  try{
   for(const worker of [undefined,BrowserWorkerAdapter]){
    globalThis.Worker=worker;
@@ -114,7 +114,7 @@ test('local animated and morph GLB ranges preserve simulation definitions, geome
   for(const worker of [undefined,BrowserWorkerAdapter]){
    globalThis.Worker=worker;
    for(const name of ['animated-robot','morph-robot']){
-    const bytes=await readFile(new URL(`../editor/audits/assets/${name}.glb`,import.meta.url));
+    const bytes=await readFile(new URL(`../editor/public/audits/assets/${name}.glb`,import.meta.url));
     const full=await setup(bytes),ranged=await setup(new NoWholeRead([bytes]));
     try{
      const a=full.model,b=ranged.model;
@@ -135,7 +135,7 @@ test('local animated and morph GLB ranges preserve simulation definitions, geome
 
 test('static partition failure recovers local GLB geometry whether transfer detached it or not',async()=>{
  const {readFile}=await import('node:fs/promises'),{loadGLB}=await import('../src/assets/glb.js');
- const bytes=await readFile(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url));
+ const bytes=await readFile(new URL('../editor/public/audits/assets/lod-sample.glb',import.meta.url));
  const a=await rangeEngine(),baseline=await loadGLB(a.engine,bytes,{autoLOD:false});
  try{
   for(const detach of [false,true]){
@@ -150,7 +150,7 @@ test('static partition failure recovers local GLB geometry whether transfer deta
 
 test('animated local range cancellation during inverse bind read leaves no published objects or reservations',async()=>{
  const {readFile}=await import('node:fs/promises'),{loadGLB,parseGLB}=await import('../src/assets/glb.js');
- const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url)),asset=parseGLB(bytes),{engine,policy}=await rangeEngine();
+ const bytes=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url)),asset=parseGLB(bytes),{engine,policy}=await rangeEngine();
  const view=asset.json.bufferViews[asset.json.accessors[asset.json.skins[0].inverseBindMatrices].bufferView],offset=asset.bin.byteOffset-bytes.byteOffset+(view.byteOffset??0),controller=new AbortController();
  let complete,started;const ready=new Promise(resolve=>started=resolve);
  class PausedBlob extends Blob{
@@ -180,7 +180,7 @@ test('GLB final owner clears private blueprint registries even when destroyed ha
 
 test('GLB compiles each clip before releasing its raw TRS arrays and accounts for live skeletons',async()=>{
  const {readFile}=await import('node:fs/promises'),{parseGLB,prepareGLBSkinsAsync}=await import('../src/assets/glb-data.js'),{getAnimationRigDefinition}=await import('../src/animation/pose.js');
- const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+ const bytes=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
  const run=async releaseRawTracks=>{
   const a=parseGLB(bytes);a.json.nodes.push({name:'Ignored rigid target'});a.json.scenes[0].nodes.push(a.json.nodes.length-1);
   const ignored=structuredClone(a.json.animations[0].channels[0]);ignored.target.node=a.json.nodes.length-1;
@@ -289,7 +289,7 @@ test('LOD activity counts pending jobs on completion, failed transfer and close'
 });
 
 test('production file streaming admits the same GLB importer without whole-source reservation',async t=>{
- const {createServer}=await import('node:http'),{mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{serveFile}=await import('../tools/media-stream.js'),{loadGLB}=await import('../src/assets/glb.js');
+ const {createServer}=await import('node:http'),{mkdtemp,writeFile,rm}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{serveFile}=await import('../editor/media-stream.js'),{loadGLB}=await import('../src/assets/glb.js');
  const {out,image}=rangedFixture(1048576),dir=await mkdtemp(join(tmpdir(),'xe-file-range-')),file=join(dir,'fixture.glb');await writeFile(file,out);
  const server=createServer((req,res)=>serveFile(req,res,file,{'Content-Type':'model/gltf-binary'}).catch(error=>res.destroy(error)));
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const url=new URL(`http://127.0.0.1:${server.address().port}/fixture.glb`);

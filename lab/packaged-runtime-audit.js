@@ -1,7 +1,7 @@
-import {openProjectGame} from '../src/assets/project-game.js';
-import {applySceneSettings} from '../src/core/scene-settings.js';
-import {VOLUME_FLAG} from '../src/renderer/postprocessing-shaders.js';
-
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+import {openProjectGame} from '../build/xactora-engine.min.js';
+const {applySceneSettings}=__xactoraModule('src/core/scene-settings.js');
+const {VOLUME_FLAG}=__xactoraModule('src/renderer/postprocessing-shaders.js');
 // A WebGPU fence completes queue work, but does not pin the browser's
 // presented drawing buffer. Capture the actual canvas in the submitting task,
 // then await the fence. This is audit-only, never a production per-frame hook.
@@ -20,17 +20,20 @@ async function captureStep(game,ctx,canvas){
     }finally{if(own)renderer.render=render;else delete renderer.render;}
 }
 
-// Data and script registration emitted by the real exporter (imports point to
-// this candidate's core rather than bundling a second copy of it).
+// The packaged fixture uses the same compiled runtime as published projects.
 export async function auditPackagedRuntime(open=openProjectGame){
     const canvas=document.createElement('canvas');canvas.style.cssText='position:fixed;right:0;bottom:0;width:320px;height:180px;z-index:10000;pointer-events:none';document.body.append(canvas);
     const sample=document.createElement('canvas');sample.width=320;sample.height=180;
-    const ctx=sample.getContext('2d',{willReadFrequently:true}),cycles=[];ctx.globalCompositeOperation='copy';
     try{
+        const response=await fetch(new URL('./runtime-package/game.json',import.meta.url));
+        if(!response.ok)throw Error(`Packaged fixture HTTP ${response.status}`);
+        const manifest=await response.json();
+        const publication={manifest,baseURL:new URL('./runtime-package/assets/',import.meta.url)};
+        const ctx=sample.getContext('2d',{willReadFrequently:true}),cycles=[];ctx.globalCompositeOperation='copy';
         for(let cycle=0;cycle<2;cycle++){
             let game,engine,row={cycle:cycle+1};const errors=[];
             try{
-                game=await open(canvas,new URL('./runtime-package/game.json',import.meta.url),{allowProjectScripts:true,onError:error=>errors.push(String(error.message??error))});engine=game.engine;
+                game=await open(canvas,null,{publication,allowProjectScripts:true,onError:error=>errors.push(String(error.message??error))});engine=game.engine;
                 const before=game.presentation().submitted;await game.play();row.presentation=await game.waitForPresentation({after:before});await game.pause();
                 const actor=game.inspectorTargets.find(a=>a.name==='Script actor');
                 const start=(await game.inspectActant(actor.guid)).actant.transform.position[0];

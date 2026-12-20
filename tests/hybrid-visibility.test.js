@@ -284,7 +284,7 @@ test('a rigid GLB with a distant pivot is culled only while its mesh is behind t
 });
 
 test('project GLB bounds cover 1M instanced triangles and stay separate from mask words',()=>{
-    const asset=parseGLB(new Uint8Array(readFileSync(new URL('../editor/audits/assets/lod-sample.glb',import.meta.url))));
+    const asset=parseGLB(new Uint8Array(readFileSync(new URL('../editor/public/audits/assets/lod-sample.glb',import.meta.url))));
     const geometry=primitiveGeometry(asset,asset.json.meshes[0].primitives[0]);
     const {targets,update,writes,o}=fixture({automaticOccluders:false});
     const wall=o.r.opaqueBatches[0];

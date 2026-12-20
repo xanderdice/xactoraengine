@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults, normalizePreferences, readPreferences, writePreferences } from '../editor/preferences.js';
+import { defaults, normalizePreferences, readPreferences, writePreferences } from '../editor/public/preferences.js';
 test('preferences accept only valid typed values and ignore unknown fields',()=>{
     assert.deepEqual(normalizePreferences({theme:'matrix',speed:15,sensitivity:2,stats:false,grid:false,gameResolution:'360x640',viewportScale:.25,viewportFPS:30,gameQuality:'manual',viewportAdaptive:false,unknown:true}),{...defaults,theme:'matrix',speed:15,sensitivity:2,stats:false,grid:false});
     assert.deepEqual(normalizePreferences({theme:'evil',speed:Infinity,sensitivity:0,stats:'false',gameResolution:'unbounded'}),defaults);

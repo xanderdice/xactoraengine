@@ -1,7 +1,7 @@
 import { World } from '../src/core/world.js';
 import { serializeScene } from '../src/core/scene.js';
-import { EditorProjects } from './editor-projects.js';
-import { copyFile, appendFile } from 'node:fs/promises';
+import { EditorProjects } from '../editor/editor-projects.js';
+import { copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export function referenceScene(){
@@ -29,9 +29,8 @@ export async function createReferenceGame(base){
     await copyFile(new URL('./reference-game.js',import.meta.url),join(project.path,'assets','CrystalRun.js'));
     const document=referenceScene();document.entities[document.root].components.script={enabled:true,asset:script.id};
     await call('sceneSave',{name:'Main.json',document});
-    const result=await call('gameExport',{name:'Game',trustedScripts:true,startScene:'Main.json',scenes:['Main.json'],settings:{quality:'auto',fps:60,resolution:null,touch:true}});
-    // HUD is a read-only view of the published roster; gameplay runs in CrystalRun.
-    await appendFile(join(result.path,'game.js'),"\nif(game){const update=()=>{const targets=game.inspectorTargets;if(!targets.length)return;const score=3-targets.filter(a=>/^Crystal [123]$/.test(a.name)).length;const won=targets.some(a=>a.name==='Victory');hud?.setText('score',won?'¡Ganaste! Reiniciá para volver a jugar':`Cristales: ${score}/3`);hud?.setProgress('progress',score/3);};update();const timer=setInterval(update,200);window.addEventListener('pagehide',event=>{if(!event.persisted)clearInterval(timer);});}\n");
+    const result=await call('projectBuild',{trustedScripts:true});
+    // HUD widgets are declared in the project; no post-build script injection.
     return result;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

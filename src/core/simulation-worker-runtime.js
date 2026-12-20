@@ -4,7 +4,7 @@ import {getGLBSourceIdentity} from '../assets/glb-identity.js';
 import {chunkSizeField,resolveChunkSize} from '../streaming/world-grid.js';
 import {World,validGuid} from './world.js';
 import {Clock} from './clock.js';
-import {ScriptSystem} from './scripts.js';
+import {ScriptSystem,registerModuleScripts} from './scripts.js';
 import {Physics,physicsGridRangeBytes} from '../physics/physics.js';
 import {ParallelContacts} from '../physics/parallel-contacts.js';
 import {AnimationSystem} from '../animation/animator.js';
@@ -426,6 +426,17 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         if(closed)return;
         if(!authored&&typeof module?.configureSimulation!=='function')throw Error('Expected trusted configureSimulation export');
         if(authored&&module&&typeof module.registerSimulationScripts!=='function')throw Error('Expected trusted registerSimulationScripts export');
+        const scriptEntries=message.options?.scriptEntries;
+        if(scriptEntries!==undefined){
+            if(!authored||module||!systems.scripts||!Array.isArray(scriptEntries)||scriptEntries.length>10000)throw Error('Invalid publication script registration');
+            const ids=new Set();
+            for(const entry of scriptEntries){
+                if(!Array.isArray(entry)||entry.length!==2||typeof entry[0]!=='string'||ids.has(entry[0])||typeof entry[1]!=='string')throw Error('Invalid publication script entry');
+                ids.add(entry[0]);
+                const url=new URL(entry[1],self.location.href);
+                if(url.origin!==self.location.origin||!['http:','https:'].includes(url.protocol))throw Error('Publication script must be same-origin');
+            }
+        }
         const world=new World({retireGuids:true}),clock=new Clock({...message.clock,fps:0});
         engine={
             world,
@@ -473,6 +484,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             if(closed)return;
             engine.scenes=new SceneManager(engine);
             if(module)await module.registerSimulationScripts(engine.scripts);
+            if(scriptEntries)await registerModuleScripts(engine.scripts,scriptEntries.map(([id,path])=>[id,new URL(path,self.location.href)]));
             if(closed)return;
             const assets=new Map(),models=message.options?.models??[];
             engine.workerRenderAssets=assets;

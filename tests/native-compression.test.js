@@ -7,7 +7,7 @@ import {deflateSync} from 'node:zlib';
 import {writeBC7KTX2} from '../src/gpu/bc7.js';
 import {parseKTX2,textureFormat,levelBytes,TextureManager} from '../src/gpu/textures.js';
 import {texturePageLayout,texturePageRange} from '../src/assets/texture-pages.js';
-import {preparePNGPages} from '../tools/texture-page-worker.js';
+import {preparePNGPages} from '../editor/texture-page-worker.js';
 import {Resources} from '../src/gpu/resources.js';
 import {CooperativeWork} from '../src/core/cooperative-work.js';
 import {ResourcePolicy} from '../src/gpu/resource-policy.js';
@@ -27,7 +27,7 @@ test('chunked buffer upload has bounded writes, task yields, padded tail and can
 });
 
 test('persistent BC7 range upload preserves exact bytes, bounded reservations, explicit mip restore and rollback',async t=>{
- const {readTextureRange}=await import('../tools/texture-cache-range.js');
+ const {readTextureRange}=await import('../editor/texture-cache-range.js');
  const dir=await mkdtemp(join(tmpdir(),'xe-bc7-ranges-'));t.after(()=>rm(dir,{recursive:true,force:true}));const path=join(dir,'source.ktx2'),source=chain(2048,1024);
  for(const [i,l] of source.levels.entries())for(let j=0;j<l.data.length;j++)l.data[j]=(i*19+j*31+(j>>>16))%251;
  const original=writeBC7KTX2(source);await writeFile(path,original);
@@ -46,13 +46,18 @@ test('persistent BC7 range upload preserves exact bytes, bounded reservations, e
  const bad=original.slice();new DataView(bad.buffer).setBigUint64(80,80n,true);await writeFile(path,bad);active=new CooperativeWork(engine);await assert.rejects(load(),/KTX2|BC7/);assert.equal(r.bytes,0);assert.equal(policy.pendingDecodedBytes,0);assert.equal(decodeCalls,0);assert.equal(header.bytes.length,80);
 });
 
-test('read-only game preview serves bounded versioned BC7 ranges over actual HTTP',async t=>{
- const {mkdir}=await import('node:fs/promises'),{serveGamePreview}=await import('../tools/game-preview.js');
- const dir=await mkdtemp(join(tmpdir(),'xe-preview-ranges-')),root=join(dir,'package'),asset='assets/.xactora-textures/asset-test/image.ktx2';t.after(()=>rm(dir,{recursive:true,force:true}));await mkdir(join(root,'assets','.xactora-textures','asset-test'),{recursive:true});const data=writeBC7KTX2(chain(8,8));await writeFile(join(root,asset),data);
- const preview=await serveGamePreview(dir,root,[]);t.after(()=>preview.close());const url=new URL(asset,preview.url);
- const first=await fetch(url,{headers:{Range:'bytes=0-79'}});assert.equal(first.status,206);assert.equal(first.headers.get('content-range'),`bytes 0-79/${data.length}`);const tag=first.headers.get('etag');assert.ok(tag);assert.deepEqual(new Uint8Array(await first.arrayBuffer()),data.subarray(0,80));
- const rest=await fetch(url,{headers:{Range:`bytes=80-${data.length-1}`,'If-Range':tag}});assert.equal(rest.status,206);assert.deepEqual(new Uint8Array(await rest.arrayBuffer()),data.subarray(80));
- assert.equal((await fetch(url,{headers:{Range:'bytes=0-79','If-Range':'"stale"'}})).status,404);assert.equal((await fetch(url,{headers:{Range:'bytes=0-1048576'}})).status,404);assert.deepEqual(new Uint8Array(await (await fetch(url)).arrayBuffer()),data);await preview.close();
+test('versioned BC7 cache ranges reject stale and oversized reads',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'xe-bc7-ranges-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'image.ktx2'),data=writeBC7KTX2(chain(8,8));
+ await writeFile(file,data);
+ const {readTextureRange}=await import('../editor/texture-cache-range.js');
+ const first=await readTextureRange(file,{offset:0,length:80,maxBytes:data.length});
+ assert.deepEqual(Buffer.from(first.bytes),Buffer.from(data.subarray(0,80)));
+ const rest=await readTextureRange(file,{offset:80,length:data.length-80,maxBytes:data.length,version:first.version});
+ assert.deepEqual(Buffer.from(rest.bytes),Buffer.from(data.subarray(80)));
+ await assert.rejects(readTextureRange(file,{offset:0,length:80,maxBytes:data.length,version:'stale'}),/changed/);
+ await assert.rejects(readTextureRange(file,{offset:0,length:data.length+1,maxBytes:data.length}),/range/);
 });
 
 test('banded BC7 output is ordered by global mip/block coordinates and scratch is released on cancellation',async()=>{
@@ -123,7 +128,7 @@ test('banded BC7 output is ordered by global mip/block coordinates and scratch i
 });
 
 test('periodic memory trace uses ledger totals without reading texture descriptors or grouping',async()=>{
- const {memoryTrace}=await import('../editor/memory-trace.js');
+ const {memoryTrace}=await import('../editor/public/memory-trace.js');
  let reads=0,finishFence;const r=new Resources({queue:{onSubmittedWorkDone:()=>new Promise(resolve=>{finishFence=resolve;})}});
  const texture={format:'bc7-rgba-unorm',get width(){reads++;return 16;},height:16,depthOrArrayLayers:1,mipLevelCount:1,sampleCount:1,destroy(){}};
  const staging={destroy(){}};r.track(texture,256,'material texture bc7-rgba-unorm');r.track(staging,64,'BC7 band');
@@ -190,7 +195,7 @@ test('geometry write feedback survives buffer boundaries within one import',asyn
 
 // Phase boundaries are still sampled, only the periodic cold timer changes.
 test('memory trace uses 250 ms only during cold import and stops every timer',async()=>{
-    const {memoryTrace}=await import('../editor/memory-trace.js');
+    const {memoryTrace}=await import('../editor/public/memory-trace.js');
     const oldSet=globalThis.setInterval,oldClear=globalThis.clearInterval,active=new Map(),delays=[];let id=0,reads=0;
     globalThis.setInterval=(fn,ms)=>{delays.push(ms);active.set(++id,fn);return id;};globalThis.clearInterval=key=>active.delete(key);
     try{
@@ -247,7 +252,7 @@ test('BC7 cached resident publication is transactional across GPU validation, ca
 // Real writer contract with reverse-order mip ranges; the fake writable keeps
 // bytes only for the oracle, not as a production backing implementation.
 test('KTX2 positional writer rejects gaps, overlaps and invalid bounds, and publishes exact file',async()=>{
- const {openKTXWriter}=await import('../editor/projects.js');
+ const {openKTXWriter}=await import('../editor/public/projects.js');
  for(const mode of ['success','gap','overlap','bounds','cancel']){
     const data=new Uint8Array(16),controller=new AbortController();let position=0,closed=0,aborted=0,published=0,cleaned=0;
     const writer=await openKTXWriter({createWritable:async()=>({async write(value){const bytes=value.data??value;if(value.type==='write')position=value.position;data.set(bytes,position);position+=bytes.length;},async close(){closed++;},async abort(){aborted++;}}),getFile:async()=>data},controller.signal,data.length,async file=>{published++;return file;},async()=>{cleaned++;});

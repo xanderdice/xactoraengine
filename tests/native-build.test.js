@@ -7,51 +7,58 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {Worker as NodeWorker} from 'node:worker_threads';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
-import {makeWorkerScene} from '../editor/audits/worker-scene-fixture.js';
+import {makeWorkerScene} from '../editor/public/audits/worker-scene-fixture.js';
 import * as source from '../src/index.js';
 import * as previousAPI from '../src/engine.js';
-import {engineAPI} from '../editor/engine-api.js';
+
 import {openProjectGame} from '../src/assets/project-game.js';
+import {buildFingerprint} from '../tools/build-fingerprint.js';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-test('editor has exactly one source engine import and uses the public namespace',async()=>{
- assert.equal(engineAPI,source);assert.equal(engineAPI.openProjectGame,openProjectGame);
- for(const name of Object.keys(previousAPI))assert.equal(engineAPI[name],previousAPI[name],name);
+test('editor uses the compiled public namespace and no source imports',async()=>{
+ const {engineAPI}=await import('../editor/public/engine-api.js');
+ assert.equal(engineAPI.openProjectGame.name,openProjectGame.name);
+ for(const name of Object.keys(previousAPI))assert.equal(typeof engineAPI[name],typeof previousAPI[name],name);
  const links=[];
  async function productionFiles(dir,prefix=''){
   const files=[];
   for(const entry of await readdir(dir,{withFileTypes:true})){
-   if(entry.name==='audits')continue;
+   if(entry.name==='audits'||entry.name==='play.js')continue;
    const name=prefix+entry.name;
    if(entry.isDirectory())files.push(...await productionFiles(join(dir,entry.name),name+'/'));
    else if(name.endsWith('.js'))files.push(name);
   }
   return files;
  }
- for(const file of await productionFiles(join(root,'editor'))){
-  const code=await readFile(join(root,'editor',file),'utf8');
+ for(const file of await productionFiles(join(root,'editor','public'))){
+  const code=await readFile(join(root,'editor','public',file),'utf8');
   assert.doesNotMatch(code,/\._workerScene\b/,file);
-  for(const m of code.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)["'](\.\.\/src\/[^"']+)["']/g))links.push([file,m[1]]);
+  for(const m of code.matchAll(/(?:from\s*|import\s*(?:\(\s*)?)["'](\.\.\/\.\.\/src\/[^"']+)["']/g))links.push([file,m[1]]);
  }
- assert.deepEqual(links,[['engine-api.js','../src/index.js']]);
+ assert.deepEqual(links,[]);
+ assert.match(await readFile(join(root,'editor/public/engine-api.js'),'utf8'),/build\/xactora-engine\.min\.js/);
+ const standalone=await readFile(join(root,'editor/public/play.js'),'utf8');
+ assert.match(standalone,/import \{openProjectGame\} from '\.\.\/\.\.\/build\/xactora-engine\.min\.js'/);
+ assert.doesNotMatch(standalone,/from ['"]\.\//);
 });
 const workerURL=(url,id)=>{const u=new URL(url);u.searchParams.set('xeModule',id);return u;};
 test('native build: one engine, one HTML, original API and real thread transports', {timeout:60000}, async()=>{
  const dir=await mkdtemp(join(tmpdir(),'xactora-build-'));
  try{
   const result=spawnSync(process.execPath,['--experimental-vm-modules','tools/build.js',dir],{cwd:root,encoding:'utf8',timeout:20000});assert.equal(result.status,0,result.stderr);
-  assert.deepEqual((await readdir(dir)).sort(),['editor.html','xactora.min.js']);
-  const html=await readFile(join(dir,'editor.html'),'utf8');assert.ok(html.includes("const __xeEngine=await import('./xactora.min.js')"));assert.ok(!html.includes('__xeEngine('));assert.ok(!html.includes('__xeGet("src/'));assert.equal((html.match(/<script\b/g)??[]).length,1);assert.ok(!/<script[^>]+src=|<link[^>]+rel="stylesheet"/.test(html));assert.ok(html.includes('data:image/webp;base64,'));
+  assert.deepEqual((await readdir(dir)).sort(),['editor.html','xactora-engine.min.js']);
+  const html=await readFile(join(dir,'editor.html'),'utf8');assert.ok(html.includes("const __xeEngine=await import('./xactora-engine.min.js')"));assert.ok(!html.includes('__xeEngine('));assert.ok(!html.includes('__xeGet("src/'));assert.equal((html.match(/<script\b/g)??[]).length,1);assert.ok(!/<script[^>]+src=|<link[^>]+rel="stylesheet"/.test(html));assert.ok(html.includes('data:image/webp;base64,'));
   // A direct file:// open must show the instructions without importing anything.
   const script=html.match(/<script type="module">([\s\S]*?)<\/script>/)[1],elements=[];
   const document={createElement(tag){const element={tag,append(...children){this.children=children;},showModal(){this.open=true;},addEventListener(){}};elements.push(element);return element;},body:{append(){}}};
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   await new AsyncFunction('location','document',script)({protocol:'file:'},document);
-  assert.equal(elements[0].tag,'dialog');assert.equal(elements[0].open,true);assert.match(elements[2].textContent,/START\.bat --build/);
-  const bundled=await readFile(join(dir,'xactora.min.js'),'utf8');
+  assert.equal(elements[0].tag,'dialog');assert.equal(elements[0].open,true);assert.match(elements[2].textContent,/START\.bat/);
+  const bundled=await readFile(join(dir,'xactora-engine.min.js'),'utf8');
+  assert.ok(bundled.startsWith(`// Xactora Engine — generated; do not edit.\n// Xactora source SHA256: ${buildFingerprint(root)}\n`));
   for(const id of ['src/assets/gltf-material.js','src/assets/texture-pages.js'])assert.ok(!bundled.includes(JSON.stringify(id)+':()=>{'),id);
   await writeFile(join(dir,'package.json'),'{"type":"module"}');
-  const url=pathToFileURL(join(dir,'xactora.min.js')),api=await import(url.href);
+  const url=pathToFileURL(join(dir,'xactora-engine.min.js')),api=await import(url.href);
   assert.deepEqual(Object.keys(api).filter(k=>k!=='__xactoraModule'),Object.keys(source));
   for(const k of Object.keys(source))assert.equal(typeof api[k],typeof source[k],k);
   assert.equal(api.Engine,api.xactoraengine);assert.equal(api.openProjectGame,api.__xactoraModule('src/assets/project-game.js').openProjectGame);assert.equal(api.__xactoraModule('src/core/world.js').Actant,api.Actant);

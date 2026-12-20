@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {componentFields,componentDefaults,patchComponents,availableComponents} from '../editor/inspector.js';
+import {componentFields,componentDefaults,patchComponents,availableComponents} from '../editor/public/inspector.js';
 import {sceneComponentSchemas,validateSceneComponent} from '../src/core/scene.js';
 import {scriptBindings} from '../src/core/scripts.js';
 const asset='asset-00000000-0000-4000-8000-000000000001';

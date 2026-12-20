@@ -1,8 +1,9 @@
+import {__xactoraModule} from '../build/xactora-engine.min.js';
 import {sogFixture} from './sog-fixture.js';
 import {gaussianFixture} from './gaussian-fixture.js';
 import {proceduralSource} from './procedural-source.js';
-import {encodeSplatRadix,splatRadixStages,SPLAT_RADIX_GROUP,SPLAT_RADIX_BINS} from '../src/renderer/gaussian-radix.js';
-import {openProjectGame} from '../src/assets/project-game.js';
+const {encodeSplatRadix,splatRadixStages,SPLAT_RADIX_GROUP,SPLAT_RADIX_BINS}=__xactoraModule('src/renderer/gaussian-radix.js');
+const {openProjectGame}=__xactoraModule('src/assets/project-game.js');
 async function auditScene(sogVersion=0,tinyPLY=false,nearGuard=false){
  const tiny=tinyPLY||sogVersion==='tiny';
  const row={format:nearGuard?'PLY near-eye guard':tinyPLY?'PLY tiny scales':sogVersion==='tiny'?'SOG v2 tiny scales':sogVersion?`SOG v${sogVersion}`:'PLY HTTP range',scope:'Native synthetic anisotropic PLY, two authored Actants, GPU indirect draw and LOD; not captured-scene quality or low-end certification'};

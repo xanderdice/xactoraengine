@@ -1,9 +1,10 @@
-import {EffectsEditor} from '../editor/effects-editor.js';
-import {volumePresetNames,volumeDefaultPreset} from '../src/renderer/volume-settings.js';
-import {vfxPresetNames} from '../src/renderer/particle-settings.js';
-import {PARTICLE_BYTES} from '../src/renderer/particles.js';
-import {viewAngles} from '../src/core/camera.js';
-import {openProjectGame} from '../src/assets/project-game.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+import {EffectsEditor} from '../editor/public/effects-editor.js';
+const {volumePresetNames,volumeDefaultPreset}=__xactoraModule('src/renderer/volume-settings.js');
+const {vfxPresetNames}=__xactoraModule('src/renderer/particle-settings.js');
+const {PARTICLE_BYTES}=__xactoraModule('src/renderer/particles.js');
+const {viewAngles}=__xactoraModule('src/core/camera.js');
+const {openProjectGame}=__xactoraModule('src/assets/project-game.js');
 import {proceduralSource} from './procedural-source.js';
 
 // Real workspace markup, Worker transactions and captured native shader output.
@@ -12,7 +13,7 @@ export async function auditVolumeEffects(){
  const row={scope:'Native Effects workspace, all AVI presets, paused live edits, coexistence, viewpoint and budgets; not photorealism certification',presets:[]};
  let host,editor,game,image,restore;
  try{
-  const response=await fetch('/editor/index.html');if(!response.ok)throw Error('Effects workspace markup unavailable');
+  const response=await fetch('/editor/public/index.html');if(!response.ok)throw Error('Effects workspace markup unavailable');
   const markup=new DOMParser().parseFromString(await response.text(),'text/html');host=document.importNode(markup.querySelector('#effectseditor'),true);document.body.append(host);
   const canvas=host.querySelector('#effectsCanvas');canvas.style.cssText='width:480px;height:270px;display:block';
   image=document.createElement('canvas');image.width=480;image.height=270;const ctx=image.getContext('2d',{willReadFrequently:true});ctx.globalCompositeOperation='copy';

@@ -1,10 +1,11 @@
-import {openEnvironmentVideo,VideoIBL,videoOptions} from '../src/renderer/environment-video.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+const {openEnvironmentVideo,VideoIBL,videoOptions}=__xactoraModule('src/renderer/environment-video.js');
 export async function auditVideoLoop(){
     const result={scope:'Actual looping 64x32 WebM decoder and WebGPU external frame import; no raster comparison or seamless-content assertion'};
     let device,media,producer,scope=false;
     try{
         const adapter=await navigator.gpu?.requestAdapter();if(!adapter)throw Error('WebGPU adapter unavailable');device=await adapter.requestDevice();device.pushErrorScope('validation');scope=true;
-        media=await openEnvironmentVideo(new URL('../editor/audits/assets/environment-video.webm',import.meta.url).href);const video=media.video;
+        media=await openEnvironmentVideo(new URL('../editor/public/audits/assets/environment-video.webm',import.meta.url).href);const video=media.video;
         producer=new VideoIBL({device,resources:{},enabled:false,skyVisible:true},media,videoOptions());
         // The native looping element seeks back to the beginning itself. Retain
         // the presented frame both during seek and subsequent decoder buffering.

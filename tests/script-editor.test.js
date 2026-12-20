@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {scriptSuggestions,scriptSignature,scriptTokens,bracketPairs,textDiagnostic} from '../editor/script-editor.js';
+import {scriptSuggestions,scriptSignature,scriptTokens,bracketPairs,textDiagnostic} from '../editor/public/script-editor.js';
 const suggest=(source,explicit=false)=>scriptSuggestions(source,source.length,{explicit}).items;
 const names=source=>suggest(source).map(x=>x.name);
 test('script intelligence uses the Worker API and actual method signatures',()=>{

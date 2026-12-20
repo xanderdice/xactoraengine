@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {hierarchyItems,setHierarchyLabel,hierarchyMatches,formatBytes,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/panel-tools.js';
-import {newDocument,nodeDocument,insertNode} from '../editor/authoring.js';
+import {hierarchyItems,setHierarchyLabel,hierarchyMatches,formatBytes,rangeSelection,primitiveRecipe,subassetProperties} from '../editor/public/panel-tools.js';
+import {newDocument,nodeDocument,insertNode} from '../editor/public/authoring.js';
 test('hierarchy search is accent-insensitive, combines tokens, and expands only matching ancestors',()=>{
  const doc=newDocument(),parent=insertNode(doc,nodeDocument('Parent',doc.root)),child=insertNode(doc,nodeDocument('Cámara azul',parent,{camera:{enabled:true} }));
  doc.entities[child].tags=['Level One'];const collapsed=new Set([parent]);

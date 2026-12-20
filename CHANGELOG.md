@@ -1,3 +1,104 @@
+## 0.10.86 — Conservative code review maintenance
+
+- Audit the nine requested modules without splitting cohesive files or modifying AGENTS.md.
+- Ensure packaged-runtime fixture fetch failures are explicit and the temporary canvas is always removed, including when the fixture cannot load.
+- Retain existing runtime architecture; document remaining Play script alias and cleanup risks for separate validation.
+
+## 0.10.85 — Laboratory Runtime Recovery
+
+- Laboratory audits consume the compiled engine module instead of browser-blocked `src/` modules.
+- Keep the source directory private; restore Development and Certification initialization.
+- Reuse the existing compiled engine internal-module lookup for diagnostic audits; no second runtime or external dependencies.
+
+## 0.10.84 — Single game publication pipeline
+
+- Retire the obsolete packaged preview service, templates and operations. Play remains a separate, read-only browser tab.
+- Keep one project publication path: validated asset/script collection, embedded manifest, shared compiled engine and atomic output with `run.bat`.
+- Migrate relevant publication, script, video and BC7 validation to current tests; update laboratory fixtures to publication mode.
+- Preserve the operator-owned AGENTS.md byte-for-byte. Historical release notes below describe earlier versions and are not current implementation instructions.
+
+## 0.10.83 — Unified Windows launcher and operator rules
+
+- Adopt the operator-provided AGENTS.md byte-for-byte.
+- Remove root BUILD.bat: START.bat is the sole Windows launcher and automatically rebuilds stale/missing artifacts.
+- Update active diagnostics and documentation; retain historical changelog entries as historical records.
+
+- 0.10.82: Audited AGENTS.md and independent engine modules; consolidated current publication/runtime documentation, removed superseded intermediate build reports, and added regression guards for source independence and the still-consumed legacy preview. No runtime behavior changed.
+- 0.10.81: The exported game launcher is named `run.bat` instead of `START.bat`; the editor launcher `START.bat` remains unchanged.
+## 0.10.80 — Local game launcher
+
+- Published games include a self-contained Windows `START.bat` that serves the build over localhost using Node.js, then opens the browser. No external dependencies or separate server files.
+- Retain the minified engine, minimal HTML and game assets; browser modules and WebGPU are no longer launched via `file://`.
+
+## 0.10.79 — START automatic build
+
+- START.bat checks the deterministic runtime fingerprint, builds when missing/stale, and only starts the editor after successful verification.
+- Existing BUILD.bat remains available for explicit builds.
+
+## 0.10.78 — Shared compiled runtime for editor, Play and publication (development)
+
+- `BUILD.bat` now produces the single runtime `build/xactora-engine.min.js` alongside `editor.html`. Source editor and standalone Play import that exact public module; generated editor imports the same artifact.
+- The editor server no longer auto-builds. Missing or stale artifacts fail explicitly with instructions to execute `BUILD.bat`; `/src/` is not served to browser clients. Source modules remain available to Node development tests and server-side asset validation.
+- A deterministic SHA-256 fingerprint of engine/editor sources and compiler inputs is embedded at build time and checked before editor startup and project publication. The build pipeline copies the verified bundle byte-for-byte; no project-specific compilation or bundle string patching.
+- Project publication retains the minimal `index.html`, `xactora-engine.min.js`, `assets/` tree. Play remains on a separate read-only browser origin.
+- The engine builder performs source-safe compaction, not a general-purpose minification pass. Native browser/WebGPU validation and complete regression still require certification.
+
+## 0.10.77 — Minimal project publication (development)
+
+- Project build now publishes exactly `index.html`, `xactora-engine.js`, and `assets/`. The canvas, startup and embedded validated manifest live in the HTML. No preview HUD, game.js, CSS, game.json, game-scripts.js, or src tree ships.
+- `openProjectGame` accepts an explicit publication manifest/base URL and passes a validated script-ID/URL registry to the authoritative Worker; the Worker registers user modules without a generated registration module. Existing URL-manifest games and preview retain their prior contract.
+- The production bundle is copied unchanged from the engine builder. Packaged authored script import aliases are normalized only in their copied assets (original project files remain untouched); browser Worker module imports do not inherit document import maps.
+- Keep legacy preview/export code because it still has consumers and tests. Restore native builder's public API parity by removing the redundant generated-only export.
+- Added minimal-tree, deterministic rebuild and compiled-module tests. Physical browser/WebGPU startup still requires separate validation.
+
+## 0.10.76 — Source-free project builds (development)
+
+- Project-local export no longer publishes `assets/src/`; the temporary source copy remains only during export script validation.
+- Production engine bundle exposes `registerModuleScripts` alongside the existing public `Script` API, so authored Worker modules and script registrations import the compiled engine instead of engine source files.
+- Normalize project-build asset, texture derivative and script registration URLs relative to `build/assets/`, preserving the original export pipeline and project source files.
+- Preserve the game UI stylesheet as `assets/game-ui.css`; no changes to `src/`, Play preview, or the standalone legacy game exporter.
+- Build tests assert that `assets/src/` is absent and packaged scripts resolve to the compiled engine.
+
+## 0.10.75 — Unified project export (development)
+
+- Unify Archivo > Exportar juego and the project inspector into the same project-local build pipeline. Remove the obsolete export dialog and duplicate Crear Build menu entry.
+- Explicit confirmation before replacing an existing build, including trusted authored scripts.
+
+## 0.10.74 — Project-local distributable build (development)
+
+- Added **Crear Build** to Project settings and the File menu. Saves pending scene/scripts before publishing and reports output path, file count and byte size.
+- Reuses the existing validated export pipeline to package all project scenes, referenced assets, scripts and dependencies into `<project>/build/assets/`, and bundles the engine into `<project>/build/xactora-engine.js`.
+- Embeds the runtime manifest directly in `index.html` and adapts the generated engine bundle to read it without fetching `game.json` at startup. Keeps the JSON file inside assets for inspection.
+- Added project build integration tests; physical browser/Worker validation of the generated distribution is still required.
+
+## 0.10.73 — Conservative maintenance audit (source patch)
+
+- Documented path migration, Play versus legacy packaged preview consumers, export ownership and remaining browser lifecycle limits in `docs/MAINTENANCE-AUDIT-0.10.73.md`.
+- Revoke a newly allocated Play session if the tab launch fails before navigation; preserve existing preview tabs on failed saves.
+- Kept the existing version number, engine source, `AGENTS.md`, public APIs and dependencies unchanged.
+
+## 0.10.73 — Play script module resolution (development)
+
+- Avoid the harmless `/favicon.ico` 404 in Play.
+- Add regression coverage for script resolution.
+
+## 0.10.72 — Direct source-project Play tab (development)
+- Added standalone `editor/public/play.html` and `play.js`: the game imports only the public engine entry and creates its own WebGPU runtime and Worker.
+- Save the active scene and pending script before Play; keep a named tab target, show runtime failures and resize the canvas.
+- Serve Play from `localhost` with project-write endpoints restricted to `127.0.0.1`; keep server implementation files inaccessible via HTTP.
+- Keep standalone Play out of the generated editor bundle; added Play source tests.
+- Caveat: browser COOP isolation may sever the editor's tab handle; reuse/focus/Stop across origins cannot be guaranteed. Full physical WebGPU and 1090-test certification remain pending.
+
+## 0.10.71 — Lab routes after editor relocation
+- Fix the laboratory HTML and stylesheet fetches to use the public editor path. No changes to engine runtime.
+
+## 0.10.70 — Editor backend/frontend separation
+
+- Moved browser UI and audit fixtures to `editor/public/`; editor server and project/export services now live under `editor/`.
+- Restricted editor static HTTP exposure to `editor/public/` while retaining authenticated project/media endpoints.
+- Updated source build, start scripts, tests, laboratory imports and documentation for the new layout.
+- Preserved the engine `src/` and user-owned `AGENTS.md` unchanged.
+
 ## 0.10.69 — Source audit and readability
 
 - Clarify shared GLB and texture asynchronous task ownership and cleanup without changing their concurrency semantics.
@@ -345,7 +446,7 @@
 
 ## 0.10.17 — Single engine API for editor
 
-- Replace editor imports of engine implementation paths with one shared immutable namespace from `editor/engine-api.js`, backed by `src/index.js`. Keep existing engine exports and implementations intact; expose existing shared functions without a dependency cycle.
+- Replace editor imports of engine implementation paths with one shared immutable namespace from `editor/public/engine-api.js`, backed by `src/index.js`. Keep existing engine exports and implementations intact; expose existing shared functions without a dependency cycle.
 - Generate the editor HTML with one native namespace import of `xactora.min.js`; eliminate editor access to the build module registry. Add a build guard against direct internal engine imports and regression checks for namespace identity and API parity. Historical standalone audits stay outside the bundled editor.
 - Local verification: 957/957 product tests, 322 JavaScript syntax checks, isolated Chromium startup/preferences passed with simulated catalogue. Browser navigation to localhost blocked by environment policy; actual editor server startup and WebGPU remain pending in Windows. No new dependencies, all original src files and AGENTS.md byte-exact.
 
@@ -791,7 +892,7 @@ Validación y límites (`CONTINUITY_09234.md`, archivo histórico de la rama 0.9
 # Xactora Engine 0.9.218 — Editor Inline Properties (candidata)
 
 - Reemplaza el botón de creación de valores opcionales por controles directos. Estados sin fijar, fijado y bloqueado, con reset visible sólo al fijar, validación, borrado real de campos opcionales y conservación de referencias vacías. Las propiedades de Camera Controller no aplicables quedan visibles y bloqueadas con motivo. Se conserva el menú contextual de valor sugerido para no confundir sugerencia con ausencia.
-- Centraliza la presentación en `editor/fields.js` y tokens de `style.css`, conserva el codec y las transacciones, añade cobertura de DOM, selección múltiple, ausencia en disco y Undo/Redo. Los selectores de assets obligatorios y acciones de creación conservan su contrato.
+- Centraliza la presentación en `editor/public/fields.js` y tokens de `style.css`, conserva el codec y las transacciones, añade cobertura de DOM, selección múltiple, ausencia en disco y Undo/Redo. Los selectores de assets obligatorios y acciones de creación conservan su contrato.
 - Núcleo y referencia .184 intactos; manifest A/B candidato .218 con inventario idéntico. Corrección de la expectativa de versión del test de descarga product-only a partir de `package.json`. Sin cambios de gates ni certificación física nueva. Continuidad (`CONTINUITY_09218.md`, archivo histórico de la rama 0.9).
 
 # Xactora Engine 0.9.217 — Code Quality & Clean Refactor (candidata)

@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {vfxSettings,vfxPresetNames} from '../src/renderer/particle-settings.js';
 import {validateSceneComponent,createWorkerScenePresentation} from '../src/core/scene.js';
-import {componentDefaults,componentFields,patchComponents} from '../editor/inspector.js';
+import {componentDefaults,componentFields,patchComponents} from '../editor/public/inspector.js';
 import {World} from '../src/core/world.js';
-import {makeWorkerScene} from '../editor/audits/worker-scene-fixture.js';
+import {makeWorkerScene} from '../editor/public/audits/worker-scene-fixture.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 
 test('VFX preset catalogue is validated, inherited and isolated from modifications',()=>{

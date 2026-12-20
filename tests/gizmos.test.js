@@ -163,7 +163,7 @@ test('viewport filtering excludes hidden mesh and icons; picking lock leaves vis
     g.pickFilter=null;assert.equal(g.pick(400,300),light);assert.equal(actant.active,true);assert.equal(light.active,true);
 });
 
-import {gestureTarget} from '../editor/authoring.js';
+import {gestureTarget} from '../editor/public/authoring.js';
 test('detached group manipulation leaves presentation mirrors unchanged until Worker accepts',()=>{
  const {g,actant,other}=groupFixture();const detached=[actant,other].map(a=>gestureTarget(Object.fromEntries(['position','rotation','scale'].map(k=>[k,Array.from(a.transform[k])])),a));
  const before=[actant,other].map(a=>a.transform.update().slice());g.setSelection(other,[actant,other],detached[1],detached);g.build();const {h,p}=beginHandle(g,h=>h.axisIndex===0);assert.ok(g.move(p[0]+h.dx*.5,p[1]+h.dy*.5));assert.ok(Math.abs(detached[0].transform.position[0]+1)>.1);near(detached[0].transform.position[0]+1,detached[1].transform.position[0]-1);assert.deepEqual(actant.transform.update(),before[0]);assert.deepEqual(other.transform.update(),before[1]);g.cancel();near(detached[0].transform.position[0],-1);

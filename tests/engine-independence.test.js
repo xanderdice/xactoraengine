@@ -20,3 +20,11 @@ test('runtime modules and representative execution work in a distribution with n
         t.diagnostic(run.stdout.split('\n').filter(line=>line==='ENGINE_INDEPENDENCE_OK'||/^# (tests|pass|fail) /.test(line)).join('\n'));
     }
 });
+
+test('publication-facing engine modules have no editor or tooling imports',async()=>{
+    const {readFile}=await import('node:fs/promises');
+    for(const file of ['assets/project-game.js','core/simulation-worker-runtime.js','core/worker-scene-session.js']){
+        const source=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
+        assert.doesNotMatch(source,/\b(?:from\s*|import\s*\()\s*['"`][^'"`]*(?:editor|tools)\//,file);
+    }
+});

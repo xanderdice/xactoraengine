@@ -1,11 +1,11 @@
-import {VirtualRows,MAX_SCROLL_HEIGHT} from '../editor/virtual-rows.js';
-import {renderPreferences} from '../editor/preferences-panel.js';
-import {defaults,normalizePreferences} from '../editor/preferences.js';
+import {VirtualRows,MAX_SCROLL_HEIGHT} from '../editor/public/virtual-rows.js';
+import {renderPreferences} from '../editor/public/preferences-panel.js';
+import {defaults,normalizePreferences} from '../editor/public/preferences.js';
 import {editorStyles} from './editor-styles.js';
 // Actual browser layout with a synthetic random-access provider. This does not
 // create a million ECS objects or imply that the project codec accepts them.
 export async function auditEditorScale(){
-    const response=await fetch('/editor/index.html');if(!response.ok)throw Error('Editor markup unavailable');
+    const response=await fetch('/editor/public/index.html');if(!response.ok)throw Error('Editor markup unavailable');
     const markup=new DOMParser().parseFromString(await response.text(),'text/html'),frame=document.createElement('iframe');frame.style.cssText='display:block;width:900px;height:600px;border:0';
     const checks={},samples=[];let rows,dialog;
     try{

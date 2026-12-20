@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {configureViewportLayout,applyViewportQuality,geometryStatDisplay,graphicsDiagnostics} from '../editor/visual-tools.js';
+import {configureViewportLayout,applyViewportQuality,geometryStatDisplay,graphicsDiagnostics} from '../editor/public/visual-tools.js';
 import {summarizeGeometry} from '../src/renderer/visibility-metrics.js';
 
 test('fixed viewport fits the same aspect as the renderer, including portrait and return to auto',()=>{
@@ -34,7 +34,7 @@ test('viewport never replaces a missing, old or failed GPU measurement with a gu
 });
 
 test('editor menu follows the isolated workspace in DOM without numerical stacking overrides',async()=>{
-    const {readFile}=await import('node:fs/promises'),html=await readFile(new URL('../editor/index.html',import.meta.url),'utf8'),css=await readFile(new URL('../editor/style.css',import.meta.url),'utf8'),main=await readFile(new URL('../editor/main.js',import.meta.url),'utf8');
+    const {readFile}=await import('node:fs/promises'),html=await readFile(new URL('../editor/public/index.html',import.meta.url),'utf8'),css=await readFile(new URL('../editor/public/style.css',import.meta.url),'utf8'),main=await readFile(new URL('../editor/public/main.js',import.meta.url),'utf8');
     assert.ok(html.indexOf('</main>')<html.indexOf('<header>'));
     assert.match(css,/main\s*\{[^}]*isolation:isolate/);
     for(const selector of ['header','\\.dropdown'])assert.doesNotMatch(css.match(new RegExp('(?:^|\\n)'+selector+'\\s*\\{([^}]+)\\}'))[1],/z-index/);

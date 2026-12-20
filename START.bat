@@ -6,5 +6,11 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node tools\server.js --open %*
+node tools\ensure-build.js
+if errorlevel 1 (
+  echo ERROR: No se pudo generar el motor. El editor no se iniciara.
+  pause
+  exit /b 1
+)
+node editor\server.js --open %*
 if errorlevel 1 pause

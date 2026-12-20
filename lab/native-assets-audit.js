@@ -1,6 +1,7 @@
-import {xactoraengine} from '../src/engine.js';
-import {auditNativeTextures} from '../editor/audits/texture-audit.js';
-import {auditStaticStreaming} from '../editor/audits/static-streaming-audit.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+const {xactoraengine}=__xactoraModule('src/engine.js');
+import {auditNativeTextures} from '../editor/public/audits/texture-audit.js';
+import {auditStaticStreaming} from '../editor/public/audits/static-streaming-audit.js';
 
 // Reuse historical native oracles in isolated resource-only engines. No second
 // simulation clock, project mutation, or additional application dependency.

@@ -4,7 +4,7 @@ import {World} from '../src/core/world.js';
 import {identity} from '../src/core/math.js';
 import {createSkeleton,createAnimationClip,createJointPlan,samplePose,clipTime} from '../src/animation/pose.js';
 import {AnimationSystem} from '../src/animation/animator.js';
-import {auditAnimation} from '../editor/audits/animation-audit.js';
+import {auditAnimation} from '../editor/public/audits/animation-audit.js';
 const close=(a,b,eps=1e-5)=>{assert.equal(a.length,b.length);for(let i=0;i<a.length;i++)assert.ok(Math.abs(a[i]-b[i])<eps,`${i}: ${a[i]} != ${b[i]}`);};
 const q=a=>[0,0,Math.sin(a/2),Math.cos(a/2)];
 const rig=()=>createSkeleton([{name:'root',translation:[1,2,3],rotation:q(.7),scale:[2,3,4]},{name:'tip',parent:0,translation:[0,2,0],rotation:q(-.4)}]);

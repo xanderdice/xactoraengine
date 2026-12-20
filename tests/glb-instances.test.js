@@ -1,11 +1,11 @@
-import {expectedMorphRobot} from '../editor/audits/morph-audit.js';
-import {expectedBlendRobot} from '../editor/audits/animation-blending-audit.js';
+import {expectedMorphRobot} from '../editor/public/audits/morph-audit.js';
+import {expectedBlendRobot} from '../editor/public/audits/animation-blending-audit.js';
 import {referenceSkin,skinPaletteData} from '../src/renderer/skinning.js';
 import {referenceMorph} from '../src/renderer/morph.js';
-import {maxVertexError} from '../editor/audits/animated-glb-audit.js';
+import {maxVertexError} from '../editor/public/audits/animated-glb-audit.js';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';
 import {parseGLB,loadGLB} from '../src/assets/glb.js';import {World} from '../src/core/world.js';import {AnimationSystem} from '../src/animation/animator.js';import {Resources} from '../src/gpu/resources.js';import {SkinningManager} from '../src/renderer/skinning.js';import {Renderer} from '../src/renderer/renderer.js';
-const bytes=await readFile(new URL('../editor/audits/assets/morph-robot.glb',import.meta.url));
+const bytes=await readFile(new URL('../editor/public/audits/assets/morph-robot.glb',import.meta.url));
 async function setup(input=bytes,configure=()=>{}){globalThis.GPUBufferUsage={STORAGE:1,COPY_SRC:2,COPY_DST:4,INDEX:8,VERTEX:16,INDIRECT:32};const device={limits:{maxStorageBufferBindingSize:1e7,maxBufferSize:1e7,maxComputeWorkgroupsPerDimension:65535},createBuffer:({size})=>({size,destroy(){}}),queue:{writeBuffer(b,offset,data){if(offset===0)b.data=data.slice();},async onSubmittedWorkDone(){}},createBindGroup:x=>x,createComputePipelineAsync:async()=>({getBindGroupLayout:()=>({})})};const world=new World(),r={world,device,resources:new Resources(device),animation:new AnimationSystem(world),nextId:1,meshes:new Set(),materials:new Set(),batches:new Map(),casterRevision:0,occluderRevision:0,compute:{getBindGroupLayout:()=>({})},lod:{release(){},renderGroup(){}},shadows:{releaseBatch(){},resetBatch(){}},occlusion:{resetBatch(){}},releaseBatch:Renderer.prototype.releaseBatch,rebuild:Renderer.prototype.rebuild,revision:-1,createMaterial(o){const m={...o,id:this.nextId++,alphaMode:o.alphaMode.toLowerCase(),buffer:this.resources.buffer('material',64,4)};this.materials.add(m);return m;}};const s=r.skinning=new SkinningManager(r);await s.init(async()=>({}));const engine={world,renderer:r,createActant:n=>world.createActant(n)};configure(r);const source=await loadGLB(engine,input);const frame=(dt=0)=>{r.animation.update(dt);s.prune();const changed=s.resolveShared();if(changed||r.revision!==world.revision)Renderer.prototype.rebuild.call(r);s.prepare();s.render({beginComputePass(){return {setPipeline(){},setBindGroup(){},dispatchWorkgroups(){},end(){}};}});};const cleanup=()=>{frame();assert.equal(s.assets.size,0);assert.equal(s.meshes.size,0);assert.equal(s.slots.size,0);assert.equal(r.materials.size,0);assert.equal(r.resources.bytes,0);assert.equal(world.actants.size,1);};return {r,s,source,world,frame,cleanup,engine};}
 const pause=m=>{m.playAnimation(1,{playing:false,seek:.25});for(const a of m.animators)a.updateComponent('animator',{updateHz:60});};
 test('GLB instances share asset, materials, skeleton and deformation; independent transforms and final owner release',async()=>{const {r,s,source,world,frame,cleanup}=await setup();const clones=Array.from({length:100},(_,i)=>source.instantiate({name:'clone '+i,compact:true}));const asset=source.meshes[0].skinAsset,mat=source.materials[0];for(const [i,m] of [source,...clones].entries()){m.root.transform.setPosition(i,0,0);pause(m);assert.equal(m.meshes[0].skinAsset,asset);assert.equal(m.materials[0],mat);}frame();assert.equal(s.assets.size,1);assert.equal(s.slots.size,1);assert.equal(r.batches.size,1);assert.equal([...r.batches.values()][0].items.length,101);assert.deepEqual([...world.query('render')].map(c=>c.actant.transform.update()[12]),Array.from({length:101},(_,i)=>i));const buffer=source.meshes[0].vertex;source.destroy();frame();assert.equal(s.assets.size,1);assert.equal(s.slots.size,1);assert.equal(clones[0].meshes[0].vertex,buffer);const extra=clones[0].instantiate();pause(extra);frame();assert.equal(s.slots.size,1);for(const m of [...clones,extra])m.destroy();cleanup();});
@@ -27,13 +27,13 @@ test('graph tree state crossfades to clip and back with exact handoff, morphs, s
 
 test('100 graph-controlled GLB actors keep one shared pose across tree-to-tree fade with independent parameters',async()=>{const {source,r,s,frame,cleanup}=await setup();const {createAnimationGraph}=await import('../src/animation/state-machine.js'),{createBlendTree}=await import('../src/animation/blend-tree.js');const first=createBlendTree({parameter:'speed',points:[{value:0,clip:'Idle'},{value:2,clip:'Walk'}]}),second=createBlendTree({parameter:'face',points:[{value:0,clip:'Walk'},{value:2,clip:'Facial'}]}),graph=createAnimationGraph({initial:'a',parameters:{speed:1,face:1,switch:{type:'trigger'}},states:{a:{tree:first},b:{tree:second}},transitions:[{from:'a',to:'b',when:[{param:'switch'}],fade:.5}]});const models=[source,...Array.from({length:99},()=>source.instantiate({compact:true}))],ctrls=models.map(m=>{m.animators[0].updateComponent('animator',{updateHz:60});return m.createAnimationController(graph);});frame(.25);assert.equal(s.slots.size,1);for(const c of ctrls)c.trigger('switch');frame(.25);assert.equal(s.slots.size,1);assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(r.animation.stats.sharedHits,99);const blend=r.animation.getBlendSample(source.animators[0]);assert.ok(blend.fromBlend&&blend.toBlend);ctrls[0].set('face',2);frame();assert.equal(s.slots.size,2);ctrls[0].set('face',1);frame();assert.equal(s.slots.size,1);frame(.25);assert.equal(s.slots.size,1);assert.equal(r.animation.getBlendSample(source.animators[0]).fromBlend,undefined);for(const m of models)m.destroy();cleanup();});
 
-test('2D standalone and graph sample exact analytic three-clip deformation, share and split slots',async()=>{const {source,s,frame,cleanup}=await setup();const {directionalTree,expectedDirectionalRobot}=await import('../editor/audits/blend-space-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const tree=directionalTree(),clone=source.instantiate({compact:true}),node=source.morphs[0].node;const models=[source,clone];for(const m of models)m.animators[0].updateComponent('animator',{updateHz:120});const cs=models.map(m=>m.createBlendTreeController(tree,{value:{x:.25,y:.25},phase:.25}));const verify=()=>{const m=source.meshes[0],a=m.skinAsset,o=s.resolveMesh(m),v=referenceMorph(a.vertex.data,{...a.morph,vertexCount:a.vertexCount,data:a.morphBuffer.data},o.morphWeights.data);assert.deepEqual([...source.getMorphWeights(node)],[.25,.625]);assert.ok(maxVertexError(referenceSkin(v,a.influence.data,o.palette.data),expectedDirectionalRobot())<1e-5);};frame();verify();assert.equal(s.slots.size,1);cs[1].set('y',1).set('x',0);frame();assert.equal(s.slots.size,2);cs[1].set('x',.25).set('y',.25);frame();assert.equal(s.slots.size,1);const graph=createAnimationGraph({initial:'move',parameters:{x:.25,y:.25,stop:{type:'trigger'}},states:{move:{tree},stop:{clip:'Facial'}},transitions:[{from:'move',to:'stop',when:[{param:'stop'}],fade:.5}]});const c=source.createAnimationController(graph);frame(.375);verify();c.trigger('stop');frame();verify();frame(.5);assert.deepEqual([...source.getMorphWeights(node)],[.5,.5]);assert.equal(c.state,'stop');source.destroy();clone.destroy();cleanup();});
+test('2D standalone and graph sample exact analytic three-clip deformation, share and split slots',async()=>{const {source,s,frame,cleanup}=await setup();const {directionalTree,expectedDirectionalRobot}=await import('../editor/public/audits/blend-space-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const tree=directionalTree(),clone=source.instantiate({compact:true}),node=source.morphs[0].node;const models=[source,clone];for(const m of models)m.animators[0].updateComponent('animator',{updateHz:120});const cs=models.map(m=>m.createBlendTreeController(tree,{value:{x:.25,y:.25},phase:.25}));const verify=()=>{const m=source.meshes[0],a=m.skinAsset,o=s.resolveMesh(m),v=referenceMorph(a.vertex.data,{...a.morph,vertexCount:a.vertexCount,data:a.morphBuffer.data},o.morphWeights.data);assert.deepEqual([...source.getMorphWeights(node)],[.25,.625]);assert.ok(maxVertexError(referenceSkin(v,a.influence.data,o.palette.data),expectedDirectionalRobot())<1e-5);};frame();verify();assert.equal(s.slots.size,1);cs[1].set('y',1).set('x',0);frame();assert.equal(s.slots.size,2);cs[1].set('x',.25).set('y',.25);frame();assert.equal(s.slots.size,1);const graph=createAnimationGraph({initial:'move',parameters:{x:.25,y:.25,stop:{type:'trigger'}},states:{move:{tree},stop:{clip:'Facial'}},transitions:[{from:'move',to:'stop',when:[{param:'stop'}],fade:.5}]});const c=source.createAnimationController(graph);frame(.375);verify();c.trigger('stop');frame();verify();frame(.5);assert.deepEqual([...source.getMorphWeights(node)],[.5,.5]);assert.equal(c.state,'stop');source.destroy();clone.destroy();cleanup();});
 
-test('100 graph actors share one pose during six-leaf 2D tree crossfade',async()=>{const {source,r,s,frame,cleanup}=await setup();const {directionalTree}=await import('../editor/audits/blend-space-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const tree=directionalTree(),graph=createAnimationGraph({initial:'a',parameters:{x:.25,y:.25,switch:{type:'trigger'}},states:{a:{tree},b:{tree}},transitions:[{from:'a',to:'b',when:[{param:'switch'}],fade:.5}]});const models=[source,...Array.from({length:99},()=>source.instantiate({compact:true}))],cs=models.map(m=>{m.animators[0].updateComponent('animator',{updateHz:120});return m.createAnimationController(graph);});frame(.375);for(const c of cs)c.trigger('switch');frame(.25);assert.equal(s.slots.size,1);assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(r.animation.stats.sharedHits,99);const b=r.animation.getBlendSample(source.animators[0]);assert.ok(b.fromBlend.fromBlend&&b.toBlend.fromBlend);frame(.25);assert.equal(s.slots.size,1);for(const m of models)m.destroy();cleanup();});
+test('100 graph actors share one pose during six-leaf 2D tree crossfade',async()=>{const {source,r,s,frame,cleanup}=await setup();const {directionalTree}=await import('../editor/public/audits/blend-space-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const tree=directionalTree(),graph=createAnimationGraph({initial:'a',parameters:{x:.25,y:.25,switch:{type:'trigger'}},states:{a:{tree},b:{tree}},transitions:[{from:'a',to:'b',when:[{param:'switch'}],fade:.5}]});const models=[source,...Array.from({length:99},()=>source.instantiate({compact:true}))],cs=models.map(m=>{m.animators[0].updateComponent('animator',{updateHz:120});return m.createAnimationController(graph);});frame(.375);for(const c of cs)c.trigger('switch');frame(.25);assert.equal(s.slots.size,1);assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(r.animation.stats.sharedHits,99);const b=r.animation.getBlendSample(source.animators[0]);assert.ok(b.fromBlend.fromBlend&&b.toBlend.fromBlend);frame(.25);assert.equal(s.slots.size,1);for(const m of models)m.destroy();cleanup();});
 
-test('retargeted GLB clip library shares one converted clip with existing and future clones and survives source release',async()=>{const {source,r,s,frame,cleanup}=await setup(),{retargetFixture}=await import('../editor/audits/retarget-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const c=retargetFixture(),old=source.instantiate({compact:true}),entry=source.addRetargetedAnimation(c);assert.equal(old.addRetargetedAnimation(c),entry);assert.equal(old.animations.at(-1).name,'RetargetedWalk');assert.equal(source.getAnimationClip(entry.index),entry.clip);const newer=old.instantiate({compact:true}),graph=createAnimationGraph({initial:'walk',states:{walk:{clip:'RetargetedWalk',seek:.25}}});for(const m of [source,old,newer]){m.createAnimationController(graph);m.animators[0].updateComponent('animator',{updateHz:60});}frame();assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(s.slots.size,1);assert.equal(entry.report.mappedJoints,7);source.destroy();frame();assert.equal(s.slots.size,1);old.destroy();newer.destroy();cleanup();});
+test('retargeted GLB clip library shares one converted clip with existing and future clones and survives source release',async()=>{const {source,r,s,frame,cleanup}=await setup(),{retargetFixture}=await import('../editor/public/audits/retarget-audit.js'),{createAnimationGraph}=await import('../src/animation/state-machine.js');const c=retargetFixture(),old=source.instantiate({compact:true}),entry=source.addRetargetedAnimation(c);assert.equal(old.addRetargetedAnimation(c),entry);assert.equal(old.animations.at(-1).name,'RetargetedWalk');assert.equal(source.getAnimationClip(entry.index),entry.clip);const newer=old.instantiate({compact:true}),graph=createAnimationGraph({initial:'walk',states:{walk:{clip:'RetargetedWalk',seek:.25}}});for(const m of [source,old,newer]){m.createAnimationController(graph);m.animators[0].updateComponent('animator',{updateHz:60});}frame();assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(s.slots.size,1);assert.equal(entry.report.mappedJoints,7);source.destroy();frame();assert.equal(s.slots.size,1);old.destroy();newer.destroy();cleanup();});
 
-test('100 GLB actors share retargeted deformation and compact GPU palette, matching the original native animation',async()=>{const {source,r,s,frame,cleanup}=await setup(await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url))),{retargetFixture}=await import('../editor/audits/retarget-audit.js'),{expectedRobot}=await import('../editor/audits/animated-glb-audit.js');const entry=source.addRetargetedAnimation(retargetFixture()),models=[source,...Array.from({length:99},()=>source.instantiate({compact:true}))];for(const m of models){m.playAnimation(entry.index,{seek:.25,playing:false});m.animators[0].updateComponent('animator',{updateHz:120});}frame();assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(s.slots.size,1);const m=source.meshes[0],a=m.skinAsset,o=s.resolveMesh(m);assert.ok(maxVertexError(referenceSkin(a.vertex.data,a.influence.data,o.palette.data),expectedRobot(.25))<1e-5);for(const m of models)m.destroy();cleanup();});
+test('100 GLB actors share retargeted deformation and compact GPU palette, matching the original native animation',async()=>{const {source,r,s,frame,cleanup}=await setup(await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url))),{retargetFixture}=await import('../editor/public/audits/retarget-audit.js'),{expectedRobot}=await import('../editor/public/audits/animated-glb-audit.js');const entry=source.addRetargetedAnimation(retargetFixture()),models=[source,...Array.from({length:99},()=>source.instantiate({compact:true}))];for(const m of models){m.playAnimation(entry.index,{seek:.25,playing:false});m.animators[0].updateComponent('animator',{updateHz:120});}frame();assert.equal(r.animation.stats.poseEvaluations,1);assert.equal(s.slots.size,1);const m=source.meshes[0],a=m.skinAsset,o=s.resolveMesh(m);assert.ok(maxVertexError(referenceSkin(a.vertex.data,a.influence.data,o.palette.data),expectedRobot(.25))<1e-5);for(const m of models)m.destroy();cleanup();});
 
 // Actual embedded uncompressed KTX2 in a GLB, mock WebGPU allocations.
 test('textured GLB imports and clones share ownership, release on final model and roll back failed imports',async()=>{
@@ -97,15 +97,15 @@ test('GLB source identities survive full and compact clones, without changing pe
 });
 
 test('real Worker resolves two imported instances by source key with reversed target order and independent poses',async()=>{
-    const bytes=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const bytes=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const {source,cleanup}=await setup(bytes),clone=source.instantiate({compact:true});
     const {loadGLBAnimationClips}=await import('../src/assets/glb-data.js');
     const {getAnimationRigDefinition}=await import('../src/animation/pose.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
-    const {auditWorkerGLBIdentities}=await import('../editor/audits/worker-scene-audit.js');
+    const {auditWorkerGLBIdentities}=await import('../editor/public/audits/worker-scene-audit.js');
     const rig=await loadGLBAnimationClips(bytes,{strict:true}),models=[{model:source,seek:0},{model:clone,seek:.25}],{client,worker}=openTestWorker();
     try{
-        const ready=await client.request('init',{moduleURL:new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href,startPaused:true,options:{rig:getAnimationRigDefinition(rig.skeleton,rig.clips),clipIndex:1,identityModels:models.map(({model,seek})=>({rootGuid:model.root.guid,seek})).reverse()}});
+        const ready=await client.request('init',{moduleURL:new URL('../editor/public/audits/worker-scene-fixture.js',import.meta.url).href,startPaused:true,options:{rig:getAnimationRigDefinition(rig.skeleton,rig.clips),clipIndex:1,identityModels:models.map(({model,seek})=>({rootGuid:model.root.guid,seek})).reverse()}});
         Object.assign(client,{targets:ready.targets,poses:ready.poses});
         assert.equal(client.targets[0].source.rootGuid,clone.root.guid);
         const result=await auditWorkerGLBIdentities(client,models,rig);assert.equal(result.maxError,0);console.log('GLB source identity',JSON.stringify(result));
@@ -114,12 +114,12 @@ test('real Worker resolves two imported instances by source key with reversed ta
 });
 
 test('authored native GLB scene expands the same shared logical blueprint in a real Worker',async()=>{
-    const input=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const input=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const {source,r,world,cleanup}=await setup(input);
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
     const {createHeadlessGLBTemplate}=await import('../src/assets/glb-instance-nodes.js');
-    const {makeWorkerAuthoredGLBScene}=await import('../editor/audits/worker-scene-fixture.js');
-    const {auditWorkerAuthoredGLB}=await import('../editor/audits/worker-scene-audit.js');
+    const {makeWorkerAuthoredGLBScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {auditWorkerAuthoredGLB}=await import('../editor/public/audits/worker-scene-audit.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const definition=getGLBSimulationDefinition(source),scene=makeWorkerAuthoredGLBScene();
     assert.equal(definition.rigs.length,1);assert.ok(definition.nodes.every(n=>!n.mesh&&!n.render&&!n.material));
@@ -144,15 +144,15 @@ test('GLB logical blueprint explicitly rejects unsupported morph assets',async()
 
 
 test('authored Worker scene drives compact GLB presentation with exact world matrices and external poses',async()=>{
-    const input=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const input=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const {source,r,world,frame,cleanup}=await setup(input);source.root.setEnabled(false);
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerAuthoredGLBScene}=await import('../editor/audits/worker-scene-fixture.js');
-    const {auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation}=await import('../editor/audits/worker-scene-audit.js');
+    const {makeWorkerAuthoredGLBScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation}=await import('../editor/public/audits/worker-scene-audit.js');
     const {getGLBSourceIdentity}=await import('../src/assets/glb-identity.js');
-    const {expectedRobot}=await import('../editor/audits/animated-glb-audit.js');
-    const {robotIdle,robotWalk}=await import('../editor/audits/animation-rig.js');
+    const {expectedRobot}=await import('../editor/public/audits/animated-glb-audit.js');
+    const {robotIdle,robotWalk}=await import('../editor/public/audits/animation-rig.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const scene=makeWorkerAuthoredGLBScene(),assets=new Map([['robot',source]]),referenceFrames=[];
     // Include nonuniform/negative and singular transforms; no matrix inversion.
@@ -195,8 +195,8 @@ test('authored GLB morph weights and palettes cross a real worker once, drive ex
     const {source,r,world,frame,cleanup}=await setup();source.root.setEnabled(false);
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerMorphScene}=await import('../editor/audits/worker-scene-fixture.js');
-    const {auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation}=await import('../editor/audits/worker-scene-audit.js');
+    const {makeWorkerMorphScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {auditWorkerAuthoredGLB,auditWorkerAuthoredPresentation}=await import('../editor/public/audits/worker-scene-audit.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const {getGLBSourceIdentity}=await import('../src/assets/glb-identity.js');
     const scene=makeWorkerMorphScene(),reference=[],definition=getGLBSimulationDefinition(source,{morph:true});
@@ -232,8 +232,8 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
     const {source,r,world,frame,cleanup}=await setup();source.root.setEnabled(false);
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerMorphScene}=await import('../editor/audits/worker-scene-fixture.js');
-    const {auditWorkerAuthoredGLB,auditWorkerPoseInterpolation}=await import('../editor/audits/worker-scene-audit.js');
+    const {makeWorkerMorphScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {auditWorkerAuthoredGLB,auditWorkerPoseInterpolation}=await import('../editor/public/audits/worker-scene-audit.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const {getGLBSourceIdentity}=await import('../src/assets/glb-identity.js');
     const scene=makeWorkerMorphScene(),reference=[],definition=getGLBSimulationDefinition(source,{morph:true}),assets=new Map([['robot',source]]);
@@ -278,7 +278,7 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
         // never blend a rig against mismatched external matrices.
         const moving=makeWorkerMorphScene();moving.entities[moving.root].components.script={enabled:true,bindings:[{asset:'asset-00000000-0000-0000-0000-000000000102',enabled:true,attributes:{rate:2}}]};
         projection=createWorkerScenePresentation(r,moving,{assets,morph:true,interpolatePoses:true});
-        await open(projection.simulationDocument,projection.simulationOptions,new URL('../editor/audits/worker-scene-fixture.js',import.meta.url).href);
+        await open(projection.simulationDocument,projection.simulationOptions,new URL('../editor/public/audits/worker-scene-fixture.js',import.meta.url).href);
         projection.bindTargets(client.targets,client.poses,client.morphs);
         let buffer,previous,changed=0;
         for(let i=0;i<=12;i++){
@@ -305,8 +305,8 @@ test('consumer interpolates actual Worker GLB local poses and morph, preserves a
 
 test('Engine-owned animated session combines producer movement/camera with consumer joint and morph interpolation',async()=>{
     const {xactoraengine}=await import('../src/engine.js'),{clockConfiguration}=await import('../src/core/clock.js');
-    const {makeWorkerAnimatedSessionScene}=await import('../editor/audits/worker-scene-fixture.js');
-    const {auditWorkerCombinedMotion,auditWorkerSession}=await import('../editor/audits/worker-scene-audit.js');
+    const {makeWorkerAnimatedSessionScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {auditWorkerCombinedMotion,auditWorkerSession}=await import('../editor/public/audits/worker-scene-audit.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const {r,source,world,cleanup,frame}=await setup();source.root.setEnabled(false);
     const mesh={},material={},assets=new Map([['robot',source],['box',mesh],['mat',material]]);r.meshes.add(mesh);r.materials.add(material);
@@ -335,10 +335,10 @@ test('Engine-owned animated session combines producer movement/camera with consu
 // Native descendants retain source-local matrices and model ownership. Moving a
 // native child out of its root invalidates lookup, so use the identity at bind.
 test('Worker hierarchy cuts still reject reparenting native GLB owners or descendants',async()=>{
-    const input=await readFile(new URL('../editor/audits/assets/animated-robot.glb',import.meta.url));
+    const input=await readFile(new URL('../editor/public/audits/assets/animated-robot.glb',import.meta.url));
     const {source,cleanup}=await setup(input);
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
-    const {makeWorkerAuthoredGLBScene}=await import('../editor/audits/worker-scene-fixture.js');
+    const {makeWorkerAuthoredGLBScene}=await import('../editor/public/audits/worker-scene-fixture.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const definition=getGLBSimulationDefinition(source);
     try{
@@ -358,7 +358,7 @@ test('Worker hierarchy cuts still reject reparenting native GLB owners or descen
 test('scalability fixtures have exact expanded Worker rosters and real physics/pose snapshots',async()=>{
     const {source,cleanup}=await setup();
     const {getGLBSimulationDefinition}=await import('../src/assets/glb-instances.js');
-    const {makeWorkerScalabilityScene}=await import('../editor/audits/worker-scene-fixture.js');
+    const {makeWorkerScalabilityScene}=await import('../editor/public/audits/worker-scene-fixture.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const definition=getGLBSimulationDefinition(source,{morph:true});
     const layout={modelNodes:definition.nodes.length,joints:source.animators.reduce((n,a)=>n+a.getComponent('animator').skeleton.jointCount,0),morphWeights:definition.morphs.reduce((n,m)=>n+m.defaults.length,0),clips:definition.animations.length};

@@ -4,14 +4,14 @@
 
 | Capa | Entrada / código | Responsabilidad |
 |---|---|---|
-| Aplicaciones | `editor/main.js`, `tools/game-export/game.js` | Autoría, UI, archivos, exportación, elección de sistemas |
+| Aplicaciones | `editor/public/main.js`, `editor/game-export/game.js` | Autoría, UI, archivos, exportación, elección de sistemas |
 | Runtime común | `src/assets/project-game.js` | `openProjectGame`, preparación de escena y assets, apertura y cierre de sesión |
 | Motor | `src/engine.js` | Inicialización, proyección visual, servicios compartidos, ciclo de vida |
 | Sesión | `src/core/worker-scene-session.js`, `simulation-worker.js` | Comandos, snapshots, pacing de presentaciones, cierre |
 | Simulación | `src/core/simulation-worker-runtime.js`, `clock.js`, `simulation-step.js` | World lógico, Clock y sistemas de simulación |
 | Presentación | `src/core/frame-presentation.js`, `src/renderer/` | Timing validado, renderer, pipeline asíncrono |
 | Assets | `src/assets/`, `src/gpu/`, `src/streaming/` | Lecturas, compresión, transferencias, residencia, fences |
-| Autoría | `editor/authoring.js`, `editor/inspector.js`, `editor/material.js` | Documentos v2, controles guiados por esquema, comandos y guardado |
+| Autoría | `editor/public/authoring.js`, `editor/public/inspector.js`, `editor/public/material.js` | Documentos v2, controles guiados por esquema, comandos y guardado |
 
 La interfaz de editor no posee una simulación propia. Main mantiene un World de proyección visual, plantillas de assets y consultas locales; no debe convertirse en una segunda autoridad lógica. La cámara de viewport es un Actante auxiliar que se agrega sólo al documento de ejecución, y no se guarda ni exporta. Las herramientas sólo modifican valores de gesto separados y solicitan cambios al Worker. El Clock mide simulación y no debe depender de completar trabajo GPU. Cada instancia tiene una autoridad temporal; dos pestañas con instancias separadas tienen sus propios recursos.
 
@@ -31,15 +31,15 @@ La comparación de la rama 0.10 con 0.9.259 debe conservar escenas, resoluciones
 
 ## Editor panels in 0.10.3
 
-`editor/panel-tools.js` operates on detached authoring records, no simulation loop. `tools/editor-projects.js` provides authorized file metadata and management services. GLB metadata uses the existing range parser with a bounded JSON read; it does not create meshes, materials, or GPU resources. Audio audition uses the existing authenticated media endpoint and browser controls. These application features do not add a Clock, GPU pipeline or project-specific rules to the engine. The original preview implementation is deliberately not restored where it depended on a separate local scene and `startPreview()`.
+`editor/public/panel-tools.js` operates on detached authoring records, no simulation loop. `editor/editor-projects.js` provides authorized file metadata and management services. GLB metadata uses the existing range parser with a bounded JSON read; it does not create meshes, materials, or GPU resources. Audio audition uses the existing authenticated media endpoint and browser controls. These application features do not add a Clock, GPU pipeline or project-specific rules to the engine. The original preview implementation is deliberately not restored where it depended on a separate local scene and `startPreview()`.
 
 ## Distribución nativa (0.10.16)
 
-`BUILD.bat` invoca `tools/build.js` con Node y el parser/enlazador de módulos VM nativo. El grafo de dependencias estáticas se valida antes de generar los dos archivos; las importaciones nombradas del proyecto se resuelven por identidad de módulo y se inicializan bajo demanda. No hay cambios de código en `src/`. Los cinco puntos de entrada Worker se ejecutan mediante la URL del motor unificado con parámetro de entrada; los trabajos internos de recursos resuelven sus módulos dentro de la misma instancia del bundle. El servidor conserva origen, CSP y aislamiento; sólo el editor compilado recibe el hash exacto de su módulo inline. No se relajan permisos de scripts o Workers. La distribución mantiene fuentes de proyecto externas y no reemplaza el empaquetador de juegos existente. Véase README.
+`START.bat` invoca `tools/ensure-build.js`, que ejecuta `tools/build.js` cuando el bundle falta o está desactualizado con Node y el parser/enlazador de módulos VM nativo. El grafo de dependencias estáticas se valida antes de generar los dos archivos; las importaciones nombradas del proyecto se resuelven por identidad de módulo y se inicializan bajo demanda. No hay cambios de código en `src/`. Los cinco puntos de entrada Worker se ejecutan mediante la URL del motor unificado con parámetro de entrada; los trabajos internos de recursos resuelven sus módulos dentro de la misma instancia del bundle. El servidor conserva origen, CSP y aislamiento; sólo el editor compilado recibe el hash exacto de su módulo inline. No se relajan permisos de scripts o Workers. La distribución mantiene fuentes de proyecto externas y no reemplaza el empaquetador de juegos existente. Véase README.
 
 ## Entrada pública única (0.10.17)
 
-`src/index.js` reúne la API existente de `src/engine.js` y las funciones compartidas de autoría, recursos y runtime. No contiene lógica nueva ni depende del editor. `src/engine.js` conserva su contrato y evita un ciclo con `project-game.js`. El único import del motor en la aplicación del editor reside en `editor/engine-api.js`: `import * as engineAPI from '../src/index.js'`. Los demás módulos usan esa referencia inmutable. El build sustituye únicamente ese enlace por la importación del namespace de `xactora.min.js`; rechaza enlaces adicionales desde el editor hacia `src/`. Los audits históricos de bajo nivel no forman parte del editor distribuido.
+`src/index.js` reúne la API existente de `src/engine.js` y las funciones compartidas de autoría, recursos y runtime. No contiene lógica nueva ni depende del editor. `src/engine.js` conserva su contrato y evita un ciclo con `project-game.js`. El único import del motor en la aplicación del editor reside en `editor/public/engine-api.js`: `import * as engineAPI from '../../src/index.js'`. Los demás módulos usan esa referencia inmutable. El build sustituye únicamente ese enlace por la importación del namespace de `xactora.min.js`; rechaza enlaces adicionales desde el editor hacia `src/`. Los audits históricos de bajo nivel no forman parte del editor distribuido.
 
 ### Presentation contracts (0.10.24)
 

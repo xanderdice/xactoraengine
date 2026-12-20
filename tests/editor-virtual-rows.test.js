@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {virtualGeometry,MAX_SCROLL_HEIGHT} from '../editor/virtual-rows.js';
+import {virtualGeometry,MAX_SCROLL_HEIGHT} from '../editor/public/virtual-rows.js';
 
 test('virtual list renders bounded clusters and can reveal arbitrary rows in millions',()=>{
  for(const rows of [500,1_000_000,5_000_000,10_000_000])for(const stride of [32,118]){

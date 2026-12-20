@@ -48,17 +48,19 @@ export function validateGameManifest(manifest){
 
 // One runtime owner for a packaged project's resources. SceneManager remains
 // responsible for reconstruction, GUIDs, script preparation and scene lifetime.
-export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,systems:systemOptions,source=null,onError=console.error}={}){
+export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraengine.create,allowProjectScripts=false,systems:systemOptions,source=null,publication=null,onError=console.error}={}){
     const systems=simulationSystems(systemOptions);
     if(source&&(allowProjectScripts||systems.scripts))throw Error('Custom project sources require disabled project scripts');
-    const url=source?null:new URL(manifestURL,globalThis.location?.href),base=url?new URL('./',url):null;
+    const url=source?null:new URL(publication?.baseURL??manifestURL,globalThis.location?.href),base=url?new URL('./',url):null;
+    const assetPrefix=publication?'':'assets/';
     const read=(path,maxBytes,signal)=>readAssetBytes(new URL(safePath(path),base),{maxBytes,label:'Game package',signal});
-    const manifest=source?structuredClone(source.manifest):decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
+    const manifest=source?structuredClone(source.manifest):publication?structuredClone(publication.manifest):decode(await readAssetBytes(url,{maxBytes:2*1024*1024,label:'Game manifest'}));
     const {prefabIds,scripts,settings,layout,hud}=validateGameManifest(manifest);
     const prefabs=[],prefabAssets=new Set(),deferredDocuments=new Map();
     if(systems.scripts&&scripts.length&&!allowProjectScripts)throw Error('Packaged scripts require explicit trust');
     manifest.hud=hud;
-    const scriptModule=systems.scripts&&scripts.length?new URL('game-scripts.js',base):undefined;
+    const scriptModule=!publication&&systems.scripts&&scripts.length?new URL('game-scripts.js',base):undefined;
+    const scriptEntries=publication&&systems.scripts?scripts.map(id=>[id,new URL(safePath(manifest.assets[id]),base).href]):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
     const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:runtimeFieldValue(settings,'runtimePolicy'),bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
 
@@ -68,16 +70,16 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         if(source)return source.readAsset(id,Math.min(maxBytes,ASSET_LIMIT,engine.renderer.resourcePolicy.streamingSourceBudget()),signal,{streamHDR,seekableGLB,seekableSplat});
         if(!Object.hasOwn(manifest.assets,id))throw Error('Unknown packaged asset: '+id);
         const path=manifest.assets[id];
-        if(seekableSplat&&/\.(ply|xgs|sog)$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
-        if(seekableGLB&&/\.glb$/i.test(path))return {path,assetURL:new URL(safePath('assets/'+path),base)};
-        if(streamHDR&&isEnvironmentVideoAsset(path))return {path,videoURL:new URL(safePath('assets/'+path),base).href};
+        if(seekableSplat&&/\.(ply|xgs|sog)$/i.test(path))return {path,assetURL:new URL(safePath(assetPrefix+path),base)};
+        if(seekableGLB&&/\.glb$/i.test(path))return {path,assetURL:new URL(safePath(assetPrefix+path),base)};
+        if(streamHDR&&isEnvironmentVideoAsset(path))return {path,videoURL:new URL(safePath(assetPrefix+path),base).href};
         if(streamHDR&&/\.hdr$/i.test(path)){
-            const response=await fetch(new URL(safePath('assets/'+path),base),{signal});
+            const response=await fetch(new URL(safePath(assetPrefix+path),base),{signal});
             if(!response.ok||!response.body){await response.body?.cancel();throw Error('HDR HTTP '+response.status);}
             if(Number(response.headers.get('content-length'))>ASSET_LIMIT){await response.body.cancel();throw Error('HDR source exceeds file limit');}
             return {path,stream:response.body};
         }
-        return {path,bytes:await read('assets/'+path,Math.min(maxBytes,engine.renderer.resourcePolicy.streamingSourceBudget()),signal)};
+        return {path,bytes:await read(assetPrefix+path,Math.min(maxBytes,engine.renderer.resourcePolicy.streamingSourceBudget()),signal)};
     }
     async function preparePrefab(id,signal){
         const source=deferredDocuments.get(id);if(!source)throw Error('Unknown deferred runtime prefab');
@@ -164,7 +166,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                 // different scene can acquire the same persistent GUIDs.
                 if(worker){await worker.close();worker=null;}
                 signal.throwIfAborted();
-                worker=await engine.openScene(document,{systems,assets:resources.assets,moduleURL:scriptModule,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs,remoteAudio:true,prefabs,...(deferredDocuments.size?{deferredPrefabs:prefabIds,preparePrefab}:{})});
+                worker=await engine.openScene(document,{systems,assets:resources.assets,moduleURL:scriptModule,scriptEntries,remoteInput:true,interpolatePhysics:true,morph:true,interpolatePoses:hasRigs,remoteAudio:true,prefabs,...(deferredDocuments.size?{deferredPrefabs:prefabIds,preparePrefab}:{})});
                 if(!worker.camera||signal.aborted){await worker.close();worker=null;signal.throwIfAborted();throw Error('Scene requires an active camera');}
                 resources.releaseUnused(document,[prefabAssets]);return worker;
             }catch(error){
@@ -196,11 +198,12 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
             const result=[];for(const key of links)result.push(decode((await readAsset(key,2*1024*1024,signal)).bytes));return result;
         }),{textureCache:source?.textureCache??((id,slot)=>{
             const derivative=key=>'assets/.xactora-textures/'+id+'/'+slot+'-'+key+'.ktx2';
+            const derivativeURL=path=>safePath(publication?path.slice('assets/'.length):path);
             const available=path=>manifest.textureDerivatives?.includes(path);
-            return {read:async(key,signal,maxBytes)=>{const path=derivative(key);return available(path)?read(path,maxBytes,signal):null;},
+            return {read:async(key,signal,maxBytes)=>{const path=derivative(key);return available(path)?read(publication?path.slice(7):path,maxBytes,signal):null;},
                 readRange:async(key,signal,{offset,length,maxBytes,version,scratch})=>{
                     const path=derivative(key);if(!available(path))return null;
-                    const response=await fetch(new URL(safePath(path),base),{signal,headers:{Range:`bytes=${offset}-${offset+length-1}`,...(version?{'If-Range':version}:{})}});
+                    const response=await fetch(new URL(derivativeURL(path),base),{signal,headers:{Range:`bytes=${offset}-${offset+length-1}`,...(version?{'If-Range':version}:{})}});
                     const etag=response.headers.get('etag');
                     // A static host need not support range requests or strong ETags.
                     // Do not buffer the unexpected full response before the legacy fallback.

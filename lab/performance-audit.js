@@ -1,11 +1,11 @@
-import {openProjectGame} from '../src/assets/project-game.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+const {openProjectGame}=__xactoraModule('src/assets/project-game.js');
 import {proceduralSource} from './procedural-source.js';
-import {newMaterialDocument} from '../src/assets/material-document.js';
+const {newMaterialDocument}=__xactoraModule('src/assets/material-document.js');
 import {summary,timestampSummary,timestampDelta,imageMAE} from './temporal-aa-audit.js';
-import {aoWGSL} from '../src/renderer/postprocessing-shaders.js';
-import {buf,makeGroup} from '../src/gpu/bindings.js';
-import {diffuseSH,bakeCube} from '../src/renderer/environment.js';
-
+const {aoWGSL}=__xactoraModule('src/renderer/postprocessing-shaders.js');
+const {buf,makeGroup}=__xactoraModule('src/gpu/bindings.js');
+const {diffuseSH,bakeCube}=__xactoraModule('src/renderer/environment.js');
 const W=1280,H=720,WARMUP=8,SAMPLES=32;
 export const soakDurations=Object.freeze({
  development:Object.freeze({shared1000:15000,physics1000:15000}),

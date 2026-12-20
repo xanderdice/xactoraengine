@@ -1,7 +1,8 @@
+import {__xactoraModule} from '../build/xactora-engine.min.js';
 import {editorStyles} from './editor-styles.js';
-import {configureViewportLayout,geometryStatDisplay} from '../editor/visual-tools.js';
-import {openProjectGame} from '../src/assets/project-game.js';
-import {nodeDocument,insertNode} from '../editor/authoring.js';
+import {configureViewportLayout,geometryStatDisplay} from '../editor/public/visual-tools.js';
+const {openProjectGame}=__xactoraModule('src/assets/project-game.js');
+import {nodeDocument,insertNode} from '../editor/public/authoring.js';
 import {proceduralSource} from './procedural-source.js';
 
 // Exercise the actual editor stylesheet in a separate layout; never resize
@@ -51,7 +52,7 @@ export async function auditViewport(){
         source.readAsset=async(id,budget,signal)=>{
             if(id!==glbId)throw Error('Unexpected viewport audit asset');
             const path=source.manifest.assets[id];
-            const response=await fetch('/editor/audits/assets/'+path,{signal});
+            const response=await fetch('/editor/public/audits/assets/'+path,{signal});
             if(!response.ok)throw Error('GLB fixture unavailable');
             const bytes=new Uint8Array(await response.arrayBuffer());
             if(bytes.length>budget)throw Error('GLB fixture exceeds import budget');

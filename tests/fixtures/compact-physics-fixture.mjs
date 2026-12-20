@@ -1,7 +1,7 @@
 // Developer-only prototype. The actual World/Physics/Worker remain unchanged.
 // Pack authoritative position arrays before the first tick; no position mirror.
 // This backing must not be exposed in a game build or recycled across actors.
-import {configureSimulation as configureAdaptive} from '../../editor/audits/physics-islands-audit.js';
+import {configureSimulation as configureAdaptive} from '../../editor/public/audits/physics-islands-audit.js';
 export function packPositions(actors){
     if(new Set(actors).size!==actors.length||actors.some(a=>a.destroyed||!(a.transform.position instanceof Float32Array)||a.transform.position.length!==3))throw Error('Unsupported prototype position');
     const positions=new Float32Array(actors.length*3);

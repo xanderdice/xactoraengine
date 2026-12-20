@@ -1,4 +1,5 @@
-import {sceneSettings} from '../src/core/scene-settings.js';
+import {__xactoraModule} from '../build/xactora-engine.min.js';
+const {sceneSettings}=__xactoraModule('src/core/scene-settings.js');
 // Stable authored IDs within this recipe; runtime sessions own their own lifetime.
 export function proceduralSource(){
     const root='scene-root',node=(resource_id,name,parent,components={},position=[0,0,0],scale=[1,1,1])=>({resource_id,name,parent,children:[],enabled:true,position,rotation:[0,0,0],scale,components});

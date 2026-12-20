@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {volumeEffectSettings,volumePresetNames} from '../src/renderer/volume-settings.js';
 import {migrateEffectComponents,validateSceneComponent,createWorkerScenePresentation} from '../src/core/scene.js';
-import {componentDefaults,availableComponents,componentFields} from '../editor/inspector.js';
-import {effectsPreviewDocument} from '../editor/effects-editor.js';
-import {planSceneEdit} from '../editor/scene-edits.js';
+import {componentDefaults,availableComponents,componentFields} from '../editor/public/inspector.js';
+import {effectsPreviewDocument} from '../editor/public/effects-editor.js';
+import {planSceneEdit} from '../editor/public/scene-edits.js';
 import {World} from '../src/core/world.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 

@@ -8,7 +8,7 @@ import {preparePresentation,submitPresentation,updateUnscaledSystems,needsPresen
 // Gameplay execution of a compatible scene. The Worker is the only simulation
 // owner; rAF schedules input/presentation, never advances a simulation Clock.
 export class WorkerSceneSession {
-    static async open(engine,scene,{assets,moduleURL,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,systems:systemOptions,runtimePolicy=engine.simulationConfig.runtimePolicy}={}){
+    static async open(engine,scene,{assets,moduleURL,scriptEntries,remoteInput=false,interpolatePhysics=false,morph=false,interpolatePoses=false,remoteAudio=false,prefabs=[],deferredPrefabs=[],preparePrefab=null,systems:systemOptions,runtimePolicy=engine.simulationConfig.runtimePolicy}={}){
         const systems=simulationSystems(systemOptions);
         let projection,client,session,physicsAdmission;
         const settings=sceneSettings(scene.settings);if(engine.renderer?.environment)validateSceneSettingsAssets(settings,assets);
@@ -18,7 +18,7 @@ export class WorkerSceneSession {
             const clock=engine.simulationConfig,renderer=engine.renderer;
             if(renderer.world.components.get('particleSystem')?.size||renderer.world.components.get('volumeEffect')?.size)await renderer.particles.init();
             physicsAdmission=systems.physics?renderer.resourcePolicy?.openPhysicsAdmission?.(globalThis.navigator?.hardwareConcurrency,(renderer.assetJobs?.active??0)+(renderer.lodJobs?.active??0)):undefined;
-            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,floatingOrigin:engine.floatingOriginOverride,projectChunkSize:renderer.projectChunkSize,systems,animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
+            client=await SimulationWorker.openScene(projection.simulationDocument,{moduleURL,startPaused:true,clock:{fixedHz:clock.fixedHz,scriptHz:engine.scriptHz,maxSteps:clock.maxSteps,maxDebt:clock.maxDebt,timeScale:clock.timeScale,runtimePolicy},simulation:{...projection.simulationOptions,floatingOrigin:engine.floatingOriginOverride,projectChunkSize:renderer.projectChunkSize,systems,...(scriptEntries?{scriptEntries}:{}),animationPreset:renderer.resourcePolicy?.plan?.animationPreset,...(physicsAdmission?{parallelContactAdmission:physicsAdmission}:{})}});
             if(engine.disposed||engine.deviceLoss||engine._workerSceneOpening?.cancelled)throw Error('Worker scene opening cancelled');
             session=new WorkerSceneSession(engine,client,projection,preparePrefab,deferredPrefabs);session.physicsAdmission=physicsAdmission;session.runtimePolicy=runtimePolicy;session.systems=systems;session.settingsAssets=assets;
             engine.renderer?.occlusion?.setScene?.(scene.root);

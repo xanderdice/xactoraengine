@@ -20,7 +20,7 @@ webgpu javascript game-engine 3d-engine wgsl game-development browser-games 3d-g
 
 **Website** — Usá la dirección pública de la demo o de la documentación cuando esté disponible. Las direcciones 127.0.0.1 del README sirven únicamente para quien ya arrancó el servidor en su computadora.
 
-**README** — Guardá una copia del anterior en Git y colocá el nuevo README.md en la raíz, junto a package.json. Conservá el logo en `editor/xactoraengine.webp`. Verificá los enlaces desde GitHub. Si tenés una captura real del editor en el repositorio, insertala debajo del primer párrafo con esta línea, ajustando la ruta al archivo real.
+**README** — Guardá una copia del anterior en Git y colocá el nuevo README.md en la raíz, junto a package.json. Conservá el logo en `editor/public/xactoraengine.webp`. Verificá los enlaces desde GitHub. Si tenés una captura real del editor en el repositorio, insertala debajo del primer párrafo con esta línea, ajustando la ruta al archivo real.
 
 ```md
 ![Xactora WebGPU editor showing a GLB scene, hierarchy and triangle counters](screenshots/screenshot01.webp)
