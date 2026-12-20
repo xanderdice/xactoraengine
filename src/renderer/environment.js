@@ -93,7 +93,12 @@ function hdrRow(b,pos,width,row){
     const read=()=>{if(pos>=b.length)throw Error('Truncated HDR pixels');return b[pos++];};
     if(width>=8&&width<=32767&&b[pos]===2&&b[pos+1]===2&&!(b[pos+2]&128)){
         pos+=2;if((read()*256+read())!==width)throw Error('Invalid HDR scanline width');
-        for(let c=0;c<4;c++)for(let x=0;x<width;){const code=read(),run=code>128,n=run?code-128:code;if(!n||x+n>width)throw Error('Invalid HDR run');const val=run?read():0;for(let j=0;j<n;j++)row[(x++)*4+c]=run?val:read();}
+        for(let c=0;c<4;c++)for(let x=0;x<width;){
+            const code=read(),run=code>128,n=run?code-128:code;
+            if(!n||x+n>width)throw Error('Invalid HDR run');
+            const val=run?read():0;
+            for(let j=0;j<n;j++)row[(x++)*4+c]=run?val:read();
+        }
     }else{for(let i=0;i<row.length;i++)row[i]=read();}
     return pos;
 }
@@ -108,17 +113,42 @@ export function decodeHDR(array,maxDecodedBytes=Infinity){
 }
 function basis([x,y,z]){return [.2820947918,.4886025119*y,.4886025119*z,.4886025119*x,1.092548431*x*y,1.092548431*y*z,.3153915653*(3*z*z-1),1.092548431*x*z,.5462742153*(x*x-y*y)];}
 // Cosine-convolved SH, normalized by pi for Lambertian outgoing radiance.
-export function diffuseSH(sample,count=2048){const out=new Float32Array(36);for(let i=0;i<count;i++){const y=1-2*(i+.5)/count,phi=i*2.399963229728653,r=Math.sqrt(1-y*y),d=[r*Math.cos(phi),y,r*Math.sin(phi)],c=sample(d),b=basis(d);for(let j=0;j<9;j++){const k=b[j]*(4*PI/count)*(j===0?1:j<4?2/3:1/4);for(let a=0;a<3;a++)out[j*4+a]+=c[a]*k;}}return out;}
+export function diffuseSH(sample,count=2048){
+    const out=new Float32Array(36);
+    for(let i=0;i<count;i++){
+        const y=1-2*(i+.5)/count,phi=i*2.399963229728653,r=Math.sqrt(1-y*y),d=[r*Math.cos(phi),y,r*Math.sin(phi)],c=sample(d),b=basis(d);
+        for(let j=0;j<9;j++){
+            const k=b[j]*(4*PI/count)*(j===0?1:j<4?2/3:1/4);
+            for(let a=0;a<3;a++)out[j*4+a]+=c[a]*k;
+        }
+    }
+    return out;
+}
 function radical(i){let v=0,f=.5;while(i){v+=(i&1)*f;f*=.5;i>>>=1;}return v;}
 // GGX sample directions are invariant for each roughness level. Compute them once.
-function prefilterKernel(rough,count){if(!rough)return null;const kernel=[],a=rough**4;for(let i=0;i<count;i++){const p=TAU*(i+.5)/count,q=radical(i),z=Math.sqrt((1-q)/(1+(a-1)*q)),r=Math.sqrt(Math.max(0,1-z*z)),w=2*z*z-1;if(w>0)kernel.push([2*z*r*Math.cos(p),2*z*r*Math.sin(p),w]);}return kernel;}
+function prefilterKernel(rough,count){
+    if(!rough)return null;
+    const kernel=[],a=rough**4;
+    for(let i=0;i<count;i++){
+        const p=TAU*(i+.5)/count,q=radical(i),z=Math.sqrt((1-q)/(1+(a-1)*q)),r=Math.sqrt(Math.max(0,1-z*z)),w=2*z*z-1;
+        if(w>0)kernel.push([2*z*r*Math.cos(p),2*z*r*Math.sin(p),w]);
+    }
+    return kernel;
+}
 function prefilter(sample,n,kernel){if(!kernel)return sample(n);const t=Math.abs(n[1])<.99?unit(n[2],0,-n[0]):unit(0,-n[2],n[1]);const b=[n[1]*t[2]-n[2]*t[1],n[2]*t[0]-n[0]*t[2],n[0]*t[1]-n[1]*t[0]],sum=[0,0,0],dir=[0,0,0];let weight=0;
  for(const [x,y,z] of kernel){for(let j=0;j<3;j++)dir[j]=n[j]*z+t[j]*x+b[j]*y;const c=sample(dir);for(let j=0;j<3;j++)sum[j]+=c[j]*z;weight+=z;}
  return weight?sum.map(v=>v/weight):sample(n);
 }
 export const IBL_SIZES=Object.freeze([32,64,128]);
 const cubeSizes=[1,2,4,8,16,...IBL_SIZES];
-export function iblSize(preset,policy,manual=IBL_SIZES[1]){const resolved=resolveQualityPreset(preset,policy);if(resolved==='manual'){if(!IBL_SIZES.includes(manual))throw Error('Invalid IBL size');return manual;}return IBL_SIZES[['performance','balanced','realistic'].indexOf(resolved)];}
+export function iblSize(preset,policy,manual=IBL_SIZES[1]){
+    const resolved=resolveQualityPreset(preset,policy);
+    if(resolved==='manual'){
+        if(!IBL_SIZES.includes(manual))throw Error('Invalid IBL size');
+        return manual;
+    }
+    return IBL_SIZES[['performance','balanced','realistic'].indexOf(resolved)];
+}
 // A remapped profile reads the same quantized texels of the maximum cube.
 // Evaluate only those source texels when the other profiles are not requested.
 const fromHalf=v=>{const e=(v>>10)&31;return e?2**(e-15)*(1+(v&1023)/1024):(v&1023)*2**-24;};
@@ -153,7 +183,16 @@ export function selectIBLCube(cube,size){
  if(!cubeSizes.includes(size)||size>cube[0].size)throw Error('Invalid IBL derivative size');
  const levels=Math.log2(size)+1;
  return Array.from({length:levels},(_,mip)=>{const s=size>>mip,{lo,hi,t}=remapMip(cube[0].size,size,mip);
-  const a=cube[lo],b=cube[hi],faces=Array.from({length:6},(_,face)=>{const out=new Uint16Array(s*s*4);for(let y=0;y<s;y++)for(let x=0;x<s;x++){const i=(y*s+x)*4,ai=(remapTexel(y,a.size,s)*a.size+remapTexel(x,a.size,s))*4,bi=(remapTexel(y,b.size,s)*b.size+remapTexel(x,b.size,s))*4;for(let c=0;c<3;c++)out[i+c]=blendHalf(a.faces[face][ai+c],b.faces[face][bi+c],t);out[i+3]=0x3c00;}return out;});return {size:s,faces};});
+  const a=cube[lo],b=cube[hi],faces=Array.from({length:6},(_,face)=>{
+      const out=new Uint16Array(s*s*4);
+      for(let y=0;y<s;y++)for(let x=0;x<s;x++){
+          const i=(y*s+x)*4,ai=(remapTexel(y,a.size,s)*a.size+remapTexel(x,a.size,s))*4,bi=(remapTexel(y,b.size,s)*b.size+remapTexel(x,b.size,s))*4;
+          for(let c=0;c<3;c++)out[i+c]=blendHalf(a.faces[face][ai+c],b.faces[face][bi+c],t);
+          out[i+3]=0x3c00;
+      }
+      return out;
+  });
+  return {size:s,faces};});
 }
 // Store compressed profile derivatives, not the recoverable FP16 source cube.
 // Each profile uses the same roughness remapping as the uncompressed path.
@@ -197,7 +236,10 @@ export function prepareLocalProbes(probes){
   if(!p||!vec(p.center)||!vec(p.halfExtent)||!Array.from(p.halfExtent).every(x=>Math.fround(x)>0)||!Number.isFinite(p.blendDistance)||Math.fround(p.blendDistance)<=0||p.blendDistance>Math.min(...p.halfExtent)||(!p.sh&&!p.reflection))throw Error('Invalid local probe volume');
   if(p.sh&&(!(p.sh instanceof Float32Array)||p.sh.length!==36||!p.sh.every(Number.isFinite)))throw Error('Invalid probe SH');
   const reflection=p.reflection;
-  if(reflection){const size=reflection[0]?.size;if(!cubeSizes.includes(size)||reflection.length!==Math.log2(size)+1||!reflection.every((l,i)=>l.size===size>>i&&l.faces?.length===6&&l.faces.every(f=>f instanceof Uint16Array&&f.length===l.size*l.size*4&&f.every(v=>v<=0x7bff))))throw Error('Invalid prepared reflection cube');}
+  if(reflection){
+      const size=reflection[0]?.size;
+      if(!cubeSizes.includes(size)||reflection.length!==Math.log2(size)+1||!reflection.every((l,i)=>l.size===size>>i&&l.faces?.length===6&&l.faces.every(f=>f instanceof Uint16Array&&f.length===l.size*l.size*4&&f.every(v=>v<=0x7bff))))throw Error('Invalid prepared reflection cube');
+  }
   return {center:Array.from(p.center),halfExtent:Array.from(p.halfExtent),blendDistance:p.blendDistance,sh:p.sh?.slice()??null,reflection:reflection?.map(l=>({size:l.size,faces:l.faces.map(f=>f.slice())}))??null};
  });
 }
@@ -283,7 +325,12 @@ export class WeatherController {
   if(!Number.isFinite(time))throw Error('Invalid weather time');this.time=time;
   const t=this.duration===0?1:Math.max(0,Math.min(1,(time-this.start)/this.duration));
   if(t!==this.progress||this.frame===null||t===0||t===1&&this.current!==this.target){
-   if(t===1)this.current=this.target;else if(t===0)this.current=this.from;else{const k=t*t*(3-2*t),o={};for(const p of Object.keys(WEATHER_LIMITS))o[p]=this.from[p]+(this.target[p]-this.from[p])*k;o.fogColor=Object.freeze(this.from.fogColor.map((v,i)=>v+(this.target.fogColor[i]-v)*k));this.current=Object.freeze(o);}
+   if(t===1)this.current=this.target;else if(t===0)this.current=this.from;else{
+       const k=t*t*(3-2*t),o={};
+       for(const p of Object.keys(WEATHER_LIMITS))o[p]=this.from[p]+(this.target[p]-this.from[p])*k;
+       o.fogColor=Object.freeze(this.from.fogColor.map((v,i)=>v+(this.target.fogColor[i]-v)*k));
+       this.current=Object.freeze(o);
+   }
   }
   this.progress=t;this.frame=this.current;return this.frame;
  }
@@ -309,7 +356,16 @@ export async function prepareEnvironmentHDRStream(stream,size=32,{maxSourceBytes
         scratch.copyWithin(0,start,end);end-=start;start=0;
         while(end<n){
             check();
-            if(chunk===null){const part=await reader.read();check();if(part.done){done=true;break;}chunk=part.value;offset=0;total+=chunk.byteLength;if(total>maxSourceBytes)throw Error('HDR source exceeds file limit');work?.adjustInputBytes(chunk.byteLength);}
+            if(chunk===null){
+                const part=await reader.read();
+                check();
+                if(part.done){done=true;break;}
+                chunk=part.value;
+                offset=0;
+                total+=chunk.byteLength;
+                if(total>maxSourceBytes)throw Error('HDR source exceeds file limit');
+                work?.adjustInputBytes(chunk.byteLength);
+            }
             const count=Math.min(chunk.byteLength-offset,scratch.length-end);scratch.set(chunk.subarray(offset,offset+count),end);end+=count;offset+=count;
             if(offset===chunk.byteLength){work?.adjustInputBytes(-chunk.byteLength);chunk=null;}
         }
@@ -331,7 +387,9 @@ export async function prepareEnvironmentHDRStream(stream,size=32,{maxSourceBytes
                 if(bc){encoder=createBC6HEncoder(half);work?.reserveDecoded(encoder.scratchBytes+bc6hBytes(width,4));compressed=new Uint8Array(bc6hBytes(width,4));background.format='bc6h-rgb-ufloat';}
                 work?.reserveDecoded(width*4*bandRows);
                 band=new Uint8Array(width*4*bandRows);
-                await checkedGPU(gpu,'HDR background GPU',()=>{sky=resources.texture('environment HDR background',{size:[width,height,1],format:bc?'bc6h-rgb-ufloat':'rgba8uint',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},bytes);});
+                await checkedGPU(gpu,'HDR background GPU',()=>{
+                    sky=resources.texture('environment HDR background',{size:[width,height,1],format:bc?'bc6h-rgb-ufloat':'rgba8uint',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},bytes);
+                });
                 check();
             }
         }
@@ -367,7 +425,10 @@ export async function prepareEnvironmentHDRStream(stream,size=32,{maxSourceBytes
                     }
                     // Bound the number of native upload copies in flight as well as JS scratch.
                     await gpu.queue.onSubmittedWorkDone?.();
-                }else await checkedGPU(gpu,'HDR background GPU',()=>{const upload=()=>gpu.queue.writeTexture({texture:sky,origin:[0,y-count+1,0]},band.subarray(0,count*width*4),{bytesPerRow:width*4},[width,count,1]);if(work)work.run('HDR background upload',upload);else upload();});
+                }else await checkedGPU(gpu,'HDR background GPU',()=>{
+                    const upload=()=>gpu.queue.writeTexture({texture:sky,origin:[0,y-count+1,0]},band.subarray(0,count*width*4),{bytesPerRow:width*4},[width,count,1]);
+                    if(work)work.run('HDR background upload',upload);else upload();
+                });
                 check();
             }
         }
@@ -407,7 +468,12 @@ export function cubeSampler(size,faces){
     if(!Number.isInteger(size)||size<2||faces?.length!==6||!faces.every(p=>p instanceof Float32Array&&p.length===size*size*3))throw Error('Invalid linear cube faces');
     // At edges, fetch the adjacent face rather than clamping all taps to one face.
     const tap=(face,x,y)=>{
-        if(x<0||y<0||x>=size||y>=size){const [f,u,v]=cubeUV(cubeDirection(face,2*(x+.5)/size-1,2*(y+.5)/size-1));face=f;x=Math.min(size-1,Math.max(0,Math.floor((u+1)*size/2)));y=Math.min(size-1,Math.max(0,Math.floor((v+1)*size/2)));}
+        if(x<0||y<0||x>=size||y>=size){
+            const [f,u,v]=cubeUV(cubeDirection(face,2*(x+.5)/size-1,2*(y+.5)/size-1));
+            face=f;
+            x=Math.min(size-1,Math.max(0,Math.floor((u+1)*size/2)));
+            y=Math.min(size-1,Math.max(0,Math.floor((v+1)*size/2)));
+        }
         return [faces[face],(y*size+x)*3];
     };
     return direction=>{const [face,u,v]=cubeUV(direction),x=(u+1)*size/2-.5,y=(v+1)*size/2-.5,ix=Math.floor(x),iy=Math.floor(y),fx=x-ix,fy=y-iy;
@@ -436,11 +502,24 @@ export async function prepareEnvironmentImages(read,size=32,{projection='panoram
     const checkpoint=async()=>{const pending=work.checkpoint();if(pending)await pending;check();};
     try{
         for(let face=0;face<names.length;face++){
-            check();let input=await read(names[face],signal);check();let bytes=await readAssetBytes(input,{maxBytes:Math.min(ASSET_LIMIT,policy?.streamingSourceBudget()??ASSET_LIMIT),label:'Environment',signal,work});input=null;if(!(bytes instanceof Uint8Array))bytes=new Uint8Array(bytes);
+            check();
+            let input=await read(names[face],signal);
+            check();
+            let bytes=await readAssetBytes(input,{maxBytes:Math.min(ASSET_LIMIT,policy?.streamingSourceBudget()??ASSET_LIMIT),label:'Environment',signal,work});
+            input=null;
+            if(!(bytes instanceof Uint8Array))bytes=new Uint8Array(bytes);
             let raster=null,header=null,nativeBytes=0;
             try{
                 const mime=environmentImageType(bytes),hdr=mime==='hdr';
-                if(hdr)header=hdrHeader(bytes);else{const dimensions=rasterDimensions(bytes,mime),maxBytes=policy?.decodedImportBudget()??128*1048576;const decodedBytes=dimensions.width*dimensions.height*4;if(decodedBytes>maxBytes)throw Error('Environment decoded image budget exceeded');work.reserveDecoded(decodedBytes);nativeBytes=decodedBytes;raster=await openRaster(bytes,mime,{maxBytes,colorSpaceConversion:'default'});if(raster.width!==dimensions.width||raster.height!==dimensions.height)throw Error('Environment image orientation or dimensions changed during decode');}
+                if(hdr)header=hdrHeader(bytes);else{
+                    const dimensions=rasterDimensions(bytes,mime),maxBytes=policy?.decodedImportBudget()??128*1048576;
+                    const decodedBytes=dimensions.width*dimensions.height*4;
+                    if(decodedBytes>maxBytes)throw Error('Environment decoded image budget exceeded');
+                    work.reserveDecoded(decodedBytes);
+                    nativeBytes=decodedBytes;
+                    raster=await openRaster(bytes,mime,{maxBytes,colorSpaceConversion:'default'});
+                    if(raster.width!==dimensions.width||raster.height!==dimensions.height)throw Error('Environment image orientation or dimensions changed during decode');
+                }
                 check();const {width,height}=header??raster;
                 if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<2||height<2||width>32768||height>32768||width*height>134217728||cube&&width!==height||!cube&&!hdr&&width!==height*2)throw Error('Environment requires square cube faces or a 2:1 LDR panorama');
                 if(face===0){
@@ -448,9 +527,12 @@ export async function prepareEnvironmentImages(read,size=32,{projection='panoram
                     const compressed=!!gpu&&supportsBC6H(gpu,width,height),format=compressed?'bc6h-rgb-ufloat':hdr?'rgba16float':'rgba8unorm-srgb',skyBytes=names.length*(compressed?bc6hBytes(width,height):width*height*(hdr?8:4));
                     const reason=!includeSky||!gpu||!resources?'not-required':width>gpu.limits.maxTextureDimension2D||height>gpu.limits.maxTextureDimension2D?'device-limit':resources.bytes+skyBytes+(policy?.pendingLODBytes??0)>(policy?.plan.trackedTarget??Infinity)?'tracked-budget':null;
                     background={width,height,projection,range:hdr?'HDR':'LDR',format,bytes:reason?0:skyBytes,status:reason??'native'};
-                    if(!reason)await checkedGPU(gpu,'Environment background allocation',()=>{sky=resources.texture('environment image background',{size:[width,height,names.length],format,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},skyBytes);});
+                    if(!reason)await checkedGPU(gpu,'Environment background allocation',()=>{
+                        sky=resources.texture('environment image background',{size:[width,height,names.length],format,usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},skyBytes);
+                    });
                 }else if(width!==background.width||height!==background.height||hdr!==expectedHDR)throw Error('Cube faces must have equal square dimensions and all be HDR or all LDR');
-                check();const compressed=sky&&background.format==='bc6h-rgb-ufloat',halfUpload=sky&&(compressed||hdr),rowsPerBand=compressed?Math.min(height,Math.max(4,Math.floor(262144/(width*16))*4)):Math.max(1,Math.min(height,16,Math.floor(262144/(width*4))));
+                check();
+                const compressed=sky&&background.format==='bc6h-rgb-ufloat',halfUpload=sky&&(compressed||hdr),rowsPerBand=compressed?Math.min(height,Math.max(4,Math.floor(262144/(width*16))*4)):Math.max(1,Math.min(height,16,Math.floor(262144/(width*4))));
                 const bins=gridWidth*gridHeight,gridBytes=includeIBL?bins*12:0,accBytes=includeIBL?bins*28:0,bandBytes=width*rowsPerBand*4,halfBytes=halfUpload?bandBytes*2:0;
                 const encoder=compressed?createBC6HEncoder():null,blocks=compressed?new Uint8Array(bc6hBytes(width,rowsPerBand)):null;
                 const scratchBytes=bandBytes+halfBytes+(blocks?.byteLength??0)+(encoder?.scratchBytes??0);
@@ -475,7 +557,16 @@ export async function prepareEnvironmentImages(read,size=32,{projection='panoram
                     });await checkpoint();}
                     if(sky){
                         let upload=fp?fp.subarray(0,width*rows*4):data,bytesPerRow=width*(fp?8:4);
-                        if(encoder){const stride=width*4;for(let by=0;by<rows/4;by++)for(let first=0;first<width/4;first+=128){const count=Math.min(128,width/4-first),offset=by*stride+first*16;work.run('Environment BC6H blocks',()=>encoder.encode(fp,width,rows,blocks.subarray(offset,offset+count*16),false,by,1,first,count));await checkpoint();}upload=blocks.subarray(0,stride*rows/4);bytesPerRow=stride;}
+                        if(encoder){
+                            const stride=width*4;
+                            for(let by=0;by<rows/4;by++)for(let first=0;first<width/4;first+=128){
+                                const count=Math.min(128,width/4-first),offset=by*stride+first*16;
+                                work.run('Environment BC6H blocks',()=>encoder.encode(fp,width,rows,blocks.subarray(offset,offset+count*16),false,by,1,first,count));
+                                await checkpoint();
+                            }
+                            upload=blocks.subarray(0,stride*rows/4);
+                            bytesPerRow=stride;
+                        }
                         await checkedGPU(gpu,'Environment background upload',()=>gpu.queue.writeTexture({texture:sky,origin:[0,y,face]},upload,{bytesPerRow},[width,rows,1]));
                         await gpu.queue.onSubmittedWorkDone?.();check();
                     }
@@ -489,7 +580,10 @@ export async function prepareEnvironmentImages(read,size=32,{projection='panoram
             let sample=cube?cubeSampler(gridWidth,grids):equirectSampler(gridWidth,gridHeight,grids[0]);
             result.dominant=null;
             if(expectedHDR&&peak>=Math.max(2,8*sum/(background.width*background.height*names.length))){
-                if(cube){const direction=cubeDirection(bestFace,2*(best%background.width+.5)/background.width-1,2*(Math.floor(best/background.width)+.5)/background.height-1),max=Math.max(...bestColor,1e-6);result.dominant={direction,color:bestColor.map(v=>v/max),strength:Math.min(4,Math.log2(1+peak)*.2)};}
+                if(cube){
+                    const direction=cubeDirection(bestFace,2*(best%background.width+.5)/background.width-1,2*(Math.floor(best/background.width)+.5)/background.height-1),max=Math.max(...bestColor,1e-6);
+                    result.dominant={direction,color:bestColor.map(v=>v/max),strength:Math.min(4,Math.log2(1+peak)*.2)};
+                }
                 else result.dominant=dominantHDRFeature(background.width,background.height,sum,peak,best,()=>bestColor);
             }
             work.reserveDecoded(profileSize**2*64);
@@ -516,8 +610,39 @@ function sameEnvironmentSource(a,b){
         (a.sourceAssets===undefined?b.sourceAssets===undefined:a.sourceAssets.length===b.sourceAssets?.length&&a.sourceAssets.every((id,i)=>id===b.sourceAssets[i]));
 }
 export class EnvironmentManager {
-    constructor(renderer){this.wind=new WindField(renderer.world);this.weather=new WeatherController(()=>renderer.lastGameTime??0);this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;this.enabled=false;this.intensity=1;this.background=true;this.backgroundOnly=false;this.backgroundIntensity=null;this.ambient={color:lightingFields.color.value.slice(),intensity:lightingFields.intensity.value};this.proceduralSource=proceduralSky;this.preparedHDR=null;this.probes=[];this.probeLayers=[];this.data=new Float32Array(ENV_WORDS);this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});this.source=proceduralSky;this.skyFallback=this.resources.texture('environment HDR fallback',{size:[1,1,1],format:'rgba8uint',usage:GPUTextureUsage.TEXTURE_BINDING},4).createView();this.skySampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'repeat'});this.skyFloatFallback=this.resources.texture('environment compressed HDR fallback',{size:[1,1,1],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING},8).createView();this.size=32;this.revision=0;this.allocate(()=>[0,0,0],1);this.dirty=true;}
-    setHDR(width,height,pixels,{size=32}={}){const sample=equirectSampler(width,height,pixels),dominant=dominantHDRSource(width,height,pixels);sample.hdrSourceBytes=pixels.buffer.byteLength;this.replaceEnvironmentSource(sample,dominant,size);}
+    constructor(renderer){
+        this.wind=new WindField(renderer.world);
+        this.weather=new WeatherController(()=>renderer.lastGameTime??0);
+        this.r=renderer;
+        this.device=renderer.device;
+        this.resources=renderer.resources;
+        this.enabled=false;
+        this.intensity=1;
+        this.background=true;
+        this.backgroundOnly=false;
+        this.backgroundIntensity=null;
+        this.ambient={color:lightingFields.color.value.slice(),intensity:lightingFields.intensity.value};
+        this.proceduralSource=proceduralSky;
+        this.preparedHDR=null;
+        this.probes=[];
+        this.probeLayers=[];
+        this.data=new Float32Array(ENV_WORDS);
+        this.uniform=this.resources.buffer('environment SH',this.data.byteLength,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST);
+        this.sampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',mipmapFilter:'linear'});
+        this.source=proceduralSky;
+        this.skyFallback=this.resources.texture('environment HDR fallback',{size:[1,1,1],format:'rgba8uint',usage:GPUTextureUsage.TEXTURE_BINDING},4).createView();
+        this.skySampler=this.device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'repeat'});
+        this.skyFloatFallback=this.resources.texture('environment compressed HDR fallback',{size:[1,1,1],format:'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING},8).createView();
+        this.size=32;
+        this.revision=0;
+        this.allocate(()=>[0,0,0],1);
+        this.dirty=true;
+    }
+    setHDR(width,height,pixels,{size=32}={}){
+        const sample=equirectSampler(width,height,pixels),dominant=dominantHDRSource(width,height,pixels);
+        sample.hdrSourceBytes=pixels.buffer.byteLength;
+        this.replaceEnvironmentSource(sample,dominant,size);
+    }
     // One ownership transition for synchronous pixels, prepared URL/project HDR
     // and procedural reset. Pixels without a recoverable origin remain borrowed.
     replaceEnvironmentSource(source,dominant,size,prepared=null,preserveSky=false){
@@ -546,7 +671,14 @@ export class EnvironmentManager {
         this.backgroundRequest?.abort();this.hdrRequest?.abort();const request=new AbortController();this.hdrRequest=request;
         const abort=()=>request.abort(options.signal.reason);options.signal?.addEventListener('abort',abort,{once:true});if(options.signal?.aborted)abort();
         let prepared;
-        try{prepared=await this.prepareVideo(source,{...options,signal:request.signal});request.signal.throwIfAborted();if(this.r.disposed||this.hdrRequest!==request)throw Error('Video request superseded');this.hdrRequest=null;this.usePreparedHDR(prepared);this.setVideoFrameRate(rate);}
+        try{
+            prepared=await this.prepareVideo(source,{...options,signal:request.signal});
+            request.signal.throwIfAborted();
+            if(this.r.disposed||this.hdrRequest!==request)throw Error('Video request superseded');
+            this.hdrRequest=null;
+            this.usePreparedHDR(prepared);
+            this.setVideoFrameRate(rate);
+        }
         catch(error){prepared?.producer?.close();throw error;}
         finally{options.signal?.removeEventListener('abort',abort);if(this.hdrRequest===request)this.hdrRequest=null;}
     }
@@ -578,7 +710,14 @@ export class EnvironmentManager {
         void this.prepareVideo(prepared.videoSource,{...prepared.videoOptions,dynamic:false,signal:request.signal}).then(next=>{
             if(request.signal.aborted||this.preparedHDR!==prepared&&this.skyPrepared!==prepared||this.r.disposed){next.producer.close();return;}
             Object.assign(next.producer.options,prepared.videoOptions);next.producer.media.video.loop=prepared.videoOptions.loop;prepared.producer=next.producer;
-        }).catch(error=>{if(!request.signal.aborted){prepared.videoError=String(error.message??error);console.error('Video environment reload failed',error);}}).finally(()=>{if(prepared.videoRequest===request)prepared.videoRequest=null;});
+        }).catch(error=>{
+            if(!request.signal.aborted){
+                prepared.videoError=String(error.message??error);
+                console.error('Video environment reload failed',error);
+            }
+        }).finally(()=>{
+            if(prepared.videoRequest===request)prepared.videoRequest=null;
+        });
     }
     get skyPrepared(){return this.backgroundPrepared===undefined?this.preparedHDR:this.backgroundPrepared;}
     get skyVideo(){return this.skyPrepared?.producer??null;}
@@ -643,7 +782,10 @@ export class EnvironmentManager {
     // URL/Blob panorama or six named URL/Blob faces. Reopening is lazy and
     // follows the existing source/profile/visibility lifecycle.
     async loadEnvironment(source,{size=32,signal,target='combined'}={}){
-        if((typeof source==='string'||source instanceof URL)&&/\.(mp4|webm)(?:[?#]|$)/i.test(String(source))||source instanceof Blob&&/^video\/(mp4|webm)$/i.test(source.type)){if(target!=='combined')throw Error('Use loadBackgroundVideo for an independent video');return this.loadVideo(source,{size,signal});}
+        if((typeof source==='string'||source instanceof URL)&&/\.(mp4|webm)(?:[?#]|$)/i.test(String(source))||source instanceof Blob&&/^video\/(mp4|webm)$/i.test(source.type)){
+            if(target!=='combined')throw Error('Use loadBackgroundVideo for an independent video');
+            return this.loadVideo(source,{size,signal});
+        }
         const valid=value=>typeof value==='string'||value instanceof URL||value instanceof Blob;
         const faces=valid(source)?null:validateEnvironmentFaces(source,valid);
         if(!faces&&((typeof source==='string'||source instanceof URL)&&/\.hdr(?:[?#]|$)/i.test(String(source))))return this.loadHDR(source,{size,signal,target});
@@ -663,13 +805,21 @@ export class EnvironmentManager {
     releaseDirectHDR(){this.hdrRequest?.abort();this.hdrRequest=null;if(this.directHDR){releaseEnvironmentSky(this.r,this.directHDR);this.directHDR=null;}}
     configureLightingQuality(preset,manual=IBL_SIZES[1]){this.qualityPreset=preset;this.manualSize=manual;this.refreshLightingQuality();}
     refreshLightingQuality(){if(!this.qualityPreset)return;const requested=iblSize(this.qualityPreset,this.r.resourcePolicy,this.manualSize);const size=Math.min(requested,this.preparedHDR?.size??(this.source===this.proceduralSource?32:requested));if(this.size!==size)this.size=size;
-        const p=this.preparedHDR;if(p?.videoSource!==undefined&&p.authoredVideoHz!==undefined){const preset=resolveQualityPreset(this.qualityPreset,this.r.resourcePolicy),hz=p.authoredVideoHz||({performance:2,balanced:10,realistic:30,manual:10}[preset]??2);p.videoOptions.updateHz=hz;if(this.video)this.video.options.updateHz=hz;}
+        const p=this.preparedHDR;
+        if(p?.videoSource!==undefined&&p.authoredVideoHz!==undefined){
+            const preset=resolveQualityPreset(this.qualityPreset,this.r.resourcePolicy),hz=p.authoredVideoHz||({performance:2,balanced:10,realistic:30,manual:10}[preset]??2);
+            p.videoOptions.updateHz=hz;
+            if(this.video)this.video.options.updateHz=hz;
+        }
     }
     get skyVisible(){return this.background&&(this.enabled||this.backgroundOnly);}
     get hdrSourceCPUBytes(){return this.source?.hdrSourceBytes??0;}
     get iblCPUBytes(){return this.preparedHDR?.iblCPUBytes??this.preparedHDR?.cube?.reduce((n,l)=>n+l.faces.reduce((sum,f)=>sum+f.byteLength,0),0)??0;}
     get skyView(){const p=this.skyPrepared;return p?.background?.projection==='cube'||p?.background?.format&&p.background.format!=='rgba8uint'?this.skyFallback:p?.skyView??this.skyFallback;}
-    get skyFloatView(){const p=this.skyPrepared;return p?.background?.projection!=='cube'&&['bc6h-rgb-ufloat','rgba8unorm-srgb','rgba16float'].includes(p?.background?.format)?p.skyView??this.skyFloatFallback:this.skyFloatFallback;}
+    get skyFloatView(){
+        const p=this.skyPrepared;
+        return p?.background?.projection!=='cube'&&['bc6h-rgb-ufloat','rgba8unorm-srgb','rgba16float'].includes(p?.background?.format)?p.skyView??this.skyFloatFallback:this.skyFloatFallback;
+    }
     get skyCubeView(){return this.skyPrepared?.background?.projection==='cube'&&this.skyPrepared.skyView||this.independentSky?.view||this.view;}
     get skyDrawable(){return this.skyVisible&&(this.backgroundPrepared===undefined||!!this.skyPrepared?.skyView||!!this.independentSky);}
     get backgroundReport(){
@@ -768,7 +918,11 @@ export class EnvironmentManager {
         prepared.background={...prepared.background,status:'loading'};
         // One attempt per visibility transition. Failure is observable, not retried per frame.
         const task=Promise.resolve().then(async()=>{await this.resources.waitForRetirements();request.signal.throwIfAborted();return prepared.reopenSky(request.signal);}).then(next=>{
-            if(request.signal.aborted||this.r.disposed||this.skyPrepared!==prepared||!this.skyVisible){releaseEnvironmentSky(this.r,next);if(prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'not-required'};return;}
+            if(request.signal.aborted||this.r.disposed||this.skyPrepared!==prepared||!this.skyVisible){
+                releaseEnvironmentSky(this.r,next);
+                if(prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'not-required'};
+                return;
+            }
             if(!sameEnvironmentSource(prepared,next)){releaseEnvironmentSky(this.r,next);throw Error('HDR dimensions changed; reload the environment asset');}
             prepared.background=next.background;prepared.sky=next.sky;prepared.skyView=next.skyView;
         }).catch(error=>{
@@ -802,7 +956,12 @@ export class EnvironmentManager {
                 nextAttempt.status='ready';
             }finally{if(includeSky&&next)releaseEnvironmentSky(this.r,next);}
         }).catch(error=>{
-            if(!request.signal.aborted){nextAttempt.status='reload-failed';nextAttempt.error=String(error.message??error);if(includeSky&&prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'reload-failed',error:nextAttempt.error};console.error('HDR IBL reload failed',error);}
+            if(!request.signal.aborted){
+                nextAttempt.status='reload-failed';
+                nextAttempt.error=String(error.message??error);
+                if(includeSky&&prepared.skyRequest===request)prepared.background={...prepared.background,bytes:0,status:'reload-failed',error:nextAttempt.error};
+                console.error('HDR IBL reload failed',error);
+            }
         }).finally(()=>{
             if(includeSky){
                 if(prepared.skyRequest===request){prepared.skyRequest=null;if(prepared.background.status==='loading')prepared.background={...prepared.background,bytes:0,status:'not-required'};}
@@ -833,14 +992,19 @@ export class EnvironmentManager {
         const precompressed=prepared?.compressedCubes?.[size],baked=precompressed??(prepared?selectIBLCube(prepared.cube,size):bakeCube(sample,size,samples)),compressed=!!prepared&&supportsBC6H(this.device,size,size),cubeBytes=baked.reduce((n,l)=>n+6*(compressed?bc6hBytes(l.size,l.size):l.size*l.size*8),0),cubes=[baked],layers=[];
         const limit=this.device.limits?.maxTextureArrayLayers??256,target=this.r.resourcePolicy?.plan.trackedTarget??Infinity,constrained=!!prepared?.reopenIBL||!includeProbes,pending=constrained?(this.r.resourcePolicy?.pendingLODBytes??0):0;
         const probes=includeProbes&&this.enabled?this.probes:[];
-        for(const p of probes){if(p.reflection?.[0].size===size&&(cubes.length+1)*6<=limit&&this.resources.bytes+pending+(cubes.length+1)*cubeBytes<=target){layers.push(cubes.length);cubes.push(p.reflection);}else layers.push(0);}
+        for(const p of probes){
+            if(p.reflection?.[0].size===size&&(cubes.length+1)*6<=limit&&this.resources.bytes+pending+(cubes.length+1)*cubeBytes<=target){layers.push(cubes.length);cubes.push(p.reflection);}else layers.push(0);
+        }
         const bytes=cubeBytes*cubes.length;
         if(constrained&&this.resources.bytes+pending+bytes>target)throw Error('Environment cube exceeds tracked GPU budget');
         const tex=next.texture=this.resources.texture('environment cube',{size:[size,size,6*cubes.length],mipLevelCount:baked.length,format:compressed?'bc6h-rgb-ufloat':'rgba16float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST},bytes);
         const encodeNeeded=compressed&&(!precompressed||cubes.length>1),encoder=encodeNeeded?createBC6HEncoder():null,blocks=encodeNeeded?new Uint8Array(bc6hBytes(size,size)):null;
         for(let layer=0;layer<cubes.length;layer++)for(let mip=0;mip<baked.length;mip++){const l=cubes[layer][mip];for(let face=0;face<6;face++){
             const dst={texture:tex,mipLevel:mip,origin:[0,0,layer*6+face]};
-            if(compressed){const data=layer===0&&precompressed?l.faces[face]:blocks.subarray(0,encoder.encode(l.faces[face],l.size,l.size,blocks)),extent=Math.ceil(l.size/4)*4;this.device.queue.writeTexture(dst,data,{bytesPerRow:extent*4},[extent,extent,1]);}
+            if(compressed){
+                const data=layer===0&&precompressed?l.faces[face]:blocks.subarray(0,encoder.encode(l.faces[face],l.size,l.size,blocks)),extent=Math.ceil(l.size/4)*4;
+                this.device.queue.writeTexture(dst,data,{bytesPerRow:extent*4},[extent,extent,1]);
+            }
             else this.device.queue.writeTexture(dst,l.faces[face],{bytesPerRow:l.size*8},[l.size,l.size,1]);}}
         Object.assign(next,{view:tex.createView({dimension:'cube-array'}),bytes,cubeFormat:compressed?'bc6h-rgb-ufloat':'rgba16float',levels:baked.length,residentSize:size,residentReloadable:!!prepared?.reopenIBL,probeLayers:layers});
     }
@@ -885,7 +1049,16 @@ export class EnvironmentManager {
         if(this.skyPrepared?.reopenSky)this.updateHDRSky();
         const sky=this.skyPrepared;
         if(this.backgroundPrepared===null&&this.skyVisible){
-            if(!this.independentSky){const next={};try{this.stageCube(next,this.proceduralSource,32,null,false);this.independentSky=next;}catch(error){if(next.texture)this.resources.releaseAfterQueue(next.texture,console.error);throw error;}}
+            if(!this.independentSky){
+                const next={};
+                try{
+                    this.stageCube(next,this.proceduralSource,32,null,false);
+                    this.independentSky=next;
+                }catch(error){
+                    if(next.texture)this.resources.releaseAfterQueue(next.texture,console.error);
+                    throw error;
+                }
+            }
         }else if(this.backgroundPrepared!==undefined&&sky&&sky.videoSource===undefined&&this.skyVisible&&!sky.skyView)this.updateIndependentSky(sky);
         else if(this.independentSky||this.independentSkyAttempt)this.releaseIndependentSky();
         if(sky&&sky!==this.preparedHDR&&sky.skyView)releaseEnvironmentIBL(sky);
@@ -909,7 +1082,13 @@ export class EnvironmentManager {
                 if(!this.video.ggx)this.video.ensureFilter();
                 if(this.video.ggx&&this.video.size!==this.size&&this.video.failedSize!==this.size){
                     try{this.video.allocate(this.size);this.video.failedSize=null;}
-                    catch(error){this.video.failedSize=this.size;this.video.status='error';this.video.error=String(error.message??error);console.error('Video IBL allocation failed',error);if(!this.video.size)this.allocate(()=>[0,0,0],1);}
+                    catch(error){
+                        this.video.failedSize=this.size;
+                        this.video.status='error';
+                        this.video.error=String(error.message??error);
+                        console.error('Video IBL allocation failed',error);
+                        if(!this.video.size)this.allocate(()=>[0,0,0],1);
+                    }
                 }
             }else if(this.residentSize!==1||this.residentReloadable){this.video?.releaseScratch();this.allocate(()=>[0,0,0],1);}
             this.dirty=false;
@@ -943,13 +1122,28 @@ export class EnvironmentManager {
         this.data[31] = this.weather.processing?.cloudOctaves ?? 2;
         // Periodic water waves are world-anchored across Floating Origin changes.
         const origin=this.r?.world?.origin;this.data[23]=(origin?.[0]??0)%16;this.data[27]=(origin?.[2]??0)%16;
-        this.data[36]=this.enabled&&(!dynamic||!!this.video)?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[37]=this.levels-1;this.data[38]=this.skyVisible?(this.backgroundIntensity??this.intensity)*(this.weather.frame?.environmentScale??1):0;this.data[39]=Number(this.enabled);
+        this.data[36]=this.enabled&&(!dynamic||!!this.video)?Math.max(0,this.intensity)*(this.weather.frame?.environmentScale??1):0;
+        this.data[37]=this.levels-1;
+        this.data[38]=this.skyVisible?(this.backgroundIntensity??this.intensity)*(this.weather.frame?.environmentScale??1):0;
+        this.data[39]=Number(this.enabled);
         // Original environment parameters remain the only recurring upload when static.
         if(this.probes){const origin=this.r.world.origin;if(this.probeOrigin!==origin||this.probesEnabled!==this.enabled){this.data.fill(0,40);const probes=this.enabled&&this.bakedProbesValid!==false?this.probes:[];this.data[40]=probes.length;
-            for(let i=0;i<probes.length;i++){const p=probes[i],j=44+i*PROBE_WORDS;const local=p.center.map((v,k)=>v-origin[k]);if(!local.every(v=>Number.isFinite(Math.fround(v))))continue;this.data.set(local,j);this.data[j+3]=p.blendDistance;this.data.set(p.halfExtent,j+4);if(p.sh)this.data.set(p.sh,j+8);this.data[j+44]=Number(!!p.sh);this.data[j+45]=this.probeLayers[i]??0;}
+            for(let i=0;i<probes.length;i++){
+                const p=probes[i],j=44+i*PROBE_WORDS;
+                const local=p.center.map((v,k)=>v-origin[k]);
+                if(!local.every(v=>Number.isFinite(Math.fround(v))))continue;
+                this.data.set(local,j);
+                this.data[j+3]=p.blendDistance;
+                this.data.set(p.halfExtent,j+4);
+                if(p.sh)this.data.set(p.sh,j+8);
+                this.data[j+44]=Number(!!p.sh);
+                this.data[j+45]=this.probeLayers[i]??0;
+            }
             this.device.queue.writeBuffer(this.uniform,160,this.data.subarray(40));this.probeOrigin=origin;this.probesEnabled=this.enabled;}}
         this.device.queue.writeBuffer(this.uniform,0,this.data.subarray(0,40));return lighting;}
-    inspectProbes(){return {configured:this.probes.length,diffuse:this.enabled&&this.bakedProbesValid!==false?this.probes.filter(p=>p.sh).length:0,...(this.bakedProbeLighting?{bakedValid:this.bakedProbesValid}:{}),reflections:this.enabled?this.probeLayers.filter(Boolean).length:0,reflectionFallback:this.enabled?this.probes.filter(p=>p.reflection).length-this.probeLayers.filter(Boolean).length:0,reflectionBytes:this.enabled?this.bytes*this.probeLayers.filter(Boolean).length/(1+this.probeLayers.filter(Boolean).length):0};}
+    inspectProbes(){
+        return {configured:this.probes.length,diffuse:this.enabled&&this.bakedProbesValid!==false?this.probes.filter(p=>p.sh).length:0,...(this.bakedProbeLighting?{bakedValid:this.bakedProbesValid}:{}),reflections:this.enabled?this.probeLayers.filter(Boolean).length:0,reflectionFallback:this.enabled?this.probes.filter(p=>p.reflection).length-this.probeLayers.filter(Boolean).length:0,reflectionBytes:this.enabled?this.bytes*this.probeLayers.filter(Boolean).length/(1+this.probeLayers.filter(Boolean).length):0};
+    }
     bindings(sky=false){return [buf(this.uniform),sky?this.skyCubeView:this.view,this.sampler];}
 }
 export const skyWGSL=environmentType+CAMERA_TYPE+fogWGSL+/* wgsl */`
@@ -1019,7 +1213,10 @@ export const atmosphereFields=freezeSchema({
     rayleigh:manual(number(1,0,4),'visualPreset'),mie:manual(number(1,0,4),'visualPreset'),
     anisotropy:manual(number(.76,-.9,.9),'visualPreset'),hazeDensity:manual(number(.002,0,2),'visualPreset')
 });
-export function atmosphereProcessing(settings,policy){const profile=resolveQualityPreset(settings.qualityPreset,policy);return profile==='manual'?{hz:settings.updateHz,samples:settings.bakeSamples}:ATMOSPHERE_PROCESSING[profile];}
+export function atmosphereProcessing(settings,policy){
+    const profile=resolveQualityPreset(settings.qualityPreset,policy);
+    return profile==='manual'?{hz:settings.updateHz,samples:settings.bakeSamples}:ATMOSPHERE_PROCESSING[profile];
+}
 export function atmosphereVisual(settings){return ATMOSPHERE_VISUAL[settings.visualPreset]??settings;}
 // Old scenes keep their independent sun, authored optical parameters and fog.
 export function readAtmosphere(input={}){
@@ -1056,7 +1253,10 @@ export function applyEnvironmentSettings(r,settings,assets){
     e.configureAtmosphere?.(atmosphere);
     const background=b.asset?assets.get(b.asset):null;
     const source=l.source==='asset'?assets.get(l.asset):l.source==='procedural'?null:background;
-    if(e.setSources){if(!source&&!e.preparedHDR&&e.source!==e.proceduralSource)e.useProcedural();e.setSources(background,source);}else if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();
+    if(e.setSources){
+        if(!source&&!e.preparedHDR&&e.source!==e.proceduralSource)e.useProcedural();
+        e.setSources(background,source);
+    }else if(source){if(e.preparedHDR!==source)e.usePreparedHDR(source);}else if(e.preparedHDR||e.source!==e.proceduralSource)e.useProcedural();
     e.setVideoFrameRate?.(b.videoFrameRate);
     if(e.enabled!==(l.mode==='ibl')&&e.probes?.some(p=>p.reflection))e.dirty=true;
     e.enabled=l.mode==='ibl';e.background=b.type!=='solid';e.backgroundOnly=e.background;e.backgroundIntensity=b.intensity;

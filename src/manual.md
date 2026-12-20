@@ -1,6 +1,6 @@
 # Xactora Engine — Programming Manual
 
-**API reference for 0.10.62** · [Visibility and world grid](../docs/OCCLUSION.md) · [README](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Editor](../docs/EDITOR.md) · [Asset formats](../docs/ASSETS.md) · [Performance](../docs/PERFORMANCE.md)
+**API reference for 0.10.64** · [Visibility and world grid](../docs/OCCLUSION.md) · [README](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Editor](../docs/EDITOR.md) · [Asset formats](../docs/ASSETS.md) · [Performance](../docs/PERFORMANCE.md)
 
 This manual is written for JavaScript developers integrating Xactora into games, interactive websites and tools, with or without the visual editor. It documents the current application entry, runtime lifecycle, scene and material contracts, resource handling, graphics configuration and public exports. The field tables and member inventory at the end were regenerated from the current source rather than copied from historical line numbers. The source validators remain authoritative; an exported implementation detail is not necessarily a supported high-level application operation.
 

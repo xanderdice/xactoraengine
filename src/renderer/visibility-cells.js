@@ -1,3 +1,5 @@
+import {offerSelection} from './visibility-selection.js';
+import {INSTANCE,INSTANCE_FLOATS} from './visibility-metrics.js';
 import {choice,integer,number,manual,freezeSchema} from '../core/settings-schema.js';
 import {gridIndex,cellSize} from '../streaming/world-grid.js';
 import {resolveQualityPreset,subsystemQualityProfiles} from '../gpu/resource-policy.js';
@@ -89,7 +91,7 @@ function targetBounds(local,data,j,margin){
         }
         return target;
     }
-    const x=data[j+20],y=data[j+21],z=data[j+22],h=data[j+23]+margin;
+    const x=data[j+INSTANCE.x],y=data[j+INSTANCE.y],z=data[j+INSTANCE.z],h=data[j+INSTANCE.radius]+margin;
     return [x-h,y-h,z-h,x+h,y+h,z+h];
 }
 function boxFace(data,j,margin){
@@ -165,10 +167,23 @@ export class VisibilityCells {
         this.reset();
         if(this.key)globalThis.localStorage?.removeItem(this.key);
     }
-    invalidate(){
-        this.generation++;this.chunks=null;this.indexed=null;this.items=null;this.current=null;
+    invalidate(component){
+        const index=component&&this.lookup?.get(component);
+        if(index!==undefined&&!this.truncated){
+            const generation=this.generation++;
+            this.current=null;this.dirtyIndex=true;
+            for(const entry of this.runtime.values()){
+                if(entry.generation!==generation||entry.row.length===3||entry.selected.includes(index))continue;
+                let affected=false;
+                for(let i=3;i<entry.row.length;i++)if(entry.row[i]===index){affected=true;break;}
+                if(!affected)entry.generation=this.generation;
+            }
+            return;
+        }
+        this.lookup=null;this.dirtyIndex=false;
+        this.generation++;this.chunks=null;this.buckets=null;this.explicit=null;this.indexed=null;this.items=null;this.current=null;
     }
-    put(key,row,verified=true,selected=[]){
+    put(key,row,verified=true,selected=[],span=1){
         const bytes=128+(row.length+selected.length)*8,limit=this.settings.cacheBudgetKiB*1024;
         if(bytes>limit)return;
         if(this.runtime.has(key)){this.bytes-=this.runtime.get(key).bytes;this.runtime.delete(key);}
@@ -176,7 +191,7 @@ export class VisibilityCells {
             const oldest=this.runtime.keys().next().value;
             this.bytes-=this.runtime.get(oldest).bytes;this.runtime.delete(oldest);
         }
-        this.runtime.set(key,{row,bytes,selected,generation:verified?this.generation:-1});
+        this.runtime.set(key,{row,bytes,selected,span,generation:verified?this.generation:-1});
         this.bytes+=bytes;
         if(verified&&row.length>3&&this.settings.mode==='hybrid'&&this.settings.runtimeCache){
             this.dirty=true;
@@ -186,54 +201,92 @@ export class VisibilityCells {
     }
     index(){
         this.indexed=new WeakSet();this.chunks=new Set();
-        const items=this.items=[],r=this.r,automatic=this.settings.automaticOccluders;
-        this.truncated=false;
-        let visited=0;
+        this.buckets=new Map();this.explicit=[];
+        const r=this.r,heap=[];
+        const eye=r.cameraF,rank=(a,b)=>a.distance-b.distance||a.order-b.order;
+        let order=0;
         for(const b of r.opaqueBatches){
             if(b.mesh.skinAsset||b.wind)continue;
-            const local=rigidBounds(b);
             for(let i=0;i<b.items.length;i++){
-                if(items.length===MAX_ITEMS||++visited>MAX_ITEMS*2){this.truncated=true;return;}
-                const c=b.items[i],j=i*28,d=b.data,flag=d[j+25];
+                const c=b.items[i];
                 if(renderMobility(c)!=='static')continue;
-                const x=d[j+20],y=d[j+21],z=d[j+22],radius=d[j+23];
-                const margin=.001+.00002*(Math.abs(x)+Math.abs(y)+Math.abs(z)+radius);
-                const wall=b.mesh.solidBox&&(flag===1||automatic&&flag===2)?boxFace(d,j,margin):null;
-                if(this.auto&&flag){
-                    const cx=gridIndex(x+this.origin[0],this.chunkSize),cz=gridIndex(z+this.origin[2],this.chunkSize);
-                    this.chunks.add(cx+','+cz);
-                }
                 this.indexed.add(c);
-                items.push({b,i,flag,x,y,z,radius,wall,target:c.occlusionCull!==false&&flag!==1?targetBounds(local,d,j,margin):null});
+                const j=i*INSTANCE_FLOATS,d=b.data;
+                const x=d[j+INSTANCE.x],y=d[j+INSTANCE.y],z=d[j+INSTANCE.z],radius=d[j+INSTANCE.radius];
+                const distance=Math.max(0,Math.hypot(x-eye[16],y-eye[17],z-eye[18])-radius);
+                offerSelection(heap,{b,i,x,y,z,radius,distance,order:order++},MAX_ITEMS,rank);
             }
         }
+        this.truncated=order>MAX_ITEMS;
+        // Stable order preserves old bake hints when the resident set fits.
+        this.items=heap.sort((a,b)=>a.order-b.order);
+        this.lookup=new WeakMap();
+        for(let n=0;n<this.items.length;n++){
+            const {b,i}=this.items[n];this.lookup.set(b.items[i],n);
+        }
+        this.refreshIndex();
     }
-    // Sparse open space uses its parent chunk. Refine inside and beside
-    // occupied chunks, keeping fine-grid integer addresses at all levels.
+    refreshIndex(){
+        this.dirtyIndex=false;this.chunks=new Set();this.buckets=new Map();this.explicit=[];
+        const automatic=this.settings.automaticOccluders;
+        for(let n=0;n<this.items.length;n++){
+            const item=this.items[n],{b,i}=item,j=i*INSTANCE_FLOATS,d=b.data,c=b.items[i];
+            const x=item.x=d[j+INSTANCE.x],y=item.y=d[j+INSTANCE.y],z=item.z=d[j+INSTANCE.z];
+            const radius=item.radius=d[j+INSTANCE.radius];
+            const flag=item.flag=d[j+INSTANCE.occluder];
+            const margin=.001+.00002*(Math.abs(x)+Math.abs(y)+Math.abs(z)+radius);
+            item.wall=b.mesh.solidBox&&(flag===1||automatic&&flag===2)?boxFace(d,j,margin):null;
+            item.target=c.occlusionCull!==false&&flag!==1?targetBounds(rigidBounds(b),d,j,margin):null;
+            if(!flag)continue;
+            const cx=gridIndex(x+this.origin[0],this.chunkSize),cz=gridIndex(z+this.origin[2],this.chunkSize);
+            this.chunks.add(cx+','+cz);
+            if(flag===1){this.explicit.push(n);continue;}
+            const cy=gridIndex(y+this.origin[1],this.chunkSize),key=[cx,cy,cz].join();
+            let bucket=this.buckets.get(key);
+            if(!bucket){bucket={indices:[cx,cy,cz],items:[]};this.buckets.set(key,bucket);}
+            bucket.items.push(n);
+        }
+    }
+    // Coarsen gradually outside occupied chunks and their immediate neighbors.
     spanAt(x,z){
         if(!this.auto)return 1;
-        const span=this.chunkSize/this.size,cx=gridIndex(x,span),cz=gridIndex(z,span);
-        for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)
-            if(this.chunks.has((cx+i)+','+(cz+j)))return 1;
-        return span;
+        const max=this.chunkSize/this.size;
+        let distance=Infinity;
+        for(const key of this.chunks){
+            const [cx,cz]=key.split(',').map(Number);
+            const dx=Math.max(cx*max-max-x,0,x-((cx+2)*max-1));
+            const dz=Math.max(cz*max-max-z,0,z-((cz+2)*max-1));
+            distance=Math.min(distance,Math.max(dx,dz));
+        }
+        return Math.min(max,2**Math.floor(Math.log2(Math.max(1,distance))));
     }
     candidates(cell,plan){
-        const selected=[],cx=(cell[0]+cell[3])*.5,cy=(cell[1]+cell[4])*.5,cz=(cell[2]+cell[5])*.5;
-        for(let n=0;n<this.items.length;n++){
+        const heap=[],center=[0,1,2].map(a=>(cell[a]+cell[a+3])*.5);
+        const rank=(a,b)=>b.score-a.score||a.n-b.n;
+        const consider=n=>{
             const item=this.items[n];
-            if(!item.flag||item.flag>1&&!plan.automaticOccluders)continue;
-            const distance=Math.hypot(cx-item.x,cy-item.y,cz-item.z);
+            const distance=Math.hypot(center[0]-item.x,center[1]-item.y,center[2]-item.z);
             const lod=item.b.lod;
             if(item.flag===3&&lod){
                 const range=lod.spec.distanceMode?lod.fullRange:lod.fullRange*item.radius;
-                if(!(distance+Math.sqrt(3)*(cell[3]-cell[0])*.5<range*.999))continue;
+                if(!(distance+Math.sqrt(3)*(cell[3]-cell[0])*.5<range*.999))return;
             }
-            const score=item.radius/Math.max(.001,distance);
-            if(item.flag>1&&(distance>plan.maxDistance||score<plan.minCoverage))continue;
-            selected.push({n,score:item.flag===1?Infinity:score});
+            const score=item.flag===1?Infinity:item.radius/Math.max(.001,distance);
+            if(item.flag>1&&(distance>plan.maxDistance||score<plan.minCoverage))return;
+            offerSelection(heap,{n,score},plan.maxOccluders,rank);
+        };
+        for(const n of this.explicit)consider(n);
+        if(plan.automaticOccluders)for(const bucket of this.buckets.values()){
+            let distance2=0;
+            for(let a=0;a<3;a++){
+                const lo=bucket.indices[a]*this.chunkSize-this.origin[a];
+                const delta=Math.max(lo-center[a],0,center[a]-lo-this.chunkSize);
+                distance2+=delta*delta;
+            }
+            if(distance2>plan.maxDistance**2)continue;
+            for(const n of bucket.items)consider(n);
         }
-        selected.sort((a,b)=>b.score-a.score);
-        return selected.slice(0,plan.maxOccluders).map(v=>v.n);
+        return heap.sort(rank).map(v=>v.n);
     }
     prove(indices,cell,selected,hint,discover=true){
         const row=indices.slice(),items=this.items;
@@ -264,12 +317,16 @@ export class VisibilityCells {
             this.invalidate();this.near=near;this.origin=origin;this.profile=plan.processing;
         }
         const x=gridIndex(r.cameraF[16]+origin[0],size),y=gridIndex(r.cameraF[17]+origin[1],size),z=gridIndex(r.cameraF[18]+origin[2],size);
+        const region=[x,y,z].map(n=>gridIndex(n*size,this.chunkSize)).join();
+        if(this.truncated&&this.region!==region)this.invalidate();
+        this.region=region;
         const c=this.current;
         if(c&&x>=c.x&&x<c.x+c.span&&y>=c.y&&y<c.y+c.span&&z>=c.z&&z<c.z+c.span)return c;
         if(!this.items)this.index();
+        else if(this.dirtyIndex)this.refreshIndex();
         const span=this.spanAt(x,z),indices=[x,y,z].map(n=>gridIndex(n,span)*span);
         const key=indices.join(),cell=boundsAt(indices,size,origin,span);
-        const entry=this.runtime.get(key),hit=entry?.generation===this.generation;
+        const entry=this.runtime.get(key),hit=entry?.generation===this.generation&&entry.span===span;
         const selected=hit?entry.selected:this.candidates(cell,plan);
         const hybrid=plan.mode==='hybrid'&&plan.runtimeCache;
         let row=indices;
@@ -280,7 +337,7 @@ export class VisibilityCells {
             }else if(hint||hybrid){
                 this.misses++;
                 row=this.prove(indices,cell,selected,hint??entry?.row,hybrid);
-                this.put(key,row,true,selected);
+                this.put(key,row,true,selected,span);
             }
         }
         return this.current={x:indices[0],y:indices[1],z:indices[2],span,cell,row,selected};

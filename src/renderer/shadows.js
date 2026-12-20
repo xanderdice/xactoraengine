@@ -2,7 +2,7 @@ import {integer,choice,manual,freezeSchema} from '../core/settings-schema.js';
 import {resolveQualityPreset,subsystemQualityField} from '../gpu/resource-policy.js';
 import {meshPipeline} from '../gpu/vertex-layout.js';
 import { CAMERA_BASE_BYTES, CAMERA_BYTES } from './fog.js';
-import { INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
+import { INSTANCE, INDIRECT_BYTES, indirectData } from './visibility-metrics.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { lookAt, normalize, multiply, perspective, orthographic, frustumPlanes, cross, dot, add3 as add } from '../core/math.js';
 
@@ -105,7 +105,7 @@ export function resetShadowBounds(b=new Float64Array(7)){
 export function shadowBatchBounds(data,count,stride,b=new Float64Array(7)){
     if(!data||!count||data.length<count*stride)return null;
     resetShadowBounds(b);
-    for(let i=0;i<count;i++)if(!extendShadowBounds(b,data,i*stride+20))return null;
+    for(let i=0;i<count;i++)if(!extendShadowBounds(b,data,i*stride+INSTANCE.x))return null;
     return b;
 }
 // -1: whole batch rejected; 0: GPU must decide; 1: singleton guaranteed

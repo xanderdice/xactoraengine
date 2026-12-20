@@ -55,7 +55,7 @@ async function packageHarness(t,packagePath){
     t.after(async()=>{globalThis.fetch=previousFetch;globalThis.Worker=previousWorker;if(previousLocation)Object.defineProperty(globalThis,'location',previousLocation);else delete globalThis.location;await Promise.all(threads.map(thread=>thread.terminate()));});
     const engine=fakeEngine();engine.renderer.world=engine.world;engine.simulationConfig={fixedHz:60,maxSteps:5,maxDebt:1,timeScale:1,runtimePolicy:"best-effort"};engine.audio=new AudioSystem(engine.world);engine.canSubmitFrame=()=>false;
     let session;engine.openScene=async(doc,options)=>(session=await WorkerSceneSession.open(engine,doc,options));
-    const open=allowProjectScripts=>openProjectGame({},'https://package.invalid/game.json',{createEngine:async()=>engine,allowProjectScripts});
+    const open=allowProjectScripts=>openProjectGame({},'https://package.invalid/game.json',{createEngine:async(_canvas,options)=>{engine.simulationConfig.runtimePolicy=options.runtimePolicy;return engine;},allowProjectScripts});
     return {engine,open,get session(){return session;}};
 }
 test('native packaged-runtime fixture is admitted by the actual runtime and moves its script actor',async t=>{
@@ -63,6 +63,7 @@ test('native packaged-runtime fixture is admitted by the actual runtime and move
     const h=await packageHarness(t,fileURLToPath(new URL('../lab/runtime-package/',import.meta.url)));
     // GPU allocations are simulated; scene validation and simulation use the real runtime.
     const game=await h.open(true);
+    assert.equal(h.engine.simulationConfig.runtimePolicy,'continuity');
     try{
         const actor=game.inspectorTargets.find(a=>a.name==='Script actor');assert.ok(actor);
         assert.ok(game.inspectorTargets.some(a=>a.name==='Green cube'));

@@ -1,3 +1,11 @@
+// WGSL instance layout, in floats. The world matrix occupies slots 0–15.
+export const INSTANCE=Object.freeze({
+    color:16, x:20, y:21, z:22, radius:23,
+    receiveShadows:24, occluder:25, windLOD:26, lod:27
+});
+export const INSTANCE_FLOATS=INSTANCE.lod+1;
+export const INSTANCE_BYTES=INSTANCE_FLOATS*Float32Array.BYTES_PER_ELEMENT;
+
 // Visibility storage starts with the compacted indices, followed by one
 // two-bit state per instance and, for rigid batches, six local bounds floats.
 export const CELL_DEPTH=1, CELL_HIDDEN=2;

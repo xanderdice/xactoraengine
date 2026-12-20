@@ -311,7 +311,8 @@ async function geometryInWorker(renderer,asset,p,options,work){
             }else if(asset.rangeSource){
                 bin=work.run('geometrySourceAllocate',()=>new Uint8Array(sourceBytes));
                 for(const range of ranges){
-                    await work.wait('geometrySourceRangeRead',()=>asset.rangeSource.read(asset.binOffset+range.start,asset.binOffset+range.end,bin.subarray(range.offset,range.offset+range.end-range.start)));work.check();
+                    await work.wait('geometrySourceRangeRead',()=>asset.rangeSource.read(asset.binOffset+range.start,asset.binOffset+range.end,bin.subarray(range.offset,range.offset+range.end-range.start)));
+                    work.check();
                 }
                 preparation.rangeReadBytes=(preparation.rangeReadBytes??0)+sourceBytes;
             }else{
@@ -517,28 +518,31 @@ async function importGLB(engine,input,{
     }
     inputBytes=null; // The BIN view is now the sole importer-owned source reference.
     // Validate every used primitive before allocating GPU resources.
-    for(const i of order){
-        const node=j.nodes[i];
-        if(node.mesh===undefined)continue;
-        const primitives=j.meshes?.[node.mesh]?.primitives;
-        if(!primitives)throw Error('GLB mesh inválida');
-        for(let k=0;k<primitives.length;k++){
-            const p=primitives[k],key=`${node.mesh}:${k}`,skinned=node.skin!==undefined;
-            if(!geometries.has(key)){
-                if(p.attributes.TANGENT!==undefined)compatibility.authoredTangentPrimitives++;
-                if(p.targets?.length){
-                    compatibility.morphPrimitives++;
-                    compatibility.morphTargets+=p.targets.length;
-                    compatibility.morphTangentTargets+=p.targets.filter(t=>t.TANGENT!==undefined).length;
+    await preparePrimitives();
+    async function preparePrimitives(){
+        for(const i of order){
+            const node=j.nodes[i];
+            if(node.mesh===undefined)continue;
+            const primitives=j.meshes?.[node.mesh]?.primitives;
+            if(!primitives)throw Error('GLB mesh inválida');
+            for(let k=0;k<primitives.length;k++){
+                const p=primitives[k],key=`${node.mesh}:${k}`,skinned=node.skin!==undefined;
+                if(!geometries.has(key)){
+                    if(p.attributes.TANGENT!==undefined)compatibility.authoredTangentPrimitives++;
+                    if(p.targets?.length){
+                        compatibility.morphPrimitives++;
+                        compatibility.morphTargets+=p.targets.length;
+                        compatibility.morphTangentTargets+=p.targets.filter(t=>t.TANGENT!==undefined).length;
+                    }
+                    geometries.set(key,await geometryInWorker(r,asset,p,{skinned,allowMorphFallback:true,lightmapUV2:lightmapUV2||bake?.meshKeys.has(key)},work));
                 }
-                geometries.set(key,await geometryInWorker(r,asset,p,{skinned,allowMorphFallback:true,lightmapUV2:lightmapUV2||bake?.meshKeys.has(key)},work));
+                if(p.targets?.length&&!morphData.has(key))morphData.set(key,await morphPrimitiveAsync(asset,p,geometries.get(key),{maxBytes:Math.min(r.device?.limits.maxStorageBufferBindingSize??134217728,r.device?.limits.maxBufferSize??134217728)},work));
+                if(skinned){
+                    const sk=`${node.skin}:${key}`;
+                    if(!skinData.has(sk))skinData.set(sk,await withGLBViews(asset,accessorViews(asset,[p.attributes.JOINTS_0,p.attributes.WEIGHTS_0]),work,()=>work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin)))));
+                }else if(p.attributes.JOINTS_0!==undefined||p.attributes.WEIGHTS_0!==undefined)throw Error('GLB skin attributes sin skin');
+                await work.checkpoint();
             }
-            if(p.targets?.length&&!morphData.has(key))morphData.set(key,await morphPrimitiveAsync(asset,p,geometries.get(key),{maxBytes:Math.min(r.device?.limits.maxStorageBufferBindingSize??134217728,r.device?.limits.maxBufferSize??134217728)},work));
-            if(skinned){
-                const sk=`${node.skin}:${key}`;
-                if(!skinData.has(sk))skinData.set(sk,await withGLBViews(asset,accessorViews(asset,[p.attributes.JOINTS_0,p.attributes.WEIGHTS_0]),work,()=>work.run('skin',()=>skinPrimitive(asset,p,geometries.get(key),rigs.get(node.skin)))));
-            }else if(p.attributes.JOINTS_0!==undefined||p.attributes.WEIGHTS_0!==undefined)throw Error('GLB skin attributes sin skin');
-            await work.checkpoint();
         }
     }
     if(bake?.layouts.size)try{

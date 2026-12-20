@@ -1,3 +1,4 @@
+import {INSTANCE} from './visibility-metrics.js';
 import {number,vector,freezeSchema} from '../core/settings-schema.js';
 // Shared environmental wind in world axes (m/s). Sample once per consumer,
 // not per particle. Local coordinates are rebased; spatial phases are global.
@@ -33,11 +34,11 @@ export function windLODFlag(c,bend){
 export function windBatchBounds(data,count,stride){
  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];let radius=0,cutoff=0,maxRadius=0;
  for(let i=0;i<count;i++){
-  const j=i*stride,policy=Math.abs(data[j+26]);
-  if(data[j+25]>=0)continue;
-  maxRadius=Math.max(maxRadius,data[j+23]);
-  for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],data[j+20+k]);hi[k]=Math.max(hi[k],data[j+20+k]);}
-  if(policy<=1)radius=Math.max(radius,data[j+23]);else cutoff=Math.max(cutoff,policy===2?Infinity:policy-2);
+  const j=i*stride,policy=Math.abs(data[j+INSTANCE.windLOD]);
+  if(data[j+INSTANCE.occluder]>=0)continue;
+  maxRadius=Math.max(maxRadius,data[j+INSTANCE.radius]);
+  for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],data[j+INSTANCE.x+k]);hi[k]=Math.max(hi[k],data[j+INSTANCE.x+k]);}
+  if(policy<=1)radius=Math.max(radius,data[j+INSTANCE.radius]);else cutoff=Math.max(cutoff,policy===2?Infinity:policy-2);
  }
  return {lo,hi,radius,cutoff,maxRadius};
 }

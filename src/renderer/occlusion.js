@@ -51,6 +51,20 @@ export const pyramidWGSL=/* wgsl */`
  textureStore(outputDepth,vec2i(id.xy),vec4f(z,0.0,0.0,0.0));
 }`;
 
+// Only the target of each (target, witness) pair contributes to the mask.
+// Cell coordinates and the wall proving a rejection may change independently.
+function sameCellMask(previous,next){
+    if(!previous||previous.row.length!==next.row.length||
+        previous.selected.length!==next.selected.length)return false;
+    for(let i=3;i<next.row.length;i+=2){
+        if(previous.row[i]!==next.row[i])return false;
+    }
+    for(let i=0;i<next.selected.length;i++){
+        if(previous.selected[i]!==next.selected[i])return false;
+    }
+    return true;
+}
+
 export class OcclusionManager {
     constructor(renderer){
         this.r=renderer;this.device=renderer.device;this.resources=renderer.resources;
@@ -107,7 +121,15 @@ export class OcclusionManager {
     // The tail follows the current binding length, not the reusable capacity.
     select(cell){
         const r=this.r,items=this.cells.items;
-        this.selection=cell;this.valid=false;this.trial=null;
+        const reuse=this.selectionGeneration===this.cells.generation&&sameCellMask(this.selection,cell);
+        this.selectionGeneration=this.cells.generation;
+        this.selection=cell;
+        this.valid=false;
+        this.trial=null;
+        if(reuse){
+            this.rejected=this.selectedRejects;
+            return;
+        }
         this.hasExplicitDepth=false;
         this.rejected=0;this.sources=0;this.omitted=0;
         for(const b of r.batches.values()){

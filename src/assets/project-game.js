@@ -60,7 +60,7 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
     manifest.hud=hud;
     const scriptModule=systems.scripts&&scripts.length?new URL('game-scripts.js',base):undefined;
     // Every exported game owns one authoritative Worker. Main owns resources only.
-    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:'best-effort',bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
+    const engine=await createEngine(canvas,{quality:settings.quality,fps:settings.fps,fixedHz:runtimeFieldValue(settings,'physicsHz'),scriptHz:settings.scriptHz,runtimePolicy:runtimeFieldValue(settings,'runtimePolicy'),bakingLights:Object.values(manifest.assets).some(path=>/\.wglm$/i.test(path))?'autobake':'off'});
 
     let resources,pending=null,controller=null,disposed=false,disposePromise,worker=null;
     engine.onError=onError;
@@ -125,6 +125,25 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
         await current.resume(when?{when:()=>worker===current&&!disposed&&!pending&&!engine.deviceLoss&&when()}:{});
     }
     async function step(){return requireWorker().step();}
+    function validateSimulationDocument(document){
+        // ProjectResources has resolved the visual assets. The derived
+        // authoring manifest is not part of the simulation document.
+        if(document.assets!==undefined&&!Array.isArray(document.assets))throw Error('Invalid scene assets');
+        delete document.assets;document.settings=sceneSettings(document.settings);
+        if(document.version!==2)throw Error('Worker game requires v2 scene identities; save the scene in the editor and export again');
+        validateWorkerGameScene(engine,document,resources.assets);
+    }
+
+    function needsPoseInterpolation(document){
+        const hasRig=node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length;
+        if(Object.values(document.entities).some(hasRig))return true;
+        if(prefabs.some(([,doc])=>doc.nodes.some(hasRig)))return true;
+        for(const doc of deferredDocuments.values()){
+            if(doc.nodes.some(node=>node.model))return true;
+        }
+        return false;
+    }
+
     async function load(name){
         if(disposed||engine.deviceLoss)throw Error('Game unavailable');
         if(pending)throw Error('Scene operation in progress');
@@ -139,14 +158,8 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                 retained=new Set(resources.loaded.keys());signal.throwIfAborted();
                 document=source?await source.readScene(name,signal):decode(await read('scenes/'+name,8*1024*1024,signal));
                 await resources.prepare(document,previousWorker?{root:engine.root}:null,signal);signal.throwIfAborted();
-                // ProjectResources has resolved the visual assets. The derived
-                // authoring manifest is not part of the simulation document.
-                if(document.assets!==undefined&&!Array.isArray(document.assets))throw Error('Invalid scene assets');
-                delete document.assets;document.settings=sceneSettings(document.settings);
-                if(document.version!==2)throw Error('Worker game requires v2 scene identities; save the scene in the editor and export again');
-                validateWorkerGameScene(engine,document,resources.assets);
-                const nodes=Object.values(document.entities);
-                const hasRigs=nodes.some(node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length)||prefabs.some(([,doc])=>doc.nodes.some(node=>node.model&&resources.assets.get(node.model.asset)?.animators?.length))||[...deferredDocuments.values()].some(doc=>doc.nodes.some(node=>node.model));
+                validateSimulationDocument(document);
+                const hasRigs=needsPoseInterpolation(document);
                 // The previous Worker must release its projections before a
                 // different scene can acquire the same persistent GUIDs.
                 if(worker){await worker.close();worker=null;}
@@ -193,7 +206,10 @@ export async function openProjectGame(canvas,manifestURL,{createEngine=xactoraen
                     // Do not buffer the unexpected full response before the legacy fallback.
                     if(!version&&(response.status===200||response.status===206&&(!etag||!/^"[^"\r\n]+"$/.test(etag)))){await response.body?.cancel();return undefined;}
                     const match=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range')??''),totalBytes=Number(match?.[3]);
-                    if(response.status!==206||!etag||version&&version!==etag||!match||Number(match[1])!==offset||Number(match[2])!==offset+length-1||!Number.isSafeInteger(totalBytes)||totalBytes>maxBytes||offset+length>totalBytes||Number(response.headers.get('content-length'))!==length){await response.body?.cancel();throw Error('Packaged BC7 range changed or invalid');}
+                    if(response.status!==206||!etag||version&&version!==etag||!match||Number(match[1])!==offset||Number(match[2])!==offset+length-1||!Number.isSafeInteger(totalBytes)||totalBytes>maxBytes||offset+length>totalBytes||Number(response.headers.get('content-length'))!==length){
+                        await response.body?.cancel();
+                        throw Error('Packaged BC7 range changed or invalid');
+                    }
                     const bytes=scratch?await readTextureBytes(response.body,scratch,length):new Uint8Array(await response.arrayBuffer());
                     return {bytes,totalBytes,version:etag,...(scratch?{scratchReused:true}:{})};
                 }};

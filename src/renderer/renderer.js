@@ -23,13 +23,13 @@ import { ClusterManager } from './clusters.js';
 import { buf, makeGroup } from '../gpu/bindings.js';
 import { ResourcePolicy, staticLODBytes } from '../gpu/resource-policy.js';
 import { Resources, checkedGPU, releaseStaticMesh, materialUsesTexture } from '../gpu/resources.js';
-import { perspective, lookAt, multiply, frustumPlanes, normalize, sphereVisible } from '../core/math.js';
+import { perspective, lookAt, multiply, frustumPlanes, normalize, sphereVisible, matrixScaleBound } from '../core/math.js';
 import { RenderGraph } from './graph.js';
 import { cullingWGSL, orderedCullingWGSL, renderWGSL, pbrShader, shadowWGSL, maskedShadowWGSL } from './shaders.js';
 import { ShadowManager, extendShadowBounds, resetShadowBounds } from './shadows.js';
 import { OcclusionManager } from './occlusion.js';
-import { INDIRECT_BYTES, INDIRECT_FRUSTUM_OFFSET, indirectData, summarizeGeometry, visibilityWords } from './visibility-metrics.js';
-const STRIDE = 112, INITIAL_LIGHTS = 32;
+import { INSTANCE, INSTANCE_FLOATS, INSTANCE_BYTES, INDIRECT_BYTES, INDIRECT_FRUSTUM_OFFSET, indirectData, summarizeGeometry, visibilityWords } from './visibility-metrics.js';
+const INITIAL_LIGHTS = 32;
 const bufferUsage = () => GPUBufferUsage;
 // The ordered texture list is also the ownership/residency dependency list.
 function materialTextures(fallback, texture, normal, orm, lightmap, ao, emission, specular, specularColor) {
@@ -145,7 +145,7 @@ export class Renderer {
         this.lightUploadedCount=0;
         this.maxLocalLights = 4096;
         this.revision = -1;
-        this.instanceStride = STRIDE;
+        this.instanceStride = INSTANCE_BYTES;
         this.casterRevision = 0;
         this.occluderRevision = 0;
         this.width = 0;
@@ -777,11 +777,11 @@ export class Renderer {
             if(retain&&reusable&&b?.retainInstances&&b.mesh===g.mesh&&b.material===g.material&&b.items.length===count){
                 let same=true;
                 for(let i=0;i<count&&same;i++){
-                    const c=g.items[i],j=i*(STRIDE/4),color=c.color,bend=g.wind?windStrength(c):0;
+                    const c=g.items[i],j=i*INSTANCE_FLOATS,color=c.color,bend=g.wind?windStrength(c):0;
                     same=c===b.items[i]&&b.versions[i]>=0&&!c.mesh.skinAsset&&
-                        b.data[j+24]===Number(c.receiveShadows!==false)&&b.data[j+25]===(bend>0?Math.fround(-bend):occluderFlag(c,bend))&&
-                        b.data[j+26]===Math.fround(windLODFlag(c,bend))&&b.data[j+27]===lodFlags(c);
-                    for(let k=0;k<4&&same;k++)same=b.data[j+16+k]===Math.fround(color?color[k]:1);
+                        b.data[j+INSTANCE.receiveShadows]===Number(c.receiveShadows!==false)&&b.data[j+INSTANCE.occluder]===(bend>0?Math.fround(-bend):occluderFlag(c,bend))&&
+                        b.data[j+INSTANCE.windLOD]===Math.fround(windLODFlag(c,bend))&&b.data[j+INSTANCE.lod]===lodFlags(c);
+                    for(let k=0;k<4&&same;k++)same=b.data[j+INSTANCE.color+k]===Math.fround(color?color[k]:1);
                     if(same&&b.atlasBuffer){
                         const t=c.actant.transform,m=t.update();
                         if(b.versions[i]===t.version){
@@ -799,14 +799,14 @@ export class Renderer {
                     this.releaseBatch(b);
                 const capacity = g.material.alphaMode==='blend'&&this.orderedTransparency?count:2 ** Math.ceil(Math.log2(count));
                 const u = bufferUsage();
-                if (capacity * STRIDE > this.device.limits.maxStorageBufferBindingSize)
+                if (capacity * INSTANCE_BYTES > this.device.limits.maxStorageBufferBindingSize)
                     throw Error('Instance batch exceeds GPU binding limit');
                 b = {
                     ...g,
                     capacity,
-                    data: new Float32Array(capacity * STRIDE / 4),
+                    data: new Float32Array(capacity * INSTANCE_FLOATS),
                     versions: new Float64Array(capacity),
-                    instances: this.resources.buffer('instances', capacity * STRIDE, u.STORAGE | u.COPY_DST),
+                    instances: this.resources.buffer('instances', capacity * INSTANCE_BYTES, u.STORAGE | u.COPY_DST),
                     visible: this.resources.buffer('visible indices', (g.material.alphaMode==='blend'&&this.orderedTransparency?capacity:visibilityWords(capacity,g.mesh.rigidGLB))*4, u.STORAGE | u.COPY_DST),
                     args: this.resources.buffer('indirect args', INDIRECT_BYTES, u.STORAGE | u.INDIRECT | u.COPY_DST | u.COPY_SRC, indirectData(g.mesh.indexCount))
                 };
@@ -825,7 +825,7 @@ export class Renderer {
             b.lodEligible=0;b.impostorEligible=0;
             for(let i=0;i<count;i++){
                 const flag=lodFlags(g.items[i]);
-                b.data[i*(STRIDE/4)+27]=flag;
+                b.data[i*INSTANCE_FLOATS+INSTANCE.lod]=flag;
                 b.lodEligible+=Number(flag!==1);b.impostorEligible+=Number(flag===0);
             }
             this.lod?.release(b);
@@ -838,7 +838,7 @@ export class Renderer {
             b.versions.fill(-1);b.shadowBoundsDirty=true;b.visibilityFrame=-1;
             b.fullInstanceUpload=true;b.dirtyIndices??=new Set();b.dirtyIndices.clear();
             this.shadows.resetBatch(b);
-            b.computeGroup = g.material.alphaMode==='blend'&&this.orderedTransparency?null:makeGroup(this.device, this.compute, 0, [buf(this.cameraBuffer), buf(b.instances, count * STRIDE), buf(b.visible), buf(b.args)]);
+            b.computeGroup = g.material.alphaMode==='blend'&&this.orderedTransparency?null:makeGroup(this.device, this.compute, 0, [buf(this.cameraBuffer), buf(b.instances, count * INSTANCE_BYTES), buf(b.visible), buf(b.args)]);
             b.renderGroup = this.lod.renderGroup(b);
         }
         // Register only resident render transforms. Rebuild remaps slots after
@@ -891,8 +891,8 @@ export class Renderer {
             const flush = end => {
                 if (start < 0)
                     return;
-                const offset = start * STRIDE / 4, length = (end - start) * STRIDE / 4;
-                this.device.queue.writeBuffer(b.instances, start * STRIDE, b.data, offset, length);
+                const offset = start * INSTANCE_FLOATS, length = (end - start) * INSTANCE_FLOATS;
+                this.device.queue.writeBuffer(b.instances, start * INSTANCE_BYTES, b.data, offset, length);
                 if(b.atlasBuffer&&!lightingChanged){this.device.queue.writeBuffer(b.atlasBuffer,start*16,b.atlasData,start*4,(end-start)*4);atlasUploads+=(end-start)*16;}
                 if(b.lod)b.lod.cacheFrame=-1;
                 b.visibilityFrame=-1;
@@ -910,46 +910,44 @@ export class Renderer {
                     flush(i);
                     continue;
                 }
-                if(this.occlusion?.cells?.indexed?.has(c))this.occlusion.cells.invalidate();
+                if(this.occlusion?.cells?.indexed?.has(c))this.occlusion.cells.invalidate(c);
                 updated++;const previousVersion=b.versions[i];
                 b.versions[i] = t.version;
                 if (start < 0)
                     start = i;
-                const j = i * (STRIDE / 4);
+                const j = i * INSTANCE_FLOATS;
                 if(b.castShadows){
                     casterChanged=true;
                     if(spatialSafe){
                         if(previousVersion<0||b.wind||b.mesh.skinAsset)spatialSafe=false;
                         else{
                             bounds??=resetShadowBounds(this.shadowTransformBounds??=new Float64Array(7));
-                            spatialSafe=extendShadowBounds(bounds,b.data,j+20);
+                            spatialSafe=extendShadowBounds(bounds,b.data,j+INSTANCE.x);
                         }
                     }
                 }
                 const bend=windStrength(c),occluder=occluderFlag(c,bend);
                 occluderChanged||=occluder>0;
-                b.data[j + 24] = Number(c.receiveShadows !== false);
-                b.data[j + 25] = bend>0?-bend:occluder;
-                b.data[j + 26] = windLODFlag(c,bend);
+                b.data[j+INSTANCE.receiveShadows] = Number(c.receiveShadows !== false);
+                b.data[j+INSTANCE.occluder] = bend>0?-bend:occluder;
+                b.data[j+INSTANCE.windLOD] = windLODFlag(c,bend);
                 b.data.set(m, j);
                 if(b.atlasBuffer)writeLightmapChart(c,m,b.atlasData,i*4);
-                if(c.color)b.data.set(c.color,j+16);else b.data.fill(1,j+16,j+20);
+                if(c.color)b.data.set(c.color,j+INSTANCE.color);else b.data.fill(1,j+INSTANCE.color,j+INSTANCE.x);
                 // Spatial pages keep original vertex positions, so their bounding
                 // sphere may be centered away from the model origin.
                 const center=b.mesh.boundsCenter;
-                b.data[j + 20] = center?m[12]+m[0]*center[0]+m[4]*center[1]+m[8]*center[2]:m[12];
-                b.data[j + 21] = center?m[13]+m[1]*center[0]+m[5]*center[1]+m[9]*center[2]:m[13];
-                b.data[j + 22] = center?m[14]+m[2]*center[0]+m[6]*center[1]+m[10]*center[2]:m[14]; // spectral norm upper bound via maximum absolute row sum of M^T M
-                const a0 = m[0], a1 = m[1], a2 = m[2], b0 = m[4], b1 = m[5], b2 = m[6], c0 = m[8], c1 = m[9], c2 = m[10];
-                const ab = Math.abs(a0 * b0 + a1 * b1 + a2 * b2), ac = Math.abs(a0 * c0 + a1 * c1 + a2 * c2), bc = Math.abs(b0 * c0 + b1 * c1 + b2 * c2);
-                b.data[j + 23] = (b.mesh.boundsRadius??b.mesh.radius) * Math.sqrt(Math.max(a0 * a0 + a1 * a1 + a2 * a2 + ab + ac, b0 * b0 + b1 * b1 + b2 * b2 + ab + bc, c0 * c0 + c1 * c1 + c2 * c2 + ac + bc))+bend;
-                if(b.castShadows&&spatialSafe)spatialSafe=extendShadowBounds(bounds,b.data,j+20);
+                b.data[j+INSTANCE.x] = center?m[12]+m[0]*center[0]+m[4]*center[1]+m[8]*center[2]:m[12];
+                b.data[j+INSTANCE.y] = center?m[13]+m[1]*center[0]+m[5]*center[1]+m[9]*center[2]:m[13];
+                b.data[j+INSTANCE.z] = center?m[14]+m[2]*center[0]+m[6]*center[1]+m[10]*center[2]:m[14];
+                b.data[j+INSTANCE.radius]=(b.mesh.boundsRadius??b.mesh.radius)*matrixScaleBound(m)+bend;
+                if(b.castShadows&&spatialSafe)spatialSafe=extendShadowBounds(bounds,b.data,j+INSTANCE.x);
             }
             flush(last+1);
             b.fullInstanceUpload=false;b.dirtyIndices?.clear();
             if(lightingChanged){this.device.queue.writeBuffer(b.atlasBuffer,0,b.atlasData,0,b.items.length*4);atlasUploads+=b.items.length*16;}
             if(b.atlasBuffer)atlasBytes+=b.capacity*16;
-            instances += b.items.length;if(b.wind){windInstances+=b.items.length;windBatches++;b.windBounds??=windBatchBounds(b.data,b.items.length,STRIDE/4);}
+            instances += b.items.length;if(b.wind){windInstances+=b.items.length;windBatches++;b.windBounds??=windBatchBounds(b.data,b.items.length,INSTANCE_FLOATS);}
         }
         if(casterChanged){this.casterRevision++;if(spatialSafe&&bounds)this.shadowTransformRevision=this.casterRevision;}
         if (occluderChanged) this.occluderRevision++;
@@ -1007,8 +1005,8 @@ export class Renderer {
                     this.textureManager.backingLastTick=null;
                     return false;
                 } // never use partial demand
-                const j=i*(STRIDE/4),d=b.data,x=d[j+20]-eye[16],y=d[j+21]-eye[17],z=d[j+22]-eye[18];
-                const r=b.mesh.skinAsset?b.mesh.radius*skinWorldScale(b.items[i].actant.transform.update()):d[j+23];
+                const j=i*INSTANCE_FLOATS,d=b.data,x=d[j+INSTANCE.x]-eye[16],y=d[j+INSTANCE.y]-eye[17],z=d[j+INSTANCE.z]-eye[18];
+                const r=b.mesh.skinAsset?b.mesh.radius*skinWorldScale(b.items[i].actant.transform.update()):d[j+INSTANCE.radius];
                 // Skinning.prepare has updated the current pose bound.
                 if(!Number.isFinite(r)||r<0||!Number.isFinite(x+y+z+scale)||scale<=0){pixels=Infinity;break;}
                 const depth=-(x*view[2]+y*view[6]+z*view[10]);

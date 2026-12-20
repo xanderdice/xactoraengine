@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.64 — World visibility and simulation continuity
+
+- Packaged projects default to continuity. The project schema exposes an explicit best-effort option, applied on opening the game. Preserve the strict temporal audit.
+- Select the nearest 4096 resident static bounds across all eligible batches. Overflow reselects on world-sector changes. Nearby entries can no longer be excluded solely by batch order.
+- Query spatial buckets for automatic depth candidates and retain only the highest-ranked bounded set. Explicit sources remain eligible independently of distance.
+- Coarsen camera cells progressively away from occupied sectors. Runtime cache reuse requires the same cell span.
+- For a transform-only update within a complete index, retain proofs whose targets, witnesses and selected sources are unchanged. Revalidate empty or affected records. Structural changes and overflowing indices still rebuild conservatively.
+- Partition compact, opaque static primitives from 8192 triangles. Adapt page size for large primitives within the existing 512-page, Uint16 and memory limits. Preserve exact triangle attributes and multiplicity.
+- Use tight local bounds for streamed HLOD proxies as well as detail pages.
+- Add regressions for scheduling stalls, runtime policy propagation, overflowing indices, teleports, graduated subdivision, moving witnesses and partial exclusion of a 1.1-million-triangle primitive.
+
+## 0.10.63 — Visibility and maintenance
+
+- Reuse unchanged cell masks within one geometry generation. Keep depth history invalidation independent of mask uploads.
+- Share matrix stretch calculations and instance offsets between rendering paths. Read joint matrices by offset without temporary views.
+- Separate Worker initialization, snapshots and topology preflight. Validate identity reuse without intermediate GUID arrays.
+- Split project file operations, scene preparation and GLB primitive preparation into named functions. Share texture ownership checks.
+- Consolidate asset selection and script opening, prevent repeated recovery saves during a pending write, and organize English editor messages in one dictionary.
+- Add regression coverage for mask reuse, geometry invalidation, restored visibility and joint matrix offsets.
+
 ## 0.10.62 — Mixed-batch occlusion maintenance
 
 - Exclude proven hidden instances from automatic depth selection even when other members of the same batch remain visible. Preserve explicit sources, shadows and realtime-only selection.

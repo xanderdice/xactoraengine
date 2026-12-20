@@ -1,3 +1,4 @@
+import {blocked} from '../src/renderer/visibility-cells.js';
 import {xactoraengine} from '../src/engine.js';
 import {boxGeometry} from '../src/renderer/geometry.js';
 import test from 'node:test';import assert from 'node:assert/strict';
@@ -92,4 +93,22 @@ test('cache cannot displace requested procedural geometry under shared budget',a
   proc.configure({contains:(tx,tz)=>tx===x&&tz===cz,source:()=>[{geometry,material,position:[x*64,0,cz*64]}]});
   proc.update(cam,{now});assert.equal(proc.tiles.size,1);assert.equal(manager.report().cache.bytes,0);assert.ok(proc.bytes+manager.bytes<=r.resourcePolicy.plan.trackedTarget/8);assert.ok(manager.report().cache.evicted>0);
  }finally{proc.disable();model.destroy();manager.close();}assert.equal(r.resources.bytes,0);
+});
+
+test('a compact primitive over one million triangles partitions without changing triangle multiplicity',()=>{
+    const vertices=new Float32Array([
+        -10,0,10,0,1,0,0,0, -9,0,10,0,1,0,1,0, -10,1,10,0,1,0,0,1,
+        10,0,10,0,1,0,0,0, 11,0,10,0,1,0,1,0, 10,1,10,0,1,0,0,1
+    ]);
+    const triangles=1100000,indices=new Uint32Array(triangles*3);
+    for(let i=0;i<triangles;i++)indices.set(i%2?[3,4,5]:[0,1,2],i*3);
+    const result=partitionStaticGeometry({vertices,indices,radius:16});
+    assert.ok(result);
+    assert.ok(result.pages.length<=512);
+    assert.equal(result.pages.reduce((n,p)=>n+p.geometry.indices.length/3,0),triangles);
+    assert.equal(result.pages.filter(p=>p.high[0]<0).reduce((n,p)=>n+p.geometry.indices.length/3,0),triangles/2);
+    assert.equal(result.pages.filter(p=>p.low[0]>0).reduce((n,p)=>n+p.geometry.indices.length/3,0),triangles/2);
+    const cell=[-11,-1,-5,-9,1,-3],wall=[-15,-3,4,-5,3,6];
+    const hidden=result.pages.filter(p=>blocked(cell,wall,[...p.low,...p.high],.1));
+    assert.equal(hidden.reduce((n,p)=>n+p.geometry.indices.length/3,0),triangles/2);
 });

@@ -689,6 +689,12 @@ export class TextureManager {
             const expectedSize=resident+Math.ceil((80+count*24+44)/16)*16,expected={size:expectedSize,format:f,width,height,count};
             let diskSource=null;
             if(!options.forceCompression&&cache?.readRange)diskSource=await readBC7Index(cache,key,work,expected);
+            const retainExisting=()=>{
+                work.check();
+                if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
+                if(options.owner)existing.owners.add(options.owner);
+                else existing.manual=true;
+            };
             if(existing&&this.handles.has(existing)&&!options.forceCompression&&(!cache?.write&&!cache?.openWriter||diskSource||!cache.readRange&&!existing.source.disk)){
                 // A shared handle need not imply a derivative for the new asset.
                 if(cache?.write&&!cache.readRange){
@@ -704,14 +710,14 @@ export class TextureManager {
                         }
                     }
                 }
-                work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
-                if(options.owner)existing.owners.add(options.owner);else existing.manual=true;work.texturePreparation.reusedSources++;return existing;
+                retainExisting();
+                work.texturePreparation.reusedSources++;
+                return existing;
             }
             const reuseDiskSource=()=>{
-                work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
+                retainExisting();
                 const previous=existing.source;
                 for(const h of this.handles)if(h.source===previous)h.source=diskSource;
-                if(options.owner)existing.owners.add(options.owner);else existing.manual=true;
                 existing.compressionCacheHit=false;this.diskEngine=work.engine;return existing;
             };
             const reserved=work.decodedReserved;let staging=null,handle=null,writer=null,prepared=null;const staged={handle:null,newHandle:false};
@@ -835,8 +841,7 @@ export class TextureManager {
                 // Explicit reimport of identical content regenerates the disk derivative without
                 // allocating a second full texture. Preserve the live handle until scene commit.
                 if(existing&&(same||equal(existing.source,source))){
-                    work.check();if(this.closed||!this.handles.has(existing))throw Error('BC7 shared texture released during compression');
-                    if(options.owner)existing.owners.add(options.owner);else existing.manual=true;
+                    retainExisting();
                     existing.compressionCacheHit=false;
                     return existing;
                 }

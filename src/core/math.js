@@ -131,7 +131,20 @@ export function orthographic(left, right, bottom, top, near, far, out = new Floa
 // Largest column length (the existing primitive collider scale convention).
 export function maxAxisScale(m){return Math.max(Math.hypot(m[0],m[1],m[2]),Math.hypot(m[4],m[5],m[6]),Math.hypot(m[8],m[9],m[10]));}
 // Conservative spectral-norm bound for affine transforms, including shear.
-export function matrixScaleBound(m){const x=m[0]**2+m[1]**2+m[2]**2,y=m[4]**2+m[5]**2+m[6]**2,z=m[8]**2+m[9]**2+m[10]**2,ab=Math.abs(m[0]*m[4]+m[1]*m[5]+m[2]*m[6]),ac=Math.abs(m[0]*m[8]+m[1]*m[9]+m[2]*m[10]),bc=Math.abs(m[4]*m[8]+m[5]*m[9]+m[6]*m[10]);return Math.sqrt(Math.max(x+ab+ac,y+ab+bc,z+ac+bc));}
+export function matrixScaleBound(m,offset=0){
+    const ax=m[offset],   ay=m[offset+1], az=m[offset+2];
+    const bx=m[offset+4], by=m[offset+5], bz=m[offset+6];
+    const cx=m[offset+8], cy=m[offset+9], cz=m[offset+10];
+    // Largest absolute row sum of MᵀM bounds squared stretch, including shear.
+    const ab=Math.abs(ax*bx+ay*by+az*bz);
+    const ac=Math.abs(ax*cx+ay*cy+az*cz);
+    const bc=Math.abs(bx*cx+by*cy+bz*cz);
+    return Math.sqrt(Math.max(
+        ax*ax+ay*ay+az*az+ab+ac,
+        bx*bx+by*by+bz*bz+ab+bc,
+        cx*cx+cy*cy+cz*cz+ac+bc
+    ));
+}
 
 // Accept separate min/max arrays or two ranges of the same packed output.
 export function writeWorldBounds(bounds,matrix,offset,low,high,highOffset=0){

@@ -945,15 +945,19 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         for(const [guid,native] of initialNative)nativeTargets.set(guid,native);
         liveGuids=new Set(targets.map(t=>t.guid));issuedGuids=new Set(liveGuids);
     }
-    function reconcileTopology(state,{onRemove,onError}={}){
-        if(closed||!indices||!Number.isSafeInteger(state?.topologyRevision)||state.topologyRevision<topologyRevision)fail('invalid or stale worker topology revision');
-        originChanged(state);
-        if(state.topologyRevision===topologyRevision){if(state.targets!==undefined)fail('duplicate worker topology layout');return 0;}
-        const targets=state.targets;
-        if(!Array.isArray(targets)||!targets.length||targets.length>MAX_ACTANTS||targets.some(t=>!validGuid(t?.guid)||typeof t.name!=='string')||new Set(targets.map(t=>t.guid)).size!==targets.length)fail('invalid worker topology layout');
-        const byTarget=new Map(targets.map(t=>[t.guid,t])),next=new Set(byTarget.keys());
-        for(const guid of next)if(!liveGuids.has(guid)&&issuedGuids.has(guid))fail('retired worker GUID reused');
-        if(issuedGuids.size+[...next].filter(guid=>!issuedGuids.has(guid)).length>workerIdentityLimit)fail('worker topology identity budget exceeded');
+    function preflightTopology(targets){
+        if(!Array.isArray(targets)||!targets.length||targets.length>MAX_ACTANTS)fail('invalid worker topology layout');
+        const byTarget=new Map();
+        let identities=issuedGuids.size;
+        for(const target of targets){
+            const guid=target?.guid;
+            if(!validGuid(guid)||typeof target.name!=='string'||byTarget.has(guid))fail('invalid worker topology layout');
+            if(!issuedGuids.has(guid))identities++;
+            else if(!liveGuids.has(guid))fail('retired worker GUID reused');
+            byTarget.set(guid,target);
+        }
+        if(identities>workerIdentityLimit)fail('worker topology identity budget exceeded');
+        const next=new Set(byTarget.keys());
         if(!next.has(rootGuid))fail('worker managed root removed');
         const nativeKeys=new Set(),nextNative=new Map(),nextRootAssets=new Map(),newRoots=new Map(),nodeMap=new Map(),morphMap=new Map(),byGuid=new Map();
         // Preflight the complete groups before allocating any visual clones.
@@ -985,6 +989,15 @@ export function createWorkerScenePresentation(renderer,scene,{assets=new Map(),r
         }
         if(nativeKeys.size!==nodeMap.size)fail('native worker topology removed');
         for(const [guid,native] of nativeTargets)if(!nextNative.has(guid)&&nextRootAssets.has(native.rootGuid))fail('native worker topology removed');
+        return {next,nativeKeys,nextNative,nextRootAssets,newRoots,nodeMap,morphMap,byGuid};
+    }
+
+    function reconcileTopology(state,{onRemove,onError}={}){
+        if(closed||!indices||!Number.isSafeInteger(state?.topologyRevision)||state.topologyRevision<topologyRevision)fail('invalid or stale worker topology revision');
+        originChanged(state);
+        if(state.topologyRevision===topologyRevision){if(state.targets!==undefined)fail('duplicate worker topology layout');return 0;}
+        const targets=state.targets;
+        const {next,nativeKeys,nextNative,nextRootAssets,newRoots,nodeMap,morphMap,byGuid}=preflightTopology(targets);
         const nativeRoots=[...nativeRootAssets.keys()].filter(guid=>!nextRootAssets.has(guid)).map(guid=>mirrors.get(sourceKey(guid,'root')));
         if(nativeRoots.some(a=>!a||a.destroyed))fail('invalid native retirement owner');
         const layout=deformationLayout(targets.length,byGuid,state.poses??[],state.morphs??[],morphMap),nextVisualOffset=layout.floats,nextFloats=layout.floats+(combinedInterpolation?targets.length*17:0);

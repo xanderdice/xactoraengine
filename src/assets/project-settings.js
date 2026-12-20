@@ -2,10 +2,10 @@ import {chunkSizeField} from '../streaming/world-grid.js';
 import {qualityField} from '../gpu/resource-policy.js';
 import {DEFAULT_PRESENTATION_FPS,DEFAULT_FIXED_HZ,validPresentationFPS} from '../core/clock.js';
 import {adaptiveQualityFields,adaptiveTargetFPS} from '../renderer/adaptive-quality.js';
-import {number,integer,freezeSchema,fieldValid} from '../core/settings-schema.js';
+import {choice,number,integer,freezeSchema,fieldValid} from '../core/settings-schema.js';
 // Persistent game contract: timing bounds are package policy, not Clock limits.
 // Resolution is a nullable pair, never a list of UI choices.
-export const runtimeSettingsSchema=freezeSchema({runtime:{fps:number(DEFAULT_PRESENTATION_FPS,0,Infinity),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)},quality:{quality:qualityField,resolution:{value:null},...adaptiveQualityFields},world:{worldChunkSize:chunkSizeField}});
+export const runtimeSettingsSchema=freezeSchema({runtime:{runtimePolicy:choice('continuity',['continuity','best-effort']),fps:number(DEFAULT_PRESENTATION_FPS,0,Infinity),physicsHz:integer(DEFAULT_FIXED_HZ,15,120),scriptHz:integer(DEFAULT_FIXED_HZ,15,120)},quality:{quality:qualityField,resolution:{value:null},...adaptiveQualityFields},world:{worldChunkSize:chunkSizeField}});
 export const validGameResolution=value=>value===null||Array.isArray(value)&&value.length===2&&value.every(n=>Number.isInteger(n)&&n>0&&n<=4096);
 const descriptors=Object.assign({},...Object.values(runtimeSettingsSchema));
 export function runtimeFieldValue(settings,key){

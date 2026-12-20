@@ -10,7 +10,7 @@ import {cellSize,gridIndex,resolveChunkSize} from '../src/streaming/world-grid.j
 import {blocked,occlusionPlan,readBake} from '../src/renderer/visibility-cells.js';
 import {OcclusionManager,pyramidLayout} from '../src/renderer/occlusion.js';
 import {occluderFlag} from '../src/renderer/material-policy.js';
-import {perspective} from '../src/core/math.js';
+import {perspective,matrixScaleBound} from '../src/core/math.js';
 
 function fixture(options={}){
     const writes=[];
@@ -354,4 +354,71 @@ test('packed GLB bounds handle a nonzero matrix offset, reflection and shear',()
     update();
     const margin=.001+.00002*(1+16+10);
     assert.deepEqual(o.cells.items[2].target,[-4-margin,-6-margin,13-margin,3.5+margin,3+margin,20+margin]);
+});
+
+test('cell crossings reuse identical masks until geometry or visibility changes',()=>{
+    const {o,update,writes,targets}=fixture();
+    for(const x of [0,1,-1,0,-1])assert.equal(update(x),25);
+    assert.equal(writes.length,2);
+    o.cells.invalidate();
+    assert.equal(update(-1),25);
+    assert.ok(writes.length>2);
+    assert.equal(update(40),0);
+    assert.equal(targets.cellHidden,false);
+    assert.ok(targets.cellBits.every(word=>word===0));
+    assert.equal(update(0),25);
+});
+
+test('matrix stretch accounts for shear and joint palette offsets',()=>{
+    const palette=new Float32Array(32);
+    palette.set([-2,0,0,0,1,3,0,0,0,0,1,0,100,0,0,1],16);
+    assert.equal(matrixScaleBound(palette,16),Math.sqrt(12));
+    assert.equal(matrixScaleBound(palette),0);
+});
+
+test('late nearby entries survive an overflowing world index and teleport reselects the working set',()=>{
+    const {o,r,wall,update}=fixture();
+    const count=9000,data=new Float32Array(count*28);
+    const items=Array.from({length:count},(_,i)=>{
+        const j=i*28;
+        data[j]=data[j+5]=data[j+10]=data[j+15]=1;
+        data[j+12]=data[j+20]=10000+i;
+        data[j+14]=data[j+22]=16;
+        data[j+23]=1;data[j+25]=2;
+        return {mesh:wall.mesh,material:{},mobility:'static'};
+    });
+    const distant={mesh:wall.mesh,items,data,visible:'distant',capacity:count,material:{},occluderCount:count};
+    r.opaqueBatches.unshift(distant);r.batches.set(3,distant);
+    assert.equal(update(),25);
+    assert.equal(o.cells.truncated,true);
+    assert.equal(o.cells.items.length,4096);
+    assert.ok(o.cells.items.some(item=>item.b===wall));
+    assert.ok(o.cells.indexed.has(items.at(-1)));
+    update(18000);
+    assert.ok(!o.cells.items.some(item=>item.b===wall));
+    assert.equal(update(),25);
+});
+
+test('hierarchical cells refine progressively and cache records require matching spans',()=>{
+    const {o,update}=fixture();update();
+    const cells=o.cells,max=cells.chunkSize/cells.size;
+    const spans=[2,4,8].map(offset=>cells.spanAt(2*max+offset,0));
+    assert.deepEqual(spans,[2,4,8].map(x=>Math.min(x,max)));
+    cells.put('test',[0,0,0],true,[],8);
+    assert.equal(cells.runtime.get('test').span,8);
+});
+
+test('moving a cached witness invalidates its proofs while unrelated cells retain their cache generation',()=>{
+    const {o,wall,targets,update}=fixture();assert.equal(update(),25);
+    const cells=o.cells,wallIndex=cells.items.findIndex(item=>item.b===wall);
+    cells.put('unrelated',[100,0,0,1,2],true,[]);
+    cells.put('dependent',[0,0,0,1,wallIndex],true,[]);
+    cells.invalidate(wall.items[0]);
+    assert.equal(cells.runtime.get('unrelated').generation,cells.generation);
+    assert.notEqual(cells.runtime.get('dependent').generation,cells.generation);
+    wall.data[12]=wall.data[20]=100;
+    assert.equal(update(),0);
+    assert.equal(targets.cellHidden,false);
+    cells.invalidate(wall.items[0]);wall.data[12]=wall.data[20]=0;
+    assert.equal(update(),25);
 });

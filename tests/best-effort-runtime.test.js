@@ -21,3 +21,15 @@ test('best-effort gate requires bounded debt, actual workload, cadence and telem
  for(const patch of [{workerTargets:4999},{physicsDebtEndSeconds:.2},{cpuRecoverySkips:1},{submissionsPerSecond:27},{fixedSteps:0},{workerPipeline:null},{seconds:9}])assert.equal(assessBestEffortCase({...row,...patch}).passed,false);
  assert.equal(assessBestEffortCase({...row,submissionsPerSecond:15,workerPipeline:{...row.workerPipeline,sleepingBodies:0}},{requireCadence:false}).passed,true);
 });
+
+test('project continuity retains a short scheduling stall and best effort remains explicitly selectable',async()=>{
+ const {gameSettings,runtimeFieldValue}=await import('../src/assets/project-settings.js');
+ const runtimePolicy=runtimeFieldValue(gameSettings(),'runtimePolicy');
+ assert.equal(runtimePolicy,'continuity');
+ const c=new Clock({runtimePolicy});
+ for(const now of [0,16,32,79.60833333929394,96,112,128])c.tick(now,()=>{},()=>{});
+ assert.equal(c.droppedTime,0);
+ near(c.fixedTime+c.acc,.128);
+ assert.equal(gameSettings({runtimePolicy:'best-effort'}).runtimePolicy,'best-effort');
+ assert.throws(()=>gameSettings({runtimePolicy:'invalid'}));
+});

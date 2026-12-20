@@ -166,7 +166,11 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
             }
             const render=a.getComponent('render'),description=!render?undefined:dataChanged||renderReplaced||!old?.render?captureWorkerRender(render,engine.workerRenderAssets,old?.render):old.render;
             const light=a.getComponent('light'),lightDescription=light?(dataChanged||lightReplaced||!old?.light?captureWorkerLight(light,old?.light):old.light):undefined,lightOrder=lightOrders.get(light),camera=!!a.getComponent('camera');
-            const effects={};for(const type of workerEffectTypes){const c=a.getComponent(type);if(c)effects[type]=dataChanged||effectsReplaced.has(type)||!old?.[type]?captureWorkerEffect(type,c,old?.[type]):old[type];}
+            const effects={};
+            for(const type of workerEffectTypes){
+                const c=a.getComponent(type);
+                if(c)effects[type]=dataChanged||effectsReplaced.has(type)||!old?.[type]?captureWorkerEffect(type,c,old?.[type]):old[type];
+            }
             if(description!==old?.render||lightDescription!==old?.light||workerEffectTypes.some(type=>effects[type]!==old?.[type])||lightOrder!==old?.lightOrder||camera!==(old?.camera??false))visualChanged=true;
             next.set(a,{parent:a.parent,components,render:description,light:lightDescription,lightOrder,...effects,camera});
             for(const child of a.children){if(child.parent!==a)throw Error('Invalid worker dynamic hierarchy');stack.push([child,depth+1]);}
@@ -237,7 +241,13 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         if(Object.hasOwn(patch,'enabled')&&typeof patch.enabled!=='boolean')throw Error('Invalid worker enabled');
         if(Object.hasOwn(patch,'effects')){
             if(engine.systems?.scripts!==false||engine.systems?.physics!==false||!patch.effects||Object.getPrototypeOf(patch.effects)!==Object.prototype||!Object.keys(patch.effects).length)throw Error('Invalid Worker effect edit');
-            for(const [type,value] of Object.entries(patch.effects)){if(!workerEffectTypes.includes(type))throw Error('Unsupported Worker effect edit');if(value!==null){validateSceneComponent(type,value);if(type==='gaussianSplat'&&value.asset&&engine.workerRenderAssets.get(value.asset)?.kind!=='gaussianSplat')throw Error('Unregistered Gaussian asset');}}
+            for(const [type,value] of Object.entries(patch.effects)){
+                if(!workerEffectTypes.includes(type))throw Error('Unsupported Worker effect edit');
+                if(value!==null){
+                    validateSceneComponent(type,value);
+                    if(type==='gaussianSplat'&&value.asset&&engine.workerRenderAssets.get(value.asset)?.kind!=='gaussianSplat')throw Error('Unregistered Gaussian asset');
+                }
+            }
         }
         for(const key of ['position','rotation','scale'])if(Object.hasOwn(patch,key)&&(!Array.isArray(patch[key])||patch[key].length!==3||!Array.from(patch[key]).every(v=>typeof v==='number'&&Number.isFinite(Math.fround(v)))))throw Error('Invalid worker transform');
     }
@@ -255,7 +265,13 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
     function editActants(entries){
         if(!paused||!Array.isArray(entries)||!entries.length||entries.length>sceneLimits.maxActants)throw Error('Invalid Worker edit batch');
         const seen=new Set(),staged=[];
-        for(const entry of entries){if(!entry||!validGuid(entry.guid)||seen.has(entry.guid))throw Error('Invalid Worker edit identity');seen.add(entry.guid);const a=engine.world.guids.get(entry.guid);validateActantPatch(a,entry.patch);staged.push([a,entry.patch]);}
+        for(const entry of entries){
+            if(!entry||!validGuid(entry.guid)||seen.has(entry.guid))throw Error('Invalid Worker edit identity');
+            seen.add(entry.guid);
+            const a=engine.world.guids.get(entry.guid);
+            validateActantPatch(a,entry.patch);
+            staged.push([a,entry.patch]);
+        }
         // Validate the entire batch first; publish exactly once.
         for(const [a,patch] of staged)applyActantPatch(a,patch);
         engine.physicsPresentation?.reset();if(interpolatePoses)poseEpoch++;
@@ -394,140 +410,283 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
         if(!(engine.input instanceof SimulationInput))throw Error('Remote input not enabled');
         engine.input.accept(sample);
     }
+    async function initializeSimulation(message,id){
+        if(engine||initializing)throw Error('Simulation already initialized');
+        initializing=true;
+        const authored=message.scene!==undefined;
+        originOverride=message.options?.floatingOrigin;
+        projectChunkSize=message.options?.projectChunkSize??chunkSizeField.value;
+        if(originOverride!==undefined&&typeof originOverride!=='boolean'||!Number.isInteger(projectChunkSize)||projectChunkSize<chunkSizeField.min||projectChunkSize>chunkSizeField.max)throw Error('Invalid Worker world options');
+        interpolatePoses=message.options?.interpolatePoses===true;
+        if(interpolatePoses&&!authored)throw Error('Consumer pose interpolation requires authored scene');
+        combinedInterpolation=interpolatePoses&&message.options?.interpolatePhysics===true;
+        let poseActors=[];
+        const systems=simulationSystems(message.options?.systems);
+        const module=message.moduleURL===undefined||!systems.scripts&&authored?null:await import(message.moduleURL);
+        if(closed)return;
+        if(!authored&&typeof module?.configureSimulation!=='function')throw Error('Expected trusted configureSimulation export');
+        if(authored&&module&&typeof module.registerSimulationScripts!=='function')throw Error('Expected trusted registerSimulationScripts export');
+        const world=new World({retireGuids:true}),clock=new Clock({...message.clock,fps:0});
+        engine={
+            world,
+            systems,
+            root:world.root,
+            get floatingOrigin(){return originOverride??this.worldSettings?.floatingOrigin??false;},
+            get origin(){return world.origin;},
+            toGlobal:p=>world.toGlobal(p),
+            toLocal:p=>world.toLocal(p),
+            clock,
+            scriptHz:message.clock?.scriptHz,
+            physics:new Physics(world,{autoSleep:clock.bestEffort}),
+            animation:new AnimationSystem(world),
+            camera:null,
+            fixedSystems:new Set(),
+            createActant:name=>world.createActant(name),
+            get time(){
+                return clock.current;
+            }
+        };
+        const animationPreset=message.options?.animationPreset;
+        if(animationPreset!==undefined){if(!['performance','balanced','realistic'].includes(animationPreset))throw Error('Invalid animation preset');engine.animation.preset=animationPreset;}
+        if(systems.physics&&createContactWorker&&message.options?.parallelContactAdmission){
+            engine.physics.parallelContacts=new ParallelContacts(message.options.parallelContactAdmission,createContactWorker);
+        }
+        engine.scripts=new ScriptSystem(engine);
+        if(message.options?.remoteAudio===true){
+            if(!authored)throw Error('Remote audio requires authored scene');
+            engine.remoteAudio=true;
+            engine.audio=new AudioClipCommands(world,a=>trackAudioEntry(audioEntry(a)));
+        }
+        if(interpolatePoses)engine.animation.retainLocalTRS=true;
+        if(message.options?.remoteInput===true){
+            if(!authored)throw Error('Remote input requires authored scene');
+            engine.input=new SimulationInput();
+            engine._readPlayerInput=()=>readPlayerControls(engine.camera,engine.input);
+            engine._cameraRelativeMove=(x,z)=>cameraRelativeMove(engine.camera,x,z);
+        }
+        if(message.options?.interpolatePhysics===true){
+            if(!authored)throw Error('Visual interpolation requires authored scene');
+            engine.physicsPresentation=new PhysicsPresentation(world);
+        }
+        if(authored){
+            const {SceneManager}=await import('./scene-manager.js');
+            if(closed)return;
+            engine.scenes=new SceneManager(engine);
+            if(module)await module.registerSimulationScripts(engine.scripts);
+            if(closed)return;
+            const assets=new Map(),models=message.options?.models??[];
+            engine.workerRenderAssets=assets;
+            installAssets(assets,stageAssets(assets,message.options?.renderAssets??[],models));
+            const deferred=runtimePrefabSelection(message.options?.deferredPrefabs);
+            if(message.options?.prefabs?.length||deferred.length){
+                engine.scenes.setPrefabCatalog(message.options?.prefabs??[],assets,{deferred,request:id=>{
+                    if(prefabRequest!==null)throw Error('Worker prefab request already pending');
+                    prefabRequest=id;
+                }});
+            }
+            engine.scenes.load(message.scene,{assets,prepareScripts:systems.scripts,validateGameplay:true});settingsRevision=engine.scenes.settingsRevision;
+            targets=[...world.actants.values()].filter(a=>a!==world.root);
+            poseActors=targets.filter(a=>a.getComponent('animator'));
+            if(engine.remoteAudio){
+                audioActors=targets.filter(a=>workerAudioTypes.some(type=>a.getComponent(type))).map(a=>({a,stopRevision:0,active:false,clip:undefined}));
+                for(const entry of audioActors)audioByActor.set(entry.a,entry);
+                trackAudio();
+            }
+            const lightOrders=new Map([...(world.components.get('light')??[])].map((c,i)=>[c,i]));
+            sceneShape=new Map(targets.map(a=>{
+                const render=!getGLBSourceIdentity(a)&&a.getComponent('render')?captureWorkerRender(a.getComponent('render'),engine.workerRenderAssets):undefined;
+                const source=getGLBSourceIdentity(a);
+                const light=!source?a.getComponent('light'):undefined;
+                return [a,{
+                    parent:a.parent,
+                    native:!!source,
+                    nativeRoot:source?world.guids.get(source.rootGuid):null,
+                    components:[...a.components],
+                    ...(render?{render}:{}),
+                    ...(light?{light:captureWorkerLight(light),lightOrder:lightOrders.get(light)}:{}),
+                    ...(!source?Object.fromEntries(workerEffectTypes.filter(type=>a.getComponent(type)).map(type=>[type,captureWorkerEffect(type,a.getComponent(type))])):{}),
+                    camera:!source&&!!a.getComponent('camera')
+                }];
+            }));
+            sceneRoot=engine.scenes.current;sceneRevision=world.revision;sceneDataRevision=world.componentDataRevision;
+        }else{
+            const configured=await module.configureSimulation(engine,message.options??{});
+            if(closed)return;
+            targets=configured?.actants;metrics=configured?.metrics;poseActors=configured?.poseActants??[];
+        }
+        if(!Array.isArray(targets)||targets.length>10000||targets.some(a=>a?.world!==world||a.destroyed))throw Error('Invalid worker presentation targets');
+        const targetSet=new Set(targets);
+        if(targetSet.size!==targets.length)throw Error('Invalid worker presentation targets');
+        // Optional fixed, explicit rig layout. Keep ordinary matrix-only snapshots unchanged.
+        if(!Array.isArray(poseActors)||new Set(poseActors).size!==poseActors.length||poseActors.some(a=>!targetSet.has(a)))throw Error('Invalid worker pose targets');
+        // Native descendants keep their original hierarchy on the visual side.
+        // Local matrices avoid an inverse (and work with zero scale).
+        localMatrices=authored
+            ?targets.map(usesLocalMatrix):null;
+        if(engine.physicsPresentation&&poseActors.length&&!combinedInterpolation)throw Error('Visual interpolation of skinned scenes requires consumer poses');
+        buildDeformationLayout(poseActors,authored);
+        engine.animation.update(0,engine.camera,{simulationHz:1/clock.step,deferRenderPoses:authored});
+        if(authored&&engine.camera?.getComponent('cameraController')?.target)updateCameraController(engine.camera,null,0,engine.physics);
+        if(authored){validateSceneTopology();updateOrigin();}
+        if(!message.startPaused)resume();
+        post({
+            id,
+            ok:true,
+            targets:describeTargets(),
+            ...(authored?{topologyRevision}:{}),
+            fixedHz:1/clock.step,
+            ...(engine.input instanceof SimulationInput?{remoteInput:true}:{}),
+            ...(engine.physicsPresentation?{interpolatePhysics:true}:{}),
+            ...describePoses(),
+            ...describeMorphs()
+        });
+    }
+
+    function publishSnapshot(message,id){
+        const packStart=performance.now();
+        validateSceneTopology();
+        const visual=message.visual===true,clock=engine.clock,presentation=engine.physicsPresentation;
+        if(visual&&!(presentation instanceof PhysicsPresentation))throw Error('Worker visual interpolation not enabled');
+        if(message.alpha!==undefined&&(!visual||!Number.isFinite(message.alpha)||message.alpha<0||message.alpha>1))throw Error('Invalid visual interpolation fraction');
+        if(message.sample!==undefined)acceptInput(message.sample);
+        // Only estimate the current phase of the authoritative clock;
+        // never advance it from a presentation request or extrapolate.
+        const alpha=visual?(message.alpha??(paused||clock.last===null?1:Math.min(1,(clock.acc+Math.max(0,performance.now()-clock.last)/1000*clock.timeScale)/clock.step))):1;
+        const sampleVisual=visual&&(message.alpha!==undefined||!paused);
+        const audio=audioState();
+        try{
+            const beginVisual=()=>{
+                presentation.begin(alpha,clock.fixedFrame);
+                if(engine.world.presentationEpoch)updateCameraController(engine.camera,null,0,engine.physics,presentation);
+            };
+            if(sampleVisual&&!combinedInterpolation)beginVisual();
+
+            const bytes=snapshotFloats*4;
+            const deltaRequested=Object.hasOwn(message,'deltaBase');
+            if(deltaRequested&&message.deltaBase!==null&&(!Number.isSafeInteger(message.deltaBase)||message.deltaBase<=0))throw Error('Invalid snapshot base acknowledgement');
+            const eligible=deltaRequested&&deltaEligible(bytes)&&deltaCooldown===0;
+            const buffer=eligible&&deltaScratch?.byteLength===bytes?deltaScratch:message.buffer instanceof ArrayBuffer&&message.buffer.byteLength===bytes?message.buffer:new ArrayBuffer(bytes);
+            deltaScratch=null;
+            const values=new Float32Array(buffer),validatedPoses=poseTargets.length>1?new Map():null;
+            // Resolve any lazy pose before copying the matching world matrices.
+            for(const entry of poseTargets){
+                const {a,animator,skeleton,offset,joints,localOffset}=entry;
+                if(a.getComponent('animator')!==animator||!animator.enabled||animator.skeleton!==skeleton||!a.active&&!sceneShape)throw Error('Worker pose target changed');
+                if(!a.active){values.fill(0,offset,interpolatePoses?localOffset+joints*10+1:offset+joints*16);if(interpolatePoses)entry.previousSample=null;continue;}
+                const pose=engine.animation.getPose(a);
+                if(!pose||pose.palette.length!==joints*16)throw Error('Invalid worker pose');
+                if(validatedPoses?.get(pose)!==skeleton){
+                    for(let i=0;i<pose.palette.length;i++)if(!Number.isFinite(pose.palette[i]))throw Error('Invalid worker pose');
+                    if(interpolatePoses&&!validLocalPose(skeleton,pose.localTRS))throw Error('Invalid worker local pose');
+                    validatedPoses?.set(pose,skeleton);
+                }
+                values.set(pose.palette,offset);
+                if(interpolatePoses){
+                    values.set(pose.localTRS,localOffset);values[localOffset+joints*10]=Number(poseContinuous(entry));
+                }
+            }
+            for(const {actor,state,offset,count} of morphTargets){
+                if(!actor.active){values.fill(0,offset,offset+count);continue;}
+                const animator=actor.getComponent('animator');
+                const weights=state.sample(animator.clip,engine.animation.getSampleTime(actor),engine.animation.getBlendSample(actor));
+                if(weights.length!==count||!weights.every(Number.isFinite))throw Error('Invalid worker morph weights');
+                values.set(weights,offset);
+            }
+            const packMatrices=(offset,visual)=>{
+                // With no presentation epoch the combined visual block equals the exact block.
+                if(combinedInterpolation&&visual&&!engine.world.presentationEpoch)values.copyWithin(offset,0,targets.length*17);
+                else {
+                    // No gameplay callbacks run during this synchronous pack.
+                    // Consecutive siblings share the parent's activation chain.
+                    let parent, parentActive=true;
+                    for(let i=0,o=offset;i<targets.length;i++,o+=17){
+                        const a=targets[i];
+                        if(a.parent!==parent){parent=a.parent;parentActive=parent===null||parent.active;}
+                        const active=!a.destroyed&&a.enabled&&parentActive;values[o]=active?1:0;
+                        if(active){
+                            const t=a.transform,presenting=visual&&t.presenting;
+                            if(localMatrices?.[i]){
+                                // Native descendants publish local TRS. Their world
+                                // presentation matrix is only needed by a world consumer.
+                                if(t.dirty)t.updateSimulation();
+                                values.set(presenting?t.presentationLocal??t.local:t.local,o+1);
+                            }else values.set(presenting?t.update():t.dirty?t.updateSimulation():t.world,o+1);
+                        }
+                        else if(sceneShape)values.fill(0,o+1,o+17);
+                    }
+                }
+                const c=sceneShape&&engine.camera?.active&&engine.camera.getComponent('camera');
+                return c?.enabled?{
+                    guid:engine.camera.guid,
+                    target:cameraViewTarget(engine.camera,visual?engine.camera.transform.update():engine.camera.transform.updateSimulation(),!visual),
+                    projection:{near:c.near??.1,far:c.far??1000,fov:c.fov??60}
+                }:null;
+            };
+            const camera=packMatrices(0,sampleVisual&&!combinedInterpolation);
+            // Keep exact matrices and palettes together. A second, optional
+            // matrix block is sampled by the existing PhysicsPresentation
+            // at the same fraction used by the consumer for joint TRS.
+            let visualCamera;
+            if(combinedInterpolation){
+                if(sampleVisual){beginVisual();visualCamera=packMatrices(visualMatrixOffset,true);}
+                else values.fill(0,visualMatrixOffset);
+            }
+            let wire=buffer,encoding='full';
+            const baseId=deltaId;
+            if(eligible){
+                const compatible=deltaBase?.byteLength===bytes&&message.deltaBase===deltaId&&deltaTopology===topologyRevision;
+                const delta=compatible?encodeSnapshotDelta(deltaBase,buffer):null;
+                if(delta){wire=delta;encoding='delta';deltaScratch=deltaBase;deltaBase=buffer;}
+                else if(compatible){
+                    // Dense changes: return to recycled complete transfers
+                    // for eight captures before trying another keyframe.
+                    deltaBase=null;deltaCooldown=8;
+                }else{
+                    if(deltaBase?.byteLength!==bytes)deltaBase=new ArrayBuffer(bytes);
+                    new Uint32Array(deltaBase).set(new Uint32Array(buffer));
+                }
+                deltaId=deltaBase?id:null;deltaTopology=deltaBase?topologyRevision:-1;
+            }else{
+                deltaBase=null;deltaId=null;deltaTopology=-1;
+                deltaCooldown=deltaRequested&&deltaEligible(bytes)?Math.max(0,deltaCooldown-1):0;
+            }
+            const transport=deltaRequested?{
+                snapshotEncoding:encoding,
+                snapshotLength:bytes,
+                snapshotBaseReady:deltaBase!==null,
+                deltaWorkerBytes:(deltaBase?.byteLength??0)+(deltaScratch?.byteLength??0),
+                ...(encoding==='delta'?{snapshotBase:baseId}:{})
+            }:{};
+            const packedAt=performance.now();
+            post({
+                id,
+                ok:true,
+                buffer:wire,
+                ...transport,
+                timing:timingReport(),
+                metrics:metrics?.()??null,
+                ...(engine.physics.parallelContacts?{physicsParallel:engine.physics.parallelContacts.report()}:{}),
+                ...(sceneShape?{camera}:{}),
+                paused,
+                ...(visual?{visual:true,alpha}:{}),
+                ...(visualCamera!==undefined?{visualCamera}:{}),
+                ...(interpolatePoses?{poseEpoch}:{}),
+                capturedAt:performance.timeOrigin+packedAt,
+                packMs:packedAt-packStart,
+                ...topologyState(),
+                ...audio,
+                ...takeAudioCommands(),
+                ...takePrefabRequest()
+            },[wire]);
+        }finally{if(sampleVisual)presentation.end();}
+    }
+
     async function receive(message){
         const {id,type}=message??{};
         try{
             if(closed)throw Error('Simulation endpoint closed');
             if(type==='init'){
-                if(engine||initializing)throw Error('Simulation already initialized');
-                initializing=true;
-                const authored=message.scene!==undefined;
-                originOverride=message.options?.floatingOrigin;
-                projectChunkSize=message.options?.projectChunkSize??chunkSizeField.value;
-                if(originOverride!==undefined&&typeof originOverride!=='boolean'||!Number.isInteger(projectChunkSize)||projectChunkSize<chunkSizeField.min||projectChunkSize>chunkSizeField.max)throw Error('Invalid Worker world options');
-                interpolatePoses=message.options?.interpolatePoses===true;
-                if(interpolatePoses&&!authored)throw Error('Consumer pose interpolation requires authored scene');
-                combinedInterpolation=interpolatePoses&&message.options?.interpolatePhysics===true;
-                let poseActors=[];
-                const systems=simulationSystems(message.options?.systems);
-                const module=message.moduleURL===undefined||!systems.scripts&&authored?null:await import(message.moduleURL);
-                if(closed)return;
-                if(!authored&&typeof module?.configureSimulation!=='function')throw Error('Expected trusted configureSimulation export');
-                if(authored&&module&&typeof module.registerSimulationScripts!=='function')throw Error('Expected trusted registerSimulationScripts export');
-                const world=new World({retireGuids:true}),clock=new Clock({...message.clock,fps:0});
-                engine={
-                    world,
-                    systems,
-                    root:world.root,
-                    get floatingOrigin(){return originOverride??this.worldSettings?.floatingOrigin??false;},
-                    get origin(){return world.origin;},
-                    toGlobal:p=>world.toGlobal(p),
-                    toLocal:p=>world.toLocal(p),
-                    clock,
-                    scriptHz:message.clock?.scriptHz,
-                    physics:new Physics(world,{autoSleep:clock.bestEffort}),
-                    animation:new AnimationSystem(world),
-                    camera:null,
-                    fixedSystems:new Set(),
-                    createActant:name=>world.createActant(name),
-                    get time(){
-                        return clock.current;
-                    }
-                };
-                const animationPreset=message.options?.animationPreset;
-                if(animationPreset!==undefined){if(!['performance','balanced','realistic'].includes(animationPreset))throw Error('Invalid animation preset');engine.animation.preset=animationPreset;}
-                if(systems.physics&&createContactWorker&&message.options?.parallelContactAdmission){
-                    engine.physics.parallelContacts=new ParallelContacts(message.options.parallelContactAdmission,createContactWorker);
-                }
-                engine.scripts=new ScriptSystem(engine);
-                if(message.options?.remoteAudio===true){
-                    if(!authored)throw Error('Remote audio requires authored scene');
-                    engine.remoteAudio=true;
-                    engine.audio=new AudioClipCommands(world,a=>trackAudioEntry(audioEntry(a)));
-                }
-                if(interpolatePoses)engine.animation.retainLocalTRS=true;
-                if(message.options?.remoteInput===true){
-                    if(!authored)throw Error('Remote input requires authored scene');
-                    engine.input=new SimulationInput();
-                    engine._readPlayerInput=()=>readPlayerControls(engine.camera,engine.input);
-                    engine._cameraRelativeMove=(x,z)=>cameraRelativeMove(engine.camera,x,z);
-                }
-                if(message.options?.interpolatePhysics===true){
-                    if(!authored)throw Error('Visual interpolation requires authored scene');
-                    engine.physicsPresentation=new PhysicsPresentation(world);
-                }
-                if(authored){
-                    const {SceneManager}=await import('./scene-manager.js');
-                    if(closed)return;
-                    engine.scenes=new SceneManager(engine);
-                    if(module)await module.registerSimulationScripts(engine.scripts);
-                    if(closed)return;
-                    const assets=new Map(),models=message.options?.models??[];
-                    engine.workerRenderAssets=assets;
-                    installAssets(assets,stageAssets(assets,message.options?.renderAssets??[],models));
-                    const deferred=runtimePrefabSelection(message.options?.deferredPrefabs);
-                    if(message.options?.prefabs?.length||deferred.length){
-                        engine.scenes.setPrefabCatalog(message.options?.prefabs??[],assets,{deferred,request:id=>{
-                            if(prefabRequest!==null)throw Error('Worker prefab request already pending');
-                            prefabRequest=id;
-                        }});
-                    }
-                    engine.scenes.load(message.scene,{assets,prepareScripts:systems.scripts,validateGameplay:true});settingsRevision=engine.scenes.settingsRevision;
-                    targets=[...world.actants.values()].filter(a=>a!==world.root);
-                    poseActors=targets.filter(a=>a.getComponent('animator'));
-                    if(engine.remoteAudio){
-                        audioActors=targets.filter(a=>workerAudioTypes.some(type=>a.getComponent(type))).map(a=>({a,stopRevision:0,active:false,clip:undefined}));
-                        for(const entry of audioActors)audioByActor.set(entry.a,entry);
-                        trackAudio();
-                    }
-                    const lightOrders=new Map([...(world.components.get('light')??[])].map((c,i)=>[c,i]));
-                    sceneShape=new Map(targets.map(a=>{
-                        const render=!getGLBSourceIdentity(a)&&a.getComponent('render')?captureWorkerRender(a.getComponent('render'),engine.workerRenderAssets):undefined;
-                        const source=getGLBSourceIdentity(a);
-                        const light=!source?a.getComponent('light'):undefined;
-                        return [a,{
-                            parent:a.parent,
-                            native:!!source,
-                            nativeRoot:source?world.guids.get(source.rootGuid):null,
-                            components:[...a.components],
-                            ...(render?{render}:{}),
-                            ...(light?{light:captureWorkerLight(light),lightOrder:lightOrders.get(light)}:{}),
-                            ...(!source?Object.fromEntries(workerEffectTypes.filter(type=>a.getComponent(type)).map(type=>[type,captureWorkerEffect(type,a.getComponent(type))])):{}),
-                            camera:!source&&!!a.getComponent('camera')
-                        }];
-                    }));
-                    sceneRoot=engine.scenes.current;sceneRevision=world.revision;sceneDataRevision=world.componentDataRevision;
-                }else{
-                    const configured=await module.configureSimulation(engine,message.options??{});
-                    if(closed)return;
-                    targets=configured?.actants;metrics=configured?.metrics;poseActors=configured?.poseActants??[];
-                }
-                if(!Array.isArray(targets)||targets.length>10000||targets.some(a=>a?.world!==world||a.destroyed))throw Error('Invalid worker presentation targets');
-                const targetSet=new Set(targets);
-                if(targetSet.size!==targets.length)throw Error('Invalid worker presentation targets');
-                // Optional fixed, explicit rig layout. Keep ordinary matrix-only snapshots unchanged.
-                if(!Array.isArray(poseActors)||new Set(poseActors).size!==poseActors.length||poseActors.some(a=>!targetSet.has(a)))throw Error('Invalid worker pose targets');
-                // Native descendants keep their original hierarchy on the visual side.
-                // Local matrices avoid an inverse (and work with zero scale).
-                localMatrices=authored
-                    ?targets.map(usesLocalMatrix):null;
-                if(engine.physicsPresentation&&poseActors.length&&!combinedInterpolation)throw Error('Visual interpolation of skinned scenes requires consumer poses');
-                buildDeformationLayout(poseActors,authored);
-                engine.animation.update(0,engine.camera,{simulationHz:1/clock.step,deferRenderPoses:authored});
-                if(authored&&engine.camera?.getComponent('cameraController')?.target)updateCameraController(engine.camera,null,0,engine.physics);
-                if(authored){validateSceneTopology();updateOrigin();}
-                if(!message.startPaused)resume();
-                post({
-                    id,
-                    ok:true,
-                    targets:describeTargets(),
-                    ...(authored?{topologyRevision}:{}),
-                    fixedHz:1/clock.step,
-                    ...(engine.input instanceof SimulationInput?{remoteInput:true}:{}),
-                    ...(engine.physicsPresentation?{interpolatePhysics:true}:{}),
-                    ...describePoses(),
-                    ...describeMorphs()
-                });
+                await initializeSimulation(message,id);
             }else{
                 if(!targets)throw Error('Simulation not initialized');
                 if(fault&&type!=='close')throw Error(fault);
@@ -562,142 +721,7 @@ export function createSimulationEndpoint(post,{createContactWorker=null}={}) {
                     if(message.sample!==undefined)acceptInput(message.sample);
                     post({id,ok:true,timing:timingReport(),paused,...(engine.physics.parallelContacts?{physicsParallel:engine.physics.parallelContacts.report()}:{}),...topologyState(),...audioState(),...takeAudioCommands(),...takePrefabRequest()});
                 }else if(type==='snapshot'){
-                    const packStart=performance.now();
-                    validateSceneTopology();
-                    const visual=message.visual===true,clock=engine.clock,presentation=engine.physicsPresentation;
-                    if(visual&&!(presentation instanceof PhysicsPresentation))throw Error('Worker visual interpolation not enabled');
-                    if(message.alpha!==undefined&&(!visual||!Number.isFinite(message.alpha)||message.alpha<0||message.alpha>1))throw Error('Invalid visual interpolation fraction');
-                    if(message.sample!==undefined)acceptInput(message.sample);
-                    // Only estimate the current phase of the authoritative clock;
-                    // never advance it from a presentation request or extrapolate.
-                    const alpha=visual?(message.alpha??(paused||clock.last===null?1:Math.min(1,(clock.acc+Math.max(0,performance.now()-clock.last)/1000*clock.timeScale)/clock.step))):1;
-                    const sampleVisual=visual&&(message.alpha!==undefined||!paused);
-                    const audio=audioState();
-                    try{
-                        const beginVisual=()=>{
-                            presentation.begin(alpha,clock.fixedFrame);
-                            if(engine.world.presentationEpoch)updateCameraController(engine.camera,null,0,engine.physics,presentation);
-                        };
-                        if(sampleVisual&&!combinedInterpolation)beginVisual();
-
-                        const bytes=snapshotFloats*4;
-                        const deltaRequested=Object.hasOwn(message,'deltaBase');
-                        if(deltaRequested&&message.deltaBase!==null&&(!Number.isSafeInteger(message.deltaBase)||message.deltaBase<=0))throw Error('Invalid snapshot base acknowledgement');
-                        const eligible=deltaRequested&&deltaEligible(bytes)&&deltaCooldown===0;
-                        const buffer=eligible&&deltaScratch?.byteLength===bytes?deltaScratch:message.buffer instanceof ArrayBuffer&&message.buffer.byteLength===bytes?message.buffer:new ArrayBuffer(bytes);
-                        deltaScratch=null;
-                        const values=new Float32Array(buffer),validatedPoses=poseTargets.length>1?new Map():null;
-                        // Resolve any lazy pose before copying the matching world matrices.
-                        for(const entry of poseTargets){
-                            const {a,animator,skeleton,offset,joints,localOffset}=entry;
-                            if(a.getComponent('animator')!==animator||!animator.enabled||animator.skeleton!==skeleton||!a.active&&!sceneShape)throw Error('Worker pose target changed');
-                            if(!a.active){values.fill(0,offset,interpolatePoses?localOffset+joints*10+1:offset+joints*16);if(interpolatePoses)entry.previousSample=null;continue;}
-                            const pose=engine.animation.getPose(a);
-                            if(!pose||pose.palette.length!==joints*16)throw Error('Invalid worker pose');
-                            if(validatedPoses?.get(pose)!==skeleton){
-                                for(let i=0;i<pose.palette.length;i++)if(!Number.isFinite(pose.palette[i]))throw Error('Invalid worker pose');
-                                if(interpolatePoses&&!validLocalPose(skeleton,pose.localTRS))throw Error('Invalid worker local pose');
-                                validatedPoses?.set(pose,skeleton);
-                            }
-                            values.set(pose.palette,offset);
-                            if(interpolatePoses){
-                                values.set(pose.localTRS,localOffset);values[localOffset+joints*10]=Number(poseContinuous(entry));
-                            }
-                        }
-                        for(const {actor,state,offset,count} of morphTargets){
-                            if(!actor.active){values.fill(0,offset,offset+count);continue;}
-                            const animator=actor.getComponent('animator');
-                            const weights=state.sample(animator.clip,engine.animation.getSampleTime(actor),engine.animation.getBlendSample(actor));
-                            if(weights.length!==count||!weights.every(Number.isFinite))throw Error('Invalid worker morph weights');
-                            values.set(weights,offset);
-                        }
-                        const packMatrices=(offset,visual)=>{
-                            // With no presentation epoch the combined visual block equals the exact block.
-                            if(combinedInterpolation&&visual&&!engine.world.presentationEpoch)values.copyWithin(offset,0,targets.length*17);
-                            else {
-                                // No gameplay callbacks run during this synchronous pack.
-                                // Consecutive siblings share the parent's activation chain.
-                                let parent, parentActive=true;
-                                for(let i=0,o=offset;i<targets.length;i++,o+=17){
-                                    const a=targets[i];
-                                    if(a.parent!==parent){parent=a.parent;parentActive=parent===null||parent.active;}
-                                    const active=!a.destroyed&&a.enabled&&parentActive;values[o]=active?1:0;
-                                    if(active){
-                                        const t=a.transform,presenting=visual&&t.presenting;
-                                        if(localMatrices?.[i]){
-                                            // Native descendants publish local TRS. Their world
-                                            // presentation matrix is only needed by a world consumer.
-                                            if(t.dirty)t.updateSimulation();
-                                            values.set(presenting?t.presentationLocal??t.local:t.local,o+1);
-                                        }else values.set(presenting?t.update():t.dirty?t.updateSimulation():t.world,o+1);
-                                    }
-                                    else if(sceneShape)values.fill(0,o+1,o+17);
-                                }
-                            }
-                            const c=sceneShape&&engine.camera?.active&&engine.camera.getComponent('camera');
-                            return c?.enabled?{
-                                guid:engine.camera.guid,
-                                target:cameraViewTarget(engine.camera,visual?engine.camera.transform.update():engine.camera.transform.updateSimulation(),!visual),
-                                projection:{near:c.near??.1,far:c.far??1000,fov:c.fov??60}
-                            }:null;
-                        };
-                        const camera=packMatrices(0,sampleVisual&&!combinedInterpolation);
-                        // Keep exact matrices and palettes together. A second, optional
-                        // matrix block is sampled by the existing PhysicsPresentation
-                        // at the same fraction used by the consumer for joint TRS.
-                        let visualCamera;
-                        if(combinedInterpolation){
-                            if(sampleVisual){beginVisual();visualCamera=packMatrices(visualMatrixOffset,true);}
-                            else values.fill(0,visualMatrixOffset);
-                        }
-                        let wire=buffer,encoding='full';
-                        const baseId=deltaId;
-                        if(eligible){
-                            const compatible=deltaBase?.byteLength===bytes&&message.deltaBase===deltaId&&deltaTopology===topologyRevision;
-                            const delta=compatible?encodeSnapshotDelta(deltaBase,buffer):null;
-                            if(delta){wire=delta;encoding='delta';deltaScratch=deltaBase;deltaBase=buffer;}
-                            else if(compatible){
-                                // Dense changes: return to recycled complete transfers
-                                // for eight captures before trying another keyframe.
-                                deltaBase=null;deltaCooldown=8;
-                            }else{
-                                if(deltaBase?.byteLength!==bytes)deltaBase=new ArrayBuffer(bytes);
-                                new Uint32Array(deltaBase).set(new Uint32Array(buffer));
-                            }
-                            deltaId=deltaBase?id:null;deltaTopology=deltaBase?topologyRevision:-1;
-                        }else{
-                            deltaBase=null;deltaId=null;deltaTopology=-1;
-                            deltaCooldown=deltaRequested&&deltaEligible(bytes)?Math.max(0,deltaCooldown-1):0;
-                        }
-                        const transport=deltaRequested?{
-                            snapshotEncoding:encoding,
-                            snapshotLength:bytes,
-                            snapshotBaseReady:deltaBase!==null,
-                            deltaWorkerBytes:(deltaBase?.byteLength??0)+(deltaScratch?.byteLength??0),
-                            ...(encoding==='delta'?{snapshotBase:baseId}:{})
-                        }:{};
-                        const packedAt=performance.now();
-                        post({
-                            id,
-                            ok:true,
-                            buffer:wire,
-                            ...transport,
-                            timing:timingReport(),
-                            metrics:metrics?.()??null,
-                            ...(engine.physics.parallelContacts?{physicsParallel:engine.physics.parallelContacts.report()}:{}),
-                            ...(sceneShape?{camera}:{}),
-                            paused,
-                            ...(visual?{visual:true,alpha}:{}),
-                            ...(visualCamera!==undefined?{visualCamera}:{}),
-                            ...(interpolatePoses?{poseEpoch}:{}),
-                            capturedAt:performance.timeOrigin+packedAt,
-                            packMs:packedAt-packStart,
-                            ...topologyState(),
-                            ...audio,
-                            ...takeAudioCommands(),
-                            ...takePrefabRequest()
-                        },[wire]);
-                    }finally{if(sampleVisual)presentation.end();}
+                    publishSnapshot(message,id);
                 }else if(type==='step'){
                     if(!paused)throw Error('Pause simulation before stepping');
                     engine.clock.rebase();

@@ -1,3 +1,4 @@
+import {INSTANCE,INSTANCE_FLOATS} from './visibility-metrics.js';
 // Blend ordering must not depend on atomic GPU visibility compaction. A group
 // can share instance storage but may be drawn in several globally ordered runs.
 // Existing Hi-Z path is retained whenever a depth pyramid is needed.
@@ -22,7 +23,7 @@ export class TransparentOrder {
         this.visible.length=0;this.draws=0;this.uploadedBytes=0;
         for(const b of batches){b.nextCount=0;b.orderDraws=0;b.orderDirty=false;}
         for(const e of this.entries){
-            const d=e.b.data,j=e.i*28,x=d[j+20],y=d[j+21],z=d[j+22],radius=d[j+23];
+            const d=e.b.data,j=e.i*INSTANCE_FLOATS,x=d[j+INSTANCE.x],y=d[j+INSTANCE.y],z=d[j+INSTANCE.z],radius=d[j+INSTANCE.radius];
             // Conservative rounding margin for f32 GPU plane dot products.
             let rejected=false;
             if(planes)for(let p=0;p<24;p+=4){
