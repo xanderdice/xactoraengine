@@ -33,10 +33,60 @@ export class WorkerSceneSession {
         }
     }
     constructor(engine,client,projection,preparePrefab=null,deferredPrefabs=[]){
-        this.engine=engine;this.runtimePolicy=engine.simulationConfig.runtimePolicy;this.client=client;this.projection=projection;this.preparePrefab=preparePrefab;this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;this.prefabLoad=null;
-        this.inspection=null;this.audioAbort=null;this.audioSequence=0;this.topologyRevisions=0;this.renderedTopologyRevision=0;this.retiredMirrors=0;this.running=false;this.closed=false;this.closing=false;this.busy=null;this.inFlight=null;this.raf=null;
-        this.lastOpportunity=null;this.lastPresentedFixedTime=0;this.lastPresentedUnscaledTime=0;this.timing=null;this.observedDebtMax=0;this.recoveryLevel=0;this.lastCaptureAt=null;this.buffer=null;this.camera=null;this.lastSubmit=null;this.nextCaptureAt=null;this.pacingFPS=null;this.samples=0;this.polls=0;this.snapshotBytes=0;this.wireSnapshotBytes=0;this.deltaSnapshots=0;this.fullSnapshots=0;this.deltaWorkerBytes=0;this.published=0;this.interpolatedRigs=0;this.interpolatedSamples=0;this.combinedSamples=0;this.submitted=0;this.inputSamples=0;this.rafCallbacks=0;this.pacingSkips=0;this.presentationSkips=0;this.busyCallbacks=0;
-        this.snapshotRoundTripTotalMs=0;this.pollRoundTripTotalMs=0;this.snapshotPackTotalMs=0;this.snapshotReceiveAgeTotalMs=0;this.snapshotApplyTotalMs=0;this.snapshotSubmitAgeTotalMs=0;
+        this.engine=engine;
+        this.runtimePolicy=engine.simulationConfig.runtimePolicy;
+        this.client=client;
+        this.projection=projection;
+        this.preparePrefab=preparePrefab;
+        this.deferredPrefabs=deferredPrefabs.length?new Set(deferredPrefabs):null;
+        this.prefabLoad=null;
+        this.inspection=null;
+        this.audioAbort=null;
+        this.audioSequence=0;
+        this.topologyRevisions=0;
+        this.renderedTopologyRevision=0;
+        this.retiredMirrors=0;
+        this.running=false;
+        this.closed=false;
+        this.closing=false;
+        this.busy=null;
+        this.inFlight=null;
+        this.raf=null;
+        this.lastOpportunity=null;
+        this.lastPresentedFixedTime=0;
+        this.lastPresentedUnscaledTime=0;
+        this.timing=null;
+        this.observedDebtMax=0;
+        this.recoveryLevel=0;
+        this.lastCaptureAt=null;
+        this.buffer=null;
+        this.camera=null;
+        this.lastSubmit=null;
+        this.nextCaptureAt=null;
+        this.pacingFPS=null;
+        this.samples=0;
+        this.polls=0;
+        this.snapshotBytes=0;
+        this.wireSnapshotBytes=0;
+        this.deltaSnapshots=0;
+        this.fullSnapshots=0;
+        this.deltaWorkerBytes=0;
+        this.published=0;
+        this.interpolatedRigs=0;
+        this.interpolatedSamples=0;
+        this.combinedSamples=0;
+        this.submitted=0;
+        this.inputSamples=0;
+        this.rafCallbacks=0;
+        this.pacingSkips=0;
+        this.presentationSkips=0;
+        this.busyCallbacks=0;
+        this.snapshotRoundTripTotalMs=0;
+        this.pollRoundTripTotalMs=0;
+        this.snapshotPackTotalMs=0;
+        this.snapshotReceiveAgeTotalMs=0;
+        this.snapshotApplyTotalMs=0;
+        this.snapshotSubmitAgeTotalMs=0;
         this.visibility=()=>{
             if(!globalThis.document?.hidden||!this.running)return;
             void this.pause({when:()=>globalThis.document?.hidden===true}).catch(error=>this.fault(error));
@@ -308,12 +358,17 @@ export class WorkerSceneSession {
     }
     abort({gpuIdle=false}={}){
         if(this.closed)return;
-        this.closed=true;this.engine.renderer.resourcePolicy?.closePhysicsAdmission?.(this.physicsAdmission);this.physicsAdmission=null;this.prefabLoad?.controller.abort();
+        this.closed=true;
+        this.engine.renderer.resourcePolicy?.closePhysicsAdmission?.(this.physicsAdmission);
+        this.physicsAdmission=null;
+        this.prefabLoad?.controller.abort();
         if(this.prefabLoad){
             this.prefabCleanup=Promise.allSettled([this.busy,this.inFlight]).then(()=>this.cancelPrefabLoad());
             this.prefabCleanup.catch(error=>{if(!this.engine.deviceLoss&&!this.engine.disposed)this.engine.onError(error);});
         }
-        this.cancelFrame();this.engine.renderer.environment?.pauseVideos?.();globalThis.document?.removeEventListener('visibilitychange',this.visibility);
+        this.cancelFrame();
+        this.engine.renderer.environment?.pauseVideos?.();
+        globalThis.document?.removeEventListener('visibilitychange',this.visibility);
         try{this.clearInput();this.client.dispose();}finally{
             try{
                 try{
@@ -335,5 +390,40 @@ export class WorkerSceneSession {
         }
     }
     fault(error){if(this.closed||this.closing)return;try{this.abort();}finally{this.engine.onError(error);}}
-    report(){return {runtimePolicy:this.runtimePolicy,observedDebtMax:this.observedDebtMax,running:this.running,closed:this.closed,topologyRevision:this.topologyRevisions,retiredMirrors:this.retiredMirrors,samples:this.samples,polls:this.polls,snapshotBytes:this.snapshotBytes,wireSnapshotBytes:this.wireSnapshotBytes,deltaSnapshots:this.deltaSnapshots,fullSnapshots:this.fullSnapshots,deltaWorkerBytes:this.deltaWorkerBytes,published:this.published,interpolatedRigs:this.interpolatedRigs,interpolatedSamples:this.interpolatedSamples,combinedSamples:this.combinedSamples,inputSamples:this.inputSamples,rafCallbacks:this.rafCallbacks,pacingSkips:this.pacingSkips,presentationSkips:this.presentationSkips,busyCallbacks:this.busyCallbacks,recoveryLevel:this.recoveryLevel,snapshotRoundTripTotalMs:this.snapshotRoundTripTotalMs,pollRoundTripTotalMs:this.pollRoundTripTotalMs,snapshotPackTotalMs:this.snapshotPackTotalMs,snapshotReceiveAgeTotalMs:this.snapshotReceiveAgeTotalMs,snapshotApplyTotalMs:this.snapshotApplyTotalMs,snapshotSubmitAgeTotalMs:this.snapshotSubmitAgeTotalMs,submitted:this.submitted,timing:this.timing,physicsParallel:this.physicsParallel??null};}
+    report(){
+        return {
+            runtimePolicy:this.runtimePolicy,
+            observedDebtMax:this.observedDebtMax,
+            running:this.running,
+            closed:this.closed,
+            topologyRevision:this.topologyRevisions,
+            retiredMirrors:this.retiredMirrors,
+            samples:this.samples,
+            polls:this.polls,
+            snapshotBytes:this.snapshotBytes,
+            wireSnapshotBytes:this.wireSnapshotBytes,
+            deltaSnapshots:this.deltaSnapshots,
+            fullSnapshots:this.fullSnapshots,
+            deltaWorkerBytes:this.deltaWorkerBytes,
+            published:this.published,
+            interpolatedRigs:this.interpolatedRigs,
+            interpolatedSamples:this.interpolatedSamples,
+            combinedSamples:this.combinedSamples,
+            inputSamples:this.inputSamples,
+            rafCallbacks:this.rafCallbacks,
+            pacingSkips:this.pacingSkips,
+            presentationSkips:this.presentationSkips,
+            busyCallbacks:this.busyCallbacks,
+            recoveryLevel:this.recoveryLevel,
+            snapshotRoundTripTotalMs:this.snapshotRoundTripTotalMs,
+            pollRoundTripTotalMs:this.pollRoundTripTotalMs,
+            snapshotPackTotalMs:this.snapshotPackTotalMs,
+            snapshotReceiveAgeTotalMs:this.snapshotReceiveAgeTotalMs,
+            snapshotApplyTotalMs:this.snapshotApplyTotalMs,
+            snapshotSubmitAgeTotalMs:this.snapshotSubmitAgeTotalMs,
+            submitted:this.submitted,
+            timing:this.timing,
+            physicsParallel:this.physicsParallel??null
+        };
+    }
 }

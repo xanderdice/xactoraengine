@@ -1,3 +1,10 @@
+## 0.10.66 — Maintenance (incremental)
+
+- Improve human readability of WorkerSceneSession reporting and cleanup statements without changing their behavior.
+- Extend the existing syntax-check coverage inherited from 0.10.65.
+- Document the legacy floating-origin test migration boundary; keep it excluded pending a Worker-protocol rewrite.
+- Adopt the user-supplied AGENTS.md unchanged.
+
 # Changelog
 
 ## 0.10.64 — World visibility and simulation continuity

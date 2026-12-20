@@ -28,3 +28,7 @@ Se intentó restaurar textures, lightmaps y visibility-metrics; requieren migrar
 - textures.test.js
 - unified-update.test.js
 - visibility-metrics.test.js
+
+## Auditoría de mantenimiento 0.10.66
+
+`floating-origin.pending.js` permanece fuera de `npm test`: utiliza la antigua API de origen flotante del hilo principal y requiere migración al protocolo del Worker autoritativo. No renombrar ni adaptar el motor para aprobarlo. La suite vigente y su cobertura física deben validarse por separado.

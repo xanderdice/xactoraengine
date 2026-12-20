@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 let count = 0;
@@ -15,6 +15,8 @@ function visit(p) {
         }
     }
 }
-for (const d of ['src', 'editor', 'tools', 'tests', 'lab'])
-    visit(d);
+// Optional runtime/example directories are checked when present in the checkout.
+for (const d of ['src', 'editor', 'tools', 'tests', 'lab', 'game', 'examples', 'projects']) {
+    if (existsSync(d)) visit(d);
+}
 console.log(`${count} JavaScript files syntax checked`);

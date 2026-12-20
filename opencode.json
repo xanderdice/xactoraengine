@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "strata/qwen4-35b-a3b-balanced",
+  "model": "strata/qwen4-35b-a3b-512k",
   "default_agent": "build",
   "update": "disable",
   "share": "disabled",
@@ -15,7 +15,7 @@
         "apiKey": "strata-local"
       },
       "models": {
-        "qwen4-35b-a3b-balanced": {
+        "qwen4-35b-a3b-512k": {
           "name": "Qwen4 35B-A3B Balanced (PLE Q8 / Loop / 512K)",
           "modelID": "qwen4-35b-a3b-balanced",
           "capabilities": {
@@ -33,6 +33,55 @@
           "limit": {
             "context": 524288,
             "input": 491520,
+            "output": 32768
+          },
+          "body": {
+            "temperature": 1.0,
+            "top_p": 0.95,
+            "top_k": 20,
+            "min_p": 0.0,
+            "seed": 666,
+            "reasoning_effort": "xhigh"
+          },
+          "variants": [
+            {
+              "id": "profundo",
+              "body": {
+                "reasoning_effort": "xhigh"
+              }
+            },
+            {
+              "id": "normal",
+              "body": {
+                "reasoning_effort": "high"
+              }
+            },
+            {
+              "id": "breve",
+              "body": {
+                "reasoning_effort": "low"
+              }
+            }
+          ]
+        },
+        "qwen4-35b-a3b-1024k": {
+          "name": "Qwen4 35B-A3B Balanced (PLE Q8 / Loop / 1024K)",
+          "modelID": "qwen4-35b-a3b-balanced",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true
+            }
+          },
+          "limit": {
+            "context": 1048576,
+            "input": 1015808,
             "output": 32768
           },
           "body": {
