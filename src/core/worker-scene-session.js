@@ -201,7 +201,13 @@ export class WorkerSceneSession {
         this.snapshotRoundTripTotalMs+=receivedAt-requestedAt;
         this.snapshotPackTotalMs+=state.packMs;
         this.snapshotReceiveAgeTotalMs+=Math.max(0,performance.timeOrigin+receivedAt-state.capturedAt);
-        this.buffer=state.buffer;this.samples++;this.snapshotBytes+=state.buffer.byteLength;this.wireSnapshotBytes+=state.wireBytes??state.buffer.byteLength;if(state.snapshotEncoding==='delta')this.deltaSnapshots++;else this.fullSnapshots++;this.deltaWorkerBytes=state.deltaWorkerBytes??0;
+        this.buffer = state.buffer;
+        this.samples++;
+        this.snapshotBytes += state.buffer.byteLength;
+        this.wireSnapshotBytes += state.wireBytes ?? state.buffer.byteLength;
+        if (state.snapshotEncoding === 'delta') this.deltaSnapshots++;
+        else this.fullSnapshots++;
+        this.deltaWorkerBytes = state.deltaWorkerBytes ?? 0;
         if(!publish)return;
         if(live&&this.projection.applyAndSample){
             const alpha=state.visual?state.alpha:Math.min(1,Math.max(0,state.timing.physicsDebt*this.client.fixedHz));
@@ -357,8 +363,8 @@ export class WorkerSceneSession {
         })();
     }
     abort({gpuIdle=false}={}){
-        if(this.closed)return;
-        this.closed=true;
+        if (this.closed) return;
+        this.closed = true;
         this.engine.renderer.resourcePolicy?.closePhysicsAdmission?.(this.physicsAdmission);
         this.physicsAdmission=null;
         this.prefabLoad?.controller.abort();
@@ -369,27 +375,61 @@ export class WorkerSceneSession {
         this.cancelFrame();
         this.engine.renderer.environment?.pauseVideos?.();
         globalThis.document?.removeEventListener('visibilitychange',this.visibility);
-        try{this.clearInput();this.client.dispose();}finally{
-            try{
-                try{
-                    if(this.projection.audioMatrices){
-                        this.engine.audio.remoteMatrices=null;
-                        for(const a of this.projection.audioMatrices.keys())this.engine.audio.stop(a);
-                    }
-                }finally{
-                    const engine=this.engine,stream=engine.visualStreaming;
-                    try{
-                        if(stream?.enabled){
-                            const clear=()=>{stream.disable();if(!engine.renderer.disposed&&!engine.disposed&&!engine.deviceLoss)engine.renderer.rebuild();};
-                            if(gpuIdle||engine.deviceLoss||engine.disposed)clear();
-                            else engine.renderer.resources.deferReleases(clear,error=>engine.onError(error));
+        try {
+            this.clearInput();
+            this.client.dispose();
+        } finally {
+            try {
+                try {
+                    if (this.projection.audioMatrices) {
+                        this.engine.audio.remoteMatrices = null;
+                        for (const actant of this.projection.audioMatrices.keys()) {
+                            this.engine.audio.stop(actant);
                         }
-                    }finally{this.projection.dispose({gpuIdle,terminal:!!(engine.deviceLoss||engine.disposed),onError:error=>{if(!engine.deviceLoss&&!engine.disposed)engine.onError(error);}});}
+                    }
+                } finally {
+                    const engine = this.engine;
+                    const stream = engine.visualStreaming;
+                    try {
+                        if (stream?.enabled) {
+                            const clear = () => {
+                                stream.disable();
+                                if (!engine.renderer.disposed && !engine.disposed && !engine.deviceLoss) {
+                                    engine.renderer.rebuild();
+                                }
+                            };
+                            if (gpuIdle || engine.deviceLoss || engine.disposed) {
+                                clear();
+                            } else {
+                                engine.renderer.resources.deferReleases(clear, error => engine.onError(error));
+                            }
+                        }
+                    } finally {
+                        this.projection.dispose({
+                            gpuIdle,
+                            terminal: !!(engine.deviceLoss || engine.disposed),
+                            onError: error => {
+                                if (!engine.deviceLoss && !engine.disposed) engine.onError(error);
+                            }
+                        });
+                    }
                 }
-            }finally{this.buffer=null;this.deltaWorkerBytes=0;this.camera=null;if(this.engine._workerScene===this)this.engine._workerScene=null;}
+            } finally {
+                this.buffer = null;
+                this.deltaWorkerBytes = 0;
+                this.camera = null;
+                if (this.engine._workerScene === this) this.engine._workerScene = null;
+            }
         }
     }
-    fault(error){if(this.closed||this.closing)return;try{this.abort();}finally{this.engine.onError(error);}}
+    fault(error) {
+        if (this.closed || this.closing) return;
+        try {
+            this.abort();
+        } finally {
+            this.engine.onError(error);
+        }
+    }
     report(){
         return {
             runtimePolicy:this.runtimePolicy,

@@ -122,11 +122,18 @@ export async function prepareAssetTask(_x,_z,{input,maxBytes}){
 }
 async function withAssetWorker(renderer,work,operation,retain=false){
     if(renderer.disposed)throw Error('Asset preparation disposed');
-    while(renderer.assetTask){try{await renderer.assetTask;}catch{}work.check();}
+    // A previous caller owns its failure; this caller checks its own cancellation.
+    while (renderer.assetTask) {
+        try { await renderer.assetTask; } catch { /* Failure belongs to the previous caller. */ }
+        work.check();
+    }
     renderer.assetJobs??=new VisualChunkJobs({module:import.meta.url,exportName:'prepareAssetTask',resolve:()=>null,workers:1,maxBytes:renderer.resourcePolicy?.decodedImportBudget()??128*1048576,timeoutMs:120000});
     const jobs=renderer.assetJobs;
     const submit=async(input,transfer,maxBytes)=>{
-        work.check();const begin=performance.now(),submitBefore=jobs.stats.submitMs,receiveBefore=jobs.stats.receiveMainMs;
+        work.check();
+        const begin = performance.now();
+        const submitBefore = jobs.stats.submitMs;
+        const receiveBefore = jobs.stats.receiveMainMs;
         const rasterRead=input.kind==='rasterRead',rasterOpen=input.kind==='rasterOpen';
         try{
             const dispatch=()=>jobs.submit(0,0,{chunkSize:1,input,transfer,maxBytes,signal:work.signal,traceTiming:rasterRead||rasterOpen});
@@ -158,9 +165,19 @@ async function withAssetWorker(renderer,work,operation,retain=false){
         catch(error){work.texturePreparation.workerFailures++;throw error;}
         finally{work.texturePreparation.waitMs+=performance.now()-begin;}
     };
-    const task=Promise.resolve().then(()=>operation(submit,jobs));renderer.assetTask=task;
-    try{return await task;}
-    finally{if(renderer.assetTask===task){renderer.assetTask=null;if(!retain){jobs.close();renderer.assetJobs=null;}}}
+    const task = Promise.resolve().then(() => operation(submit, jobs));
+    renderer.assetTask = task;
+    try {
+        return await task;
+    } finally {
+        if (renderer.assetTask === task) {
+            renderer.assetTask = null;
+            if (!retain) {
+                jobs.close();
+                renderer.assetJobs = null;
+            }
+        }
+    }
 }
 function assetTask(renderer,work,input,transfer,maxBytes,retain=false){return withAssetWorker(renderer,work,submit=>submit(input,transfer,maxBytes),retain);}
 // Embedded images are views of the original GLB: transfer an owned copy,

@@ -24,6 +24,24 @@ import {planSceneEdit,hierarchyChanged} from './scene-edits.js';
 import {projectBrowser} from './project-browser.js';
 
 const $=id=>document.getElementById(id),canvas=$('sceneCanvas'),inspector=$('inspector'),tree=$('tree');
+// Version is supplied by the engine server, which reads package.json.
+// Never keep a separate editor version or silently display a stale value.
+async function showEngineVersion(){
+    const response=await fetch('/__engine/version',{cache:'no-store'});
+    if(!response.ok)throw Error('No se pudo consultar la versión del motor');
+    const {version}=await response.json();
+    if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version))throw Error('Versión del motor inválida');
+    document.title=`Xactora Engine · Editor ${version}`;
+    $('helpDialog').querySelector('h2').textContent=`Xactora Engine ${version}`;
+    $('engineVersion').textContent=`Xactora Engine ${version}`;
+    $('engineVersion').title=`Xactora Engine ${version}`;
+}
+void showEngineVersion().catch(error=>{
+    console.error(error);
+    $('engineVersion').textContent='Versión del motor no disponible';
+    $('status').classList.add('error');
+});
+
 const project=new ProjectSession(undefined,saving=>{$('savingIndicator').hidden=!saving;});
 const viewportId=crypto.randomUUID(),cursorId=viewportCursorId(viewportId);
 let game=null,gizmos=null,authored=null,staged=null,selected=null,view=structuredClone(viewportDefaults),busy=false,dirty=false,folder='',assetItems=[],assetSelection=null,scenePanel=false;

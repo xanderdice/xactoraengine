@@ -106,7 +106,17 @@ async function auditPreview(){
     try{canvas=await captureAssetPreview({id:'sample.mat',assetId:id},{readAsset:async key=>{if(key!==id)throw Error('Unexpected asset');return {path:'sample.mat',bytes:new TextEncoder().encode(JSON.stringify({...newMaterialDocument(),unlit:true,baseColor:[0,1,0,1]}))};}});const ctx=canvas.getContext('2d'),center=Array.from(ctx.getImageData(128,128,1,1).data),corner=Array.from(ctx.getImageData(5,5,1,1).data);return {scope:'Explicit on-demand material preview via common Worker/WebGPU loader, temporary engine disposed before return',center,corner,passed:center[1]>100&&center[1]>center[0]+40&&center[1]>center[2]+40&&center.some((v,i)=>v!==corner[i])};}
     catch(e){return {passed:false,error:String(e.message??e)};}finally{if(canvas)canvas.width=canvas.height=1;}
 }
-const version='0.10.64';
+// Fetch at execution time: the JSON and filename must identify the actual engine.
+async function engineVersion(){
+ const response=await fetch('/__engine/version',{cache:'no-store'});
+ if(!response.ok)throw Error('No se pudo consultar la versión del motor');
+ const {version}=await response.json();
+ if(typeof version!=='string'||!/^\d+\.\d+\.\d+$/.test(version))throw Error('Versión del motor inválida');
+ return version;
+}
+void engineVersion().then(version=>{
+ document.querySelector('h1').textContent=`Laboratorio nativo · ${version}`;
+}).catch(error=>{output.textContent=String(error.message??error);});
 const checks=[
  ['packagedRuntime',auditPackagedRuntime],
  ['parity',parity],
@@ -132,13 +142,15 @@ const checks=[
 button.onclick=async()=>{
  button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=true;
  const soakMode=mode.value;
+ output.textContent='Consultando versión del motor…';
+ try{
+ const version=await engineVersion();
  output.textContent='Ejecutando pruebas nativas…';
  const report={
   version,soakMode,requestedSoakDurationsMs:soakDurations[soakMode],
   scope:`${version}: packaged runtime, common rendering, authoritative editing, management panels, virtual list scale, preferences navigation and independent scroll, video loop, web example, native build, temporal AA, performance fixtures, native bundles, adaptive quality and selectable presentation/physics soaks, historical native asset oracles, authored particles, AVI, Effects workspace and native instancing, Gaussian ranged PLY/XGS, SOG v1/v2/v3, native stable radix and indirect rendering, optional cafe capture, expanded Node suite; not the historical 16-gate Unified Update Lab`,
   checks:{}
  };
- try{
   for(const [name,run] of checks){
    try{report.checks[name]=await (name==='performance'?run(soakMode):run());}
    catch(error){report.checks[name]={passed:false,error:String(error.message??error)};}
@@ -153,5 +165,6 @@ button.onclick=async()=>{
   a.download=`xactora-native-${version}-${soakMode}.json`;
   a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
- }finally{button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=false;}
+ }catch(error){output.textContent=String(error.message??error);}
+ finally{button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=false;}
 };

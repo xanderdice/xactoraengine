@@ -1,3 +1,23 @@
+## 0.10.69 — Source audit and readability
+
+- Clarify shared GLB and texture asynchronous task ownership and cleanup without changing their concurrency semantics.
+- Make Worker scene fault handling more readable.
+- Document classification of dynamic imports, WGSL `var` and loose-equality candidates.
+- Preserve AGENTS.md byte-for-byte.
+
+## 0.10.68 — Version identity and verification
+
+- Editor title, About dialog and initial status use the actual engine version from the existing server endpoint backed by package.json.
+- Native laboratory reads the same version immediately before running tests; exported JSON and filename no longer contain a stale hard-coded release.
+- No engine runtime, Worker, renderer, or physics changes. AGENTS.md unchanged.
+
+## 0.10.67 — Readability and error-path review
+
+- Made WorkerSceneSession abort cleanup and snapshot accounting easier to inspect without changing resource-retirement ordering.
+- Clarified the ownership of rejected shared asset/texture jobs; errors remain delivered to the originating caller.
+- Preserved the user-owned AGENTS.md byte-for-byte and kept the legacy floating-origin migration test excluded.
+- No public API, Worker/Clock, GPU scheduling, or fixture data changes intended.
+
 ## 0.10.66 — Maintenance (incremental)
 
 - Improve human readability of WorkerSceneSession reporting and cleanup statements without changing their behavior.

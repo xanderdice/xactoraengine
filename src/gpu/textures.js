@@ -469,10 +469,20 @@ export class TextureManager {
     }
     // One decode/upload at a time per device; the import caller retains its input reservation.
     async encodedWork(work,fn){
-        while(this.encodedJob){try{await this.encodedJob;}catch{}work.check();}
-        work.check();if(this.closed)throw Error('Texture manager disposed');
-        const job=fn();this.encodedJob=job;
-        try{return await job;}finally{if(this.encodedJob===job)this.encodedJob=null;}
+        // The previous import receives its own rejection; only wait for its slot.
+        while (this.encodedJob) {
+            try { await this.encodedJob; } catch { /* Previous caller handles the error. */ }
+            work.check();
+        }
+        work.check();
+        if (this.closed) throw Error('Texture manager disposed');
+        const job = fn();
+        this.encodedJob = job;
+        try {
+            return await job;
+        } finally {
+            if (this.encodedJob === job) this.encodedJob = null;
+        }
     }
     async encodedAsync(width,height,bytes,mime,decode,options,work){
         const {colorSpace='srgb',normal=false,mipmaps=true,baseMip=0,pinned=false,owner=null}=options;
