@@ -1,33 +1,69 @@
-// Standalone browser game: the editor does not participate in this runtime.
+// Play owns its engine, Worker session and event listeners independently of Editor.
 import {openProjectGame} from '../../build/xactora-engine.min.js';
 
 const canvas=document.getElementById('game');
 const overlay=document.getElementById('error');
 const params=new URLSearchParams(location.search);
-let game;
+let game=null;
+let disposed=false;
+let disposePromise=null;
+
 function fail(error){
     console.error('Xactora Play:',error);
     overlay.hidden=false;
     overlay.textContent=error?.stack??String(error);
 }
+function resize(){
+    game?.engine.renderer.resize();
+}
+function click(){
+    if(document.pointerLockElement!==canvas)void canvas.requestPointerLock?.().catch(fail);
+}
+function close(){
+    void dispose().catch(fail);
+}
+async function dispose(){
+    if(disposePromise)return disposePromise;
+    disposed=true;
+    window.removeEventListener('resize',resize);
+    canvas.removeEventListener('click',click);
+    window.removeEventListener('pagehide',close);
+    window.removeEventListener('beforeunload',close);
+    window.removeEventListener('error',windowError);
+    window.removeEventListener('unhandledrejection',unhandledRejection);
+    return disposePromise=(async()=>{
+        // The engine is owned by openProjectGame until it resolves. If the tab
+        // closes during startup, main() releases it as soon as it becomes available.
+        if(game){
+            const active=game;
+            game=null;
+            await active.dispose(); // closes WorkerSceneSession and GPU resources
+        }
+        if(document.pointerLockElement===canvas)document.exitPointerLock?.();
+        canvas.remove();
+    })();
+}
+function windowError(event){fail(event.error??event.message);}
+function unhandledRejection(event){fail(event.reason);}
 async function main(){
     const project=params.get('project'),scene=params.get('scene');
     if(!project||!/^[0-9a-f-]{36}$/.test(project)||!scene||!/^[^/\\]+\.json$/i.test(scene))throw Error('Invalid Play URL');
     if(!navigator.gpu)throw Error('WebGPU is not available in this browser');
-    // A fresh engine, Worker, input system and GPU device for this tab.
-    game=await openProjectGame(canvas,`/__play/${project}/game.json`,{allowProjectScripts:true,onError:fail});
-    const resize=()=>{
-        const width=Math.max(1,window.innerWidth),height=Math.max(1,window.innerHeight);
-        game.engine.renderer.resize();
-    };
+    const opened=await openProjectGame(canvas,`/__play/${project}/game.json`,{allowProjectScripts:true,onError:fail});
+    game=opened;
+    if(disposed){await opened.dispose();game=null;return;}
     window.addEventListener('resize',resize);
+    canvas.addEventListener('click',click);
     resize();
-    await game.play();
-    await game.waitForPresentation();
-    canvas.focus({preventScroll:true});
-    canvas.addEventListener('click',()=>{if(document.pointerLockElement!==canvas)void canvas.requestPointerLock?.().catch(fail);});
-    window.addEventListener('pagehide',()=>{void game?.dispose().catch(fail);},{once:true});
+    await opened.play();
+    await opened.waitForPresentation();
+    if(!disposed)canvas.focus({preventScroll:true});
 }
-window.addEventListener('error',event=>fail(event.error??event.message));
-window.addEventListener('unhandledrejection',event=>fail(event.reason));
-main().catch(fail);
+window.addEventListener('error',windowError);
+window.addEventListener('unhandledrejection',unhandledRejection);
+window.addEventListener('pagehide',close);
+window.addEventListener('beforeunload',close);
+main().catch(async error=>{
+    try{await dispose();}catch(cleanup){error=new AggregateError([error,cleanup],'Play startup and cleanup failed');}
+    fail(error);
+});

@@ -1,3 +1,11 @@
+## 0.10.87 — Play scripts and lifecycle recovery
+
+- Serve Play script registration and authored `xactora` imports from the shared compiled public engine entry, preserving the server-side `/src/` denial and the project's original script files.
+- Export `registerModuleScripts` from the public engine entry for the Worker-side script registration protocol; do not create a second runtime.
+- Centralize Play tab disposal, listener removal, pointer lock and canvas cleanup, including failed startup and tab close.
+- Test authored script execution in a Node Worker against the compiled runtime, plus Play cleanup on failed play, failed presentation and tab close.
+- Preserve operator-owned AGENTS.md byte-for-byte.
+
 ## 0.10.86 — Conservative code review maintenance
 
 - Audit the nine requested modules without splitting cohesive files or modifying AGENTS.md.

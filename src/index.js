@@ -18,7 +18,7 @@ export {compose,multiply,parentLocalDelta,worldBounds} from './core/math.js';
 export {audioDocuments,referencedAssets,renderDocuments,sceneCount,scriptDocuments} from './core/scene-references.js';
 export {validateSceneSettingsAssets} from './core/scene-settings.js';
 export {isPrefabAsset,prefabDocument,validateEditorViewport,migrateEffectComponents} from './core/scene.js';
-export {scriptBindings,validateScriptBindings} from './core/scripts.js';
+export {scriptBindings,validateScriptBindings,registerModuleScripts} from './core/scripts.js';
 export {Transform,World} from './core/world.js';
 export {toLinear,toSRGB} from './gpu/textures.js';
 export {Physics,physicsComponentError} from './physics/physics.js';

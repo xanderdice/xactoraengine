@@ -696,7 +696,7 @@ export class EditorProjects {
         if(path==='scenes/'+session.scene){json(session.document);return;}
         if(path==='game-scripts.js'){
             const entries=session.scripts.map(([key,file])=>[key,'./assets/'+file.split('/').map(encodeURIComponent).join('/')]);
-            const source=`import {registerModuleScripts} from '/src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
+            const source=`import {registerModuleScripts} from '/build/xactora-engine.min.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
             const bytes=Buffer.from(source);
             res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Content-Length':bytes.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
             res.end(req.method==='HEAD'?undefined:bytes);return;
@@ -710,7 +710,7 @@ export class EditorProjects {
                 // public engine alias at the HTTP boundary without rewriting disk files.
                 const source=await readFile(file,'utf8');
                 const rewritten=source.replace(/(\b(?:import|export)\s+(?:[^;\n]*?\s+from\s*)?)(["\'])xactora\2/g,
-                    (_match,prefix)=>prefix+"'/src/engine.js'");
+                    (_match,prefix)=>prefix+"'/build/xactora-engine.min.js'");
                 const bytes=Buffer.from(rewritten);
                 res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Content-Length':bytes.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
                 res.end(req.method==='HEAD'?undefined:bytes);
