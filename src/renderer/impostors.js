@@ -116,7 +116,8 @@ export class ImpostorManager {
      const textures=FORMATS.map(format=>r.resources.texture('impostor bake scratch',{size,format,usage:u.RENDER_ATTACHMENT|u.COPY_SRC},bytes));
      const depth=r.resources.texture('impostor bake depth',{size,format:'depth32float',usage:u.RENDER_ATTACHMENT},bytes);
      const matrices=FACES.map(()=>r.resources.buffer('impostor view',64,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST));
-     return this.scratch={textures,depth,matrices,bytes:bytes*4+384};
+     const groups=matrices.map(matrix=>makeGroup(r.device,this.baker,0,[buf(matrix)]));
+     return this.scratch={textures,depth,matrices,groups,bytes:bytes*4+384};
  }
  quad(){
      if(!this.proxy)this.proxy=this.r.createMesh({vertices:new Float32Array([-1,-1,0,0,0,1,0,0, 1,-1,0,0,0,1,1,0, 1,1,0,0,0,1,1,1, -1,1,0,0,0,1,0,1]),indices:new Uint16Array([0,1,2,0,2,3]),radius:Math.SQRT2});
@@ -125,7 +126,7 @@ export class ImpostorManager {
  bake(job,slotInfo){const r=this.r,d=r.device,{page,slot}=slotInfo,{mesh,material,key}=job;const [x,y]=atlasSlot(slot),scratch=this.createScratch();const encoder=d.createCommandEncoder({label:'Impostor bake'});const pass=encoder.beginRenderPass({label:'Six-view impostor capture',colorAttachments:scratch.textures.map(t=>({view:t.createView(),loadOp:'clear',storeOp:'store',clearValue:[0,0,0,0]})),depthStencilAttachment:{view:scratch.depth.createView(),depthLoadOp:'clear',depthClearValue:1,depthStoreOp:'discard'}});pass.setPipeline(meshPipeline(r,this.baker,mesh));pass.setBindGroup(1,material.group);pass.setVertexBuffer(0,mesh.vertex);pass.setIndexBuffer(mesh.index,mesh.indexFormat);
   for(let i=0;i<6;i++){
       d.queue.writeBuffer(scratch.matrices[i],0,captureMatrix(mesh.radius,i));
-      pass.setBindGroup(0,makeGroup(d,this.baker,0,[buf(scratch.matrices[i])]));
+      pass.setBindGroup(0,scratch.groups[i]);
       pass.setViewport(i%3*TILE+GUTTER,Math.floor(i/3)*TILE+GUTTER,TILE-GUTTER*2,TILE-GUTTER*2,0,1);
       pass.drawIndexed(mesh.indexCount);
   }
@@ -201,7 +202,7 @@ export class ImpostorManager {
      return rec.spec??base;
  }
  invalidate(material){for(const [key,rec] of this.records)if(rec.material===material){this.r.resources.release(rec.buffer);rec.page.slots[rec.slot]=null;this.records.delete(key);}this.revision=-1;}
- releaseScratch(){if(!this.scratch)return;for(const t of [...this.scratch.textures,this.scratch.depth,...this.scratch.matrices])this.r.resources.release(t);this.scratch=null;}
+ releaseScratch(){if(!this.scratch)return;for(const t of [...this.scratch.textures,this.scratch.depth,...this.scratch.matrices])this.r.resources.release(t);this.scratch.groups.length=0;this.scratch=null;}
  clear(){
      for(const rec of this.records.values())this.r.resources.release(rec.buffer);
      for(const page of this.pages)for(const t of page.textures)this.r.resources.release(t);

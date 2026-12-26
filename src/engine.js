@@ -1,3 +1,4 @@
+import {resolveGeometryLODProfile} from './renderer/lod-quality.js';
 export {sceneSettings,sceneSettingsSchema,applySceneSettings} from './core/scene-settings.js';
 export {resolveGeometryLODProfile} from './renderer/lod-quality.js';
 export {inspectRenderPolicy, renderMobility, lightBakeMode} from './renderer/mobility.js';
@@ -204,7 +205,12 @@ export class xactoraengine {
         r.volumeQualityProfile=plan.lodProfile;
         this.quality.configure({enabled:profile==='auto',targetFPS:plan.targetFPS,bestEffort:(this.simulationConfig.runtimePolicy==='best-effort'),lightStart:(this.simulationConfig.runtimePolicy==='best-effort')&&isConstrainedHardware(plan.memoryHint,globalThis.navigator?.hardwareConcurrency,'both')&&(this.presentationFPS===0||this.presentationFPS===DEFAULT_PRESENTATION_FPS)});
         if(profile!=='manual'){
-            r.lod.configure({mode:'auto',profile:plan.lodProfile});
+            const sceneLOD=r.sceneGeometryLOD;
+            if(!sceneLOD){r.lod.configure({mode:'auto',profile:plan.lodProfile});}
+            else{
+                r.lod.enabled=sceneLOD.mode!=='off';
+                r.lod.configure({mode:sceneLOD.profile==='manual'?'manual-pixels':'auto',profile:resolveGeometryLODProfile(sceneLOD,plan),errorPixels:sceneLOD.errorPixels,impostor:sceneLOD.impostorPixels});
+            }
             try{r.textureManager.setBudget(plan.textureBudget);policy.textureWarning=null;}
             catch(error){policy.textureWarning=String(error.message??error);}
         }

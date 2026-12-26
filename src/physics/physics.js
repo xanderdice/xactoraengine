@@ -141,7 +141,7 @@ export class Physics {
         this.autoSleep=!!autoSleep;this.autoSleepState=this.autoSleep?new WeakMap():null;
         this.gravity = physicsFields.gravity.value.slice();
         this.grid=new SpatialGrid();
-        this.staticCache=new Map();
+        this.staticCache=new Map();this.staticTriggerCount=0;
         this.dynamicQueryColliders=[];
         this.queryStats={staticCandidates:0,dynamicCandidates:0,streamedCandidates:0};
         this.indexRevision=-1;
@@ -198,7 +198,7 @@ export class Physics {
         let invalid=this.dynamicQueryColliders.some(c=>c.actant.destroyed);
         if(!invalid)for(const c of this.staticCache.keys())if(c.actant.destroyed){invalid=true;break;}
         if(invalid){
-            this.grid.clear();this.staticCache.clear();this.dynamicQueryColliders.length=0;this.indexRevision=-1;
+            this.grid.clear();this.staticCache.clear();this.staticTriggerCount=0;this.dynamicQueryColliders.length=0;this.indexRevision=-1;
             if(!this.dynamicEntries.length){this.entryPool.length=0;this.solver.releaseScratch();}
         }
     }
@@ -224,15 +224,16 @@ export class Physics {
                 }
                 const t=a.transform,m=t.dirty?t.updateSimulation():t.world,version=t.simulationVersion,old=this.staticCache.get(c);
                 // Component edits should use updateComponent; transform edits use setters.
-                if(!structural&&old?.version===version){next.set(c,old);continue;}
-                const s=shape(c,null,m);next.set(c,{c,s,version,bounds:bounds(s.center,s.half)});changed=true;
+                if(!structural&&old?.version===version){if(old.trigger!==!!c.trigger){old.trigger=!!c.trigger;changed=true;}next.set(c,old);continue;}
+                const s=shape(c,null,m);next.set(c,{c,s,version,trigger:!!c.trigger,bounds:bounds(s.center,s.half)});changed=true;
             }
             // Public query iterators can survive nested queries; replace only on change.
             this.dynamicQueryColliders=dynamicCount===dynamic.length?dynamic:dynamic.slice(0,dynamicCount);
             if(next.size!==this.staticCache.size)changed=true;
             if(changed){
-                this.grid.clear();
+                this.grid.clear();this.staticTriggerCount=0;
                 for(const e of next.values()){
+                    if(e.c.trigger)this.staticTriggerCount++;
                     if(e.s.parts)for(const s of partShapes(e.s))this.grid.insert({c:e.c,s,bounds:bounds(s.center,s.half)});
                     else this.grid.insert(e);
                 }
@@ -594,7 +595,7 @@ export class Physics {
                 this.jointSolver.solve(this,dynamic,joints,dt);
                 if(profile){profile.jointMs=performance.now()-profile.phaseStart;profile.phaseStart=performance.now();}
                 // Recheck after movement and solving, including observer flag edits.
-                if(this.grid.entries.some(e=>e.c.trigger)||(stream.enabled&&stream.grid.entries.some(e=>e.c.trigger)))for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
+                if(this.staticTriggerCount>0||(stream.enabled&&stream.grid.entries.some(e=>e.c.trigger)))for(const entry of dynamic)if(!entry.blocked)this.trackBodyTriggers(entry.c,entry.s,entry.s.center);
                 this.stepCharactersWithInput(chars,stream,dt,readPlayerInput,cameraRelativeMove);
             }else this.solver.releaseScratch();
             for(const [key,pair] of this.triggerPairs)if(!this.nextPairs.has(key))this.triggerEvents.push({...pair,type:'exit'});

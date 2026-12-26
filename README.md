@@ -6,7 +6,7 @@ Build 3D browser games and interactive websites with **JavaScript, WebGPU and WG
 
 [Quick start](#quick-start) · [First scene in JavaScript](#first-scene-in-javascript) · [Editor guide](docs/EDITOR.md) · [API](docs/API.md) · [Performance test](#webgpu-occlusion-test) · [Changelog](CHANGELOG.md)
 
-**0.10.128 · Pre-1.0** · No npm packages to install for the core build.
+**0.10.129 · Pre-1.0** · No npm packages to install for the core build.
 
 ## Quick start
 
@@ -108,7 +108,7 @@ Read [AGENTS.md](AGENTS.md) before making changes. Only the project owner edits 
 
 ## License
 
-The 0.10.128 source distribution includes no project-wide license grant. Contact the maintainer for permission before redistributing the engine or using it commercially. Bundled third-party components retain their own terms.
+The 0.10.129 source distribution includes no project-wide license grant. Contact the maintainer for permission before redistributing the engine or using it commercially. Bundled third-party components retain their own terms.
 
 
 ### Optional external GLB regression fixtures
@@ -145,7 +145,7 @@ Extract the companion `xactora-test-assets.zip` **beside** the extracted engine 
 
 ```text
 parent/
-  xactora-engine-0.10.128/
+  xactora-engine-0.10.129/
   xactora-test-assets/
     editor/public/audits/assets/*.glb
     tests/fixtures/animated-robot.glb

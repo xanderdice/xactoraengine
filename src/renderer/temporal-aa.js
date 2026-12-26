@@ -1,3 +1,7 @@
+function writeSignatureValue(next,previous,index,value){
+ next[index]=value;
+ return !previous||previous[index]!==value;
+}
 import {postCommon} from './postprocessing-shaders.js';
 import {buf,makeGroup} from '../gpu/bindings.js';
 import {frustumPlanes} from '../core/math.js';
@@ -216,14 +220,27 @@ export class TemporalAA {
   const r=this.r,eye=r.cameraF;
   // Keep a reusable signature buffer; avoid a fresh array on each frame.
   const next=this.nextSignature??(this.nextSignature=[]);
-  next.length=0;
-  next.push(camera,r.world?.revision,r.temporalMaterialRevision,r.environment?.revision,
-   r.environment?.skyPrepared,r.environment?.preparedHDR,r.environment?.intensity,
-   r.environment?.backgroundIntensity,r.environment?.skyVisible,r.stats?.instances,c.near,c.far,c.fov);
-  for(const value of r.clearColor)next.push(value);
+  const previous=this.signature;
+  let index=0,changed=!previous;
+  // Stable helper avoids allocating a closure in the render loop.
+  changed=writeSignatureValue(next,previous,index++,camera)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.world?.revision)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.temporalMaterialRevision)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.revision)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.skyPrepared)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.preparedHDR)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.intensity)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.backgroundIntensity)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.environment?.skyVisible)||changed;
+  changed=writeSignatureValue(next,previous,index++,r.stats?.instances)||changed;
+  changed=writeSignatureValue(next,previous,index++,c.near)||changed;
+  changed=writeSignatureValue(next,previous,index++,c.far)||changed;
+  changed=writeSignatureValue(next,previous,index++,c.fov)||changed;
+  for(const value of r.clearColor)changed=writeSignatureValue(next,previous,index++,value)||changed;
   // Slot 59 requests geometry diagnostics only; sampling must not reset HDR history.
-  for(let i=44;i<68;i++)if(i!==59)next.push(eye[i]);
-  if(!this.signature||next.some((x,i)=>x!==this.signature[i])||r.localLightUploadBytes||
+  for(let i=44;i<68;i++)if(i!==59)changed=writeSignatureValue(next,previous,index++,eye[i])||changed;
+  next.length=index;
+  if(changed||r.localLightUploadBytes||
    now-this.lastTime>250||r.renderSerial!==this.lastSerial+1||
    Math.hypot(eye[16]-this.data[28],eye[17]-this.data[29],eye[18]-this.data[30])>5)this.valid=false;
   this.nextSignature=this.signature??[];

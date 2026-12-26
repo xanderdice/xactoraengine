@@ -109,9 +109,9 @@ export class VideoIBL {
    e.publishCube({...next,bytes,cubeFormat:'rgba16float',levels,residentSize:size,residentReloadable:true,probeLayers:e.probes.map(()=>0)});
   }catch(error){for(const resource of [next.texture,sh,...params])if(resource)r.releaseAfterQueue(resource,console.error);throw error;}
  }
- releaseScratch(){const r=this.env.resources;for(const resource of [this.sh,...(this.params??[])])if(resource)r.releaseAfterQueue(resource,console.error);this.sh=null;this.params=null;this.views=null;this.size=0;}
+ releaseScratch(){const r=this.env.resources;for(const resource of [this.sh,...(this.params??[])])if(resource)r.releaseAfterQueue(resource,console.error);this.sh=null;this.params=null;this.views=null;this.size=0;this.diffuseGroup=null;this.diffuseLive=null;}
  pause(){this.media.video.pause();this.playRequested=false;}
- close(){if(this.status==='closed')return;this.status='closed';const v=this.media.video;if(this.frameCallback!==undefined)v.cancelVideoFrameCallback?.(this.frameCallback);v.removeEventListener('seeked',this.onSeek);this.releaseFrame();this.media.close();this.releaseScratch();this.external=null;}
+ close(){if(this.status==='closed')return;this.status='closed';const v=this.media.video;if(this.frameCallback!==undefined)v.cancelVideoFrameCallback?.(this.frameCallback);v.removeEventListener('seeked',this.onSeek);this.releaseFrame();this.media.close();this.releaseScratch();this.external=null;this.diffuseGroup=null;this.diffuseLive=null;}
  copySH(encoder){if(this.sh&&this.lastFrame!==null)for(let j=0;j<9;j++)encoder.copyBufferToBuffer(this.sh,j*16,this.env.uniform,j*16,12);}
  releaseFrame(){this.heldFrame?.close();this.heldFrame=null;this.heldExternal=null;this.skyBindGroup=null;this.heldRevision=null;this.heldTime=-Infinity;}
  prepare(encoder,time,{lighting=this.env.enabled,sky=this.env.skyVisible,frameRate=0}={}){
@@ -147,7 +147,11 @@ export class VideoIBL {
    for(let mip=0;mip<this.params.length;mip++){
     const n=this.size>>mip;pass.setBindGroup(0,makeGroup(d,this.ggx,0,[live,this.sampler,this.views[mip],buf(this.params[mip])]));pass.dispatchWorkgroups(Math.ceil(n/8),Math.ceil(n/8),6);
    }
-   pass.setPipeline(this.diffuse);pass.setBindGroup(0,d.createBindGroup({layout:this.diffuse.getBindGroupLayout(0),entries:[{binding:0,resource:live},{binding:1,resource:this.sampler},{binding:4,resource:buf(this.sh)}]}));pass.dispatchWorkgroups(9);pass.end();
+   if(this.diffuseLive!==live||!this.diffuseGroup){
+    this.diffuseGroup=d.createBindGroup({layout:this.diffuse.getBindGroupLayout(0),entries:[{binding:0,resource:live},{binding:1,resource:this.sampler},{binding:4,resource:buf(this.sh)}]});
+    this.diffuseLive=live;
+   }
+   pass.setPipeline(this.diffuse);pass.setBindGroup(0,this.diffuseGroup);pass.dispatchWorkgroups(9);pass.end();
    this.lastFrame=frame;this.lastTime=time;this.updates++;if(!this.error)this.status='resident';
   }
   if(!this.error&&!lighting)this.status='sky-only';

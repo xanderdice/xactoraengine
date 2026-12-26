@@ -2,6 +2,15 @@ import {applySceneSettings,applyValidatedSceneSettings,sceneSettings,validateSce
 import { instantiateScene, sceneActantCount, sceneLimits, runtimePrefabEntries, runtimePrefabSelection, validateRuntimePrefab } from './scene.js';
 import { readAssetBytes } from '../assets/asset-input.js';
 
+export function sameSettingsValue(a,b){
+ if(Object.is(a,b))return true;
+ if(a===null||b===null||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ const keys=Object.keys(a);
+ if(keys.length!==Object.keys(b).length)return false;
+ for(const key of keys)if(!Object.hasOwn(b,key)||!sameSettingsValue(a[key],b[key]))return false;
+ return true;
+}
+
 // Runtime scene ownership. The existing codec owns validation and reconstruction;
 // caller-supplied asset registries retain ownership of shared GPU resources.
 export class SceneManager {
@@ -27,7 +36,7 @@ export class SceneManager {
         this.#requireIdle();const root=this.current;if(!root)throw Error('No managed scene');
         const next=sceneSettings(input),previous=this.#settings.get(root);
         if(!this.engine.renderer?.environment&&['background','lighting'].some(key=>next.environment[key].asset&&next.environment[key].asset!==previous.environment[key].asset))throw Error('Worker cannot load a new HDR asset');
-        if(JSON.stringify(next)===JSON.stringify(previous))return this.settings;
+        if(sameSettingsValue(next,previous))return this.settings;
         applyValidatedSceneSettings(this.engine,next,this.#assets.get(root));this.#settings.set(root,next);this.#settingsRevision++;return this.settings;
     }
     get loaded(){

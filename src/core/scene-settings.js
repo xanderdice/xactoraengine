@@ -92,6 +92,7 @@ export function applyValidatedSceneSettings(engine,s,assets){
         if(r.lod){
             r.lod.enabled=s.rendering.geometryLOD.mode!=='off';
             const lod=s.rendering.geometryLOD;
+            r.sceneGeometryLOD={...lod};
             const profile=resolveGeometryLODProfile(lod,r.resourcePolicy?.plan);
             r.lod.configure({profile,mode:lod.profile==='manual'?'manual-pixels':'auto',errorPixels:lod.errorPixels,impostor:lod.impostorPixels});
         }

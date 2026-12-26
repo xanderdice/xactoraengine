@@ -32,6 +32,20 @@ export function chunkDirectionHint(snapshot,x,z,size){
  // Unknown height: only a coarse horizontal back-facing hint. Never claim occlusion.
  return dx*forward[0]+dz*forward[2] < -radius*h ? StreamingHint.outside:0;
 }
+export function sameBoxCones(a,b){
+ if(a===b)return true;
+ if(!a||!b||a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++){
+  const x=a[i],y=b[i];
+  if(x.axis!==y.axis||x.sign!==y.sign||x.distance!==y.distance||x.pixelScale!==y.pixelScale||x.eye.length!==y.eye.length||x.sides.length!==y.sides.length)return false;
+  for(let j=0;j<x.eye.length;j++)if(x.eye[j]!==y.eye[j])return false;
+  for(let j=0;j<x.sides.length;j++){
+   if(x.sides[j].length!==y.sides[j].length)return false;
+   for(let k=0;k<x.sides[j].length;k++)if(x.sides[j][k]!==y.sides[j][k])return false;
+  }
+ }
+ return true;
+}
 export class StreamingVisibility{
  constructor(renderer,world){this.r=renderer;this.world=world;this.revision=0;this.scanCount=0;this.lastScan=-Infinity;this.cached=null;this.occluderCandidates=[];}
  snapshot(camera,now=performance.now()){
@@ -47,7 +61,7 @@ export class StreamingVisibility{
    if(now-this.lastScan>=100||!this.cached?.occlusion){this.lastScan=now;this.occluderCandidates=[];let visited=0;for(const item of this.world.components.get('render')??[]){if(++visited>128||this.occluderCandidates.length>=8)break;if(valid(item))this.occluderCandidates.push(item);}this.scanCount++;}
    for(const item of this.occluderCandidates){if(!valid(item))continue;const cone=boxOcclusionCone(item.actant.transform.update(),eye,planes,pixelScale);if(cone)cones.push(cone);}
   }else this.occluderCandidates=[];
-  const coneSig=JSON.stringify(cones);if(!changed&&this.cached?.coneSignature===coneSig)return this.cached;
-  return this.cached={signature:sig,coneSignature:coneSig,occlusion,cells,revision:++this.revision,planes,eye,forward:forward.map(v=>v/length),cones,pixelScale};
+  if(!changed&&sameBoxCones(this.cached?.cones,cones))return this.cached;
+  return this.cached={signature:sig,occlusion,cells,revision:++this.revision,planes,eye,forward:forward.map(v=>v/length),cones,pixelScale};
  }
 }

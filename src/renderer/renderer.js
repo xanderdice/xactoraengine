@@ -57,7 +57,7 @@ function releaseInstanceSlots(renderer,b){
 }
 function invalidateInstance(renderer,t){
     const slot=renderer.instanceSlots?.get(t);
-    if(slot&&!slot.b.fullInstanceUpload)slot.b.dirtyIndices.add(slot.i);
+    if(slot&&!slot.b.fullInstanceUpload){slot.b.dirtyIndices.add(slot.i);(renderer.dirtyBatches??=new Set()).add(slot.b);}
 }
 function meshUV2(geometry){
     if (!geometry.vertices.length || geometry.vertices.length % 8 || !geometry.indices.length || !Number.isFinite(geometry.radius) || geometry.radius < 0)throw Error('Invalid geometry');
@@ -105,6 +105,8 @@ export class Renderer {
         this.format = navigator.gpu.getPreferredCanvasFormat();
         this.context.configure({ device, format: this.format, alphaMode: 'opaque' });
         this.batches = new Map();
+        this.dirtyBatches=new Set();
+        this.bakedLightingBatches=new Set();
         this._bakingLights=lightmappingFields.bakingLights.value;
         this.transparentBatchingEnabled=true;
         this.transparentOrder=new TransparentOrder();
@@ -879,6 +881,16 @@ export class Renderer {
             (this.world.transformObservers??=new Set()).add(this.instanceObserver);
         }
         if(this.presentedTransforms)for(const t of this.presentedTransforms)if(!slots.has(t))this.presentedTransforms.delete(t);
+        (this.dirtyBatches??=new Set()).clear();(this.bakedLightingBatches??=new Set()).clear();
+        let totalInstances=0,totalWindInstances=0,totalWindBatches=0,totalAtlasBytes=0;
+        for(const b of this.batches.values()){
+            totalInstances+=b.items.length;
+            if(b.wind){totalWindInstances+=b.items.length;totalWindBatches++;}
+            if(b.atlasBuffer)totalAtlasBytes+=b.capacity*16;
+            if(b.fullInstanceUpload||b.dirtyIndices?.size)this.dirtyBatches.add(b);
+            if(b.atlasBuffer&&b.material.bakeLighting)this.bakedLightingBatches.add(b);
+        }
+        this.batchTotals={instances:totalInstances,windInstances:totalWindInstances,windBatches:totalWindBatches,atlasBytes:totalAtlasBytes};
         this.transparentBatches=[];this.opaqueBatches=[];
         for(const b of this.batches.values())(b.material.alphaMode==='blend'?this.transparentBatches:this.opaqueBatches).push(b);
         this.transparentOrder??=new TransparentOrder();
@@ -903,7 +915,11 @@ export class Renderer {
             presented.clear();this.instancePresentationEpoch=epoch;
         }
         const order=this.instanceDirtyOrder??=[];
-        for (const b of this.batches.values()) {
+        const pending=this.instancePendingBatches??=new Set();
+        pending.clear();
+        for(const b of this.dirtyBatches??this.batches.values())pending.add(b);
+        for(const b of this.bakedLightingBatches??[])pending.add(b);
+        for (const b of pending) {
             // Once per frame with imported baked receivers; only upload atlas rows
             // on validity transitions. No geometry or shadow invalidation.
             const guard=b.atlasBuffer&&b.material.bakeLighting;
@@ -980,13 +996,14 @@ export class Renderer {
             if(b.atlasBuffer)atlasBytes+=b.capacity*16;
             instances += b.items.length;if(b.wind){windInstances+=b.items.length;windBatches++;b.windBounds??=windBatchBounds(b.data,b.items.length,INSTANCE_FLOATS);}
         }
+        this.dirtyBatches?.clear();
         if(casterChanged){this.casterRevision++;if(spatialSafe&&bounds)this.shadowTransformRevision=this.casterRevision;}
         if (occluderChanged) this.occluderRevision++;
         this.stats.instanceUploadBytes = bytes;
         this.stats.instanceChecks=checked;this.stats.instanceUpdates=updated;
-        this.stats.lightmapInstanceBytes=atlasBytes;this.stats.lightmapInstanceUploadBytes=atlasUploads;
-        this.stats.instances = instances;
-        Object.assign(this.stats,{windInstances,windBatches,windInstanceUploadBytes:windBytes});
+        this.stats.lightmapInstanceBytes=this.batchTotals?.atlasBytes??atlasBytes;this.stats.lightmapInstanceUploadBytes=atlasUploads;
+        this.stats.instances=this.batchTotals?.instances??instances;
+        Object.assign(this.stats,{windInstances:this.batchTotals?.windInstances??windInstances,windBatches:this.batchTotals?.windBatches??windBatches,windInstanceUploadBytes:windBytes});
     }
     // Reuse already packed instance spheres. Shared textures use the maximum
     // demand across all materials and instances; unknown consumers fail open.
@@ -1562,7 +1579,7 @@ export class Renderer {
         this.transparentOrder.reset([]);
         this.world?.transformObservers?.delete(this.instanceObserver);
         this.instanceSlots?.clear();this.presentedTransforms?.clear();
-        this.batches.clear();
+        this.batches.clear();this.dirtyBatches?.clear();this.bakedLightingBatches?.clear();
         this.meshes.clear();
         this.materials.clear();this.customPipelines?.clear();this.vertexVariants?.clear();
     }

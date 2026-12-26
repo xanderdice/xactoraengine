@@ -1,3 +1,14 @@
+## 0.10.129 — Hot-path allocations and scene quality precedence
+
+- Compare streaming box cones and validated scene settings structurally, without JSON serialization.
+- Reuse impostor capture bind groups and reuse dynamic video IBL diffuse bindings only for the same external texture and SH buffer lifetime.
+- Track dirty instance batches and baked-lighting guards separately; cache aggregate instance diagnostics after structural rebuild.
+- Track static physics triggers when rebuilding the spatial index, including direct trigger-flag edits.
+- Reuse temporal AA signature buffers with indexed writes and immediate mismatch detection.
+- Preserve authored geometry LOD off/manual policies when the project quality profile changes; inherited global policies follow the new profile.
+- Add targeted regression coverage for structural equality and LOD quality precedence. No changes to AGENTS.md or dependencies.
+- Physical WebGPU certification of 0.10.129 remains pending.
+
 ## 0.10.128 — Engine/editor boundary and audit cleanup
 
 - Scene authoring metadata is opaque to the engine; legacy viewport and cursor migration belongs to the editor.
