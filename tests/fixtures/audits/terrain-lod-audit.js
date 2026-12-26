@@ -1,6 +1,6 @@
 import {World} from '../../../src/core/world.js';
 import {VisualStreaming} from '../../../src/streaming/visual.js';
-import {terrainGeometry,TILE} from '../../../editor/public/audits/mountain-geometry.js';
+import {terrainGeometry,TILE} from '../../../lab/audits/mountain-geometry.js';
 // A low-relief deterministic test fixture, not a special rendering path.
 export function terrainLODFixture(x,z){const g=terrainGeometry(x,z);for(let i=0;i<g.vertices.length;i+=8){const v=g.vertices;v[i+1]*=.01;const a=v[i+3]*.01,b=v[i+4],c=v[i+5]*.01,n=Math.hypot(a,b,c)||1;v[i+3]=a/n;v[i+4]=b/n;v[i+5]=c/n;}return g;}
 export async function auditTerrainLOD(renderer,material){

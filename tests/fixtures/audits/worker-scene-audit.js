@@ -1,10 +1,10 @@
 import {isConstrainedHardware} from '../../../src/gpu/resource-policy.js';
 import {assessBestEffortCase} from './unified-update-audit.js';
 export {assessBestEffortCase};
-import {waitForGPUProfile} from '../../../editor/public/audits/post-benchmark.js';
+import {waitForGPUProfile} from '../../../lab/audits/post-benchmark.js';
 import {inventorySignature} from '../../../editor/public/audits/../memory-trace.js';
 import {SimulationWorker} from '../../../src/core/simulation-worker.js';
-import {verifyPhysicsModules} from '../../../editor/public/audits/physics-comparison.js';
+import {verifyPhysicsModules} from '../../../lab/audits/physics-comparison.js';
 import {startReferenceLoop,prepareReferenceLoop} from './reference-loop.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../../src/assets/glb-identity.js';
 import {samplePose} from '../../../src/animation/pose.js';

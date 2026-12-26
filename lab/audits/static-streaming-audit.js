@@ -1,4 +1,4 @@
-import {__xactoraModule} from '../../../build/xactora-engine.min.js';
+import {__xactoraModule} from '../../build/xactora-engine.min.js';
 const {xactoraengine}=__xactoraModule('src/engine.js');
 const {VisualStreaming}=__xactoraModule('src/streaming/visual.js');
 const {boxGeometry}=__xactoraModule('src/renderer/geometry.js');

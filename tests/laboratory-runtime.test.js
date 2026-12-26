@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 
 const root=new URL('../',import.meta.url);
 const lab=new URL('../lab/',import.meta.url);
-const auditFiles=[new URL('../editor/public/audits/texture-audit.js',import.meta.url),new URL('../editor/public/audits/static-streaming-audit.js',import.meta.url)];
+const auditFiles=[new URL('../lab/audits/texture-audit.js',import.meta.url),new URL('../lab/audits/static-streaming-audit.js',import.meta.url)];
 
 test('laboratory and its asset audits use compiled engine, never browser source imports',async()=>{
  const files=(await readdir(lab)).filter(name=>name.endsWith('.js')).map(name=>new URL(name,lab));

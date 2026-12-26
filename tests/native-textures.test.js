@@ -76,7 +76,7 @@ test('openGPU requests adapter-exposed texture dimensions and returns effective 
 });
 
 test('independent PNG mip fixtures contain the exact RGBA oracle without Canvas or color profile chunks',async()=>{
- const {nativeMipFixture}=await import('../editor/public/audits/native-mip-fixture.js'),{inflateSync}=await import('node:zlib');
+ const {nativeMipFixture}=await import('../lab/audits/native-mip-fixture.js'),{inflateSync}=await import('node:zlib');
  for(const normal of [false,true]){
   const {width,height,pixels,bytes}=nativeMipFixture(normal),v=new DataView(bytes.buffer),chunks=[],types=[];
   assert.deepEqual(rasterDimensions(bytes,'image/png'),{width,height});
@@ -89,7 +89,7 @@ test('independent PNG mip fixtures contain the exact RGBA oracle without Canvas 
 // Exercise the existing local-GLB audit orchestration with isolated OPFS and
 // importer doubles. Native GLB/BC7 arithmetic remains the physical lab's job.
 async function withReloadFixture(run,{leakAt=0,onLoad=null,rangeCopyBytes=0}={}){
-    const {auditNativeTextureGLB}=await import('../editor/public/audits/texture-audit.js');
+    const {auditNativeTextureGLB}=await import('../lab/audits/texture-audit.js');
     const descriptor=Object.getOwnPropertyDescriptor(globalThis,'navigator'),files=new Map();let cleaned=false,loads=0,destroys=0,active=false,reads=0,readBytes=0,changedLedger=false;
     const group={label:'base',kind:'buffer',category:'other',retiring:false,count:1,bytes:4};
     const textureGroup={label:'material texture bc7-rgba-unorm',kind:'texture',category:'compressedTextures',retiring:false,count:1,bytes:16};

@@ -6,7 +6,7 @@ import {PhysicsPresentation} from '../src/core/physics-presentation.js';
 import {Script,ScriptSystem} from '../src/core/scripts.js';
 import {stepSimulation} from '../src/core/simulation-step.js';
 import {packPositions} from './fixtures/compact-physics-fixture.mjs';
-import {assertExact} from '../editor/public/audits/physics-comparison.js';
+import {assertExact} from '../lab/audits/physics-comparison.js';
 
 function scene(compact){
     const world=new World({retireGuids:true}),physics=new Physics(world),physicsPresentation=new PhysicsPresentation(world);

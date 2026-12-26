@@ -4,7 +4,7 @@ import {VisualStreaming} from '../../../src/streaming/visual.js';
 import {StreamingVisibility,classifyStreamingBounds} from '../../../src/streaming/visibility-priority.js';
 import {boxGeometry} from '../../../src/renderer/geometry.js';
 import {loadGLB} from '../../../src/assets/glb.js';
-import {staticWorldGLB} from '../../../editor/public/audits/static-streaming-audit.js';
+import {staticWorldGLB} from '../../../lab/audits/static-streaming-audit.js';
 // Same core import and residency code as applications, native buffer allocation
 // in browser. Render-component counts are not GPU draw/triangle timings.
 export async function auditHierarchicalStreaming(renderer){

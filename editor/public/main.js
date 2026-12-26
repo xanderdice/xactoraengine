@@ -22,7 +22,7 @@ import {setLanguage,t} from './i18n.js';
 import {openGameInterface} from './game-interface.js';
 import {mountRasterPreview,renderProfiler,configureViewportLayout,applyViewportQuality,geometryStatDisplay} from './visual-tools.js';
 import {captureAssetPreview} from './asset-preview.js';
-import {planSceneEdit,hierarchyChanged} from './scene-edits.js';
+import {planSceneEdit,hierarchyChanged,sameValue} from './scene-edits.js';
 import {projectBrowser} from './project-browser.js';
 
 const $=id=>document.getElementById(id),canvas=$('sceneCanvas'),inspector=$('inspector'),tree=$('tree');
@@ -166,6 +166,7 @@ async function textSaved(doc,saved){
                 staged=next.document;
                 await game.load('authoring.json');
                 authored=next.document;
+                treeCache=null;
                 project.adopt(next);
                 dirty=false;
                 resetHistory();
@@ -305,7 +306,7 @@ async function saveViewport(){
     await refreshView(false);
     if(busy||doc!==authored||current!==project.current||activeGame!==game){if(current===project.current&&activeGame===game)scheduleViewportSave();return;}
     const pose=structuredClone(view),previous=doc.metadata?.editorViewport;viewportPending=false;
-    if(JSON.stringify(previous)===JSON.stringify(pose))return;
+    if(sameValue(previous,pose))return;
     (doc.metadata??={}).editorViewport=pose;
     try{await project.save(undefined,{editorViewport:pose});}
     catch(e){if(authored===doc&&project.current===current&&doc.metadata.editorViewport===pose){if(previous===undefined)delete doc.metadata.editorViewport;else doc.metadata.editorViewport=previous;viewportPending=true;}throw e;}
@@ -343,7 +344,7 @@ async function replace(next,nextView=null,{refresh=true}={}){
         throw e;
     }
     finally{staged=null;}
-    if(!authored.entities[selected])selected=null;applyVisibility(game.engine);if(refresh){syncSelection();renderTree();renderInspector();}
+    if(!authored.entities[selected])selected=null;applyVisibility(game.engine);if(refresh){treeCache=null;syncSelection();renderTree();renderInspector();}
 }
 // One authoring commit path for inspector changes and history. Unsupported
 // component/topology edits still go through the actual validated loader.
@@ -358,7 +359,7 @@ async function applyDocumentEdit(next){
 function refreshEditedScene(treeChanged=true){
     for(const marks of [locked,hiddenBranches,collapsed,selection])for(const id of marks)if(!authored.entities[id])marks.delete(id);
     if(!authored.entities[selected])selected=null;
-    if(treeChanged)renderTree();
+    if(treeChanged){treeCache=null;renderTree();}
     renderInspector();
     syncSelection();
 }
@@ -367,7 +368,7 @@ async function structural(mutate){
     const draft = structuredClone(authored);
     const choice = mutate(draft);
     const next = engineAPI.normalizeSceneComponentDefaults(draft);
-    for(const [id,node] of Object.entries(authored.entities))if(branchMarked(authored,id,locked)&&JSON.stringify(node)!==JSON.stringify(next.entities[id]))throw Error('Edición bloqueada en la jerarquía');
+    if(locked.size)for(const [id,node] of Object.entries(authored.entities))if(branchMarked(authored,id,locked)&&node!==next.entities[id]&&!sameValue(node,next.entities[id]))throw Error('Edición bloqueada en la jerarquía');
     const treeChanged=hierarchyChanged(authored,next);
     if(!await applyDocumentEdit(next))return;
     remember(previous);
@@ -401,7 +402,7 @@ async function editTransforms(ids,patchFor){
         const node=authored.entities[guid];
         if(!node)throw Error('Actante no disponible');
         const patch=patchFor(node);
-        return Object.entries(patch).every(([k,v])=>JSON.stringify(node[k])===JSON.stringify(v))?[]:[{guid,patch}];
+        return Object.entries(patch).every(([k,v])=>sameValue(node[k],v))?[]:[{guid,patch}];
     });
     if(!entries.length)return;
     if(ids.some(id=>authored.entities[id].model||authored.entities[id].matrix)){await structural(d=>{for(const {guid,patch} of entries)Object.assign(d.entities[guid],patch);});return;}
@@ -476,7 +477,7 @@ async function adopt(result,{confirmed=false}={}){
     assetSelection=null;
     assetSelected.clear();
     assetAnchor=null;
-    $('projectName').textContent=project.current.name;renderTree();renderScenes();renderInspector();await refreshAssets();writeProject(localStorage,project.current);notice('');status('Proyecto abierto');
+    treeCache=null;$('projectName').textContent=project.current.name;renderTree();renderScenes();renderInspector();await refreshAssets();writeProject(localStorage,project.current);notice('');status('Proyecto abierto');
 }
 function selectedRoots(){
     if(!authored||!selected)return [];
@@ -577,7 +578,10 @@ let treeCache=null;
 function renderTree(){
     if(!authored){treeCache=null;treeRows.set([],{rowRem:2,render:()=>document.createElement('div')});return;}
     const query=$('filter').value.trim(),fields=[...document.querySelectorAll('[data-search-field]:checked')].map(box=>box.dataset.searchField),key=JSON.stringify([query,fields,$('smartSearch').checked,collapseRevision]);
-    if(treeCache?.document!==authored||treeCache.key!==key||treeCache.scripts!==scriptNames)treeCache={document:authored,key,scripts:scriptNames,items:hierarchyItems(authored,query,fields,collapsed,scriptNames,$('smartSearch').checked),count:Object.keys(authored.entities).length};
+    if(!treeCache||treeCache.key!==key||treeCache.scripts!==scriptNames){
+        const items=hierarchyItems(authored,query,fields,collapsed,scriptNames,$('smartSearch').checked);
+        treeCache={key,scripts:scriptNames,items,count:Object.keys(authored.entities).length,index:new Map(items.map((item,i)=>[item.id,i]))};
+    }
     const items=treeCache.items;
     const render=({id,depth})=>{const node=authored.entities[id],row=document.createElement('div'),b=document.createElement('button'),toggle=document.createElement('button');row.className='tree-row'+(selection.has(id)||selected===id?' selected':'')+(!node.enabled?' inactive':'');if(branchMarked(authored,id,locked))row.dataset.viewLocked='';if(branchMarked(authored,id,hiddenBranches))row.dataset.viewHidden='';row.setAttribute('role','treeitem');row.setAttribute('aria-level',String(depth+1));row.setAttribute('aria-selected',String(selection.has(id)||selected===id));row.style.paddingLeft=`${depth*12}px`;row.draggable=id!==authored.root;
         toggle.type='button';
@@ -634,7 +638,7 @@ function renderTree(){
             }));
         };
         return row;};
-    treeRows.set(items,{rowRem:2,reveal:items.findIndex(item=>item.id===selected),render});$('actantCount').textContent=treeCache.count;
+    treeRows.set(items,{rowRem:2,reveal:treeCache.index.get(selected)??-1,render});$('actantCount').textContent=treeCache.count;
 }
 function renderScenes(){
     const current=project.current;

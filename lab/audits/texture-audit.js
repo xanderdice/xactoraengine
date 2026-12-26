@@ -1,12 +1,12 @@
-import {__xactoraModule} from '../../../build/xactora-engine.min.js';
+import {__xactoraModule} from '../../build/xactora-engine.min.js';
 const {videoRadianceWGSL,videoCubeBytes}=__xactoraModule('src/renderer/environment-video.js');
 const {readTextureBytes,RGBA_BAND_BYTES}=__xactoraModule('src/assets/texture-transfer.js');
-import {openKTXWriter} from '../projects.js';
+import {openKTXWriter} from '../../editor/public/projects.js';
 const {CooperativeWork}=__xactoraModule('src/core/cooperative-work.js');
 const {FrameDiagnostics}=__xactoraModule('src/core/frame-diagnostics.js');
 const {loadRasterTexture,decodeGLBImage}=__xactoraModule('src/assets/glb.js');
 const {rgbaMipChain}=__xactoraModule('src/gpu/textures.js');
-import {memoryTrace,inventorySignature} from '../memory-trace.js';
+import {memoryTrace,inventorySignature} from '../../editor/public/memory-trace.js';
 import {nativeMipFixture} from './native-mip-fixture.js';
 const {resourcePlan}=__xactoraModule('src/gpu/resource-policy.js');
 const {Resources,checkedGPU}=__xactoraModule('src/gpu/resources.js');
@@ -375,7 +375,7 @@ export async function auditVideoEnvironment(engine){
         canvas.width=8;canvas.height=4;const ctx=canvas.getContext('2d');ctx.fillStyle=`rgb(${staticRGB.join(',')})`;ctx.fillRect(0,0,8,4);
         const staticImage=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
         await env.loadEnvironment(staticImage,{size:32,target:'lighting'});
-        const backgroundURL=new URL('assets/environment-video.webm',import.meta.url);
+        const backgroundURL=new URL('../../editor/public/audits/assets/environment-video.webm',import.meta.url);
         try{await env.loadBackgroundVideo(backgroundURL,{frameRate:2,loop:false});}
         catch(error){throw Error(`Video background fixture ${backgroundURL}: ${error.message??error}`,{cause:error});}
         env.prepare();await env.iblTask;await resources.waitForRetirements();
@@ -400,7 +400,7 @@ export async function auditVideoEnvironment(engine){
         const hybrid={passed:true,first:hybridFirst,held:hybridHeld,next:hybridNext,staticFormat:hybridFormat,sameCube:true,closed:true,dynamicUpdates:0};
         for(const [ext,mime] of [['webm','video/webm; codecs="vp8"'],['mp4','video/mp4; codecs="avc1.64000a"']]){
             if(ext==='mp4'&&!document.createElement('video').canPlayType(mime)){results.push({ext,status:'unsupported',reason:'Browser does not advertise H.264'});continue;}
-            const source=new URL('assets/environment-video.'+ext,import.meta.url);
+            const source=new URL('../../editor/public/audits/assets/environment-video.'+ext,import.meta.url);
             try{await env.loadVideo(source,{size:32,updateHz:2,loop:false});}
             catch(error){throw Error(`Video IBL fixture ${source}: ${error.message??error}`,{cause:error});}
             const producer=env.video,video=producer.media.video;producer.playRequested=true; // deterministic seek, not wall-time playback
