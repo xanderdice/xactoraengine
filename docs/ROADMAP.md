@@ -1,4 +1,6 @@
-# Remaining work — 0.10.64
+> Historical planning record, not the active 0.10.127 backlog.
+
+# Historical roadmap — 0.10.64 (archived reference)
 
 The supplied 0.10.63 physical Development report passed 19 of 20 checks. Its performance group failed because shared1000 discarded 14.275 ms under the forced best-effort runtime policy. The viewport occlusion checks passed, including the GLB scene with 1,038,348 registered triangles reduced to 12 main-pass triangles. This report is historical evidence and does not validate 0.10.64.
 

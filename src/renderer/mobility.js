@@ -1,4 +1,9 @@
 import {windStrength} from './wind.js';
+// Authored documents and live Actants must agree on which ancestors imply motion.
+export function impliesMotion(body, script, character, render) {
+    return (body && body.type !== 'static') || !!script || !!character || render?.mobility === 'dynamic';
+}
+
 // Render policy is independent of physical simulation. Rigid moving geometry still batches.
 export function renderMobility(c,ignoreStaticOverride=false) {
     if(c.mesh?.skinAsset)return 'deforming';
@@ -8,9 +13,8 @@ export function renderMobility(c,ignoreStaticOverride=false) {
     if (c.mobility==='dynamic') return 'dynamic';
     if (c.mobility==='static'&&!ignoreStaticOverride) return 'static';
     for (let e=c.actant;e;e=e.parent) {
-        const body=e.getComponent('rigidbody');
-        if (body && body.type!=='static' || e.getComponent('script') || e.getComponent('character')) return 'dynamic';
-        if (e.getComponent('render')?.mobility==='dynamic') return 'dynamic';
+        if (impliesMotion(e.getComponent('rigidbody'), e.getComponent('script'),
+            e.getComponent('character'), e.getComponent('render'))) return 'dynamic';
     }
     return 'static';
 }
@@ -18,10 +22,37 @@ export function renderMobility(c,ignoreStaticOverride=false) {
 export function lodFlags(c) {
     const motion=renderMobility(c);
     if(c.material?.alphaMode==='blend')return 1;
-    if(c.lod===false || c.occluder===true || motion==='deforming') return 1;
+    if(c.lod===false || motion==='deforming') return 1;
     if(motion==='dynamic' && c.lod!==true && c.impostor!==true) return 1;
     if(c.material?.lightmap || c.material?.water || c.material?.customPipeline || c.material?.alphaMode==='mask' || c.impostor===false || motion==='dynamic' && c.impostor!==true) return 2;
     return 0;
+}
+
+// Read-only policy explanation for tools. The renderer remains the single source
+// of truth: use the same mobility and LOD flags as instance packing.
+export function inspectRenderPolicy(component) {
+    const mobility = renderMobility(component);
+    const flag = lodFlags(component);
+    const material = component.material;
+    let reason = 'LOD geométrico e impostores permitidos';
+    if (material?.alphaMode === 'blend') reason = 'Material transparente: se conserva la geometría original';
+    else if (component.lod === false) reason = 'LOD desactivado explícitamente';
+    else if (mobility === 'deforming') reason = 'Geometría deformable: se conserva la geometría original';
+    else if (mobility === 'dynamic' && component.lod !== true && component.impostor !== true)
+        reason = 'Movilidad dinámica: LOD e impostores requieren habilitación explícita';
+    else if (flag === 2) {
+        if (mobility === 'dynamic' && component.impostor !== true)
+            reason = 'LOD geométrico permitido; impostores requieren habilitación explícita';
+        else if (component.impostor === false) reason = 'LOD geométrico permitido; impostores desactivados';
+        else reason = 'LOD geométrico permitido; material incompatible con impostores';
+    }
+    return {
+        mobility,
+        lodFlag: flag,
+        geometricLOD: flag !== 1,
+        impostors: flag === 0,
+        reason
+    };
 }
 
 // Bake participation is a lighting policy, not a change to realtime rendering.

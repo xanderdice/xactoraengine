@@ -1,7 +1,6 @@
 import {engineAPI} from './engine-api.js';
-const {scriptBindings}=engineAPI;
+const {scriptBindings,createSceneComponent}=engineAPI;
 import {t} from './i18n.js';
-import {componentDefaults} from './inspector.js';
 import {nodeDocument,insertNode,cursorSpawnPosition} from './authoring.js';
 import {componentSection,labelControl,selectControl} from './fields.js';
 // Detached authoring documents only; no simulation state or render work here.
@@ -48,9 +47,19 @@ export function projectFields(host,info,scenes,change){
 export function rangeSelection(ids,anchor,id){const a=ids.indexOf(anchor),b=ids.indexOf(id);return a<0||b<0?[id]:ids.slice(Math.min(a,b),Math.max(a,b)+1);}
 export function primitiveRecipe(type){
     if(type==='empty')return {name:'Group',components:{}};
-    if(['box','sphere'].includes(type))return {name:type==='box'?'Cube':'Sphere',components:{render:{...componentDefaults('render'),mesh:type,color:type==='box'?[.85,.38,.16,1]:[.2,.55,.9,1],castShadows:true,receiveShadows:true}}};
-    if(['directional','point','spot'].includes(type))return {name:type+' light',components:{light:{...componentDefaults('light'),type,color:[1,1,1],intensity:type==='directional'?3:12,castShadows:type==='directional',...(type==='directional'?{}:{range:10}),...(type==='spot'?{innerAngle:20,outerAngle:35}:{})}}};
-    if(['camera','audioSource','audioListener'].includes(type))return {name:type==='camera'?'Camera':type,components:{[type]:componentDefaults(type)}};
+    if (type === 'box' || type === 'sphere') {
+        const color = type === 'box' ? [.85,.38,.16,1] : [.2,.55,.9,1];
+        const render = {...createSceneComponent('render'), mesh:type, color};
+        return {name:type === 'box' ? 'Cube' : 'Sphere', components:{render}};
+    }
+    if (['directional','point','spot'].includes(type)) {
+        const directional = type === 'directional';
+        const light = {...createSceneComponent('light'), type, intensity:directional ? 3 : 12, castShadows:directional};
+        return {name:type + ' light', components:{light}};
+    }
+    if (['camera','audioSource','audioListener'].includes(type)) {
+        return {name:type === 'camera' ? 'Camera' : type, components:{[type]:createSceneComponent(type)}};
+    }
     throw Error('Tipo de actante desconocido');
 }
 export function insertPrimitive(document,type,parent){

@@ -52,6 +52,7 @@ export class ImpostorManager {
      this.auto=true;
      this.threshold=null;
      this.minInstances=2;
+     this.singleInstanceTriangles=256;
      this.minTriangles=64;
      this.budgetBytes=16*1024*1024;
      this.jobsPerFrame=1;
@@ -92,7 +93,11 @@ export class ImpostorManager {
          v.n+=n;
          counts.set(key,v);
      }
-     for(const [key,v] of counts)if(v.n>=this.minInstances&&!this.failed.has(key))this.request(v.mesh,v.material);
+     for(const [key,v] of counts){
+         const triangles=v.mesh.indexCount/3;
+         const eligible=v.n>=this.minInstances||(v.n===1&&triangles>=this.singleInstanceTriangles);
+         if(eligible&&!this.failed.has(key))this.request(v.mesh,v.material);
+     }
  }
  createPage(){
      const r=this.r;

@@ -32,7 +32,7 @@ test('graphics edit reuses scene codec, requires disabled simulation and rolls b
  session.systems.scripts=true;assert.throws(()=>game.engine.applySceneGraphics(plan.before,plan.after),/autoría/);
 });
 test('cursor is a normal helper only in the viewport recipe, incremental move and inverse parent placement',()=>{
- const doc=newDocument(),id=viewportCursorId('view'),next=edit(doc,d=>{d.editorCursor=[3,4,5];});const recipe=viewportDocument(next,{position:[0,2,-5],rotation:[0,0,0]},'view');
+ const doc=newDocument(),id=viewportCursorId('view'),next=edit(doc,d=>{(d.metadata??={}).editorCursor=[3,4,5];});const recipe=viewportDocument(next,{position:[0,2,-5],rotation:[0,0,0]},'view');
  assert.deepEqual(recipe.entities[id].position,[3,4,5]);assert.equal(recipe.entities[id].parent,doc.root);assert.ok(recipe.entities[doc.root].children.includes(id));assert.equal(next.entities[id],undefined);assert.deepEqual(cursorPosition(doc),[0,0,0]);
  assert.deepEqual(planSceneEdit(doc,next,id),{kind:'transforms',entries:[{guid:id,patch:{position:[3,4,5]}}]});assert.deepEqual(planSceneEdit(next,doc,id).entries[0].patch.position,[0,0,0]);
  const parent=insertNode(next,nodeDocument('Group',next.root,{}, {position:[1,2,3],scale:[2,2,2]}));
@@ -49,7 +49,7 @@ test('group selected siblings at the first position without moving their transfo
 
 test('graphics, camera metadata and ordinary pose changes do not invalidate hierarchy rows',()=>{
  const doc=newDocument(),id=doc.entities[doc.root].children[0];
- assert.equal(hierarchyChanged(doc,edit(doc,d=>{d.settings.rendering.exposure=2;d.editorViewport={position:[2,3,4],rotation:[0,1,0]};d.entities[id].position=[1,2,3];})),false);
+ assert.equal(hierarchyChanged(doc,edit(doc,d=>{d.settings.rendering.exposure=2;(d.metadata??={}).editorViewport={position:[2,3,4],rotation:[0,1,0]};d.entities[id].position=[1,2,3];})),false);
  for(const change of [d=>{d.entities[id].name='New';},d=>{d.entities[id].enabled=false;},d=>{d.entities[id].tags=['Tag'];},d=>{d.entities[id].components.script={enabled:true,asset:'asset-00000000-0000-4000-8000-000000000001'};}])assert.equal(hierarchyChanged(doc,edit(doc,change)),true);
 });
 test('environment mode changes atomically clear incompatible references and defer missing selections',()=>{

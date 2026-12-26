@@ -1,3 +1,4 @@
+import {impliesMotion} from '../renderer/mobility.js';
 import {sceneSettings} from './scene-settings.js';
 import {headlessGLBExtent,getGLBSimulationDefinition} from '../assets/glb-instance-nodes.js';
 import {getGLBSourceIdentity} from '../assets/glb-identity.js';
@@ -5,13 +6,13 @@ import {scriptBindings,validateScriptBindings} from './scripts.js';
 import { assetIdValid } from '../assets/asset-input.js';
 import { validGuid, validateTags, workerIdentityLimit, lightTypes } from './world.js';
 import { SimulationInput } from './input.js';
-import { validFollowOffset, cameraModes, cameraControllerDefaults } from './camera.js';
+import { validFollowOffset, cameraModes, cameraControllerDefaults, defaultFollowOffset } from './camera.js';
 import { physicsComponentError } from '../physics/physics.js';
 import { characterConfig } from '../physics/character.js';
 import { audioBuses } from '../audio/audio.js';
-import {gaussianSplatSettings,gaussianSplatPresets,splatSourceAxes} from '../renderer/gaussian-splat-settings.js';
-import {volumeEffectSettings,volumePresetNames,volumeQualityPresets} from '../renderer/volume-settings.js';
-import {vfxSettings,vfxPresetNames} from '../renderer/particle-settings.js';
+import {gaussianSplatSettings,gaussianSplatPresets,splatSourceAxes,defaultSplatAxes} from '../renderer/gaussian-splat-settings.js';
+import {volumeEffectSettings,volumePresetNames,volumeQualityPresets,volumeDefaultPreset} from '../renderer/volume-settings.js';
+import {vfxSettings,vfxPresetNames,vfxDefaultPreset} from '../renderer/particle-settings.js';
 import {validLocalPose,interpolatePosePalette} from '../animation/pose.js';
 // Authored subtree interchange, not a snapshot of live systems or GPU resources.
 const VERSION = 1;
@@ -69,6 +70,91 @@ const enums={
 };
 for(const values of Object.values(enums)){for(const list of Object.values(values))Object.freeze(list);Object.freeze(values);}
 export const sceneComponentOptions=Object.freeze(enums);
+// Values written when a component is created. Omit overrides whose absence
+// lets the pose, shadow settings or an effect preset decide.
+const componentDefaults = {
+    npc: {},
+    camera: {followPlayer:false, followOffset:defaultFollowOffset, near:.1, far:1000, fov:60},
+    cameraController: cameraControllerDefaults,
+    light: {
+        type:'point', color:[1,1,1], intensity:1, range:10, innerAngle:20, outerAngle:35,
+        bakeMode:'auto', castShadows:false, shadowCascades:1, shadowSplitLambda:.75,
+        volumetric:false, volumetricIntensity:1, shadowAngularRadius:.27, shadowMaxPenumbra:12
+    },
+    render: {
+        mesh:'box', material:'matte', color:[1,1,1,1], castShadows:true, receiveShadows:true,
+        lod:true, impostor:true, occlusionCull:true, mobility:'static'
+    },
+    gaussianSplat: gaussianSplatSettings({sourceAxes:defaultSplatAxes}),
+    volumeEffect: {preset:volumeDefaultPreset},
+    particleSystem: {preset:vfxDefaultPreset},
+    collider: {type:'box', radius:.5, halfExtents:[.5,.5,.5], trigger:false, layer:1, mask:0xffffffff},
+    rigidbody: {type:'dynamic', mass:1, gravityScale:1, restitution:0, friction:.5, allowSleep:false, angular:false, angularDamping:.05},
+    character: {
+        playerInput:false, cameraRelative:false, radius:.35, height:1.8, skin:.02, stepHeight:.28,
+        slopeLimit:45, groundSnap:.12, gravityScale:1, speed:4, jumpSpeed:5, layer:1, mask:0xffffffff
+    },
+    script: {bindings:[]},
+    audioListener: {},
+    audioSource: {clip:'', bus:'master', volume:1, loop:false, spatial:true, refDistance:1, maxDistance:100, rolloff:1}
+};
+
+// A suggestion must not pin a preset override or change the basis of a legacy splat.
+export function sceneComponentDefaultValue(type, key, component = {}) {
+    if (!Object.hasOwn(schemas, type)) throw Error('Unknown scene component');
+    if (key === 'enabled') return true;
+    if (!Object.hasOwn(schemas[type], key)) return undefined;
+    if (type === 'particleSystem') return vfxSettings({preset:component.preset})[key];
+    if (type === 'volumeEffect') return volumeEffectSettings({preset:component.preset})[key];
+    if (type === 'gaussianSplat' && key === 'sourceAxes') return gaussianSplatSettings().sourceAxes;
+    if (type === 'script' && key === 'asset') return '';
+    const value = componentDefaults[type][key];
+    return Array.isArray(value) ? value.slice() : value;
+}
+
+export function createSceneComponent(type) {
+    if (!Object.hasOwn(schemas, type)) throw Error('Unknown scene component');
+    return {enabled:true, ...structuredClone(componentDefaults[type])};
+}
+
+function inheritsMotion(node, entities) {
+    for (let depth = 0; node; depth++) {
+        if (depth >= MAX_DEPTH) fail('hierarchy limit');
+        if (!plain(node.components)) fail('invalid components');
+        const {rigidbody, script, character, render} = node.components;
+        if (impliesMotion(rigidbody, script, character, render)) return true;
+        if (!node.parent || !Object.hasOwn(entities, node.parent)) break;
+        node = entities[node.parent];
+    }
+    return false;
+}
+
+// Older v2 renders omitted their static defaults. Never turn an inferred
+// dynamic render into an explicit LOD/impostor opt-in during a save.
+const renderDefaults = ['color', 'castShadows', 'receiveShadows', 'occlusionCull'];
+const staticRenderDefaults = [...renderDefaults, 'lod', 'impostor'];
+export function normalizeSceneComponentDefaults(document) {
+    if (document?.version !== 2 || !document.entities) return document;
+    let entities;
+    for (const id in document.entities) {
+        if (!Object.hasOwn(document.entities, id)) continue;
+        const node = document.entities[id];
+        const render = node?.components?.render;
+        if (!render) continue;
+        const missingLOD = render.lod === undefined || render.impostor === undefined;
+        const useStaticDefaults = missingLOD && (render.mobility === 'static' || !inheritsMotion(node, document.entities));
+        let updated;
+        for (const key of useStaticDefaults ? staticRenderDefaults : renderDefaults) {
+            if (render[key] !== undefined) continue;
+            updated ??= {...render};
+            updated[key] = sceneComponentDefaultValue('render', key);
+        }
+        if (!updated) continue;
+        entities ??= {...document.entities};
+        entities[id] = {...node, components:{...node.components, render:updated}};
+    }
+    return entities ? {...document, entities} : document;
+}
 // Only known solver-written state may be omitted when capturing a live component.
 // Documents remain strict: runtime fields in input are rejected.
 const transient={
@@ -155,15 +241,10 @@ function vector(value, length) {
     if (!out.every(v => typeof v === 'number' && Number.isFinite(Math.fround(v)))) fail('invalid vector values');
     return out;
 }
-export function validateEditorViewport(value) {
-    fields(value,['position','rotation']);
-    return {position:vector(value.position,3),rotation:vector(value.rotation,3)};
-}
-// Authored file metadata is validated at the codec boundary; it never enters ECS.
-function validateDocumentMetadata(scene){
-    if(Object.hasOwn(scene,'editorCursor'))vector(scene.editorCursor,3);
-    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
-    if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
+// Opaque application metadata is never interpreted by the runtime.
+function validateDocumentMetadata(scene) {
+    if (scene.metadata !== undefined && !plain(scene.metadata)) fail('invalid scene metadata');
+    if (Object.hasOwn(scene, 'settings')) sceneSettings(scene.settings);
 }
 function componentData(type, data, resolveAsset, capture) {
     if (!Object.hasOwn(schemas, type) || !plain(data)) fail('unsupported component ' + type);
@@ -325,7 +406,7 @@ export function migrateEffectComponents(document){
 }
 // Map-style document -> the same validated node plan; never create a second ECS.
 function readActantMap(scene){
-    fields(scene,['version','coordinates','origin','root','entities','editorCursor','editorViewport','assets','settings']);
+    fields(scene,['version','coordinates','origin','root','entities','metadata','assets','settings']);
     validateDocumentMetadata(scene);
     if(scene.coordinates!==COORDINATES||!plain(scene.entities)||!idValid(scene.root))fail('invalid actant map');
     const keys=Object.keys(scene.entities);if(!keys.length||keys.length>MAX_ACTANTS||!keys.every(idValid)||!Object.hasOwn(scene.entities,scene.root))fail('invalid actant IDs');
@@ -473,7 +554,7 @@ function scenePlan(engine, scene, {assets,parent,maxActants,workerPresentation=f
         documentOrder=mapped.ids;
     }else{
         // V2 already validates metadata and its normalized node document.
-        fields(scene,['version','coordinates','origin','nodes','editorCursor','editorViewport','assets','settings']);
+        fields(scene,['version','coordinates','origin','nodes','metadata','assets','settings']);
         validateDocumentMetadata(scene);
     }
     if (scene.version !== VERSION || scene.coordinates !== COORDINATES) fail('incompatible version or coordinates');

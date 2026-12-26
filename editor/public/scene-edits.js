@@ -8,8 +8,8 @@ const poseKeys=['enabled',...transformKeys];
 // Editor viewport pose is saved independently of the simulation document.
 export function planSceneEdit(previous,next,cursorId=null){
     if(same(previous,next))return {kind:'none'};
-    const {entities:a,settings:as,editorViewport:av,editorCursor:ac,...restA}=previous;
-    const {entities:b,settings:bs,editorViewport:bv,editorCursor:bc,...restB}=next;
+    const {entities:a,settings:as,metadata:am,...restA}=previous;
+    const {entities:b,settings:bs,metadata:bm,...restB}=next;
     if(!same(restA,restB)||!same(Object.keys(a),Object.keys(b)))return {kind:'reload'};
     const before=sceneSettings(as),after=sceneSettings(bs),settingsChanged=!same(before,after),entries=[];
     for(const [guid,node] of Object.entries(a)){

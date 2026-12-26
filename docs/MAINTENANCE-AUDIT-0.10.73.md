@@ -1,3 +1,5 @@
+> **Historical audit:** This document records the state at its original version; it is not the current 0.10.127 runtime contract. See README.md and src/manual.md for current behavior.
+
 # Maintenance audit — 0.10.73
 
 ## Scope and conservative policy

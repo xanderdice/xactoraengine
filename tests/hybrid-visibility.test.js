@@ -116,6 +116,10 @@ test('rigid GLB uses triangle depth only, never an AABB proof, with profile and 
     const settings=sceneSettings().occlusion;
     assert.equal(occlusionPlan(settings,{plan:{animationPreset:'performance'}}).depthReduction,4);
     assert.ok(pyramidLayout(1920,1080,4).bytes<pyramidLayout(1920,1080,2).bytes);
+    const pressure=occlusionPlan(settings,{plan:{animationPreset:'balanced'}},4);
+    assert.equal(pressure.depthReduction,8);
+    assert.ok(pressure.maxOccluders<=16);
+    assert.equal(occlusionPlan({...settings,adaptiveBudget:false},{plan:{animationPreset:'balanced'}},4).depthReduction,2);
 });
 
 test('adaptive comparison only acts on completed GPU timestamps and rechecks after cooldown',()=>{

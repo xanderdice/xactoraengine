@@ -673,7 +673,7 @@ test('serialized history snapshots preserve the FIFO document contract and HTTP 
     t.after(()=>{globalThis.fetch=nativeFetch;});
     const client=new ProjectSession();client.adopt(p);
     const first=structuredClone(document);first.entities[first.root].name='Áctante "東京" \\ 🚀';
-    const second=structuredClone(first);second.editorCursor=[1,2,3];
+    const second=structuredClone(first);(second.metadata??={}).editorCursor=[1,2,3];
     const a=client.save(JSON.stringify(first),{serialized:true}),b=client.save(JSON.stringify(second),{serialized:true});
     await Promise.all([a,b]);
     assert.deepEqual(calls.map(c=>c.data.document),[first,second]);
@@ -698,13 +698,13 @@ test('viewport-only and full scene saves share FIFO, preserve authored data and 
     const renamed=structuredClone(document);renamed.entities[renamed.root].name='Authored';
     await Promise.all([client.save(JSON.stringify(renamed),{serialized:true,editorViewport:first}),client.save(undefined,{editorViewport:second})]);
     const disk=async()=>JSON.parse(await readFile(file,'utf8'));
-    assert.deepEqual(await disk(),{...renamed,editorViewport:second});
+    assert.deepEqual(await disk(),{...renamed,metadata:{...renamed.metadata,editorViewport:second}});
     assert.equal(Object.hasOwn(calls[1].data,'document'),false);assert.deepEqual(calls[1].data.editorViewport,second);
     const old=await readFile(file);await assert.rejects(client.save(undefined,{editorViewport:{position:[0,0,0],rotation:[0,1e100,0]}}),/vector/);assert.deepEqual(await readFile(file),old);
     client.unsaved=true;await client.save(undefined,{editorViewport:first});assert.equal(client.unsaved,true);
     const next=await client.createScene('Other.json',document);client.adopt(next);await client.save(undefined,{editorViewport:second});
-    assert.deepEqual((await client.openScene('Main.json')).document.editorViewport,first);
-    assert.deepEqual((await client.openScene('Other.json')).document.editorViewport,second);
+    assert.deepEqual((await client.openScene('Main.json')).document.metadata.editorViewport,first);
+    assert.deepEqual((await client.openScene('Other.json')).document.metadata.editorViewport,second);
     assert.equal(client.pendingWrites,0);
 });
 

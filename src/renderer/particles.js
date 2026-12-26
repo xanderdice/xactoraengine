@@ -392,7 +392,7 @@ export class ParticleSystem {
   s.volumeEffectUploadBytes=count*PARTICLE_BYTES;
  }
  prepareVolumes(time){
-  const r=this.r,s=this.stats,profile=r.lod?.adaptiveProfile??r.lod?.profile??r.resourcePolicy.plan.lodProfile;
+  const r=this.r,s=this.stats,profile=r.lod?.adaptiveProfile??r.volumeQualityProfile??r.lod?.profile??r.resourcePolicy.plan.lodProfile;
   const tier=r.resourcePolicy.plan.tier,quality=tier==='small'?'performance':profile==='quality'?'realistic':profile??'balanced';
   const screen=r.width*r.height;if(!(screen>0))return;
   const target=screen*(quality==='performance'?2:quality==='realistic'?8:4);

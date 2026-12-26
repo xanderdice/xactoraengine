@@ -1,3 +1,256 @@
+## 0.10.128 — Engine/editor boundary and audit cleanup
+
+- Scene authoring metadata is opaque to the engine; legacy viewport and cursor migration belongs to the editor.
+- WebGPU overlay primitives remain in the engine; editor gizmo interaction and snapping live in the editor.
+- Source-coupled historical browser audits moved to test-only fixtures, with their test consumers updated.
+- Updated active documentation and archived maintenance reports without changing AGENTS.md.
+
+## 0.10.127 — External regression fixture closure
+
+- Recognize a separate `xactora-test-assets` directory beside the engine, or `XACTORA_TEST_ASSETS`, for the six original GLB regression fixtures. Product tests install temporary copies and remove them after the audit.
+- Serve only the required `lod-sample.glb` viewport regression fixture from that directory, without exposing arbitrary external files or changing the single manual GLB picker.
+- Keep binary GLB files out of the source distribution. No renderer or component behavior changes.
+
+## 0.10.126 — Scene component defaults and persistence
+
+- Use engine creation values in the Inspector, toolbar and initial scene. New cameras, lights, colliders and Gaussian splats persist their fixed settings. Preserve pose, shadow, preset and automatic occluder inheritance.
+- Share motion detection with the renderer so opening or saving a legacy scene never silently opts a moving hierarchy into LOD or impostors. Keep explicit overrides, including false and zero.
+- Resolve vector edits against each selected component's own preset. Keep script bindings separate from legacy asset references.
+- Cover all 14 authored components and 111 schema properties across creation, editing, project storage and runtime capture. Extend the Inspector lab with inherited vector edits.
+
+## 0.10.125 — Fixture lifecycle safety
+- Preserve temporary GLB test fixtures if another process changes them during the audit; report the conflict rather than silently deleting data.
+- Add regression coverage for changed fixtures. No GLB binaries included.
+- No changes to renderer, LOD or occlusion behavior.
+
+## 0.10.124 — Regression preflight accuracy and consolidation review
+
+- Remove a synthetic GLB URL literal from the fixture scanner self-test: it was incorrectly reported as a real missing `assets/robot.glb` in the full product audit. The test continues to exercise temporary external fixture installation and cleanup.
+- Review the 0.10.123 physical report: external LOD0/1/2, occlusion/reveal, origin shifting, and volume effects passed; 35 Node failures remain while exact external regression GLBs are absent.
+- No change to rendering behavior, dependencies, or source distribution policy. This remains a development release pending complete regression fixtures and physical revalidation.
+
+## 0.10.123 — External regression fixtures and LOD/occlusion validation maintenance
+
+- Product audit accepts optional `XACTORA_TEST_ASSETS` directory containing exact regression GLBs at their repository-relative paths. Missing fixtures are temporarily copied without overwriting existing files, then removed even when the audit fails. No GLBs are bundled.
+- Keep the existing operator-selected GLB in Unified Update Lab for real GPU LOD tests; it does not replace specialized regression assets.
+- Add regression coverage for external fixture lifecycle and preserve explicit missing-resource failures.
+- No changes to engine LOD/occlusion algorithms; the 0.10.122 physical report confirms tested LOD0/1/2 and occlusion/reveal paths, but does not certify all cases.
+
+## 0.10.122 — Portable regression fixture diagnostics
+
+- Fix a confirmed Windows-only product test regression: repository-relative fixture paths are now reported with forward slashes on all platforms. Filesystem lookups still use native paths.
+- Preserve exact per-test failure attribution, full test execution, and the separation between missing fixture evidence and unresolved test failures.
+- Add a regression for Windows-style test paths. No GPU renderer, scene, editor, or build runtime behavior changed.
+- Repository GLB test fixtures remain absent from source-only distributions and are not replaced with an unrelated operator-selected model.
+
+## 0.10.121 — Conservative product audit diagnostics
+
+- Distinguish actual missing-file (`ENOENT`) failures from file-level runner failures that merely share a missing GLB dependency. Do not misclassify generic `test failed` as a proven fixture error.
+- Report failure categories alongside the original per-test errors, preserving the existing complete suite and operator-selected GPU GLB workflow.
+- Centralize fixture-to-test association and test Windows/Unix path handling; no engine runtime or editor behavior changed.
+- Repository binary GLB fixtures remain excluded from the source distribution. A clean product suite requires the exact original fixtures, not a replacement GLB.
+
+## 0.10.120 — Explicit regression fixture diagnostics
+
+- Product audit now inventories missing literal GLB regression fixtures before executing the full Node suite, reporting exact repository-relative paths and affected test files. Existing failures remain failures; no test is skipped or substituted with the operator GLB.
+- File-level failures now include the missing fixture paths that may explain generic Node `test failed` errors; the original error and stack remain intact.
+- Viewport audit reports the exact missing fixture URL and HTTP status instead of a generic unavailable message.
+- The user-selected GLB continues to be tested separately; source ZIPs continue to exclude binary GLB fixtures.
+
+## 0.10.119 — Conservative dependency and regression cleanup
+
+- Removed the backend project service's dependency on the browser Inspector for scene normalization. The backend now imports the authoritative scene codec directly from the engine.
+- Fixed a Gaussian Splat asset-assignment regression: the Inspector now obtains the initial source axes from the engine component factory instead of referencing an undefined local constant.
+- Kept the Inspector compatibility aliases, cohesive large modules, and the native bundler's known dynamic-import transformations: they have active consumers or runtime contracts and cannot be safely removed without broader validation.
+- Local validation: 369 JavaScript syntax checks and the native build passed. Full Node suite: 1,041 passed, 35 failed due to missing GLB fixtures in the source-only distribution. No fixture tests were disabled, and physical GPU validation was not rerun.
+
+## 0.10.118 — Engine-owned component defaults
+
+- Moved component default recipes and Inspector fallback values into the native scene codec. Editor queries engine exports instead of maintaining its own defaults.
+- Moved legacy render normalization into the engine; preserved dynamic implicit LOD policy and automatic occluder selection.
+- Kept explicit false and context-dependent values intact; shared codec now powers scene JSON snapshots.
+
+## 0.10.117 — Inspector contract audit and laboratory expectation
+
+- Correct the browser Inspector audit: an absent optional numeric property must be visibly unset with its suggested default as a placeholder, not silently committed to the input. The previous assertion expected the obsolete behavior and reported a false failure.
+- Audit all 111 component-schema fields across 14 component types. Three intentionally optional fields have no generic effective fallback (`camera.target`, `light.direction`, `audioListener.target`); their behavior is context-dependent.
+- Preserve the scene migration introduced in 0.10.116; no engine runtime behavior or occlusion policy changed. Physical validation of this version remains pending.
+
+## 0.10.116 — Scene render default migration
+
+- Normalize missing Render defaults when opening legacy scenes in the editor and when serializing or saving them, including camera-viewport-only autosaves.
+- Preserve explicit `false`, authored values, and automatic occluder semantics. New Render components now serialize their visible defaults.
+- Keep LOD selection separate from editor field serialization; physical camera-motion LOD validation remains pending.
+
+## 0.10.115 — Visual LOD and explicit occluder separation (partial)
+
+- Remove the explicit-occluder exclusion from visual rigid LOD and impostor eligibility. The existing dedicated rigid occluder depth pass continues to use the original mesh, independently of the visual LOD.
+- Update focused regression tests for this contract.
+- **Not implemented in this release:** per-scene/per-actant AABB, real-mesh and conservative-simplified occluder geometry selection, or adaptive occlusion budgets. These require separate GPU depth representation and correctness validation; the existing automatic occlusion policy is unchanged.
+- Preserve AGENTS.md byte-for-byte. Physical GPU validation remains pending.
+
+## 0.10.114 — Inspector authored values
+
+- Keep absent component fields unset in the Editor instead of displaying suggested values as committed values.
+- Show tri-state checkboxes for missing booleans and placeholders for suggested scalar/vector values across all component types.
+- Add regression coverage for absent versus explicit properties across render, light, camera, audio and physics.
+
+## 0.10.113 — Effective renderer policy diagnostics
+
+- Expose the renderer's actual mobility and LOD eligibility policy as a read-only engine API for the editor, without duplicating the policy in editor code.
+- Show authored versus suggested LOD, impostor and mobility values separately from runtime eligibility and explain why an instance stays at LOD0.
+- Distinguish shared impostor atlas availability from per-Actant eligibility and clarify dynamic light baking and inherited editor hints.
+- Preserve the renderer's conservative occluder/deforming policies, shared GLB resources and the operator-owned AGENTS.md.
+
+## 0.10.112 — Scene LOD and impostor editor controls
+
+- Fix the scene inspector LOD profile selector: all supported profiles are now selectable, including Performance, Balanced, Realistic, Quality, Auto and Manual. Previously Global/Manual were the only options when either was selected, making the other profiles inaccessible.
+- Explain project-quality inheritance, automatic hardware selection, manual pixel thresholds, baked-only mode and impostor behavior directly beside the existing scene controls.
+- Keep the engine settings schema, renderer and debug capture unchanged; the 0.10.111 native GPU checkpoint remains the baseline.
+
+## 0.10.111 — First-frame GLB LOD resolution consistency
+
+- Apply the requested 640×360 canvas resolution to renderer targets before calculating physical LOD probe distances. `setCanvasResolution` schedules a resize; `renderer.resize()` makes it effective before the first GPU capture.
+- Preserve strict simultaneous, swapped, retry and isolated assertions. The renderer LOD policy is unchanged.
+- Add a regression test for the initial-resolution mismatch and projection stability.
+
+## 0.10.110 — GLB LOD bounds and transform diagnostics
+
+- Record each instance world bounds centre, effective radius, radial distance, projected diameter, GPU thresholds and predicted LOD before and after native GPU capture.
+- Retry a failing first three-instance arrangement after a second GPU capture, preserving the original failure and strict pass criteria.
+- No renderer behavior or streaming defaults changed; physical GPU validation remains pending.
+
+## 0.10.109 — Radial LOD physical audit correction
+
+- Corrected the three-instance GLB LOD audit layout: preserve camera-to-bounds-centre distance when placing instances off axis, matching the GPU LOD policy.
+- Corrected horizontal screen sampling for the native -Z camera. Individual and simultaneous GPU tests remain strict; no renderer policy was changed.
+- Physical verification still requires the operator-provided GLB and browser WebGPU run.
+
+## 0.10.107 — External GLB resident LOD audit
+
+- Fix Unified Update Lab GLB probe to disable static streaming with the documented boolean `streaming: false`; the previous string `"off"` was truthy and caused partitioned streaming without immediate render meshes.
+- Report streaming state when a shared-mesh check fails.
+- Add regression for three clones sharing a resident render mesh with static streaming available.
+- Keep externally selected GLBs out of the distribution.
+
+## 0.10.106 — External GLB diagnostic reliability
+
+- Node GLB instancing regression now uses the bundled small fixture by default, without requiring Krampus in the ZIP.
+- External WebGPU diagnostic inspects actual render-component mesh identities and records per-instance counts when sharing cannot be established.
+- No engine LOD fix is claimed; physical validation is pending.
+
+## 0.10.105 — External GLB LOD diagnostic
+
+- Unified Update Lab accepts an optional local GLB (up to 64 MiB) without uploading it to the server or bundling it in the source ZIP.
+- Native WebGPU audit instantiates the same rigid single-mesh GLB three times, checks LOD generation, simultaneous GPU LOD selection and fragment debug colors, swaps distances, and verifies resource release. An unselected GLB is explicitly reported as not tested.
+- Product regression uses the existing small GLB fixture when no operator path is provided, removing the previous skipped test; `KRAMPUS_GLB_PATH` still enables exact real-model Node assertions.
+- No claim of a fixed LOD renderer bug until the optional physical GLB audit passes.
+
+## 0.10.104 — Krampus reproducible import diagnostic (no renderer fix)
+
+- Bundle the user-provided Krampus GLB as a test fixture and a Node test for three instances sharing one uploaded mesh.
+- Existing Unified Update Lab GPU tests remain unchanged: this diagnostic does not reproduce three simultaneous visible GLB LOD colors or fix the reported editor defect.
+- No changes to renderer, editor, or AGENTS.md.
+
+## 0.10.103 — Native GPU per-instance debug pixel audit
+
+- Extend shared-mesh LOD regression with actual HDR pixel readback for each of three instances before and after swapping depths. Compare GPU fragment colors to the existing LOD debug palette.
+- Isolate each instance during pixel sampling to avoid foreground occlusion, retaining simultaneous multi-instance geometry checks. Restore debug mode after auditing. No renderer policy or editor UI changes.
+- Physical GPU verification remains pending.
+
+## 0.10.102 — Shared GLB instance LOD regression audit
+
+- Unified Update Lab tests three Actants sharing one GPU mesh/material at distinct LOD distances, then swaps their depths and checks independent GPU LOD and impostor counters.
+- No rendering policy or editor behavior changed pending physical evidence.
+
+## 0.10.101 — Editor-only LOD debug and physical boundary checks
+
+- Expose the renderer's existing GPU LOD color debug in Scene > Rendering > GeometryLOD. Toggle it only in the editor viewport, with a color legend; do not persist it in authored scene settings or export it to Play/build.
+- Extend the native GPU distance LOD audit to sample both sides of the effective impostor boundary in quality, balanced and performance, and verify return to mesh LOD when approaching.
+- Preserve the engine/editor separation, GPU atlas limits, scene schema and immutable AGENTS.md. Physical WebGPU confirmation of the expanded audit is pending.
+
+## 0.10.100 — Earlier impostor screen-space transitions
+
+- Move automatic impostor transitions closer to the camera: quality 48 px, balanced 64 px, performance 80 px (previously 16/28/40 px).
+- Preserve separate final mesh LOD bands, manual thresholds, explicit per-asset impostor overrides, distance-mode behavior and existing GPU atlas memory budgets.
+- Add regression coverage for the final mesh-to-impostor boundary; physical WebGPU visual validation remains necessary.
+
+## 0.10.99 — Single-instance impostor eligibility and physical atlas audit
+
+- Automatically bake impostors for one eligible complex mesh (256+ triangles), while keeping the existing two-instance path for smaller meshes and the bounded GPU atlas budget.
+- Show single-instance eligibility accurately in the editor inspector.
+- Extend the physical GPU LOD fixture to require automatic discovery, atlas allocation and actual impostor rendering without a manual request or duplicate instance.
+- Preserve per-profile and manual impostor pixel thresholds; no new dependencies.
+
+## 0.10.98 — Physical LOD audit calibration (development)
+
+- Replace stale fixed-pixel GPU LOD audit samples with probes derived from the renderer’s effective profile thresholds, asserting actual GPU geometry counts across all cooked levels.
+- Add a fixed-position, changed-view-target GPU capture to detect camera-rotation-dependent LOD switching.
+- Preserve the 0.10.97 renderer policy and all manual overrides; no new dependencies. The updated physical audit requires a browser run before claiming PASS.
+
+## 0.10.97 — Radial screen-space LOD
+
+- Select GPU LOD using the full instance bounding sphere and camera-to-centre radial distance, independent of camera pitch and screen clipping.
+- Increase automatic transition thresholds for performance, balanced and quality profiles while preserving manual overrides and independent impostor thresholds.
+- Add GPU shader regression assertions for radial projection and retain all existing tests.
+- Physical Unified Update Lab and user GLB verification remain pending.
+
+## 0.10.96 — Earlier progressive screen-space LOD (development)
+
+- Raised automatic pixel-diameter thresholds for Performance (600/300/150), Balanced (450/225/110), and Realistic/quality (320/160/80). Impostors use 40/28/16 px respectively.
+- Bounded geometry-error correction to 0.85–1.15 so per-mesh estimates do not postpone automatic transitions excessively. Manual and distance-based LOD remain unchanged.
+- GPU selection continues using the full projected bounding sphere, not the visible fraction of partially occluded or clipped geometry.
+- Added regression coverage for all LOD bands and error correction. Physical GLB verification remains pending.
+
+## 0.10.95 — Individually named LOD disk derivatives (development)
+
+- Store each cooked level as an independent `.xlod` file named after its source GLB, ending in `-lod1`, `-lod2`, or `-lod3`. A recipe-specific directory retains mesh index, source SHA-256, and profile to avoid collisions.
+- Preserve the engine-facing combined artifact API: disk reads reassemble validated individual levels, and the published game loads the same levels without recooking. The format and algorithm versions remain in each binary header, not in the filename.
+- Migrate by recooking old `-v2.xlod` cache entries; the new reader does not misinterpret them as individual LODs. Invalidating a recipe also retires legacy entries.
+- Test progressive file sizes on the representative grid, disk read/write, invalidation, publication and baked-only load. No new dependencies; AGENTS.md unchanged.
+- This release changes artifact storage and naming, not LOD GPU transition logic or the visual quality of a particular GLB. Physical GLB distance progression remains unverified.
+
+## 0.10.93 — Screen-space LOD calibration and impostor audit (development)
+
+- Calibrate the three hardware quality profiles to nominal pixel diameters for progressively earlier geometry LOD selection, preserving measured mesh-error adjustment, manual overrides, and the unchanged GPU selection shader.
+- Extend the existing physical viewport audit with two eligible instances, native impostor baking and GPU geometry counters. Browser execution is required before this new gate can be certified.
+- Preserve the existing Node disk-cache integration coverage for atomic persistence and cache-only second load with zero simplification calls. A first-load/second-load end-to-end disk audit inside the browser laboratory remains outstanding.
+- No dependency additions or AGENTS.md changes.
+
+## 0.10.92 — Project-inherited geometry LOD and physical distance audit (development)
+
+- Inherit the project performance profile by default, with backward-compatible explicit scene LOD profiles and manual pixel error/impostor thresholds.
+- Preserve the native GPU LOD selection shader and per-asset world-distance overrides.
+- Extend the existing adaptive quality controller to choose realistic/balanced/performance LOD tiers according to headroom and hardware resource tier.
+- Add a WebGPU viewport audit for real triangle savings across distances and profiles; physical browser execution is pending.
+- Retain the existing disk cache and Node disk integration tests. A browser-to-disk cache roundtrip audit is not yet included; do not treat the viewport audit as evidence of it.
+
+## 0.10.91 — Physical lab editorScale and AVI quality correction
+
+- Update the editor-scale HUD contract to include the four already-visible LOD/impostor metrics without removing existing metrics.
+- Keep AVI sampling quality tied to project quality, independent of the scene geometry LOD profile; preserve existing GPU sample and memory budgets.
+- Add regression coverage for project performance quality with a balanced geometry LOD profile.
+
+## 0.10.90 — Play LOD Worker and editor stylesheet fixes
+
+- Keep `onLODCooked` on the main thread: only structured-cloneable LOD parameters are sent to the Worker.
+- Serve the single shared `game-ui.css` stylesheet from its explicit allowlisted path without exposing other `/src/` modules.
+- Add regression tests for both issues.
+
+## 0.10.89 — LOD cache integration (development)
+
+- Editor and Play cache provider with atomic project-side LOD artifacts and source-hash validation.
+- Scene-driven geometry LOD policy and published baked-only fallback.
+- Export includes verified cached LOD derivatives and reports missing bakes.
+
+## 0.10.88 — LOD artifact engine contract (Step 1)
+
+- Add versioned binary rigid-geometry LOD artifacts with SHA-256 GLB identity, simplifier version, profile parameters, bounded payloads and strict validation.
+- Add optional `ProjectResources` LOD provider, with validated cached load, background Worker generation in `auto`, and LOD0-only fallback in `baked-only`/`off`.
+- Expose `Renderer.installLOD()` and `generateLOD(..., {onLODCooked})` to reuse GPU LOD registration without rerunning simplification.
+- Add focused tests for roundtrip, invalidation, provider reuse, baked-only misses and real LODJobs Worker output.
+- Scope: rigid geometry core only; editor disk persistence, published build inclusion, scene settings, skinned LOD artifacts and runtime publication policies remain later stages.
+
 ## 0.10.87 — Play scripts and lifecycle recovery
 
 - Serve Play script registration and authored `xactora` imports from the shared compiled public engine entry, preserving the server-side `/src/` denial and the project's original script files.

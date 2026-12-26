@@ -11,6 +11,7 @@ import {auditVideoLoop} from './video-loop-audit.js';
 import {auditEditorScale} from './editor-scale-audit.js';
 import {auditProjectBrowser} from './project-browser-audit.js';
 import {auditViewport} from './viewport-audit.js';
+import {auditExternalGLB} from './glb-lod-audit.js';
 import {renderProfiler,applyViewportQuality} from '../editor/public/visual-tools.js';
 import {captureAssetPreview} from '../editor/public/asset-preview.js';
 const {newMaterialDocument}=__xactoraModule('src/assets/material-document.js');
@@ -90,7 +91,7 @@ async function auditEditorEdits(){
    row.passed=row.projectQualityInitial&&row.projectQualityLive&&row.sceneGraphicsPassed&&row.sceneGraphicsRestored&&row.viewportPosePassed&&row.route==='graphics'&&row.sameSession&&row.before[0]>200&&row.before[2]<30&&row.after[2]>200&&row.after[0]<30&&row.cursor.join(',')==='2,1,3'&&captures>=3;
   }finally{if(own)r.render=render;else delete r.render;}
   // Real structural commit, with the same placement and insertion as the editor.
-  original.editorCursor=[2,1,3];const group=insertPrimitive(original,'empty',original.root),cube=insertPrimitive(original,'box',group),light=insertPrimitive(original,'point',original.root);
+  (original.metadata??={}).editorCursor=[2,1,3];const group=insertPrimitive(original,'empty',original.root),cube=insertPrimitive(original,'box',group),light=insertPrimitive(original,'point',original.root);
   row.creationWithoutMirror=!game.engine.world.guids.has(original.root)&&!game.engine.world.guids.has('audit-viewport-cursor');
   await game.load(source.manifest.startScene);await game.waitForPresentation();
   const actor=await game.inspectActant(cube),lamp=await game.inspectActant(light);row.creationPassed=row.creationWithoutMirror&&actor.actant.parent===group&&actor.actant.transform.position.join(',')==='0,0,0'&&lamp.actant.transform.position.join(',')==='2,1,3'&&game.engine.world.guids.has(cube)&&game.engine.world.guids.has(light);row.passed=row.passed&&row.creationPassed;
@@ -125,6 +126,7 @@ const checks=[
  ['authoringBatch',authoringBatch],
  ['editorEdits',auditEditorEdits],
  ['viewport',auditViewport],
+ ['externalGLB',()=>auditExternalGLB(document.querySelector('#glbCapture').files[0])],
  ['inspector',auditInspector],
  ['panels',auditPanels],
  ['editorScale',auditEditorScale],
@@ -142,7 +144,7 @@ const checks=[
  ['product',()=>projectRequest('productAudit')]
 ];
 button.onclick=async()=>{
- button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=true;
+ button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=document.querySelector('#glbCapture').disabled=true;
  const soakMode=mode.value;
  output.textContent='Consultando versión del motor…';
  try{
@@ -150,7 +152,7 @@ button.onclick=async()=>{
  output.textContent='Ejecutando pruebas nativas…';
  const report={
   version,soakMode,requestedSoakDurationsMs:soakDurations[soakMode],
-  scope:`${version}: packaged runtime, common rendering, authoritative editing, management panels, virtual list scale, preferences navigation and independent scroll, video loop, web example, native build, temporal AA, performance fixtures, native bundles, adaptive quality and selectable presentation/physics soaks, historical native asset oracles, authored particles, AVI, Effects workspace and native instancing, Gaussian ranged PLY/XGS, SOG v1/v2/v3, native stable radix and indirect rendering, optional cafe capture, expanded Node suite; not the historical 16-gate Unified Update Lab`,
+  scope:`${version}: packaged runtime, common rendering, authoritative editing, management panels, virtual list scale, preferences navigation and independent scroll, video loop, web example, native build, temporal AA, performance fixtures, native bundles, adaptive quality and selectable presentation/physics soaks, historical native asset oracles, authored particles, AVI, Effects workspace and native instancing, Gaussian ranged PLY/XGS, SOG v1/v2/v3, native stable radix and indirect rendering, optional cafe and operator GLB captures, expanded Node suite; not the historical 16-gate Unified Update Lab`,
   checks:{}
  };
   for(const [name,run] of checks){
@@ -168,5 +170,5 @@ button.onclick=async()=>{
   a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
  }catch(error){output.textContent=String(error.message??error);}
- finally{button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=false;}
+ finally{button.disabled=mode.disabled=document.querySelector('#sogCapture').disabled=document.querySelector('#glbCapture').disabled=false;}
 };

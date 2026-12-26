@@ -24,3 +24,20 @@ test('cold material impostor baking defers until required texture detail is resi
  const mesh={id:1,indexCount:300,radius:1},h={baseMip:2,requestedMip:0},a={id:2,textureStreaming:true,textures:[h]},b={id:3,textureStreaming:true,textures:[{baseMip:0,requestedMip:0}]};
  const r={textureStreamingEnabled:true,materialStreamingEnabled:true,meshes:new Set([mesh]),materials:new Set([a,b]),lod:{enabled:true},world:{revision:0},batches:new Map()};const im=new ImpostorManager(r);im.auto=false;im.getSlot=()=>({});const baked=[];im.bake=job=>baked.push(job.material);im.request(mesh,a);im.request(mesh,b);im.tick();assert.deepEqual(baked,[]);assert.equal(im.pending.size,2);im.tick();assert.deepEqual(baked,[b]);h.baseMip=0;im.tick();assert.deepEqual(baked,[b,a]);assert.equal(im.pending.size,0);
 });
+
+test('single complex mesh automatically queues an atlas, while small singles remain unbaked',()=>{
+ const material={id:2},mesh={id:1,indexCount:768,radius:1};
+ const r={meshes:new Set([mesh]),materials:new Set([material]),world:{revision:1},
+  batches:new Map([[1,{mesh,material,impostorEligible:1}]]),lod:{enabled:true}};
+ const manager=new ImpostorManager(r);
+ manager.discover();
+ assert.equal(manager.pending.size,1);
+ manager.pending.clear();
+ mesh.indexCount=192;r.world.revision++;
+ manager.discover();
+ assert.equal(manager.pending.size,0);
+ mesh.indexCount=768;r.world.revision++;
+ r.batches.get(1).impostorEligible=0;
+ manager.discover();
+ assert.equal(manager.pending.size,0);
+});

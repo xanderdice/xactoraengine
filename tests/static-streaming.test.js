@@ -8,6 +8,32 @@ function settle(m,c){for(let i=0;i<600;i++)m.update(c);return m.report();}
 const input=staticWorldGLB();
 test('partition preserves exact attributes, winding, multiplicity and total triangle count',()=>{const a=parseGLB(input),g=primitiveGeometry(a,a.json.meshes[0].primitives[0]),p=partitionStaticGeometry(g);assert.ok(p.pages.length>1);const tris=(geo)=>{const out=[];for(let i=0;i<geo.indices.length;i+=3)out.push([0,1,2].flatMap(j=>Array.from(geo.vertices.subarray(geo.indices[i+j]*8,geo.indices[i+j]*8+8))).join(','));return out;};assert.deepEqual(p.pages.flatMap(page=>tris(page.geometry)).sort(),tris(g).sort());assert.equal(p.triangles,18432);for(const page of p.pages){assert.ok(page.geometry.indices.length/3<=2048);for(let i=0;i<page.geometry.vertices.length;i+=8)for(let a=0;a<3;a++)assert.ok(page.geometry.vertices[i+a]>=page.low[a]&&page.geometry.vertices[i+a]<=page.high[a]);}});
 test('generic GLB importer streams automatically before allocating geometry; teleports and shared clones release all resources',async()=>{const {r}=fixture();const original=globalThis.Worker;globalThis.Worker=BrowserWorkerAdapter;try{const a=await auditStaticStreaming(r);assert.equal(a.initial.partitionWorkers,1);assert.ok(a.near.geometryBytes<a.initial.sourceBytes);assert.ok(a.distant.unloadedPages>0);assert.equal(a.afterReleaseBytes,0);assert.equal(a.mixed.maxCommitsPerTick,1);assert.deepEqual(a.mixed.turnOrder.slice(0,2),['procedural','GLB']);}finally{if(original===undefined)delete globalThis.Worker;else globalThis.Worker=original;}});
+test('external LOD audit uses resident meshes even when static streaming is available',async()=>{
+    const {r,engine,manager}=fixture();
+    const original=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false,streaming:false});
+    const a=original.instantiate({name:'LOD A'});
+    const b=original.instantiate({name:'LOD B'});
+    try{
+        assert.deepEqual([original,a,b].map(instance=>instance.streaming.primitives),[0,0,0]);
+        assert.deepEqual([original,a,b].map(instance=>instance.meshes.length),[1,1,1]);
+        const renderMesh=instance=>{
+            const queue=[instance.root],meshes=[];
+            for(let i=0;i<queue.length;i++){
+                const actant=queue[i],mesh=actant.getComponent('render')?.mesh;
+                if(mesh)meshes.push(mesh);
+                queue.push(...actant.children);
+            }
+            return meshes;
+        };
+        const meshes=[original,a,b].map(renderMesh);
+        assert.deepEqual(meshes.map(items=>items.length),[1,1,1]);
+        assert.strictEqual(meshes[0][0],meshes[1][0]);
+        assert.strictEqual(meshes[1][0],meshes[2][0]);
+    }finally{
+        b.destroy();a.destroy();original.destroy();manager.close();
+    }
+    assert.equal(r.resources.bytes,0);
+});
 test('small static and blended GLBs and explicit streaming=false preserve the old mesh path',async()=>{const {r,engine,manager}=fixture();for(const [bytes,options] of [[staticWorldGLB({segments:8}),{}],[staticWorldGLB({alphaMode:'BLEND'}),{}],[input,{streaming:false}]]){const m=await loadGLB(engine,bytes,{autoLOD:false,autoImpostor:false,...options});assert.equal(m.streaming.primitives,0);assert.equal(m.meshes.length,1);m.destroy();assert.equal(r.resources.bytes,0);}manager.close();});
 test('streamed geometry shares data across nodes and clones; transformed bounds and compact clones work',async()=>{const {r,engine,manager,cam}=fixture();const m=await loadGLB(engine,staticWorldGLB({twoNodes:true}),{autoLOD:false,autoImpostor:false});assert.equal(m.streaming.primitives,2);assert.equal(manager.assets.size,1);const initial=settle(manager,cam);assert.ok(initial.residentPages>0);const c=m.instantiate({compact:true,castShadows:false});c.root.transform.setPosition(5000,0,5000);assert.equal(c.streaming.primitives,2);settle(manager,cam);assert.equal(c.meshes.length,0);m.destroy();cam.transform.setPosition(5000,0,5000);const a=settle(manager,cam);assert.equal(a.assets,1);assert.equal(a.geometryBytes,initial.geometryBytes);assert.ok(c.meshes.length>0);for(const e of c.root.children)assert.ok(e);c.root.setEnabled(false);settle(manager,cam);assert.equal(manager.bytes,0);c.root.setEnabled(true);settle(manager,cam);assert.ok(manager.bytes>0);c.destroy();assert.equal(manager.sourceBytes,0);assert.equal(r.resources.bytes,0);manager.close();});
 test('global budget accounts for both procedural and imported pages, eviction and one upload per tick',async()=>{const {r,engine,manager,cam,proc}=fixture();const m=await loadGLB(engine,input,{autoLOD:false,autoImpostor:false});const a=[...manager.assets][0],max=Math.max(...a.pages.map(p=>p.bytes));r.resourcePolicy.plan.trackedTarget=max*16;proc.bytes=max;manager.update(cam,{allowUpload:false});assert.equal(manager.bytes,0);manager.update(cam);assert.ok(manager.resident.size<=1);settle(manager,cam);assert.ok(manager.bytes+proc.bytes<=r.resourcePolicy.plan.trackedTarget/8);r.resourcePolicy.plan.trackedTarget=max*8;settle(manager,cam);assert.equal(manager.bytes,0);m.destroy();assert.equal(a.pages.length,0);assert.equal(a.tree,null);manager.close();assert.equal(r.resources.bytes,0);});

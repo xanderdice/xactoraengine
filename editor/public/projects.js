@@ -1,5 +1,5 @@
 import {engineAPI} from './engine-api.js';
-const {readTextureBytes,migrateEffectComponents,assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT}=engineAPI;
+const {readTextureBytes,migrateEffectComponents,normalizeSceneComponentDefaults,assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT}=engineAPI;
 export {assetIdValid,LEGACY_ASSET_LIMIT,ASSET_LIMIT};
 export const PREVIEW_SIZE=256;
 export const JSON_LIMIT=2*1024*1024;
@@ -17,11 +17,11 @@ export function absoluteProjectInput(path,base=''){
 // Local project service; the engine never performs disk I/O. Requests are explicit.
 export async function projectRequest(op,data={},signal,sceneJSON){
     const {scratch,...requestData}=data;data=requestData;
-    const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite'||op==='textureCacheWrite')&&data.file instanceof Blob;
+    const upload=['assetImport','textureReplace','modelReimport','scriptSave'].includes(op),binary=(upload||op==='previewWrite'||op==='textureCacheWrite'||op==='lodCacheWrite')&&data.file instanceof Blob;
     const {file,...metadata}=data;
     const headers={'Content-Type':binary?'application/octet-stream':'application/json','X-WebGPU-Editor':'1',...(upload||binary?{'X-WebGPU-Asset':'1'}:{}),...(sceneWriteOperation(op)?{'X-WebGPU-Scene':'1'}:{})};
     if(binary)headers['X-WebGPU-Asset-Meta']=encodeURIComponent(JSON.stringify({op,data:metadata}));
-    if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')headers.Accept='application/octet-stream';
+    if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead'||op==='lodCacheRead')headers.Accept='application/octet-stream';
     let body;
     if(sceneJSON!==undefined){
         if(op!=='sceneSave'||typeof sceneJSON!=='string'||'document' in data)throw Error('Invalid serialized scene request');
@@ -35,7 +35,7 @@ export async function projectRequest(op,data={},signal,sceneJSON){
         if(op==='assetRead'&&data.streamHDR&&/\.hdr$/i.test(path))return {id:data.id,path,stream:response.body};
         return {id:data.id,path,bytes:new Uint8Array(await response.arrayBuffer())};
     }
-    if(response.ok&&(op==='textureCacheRead'||op==='texturePageRead')&&response.headers.get('content-type')==='application/octet-stream'){
+    if(response.ok&&(op==='textureCacheRead'||op==='texturePageRead'||op==='lodCacheRead')&&response.headers.get('content-type')==='application/octet-stream'){
         if(data.range&&Number(response.headers.get('content-length'))!==data.range.length){await response.body?.cancel();throw Error('Invalid texture cache range response');}
         const bytes=scratch&&data.range?await readTextureBytes(response.body,scratch,data.range.length):new Uint8Array(await response.arrayBuffer());
         return {bytes,...(scratch&&data.range?{scratchReused:true}:{}),...(data.range?{version:response.headers.get('x-webgpu-texture-version'),totalBytes:Number(response.headers.get('x-webgpu-texture-bytes'))}:{})};
@@ -83,11 +83,19 @@ export async function openProjectKTXWriter(signal,size,publish){
     const dir=await root.getDirectoryHandle(name,{create:true}),cleanup=()=>root.removeEntry(name,{recursive:true}).catch(error=>{if(error.name!=='NotFoundError')throw error;});
     try{return await openKTXWriter(await dir.getFileHandle('texture.ktx2',{create:true}),signal,size,publish,cleanup);}catch(error){await cleanup();throw error;}
 }
+function openedScene(result) {
+    result.document = normalizeSceneComponentDefaults(migrateEffectComponents(result.document));
+    return result;
+}
+
 export class ProjectSession {
     constructor(request=projectRequest,onSaving=()=>{}){this.request=request;this.current=null;this.onSaving=onSaving;this.writes=Promise.resolve();this.pendingWrites=0;this.unsaved=false;}
     async defaultBase(){return (await this.request('defaultBase')).base;}
-    async open(path,scene){const result=await this.request('open',{path,scene});result.document=migrateEffectComponents(result.document);return result;}
-    async create(base,name,document){return this.enqueueWrite(()=>this.request('create',{base,name,document}));}
+    async open(path,scene){return openedScene(await this.request('open',{path,scene}));}
+    async create(base, name, document) {
+        const data = {base, name, document:normalizeSceneComponentDefaults(document)};
+        return this.enqueueWrite(() => this.request('create', data));
+    }
     adopt(result){this.current=result;delete this.current.document;this.unsaved=false;}
     call(op,data={}){if(!this.current)throw Error('Open a project first');return this.request(op,{...data,project:this.current.path});}
     enqueueWrite(operation){
@@ -104,7 +112,14 @@ export class ProjectSession {
         const viewportOnly=document===undefined&&editorViewport!==undefined;
         const viewport=editorViewport===undefined?{}:{editorViewport:structuredClone(editorViewport)};
         const prepared=serialized&&this.request===projectRequest;
-        const snapshot=prepared?document:serialized?JSON.parse(document):takeOwnership?document:structuredClone(document);
+        // Serialized snapshots already went through the scene codec. Keep that path zero-copy.
+        let snapshot = document;
+        if (serialized) {
+            if (!prepared) snapshot = JSON.parse(document);
+        } else if (!viewportOnly) {
+            const normalized = normalizeSceneComponentDefaults(document);
+            snapshot = takeOwnership ? normalized : structuredClone(normalized);
+        }
         // Capture the scene name now, not when an earlier queued write finishes.
         const {path,scene:name}=current;
         return this.enqueueWrite(async()=>{
@@ -131,8 +146,11 @@ export class ProjectSession {
         if(!current)throw Error('Open a project first');
         return this.enqueueWrite(async()=>{const info=await this.request('projectSettings',{project:current.path,settings:snapshot});current.info=info;return info;});
     }
-    async openScene(name){const result=await this.call('sceneOpen',{name});result.document=migrateEffectComponents(result.document);return result;}
-    async createScene(name,document){const project=this.current.path;return this.enqueueWrite(()=>this.request('sceneCreate',{project,name,document}));}
+    async openScene(name){return openedScene(await this.call('sceneOpen',{name}));}
+    async createScene(name, document) {
+        const data = {project:this.current.path, name, document:normalizeSceneComponentDefaults(document)};
+        return this.enqueueWrite(() => this.request('sceneCreate', data));
+    }
     assets(folder){return this.call('assets',{folder});}
     createAsset(folder,kind,name){return this.call('assetCreate',{folder,kind,name});}
 }

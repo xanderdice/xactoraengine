@@ -1,10 +1,13 @@
+import {validateEditorViewport,migrateSceneMetadata,stripSceneMetadata} from './public/scene-metadata.js';
 import {openSOGArchive} from '../src/assets/gaussian-sog.js';
+import {lodArtifactIdentity,deserializeLODArtifact,serializeLODArtifact,lodLevelPaths,serializeLODLevels,deserializeLODLevels} from '../src/assets/lod-artifact.js';
 import {isGaussianSplatAsset,isStreamedSplatAsset,gaussianPLYHeader,gaussianStreamHeader,gaussianStreamIndex} from '../src/assets/gaussian-splat.js';
 import {splatDocuments} from '../src/core/scene-references.js';
 import {serveFile,mediaType} from './media-stream.js';
 import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from '../src/assets/environment-document.js';
 import {pipeline} from 'node:stream/promises';
 import {sceneSettings} from '../src/core/scene-settings.js';
+import {resolveGeometryLODProfile} from '../src/renderer/lod-quality.js';
 import {scriptBindings} from '../src/core/scripts.js';
 import { mkdir, readdir, readFile, writeFile, stat, rename, unlink, lstat, realpath, rmdir, link, open, mkdtemp, copyFile, rm } from 'node:fs/promises';
 import { resolve, join, relative, isAbsolute, sep, extname, dirname, basename } from 'node:path';
@@ -18,7 +21,7 @@ import { promisify } from 'node:util';
 import { auditProduct } from '../tools/product-audit.js';
 import { ASSET_LIMIT, LEGACY_ASSET_LIMIT, assetIdValid, PREVIEW_SIZE, JSON_LIMIT, SCENE_LIMIT, sceneWriteOperation } from './public/projects.js';
 import { newMaterialDocument, materialDocument, materialSnapshot, mergeMaterialDocument, textureMime, isMaterialAsset, materialTextureSlots } from './public/material.js';
-import { sceneLimits, validateEditorViewport, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget } from '../src/core/scene.js';
+import { sceneLimits, normalizeSceneComponentDefaults, runtimePrefabSelection, runtimePrefabDocument, runtimePrefabBudget } from '../src/core/scene.js';
 import { sceneCount, referencedAssets, renderDocuments, audioDocuments, scriptDocuments, isPrefabAsset, prefabDocument } from './public/scenes.js';
 import { isAudioAsset } from '../src/audio/audio.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -131,10 +134,11 @@ function environmentDependencies(registry,value){
     return faces;
 }
 function checkScene(scene){
+    scene=migrateSceneMetadata(scene);
     if(!scene||![1,2].includes(scene.version)||scene.coordinates!=='LH-Y-up-Z-forward'||(scene.version===2?!scene.entities?.[scene.root]:!Array.isArray(scene.nodes)))throw Error('Invalid scene document');
     const count=sceneCount(scene);
     if(count<1||count>sceneLimits.maxActants)throw Error('Scene node limit');
-    if(Object.hasOwn(scene,'editorViewport'))validateEditorViewport(scene.editorViewport);
+    if(scene.metadata?.editorViewport!==undefined)validateEditorViewport(scene.metadata.editorViewport);
     if(Object.hasOwn(scene,'settings'))sceneSettings(scene.settings);
     return scene;
 }
@@ -323,7 +327,7 @@ export class EditorProjects {
     }
     // Persist a derived manifest, never a second authority for PBR or binary data.
     async sceneDocument(p,registry,document,override=null,verifyBakes=false){
-        checkScene(document);
+        document=checkScene(document);
         const ids=referencedAssets(document),models=new Set();
         const background=document.settings?.environment?.background,hdr=background?.asset;
         if(hdr){
@@ -536,6 +540,89 @@ export class EditorProjects {
             return {...result,cached:false};
         }finally{await worker?.terminate();await rm(temporary,{recursive:true,force:true});}
     }
+    // Derived geometry is private to the project, never a registered asset.
+    // The source digest is recomputed on every admission, not trusted from the client.
+    async lodCache(p,registry,op,data,upload,signal){
+        const sourcePath=registeredPath(registry,data.id);
+        if(!/\.glb$/i.test(sourcePath))throw Error('LOD cache requires a GLB asset');
+        if(op!=='lodCacheInvalidate'||data.meshIndex!==undefined)if(!Number.isInteger(data.meshIndex)||data.meshIndex<0||data.meshIndex>65535)throw Error('Invalid LOD mesh index');
+        const profile=data.profile??'balanced';
+        const source=await inside(p.assets,sourcePath,false);
+        const sourceStat=await stat(source);
+        const stamp=`${sourceStat.size}:${sourceStat.mtimeMs}:${sourceStat.ctimeMs}`;
+        this.lodDigests??=new Map();
+        let cached=this.lodDigests.get(source);
+        if(!cached||cached.stamp!==stamp){
+            const digest=createHash('sha256');
+            for await(const part of createReadStream(source)){signal?.throwIfAborted();digest.update(part);}
+            const after=await stat(source);
+            if(`${after.size}:${after.mtimeMs}:${after.ctimeMs}`!==stamp)throw Error('GLB changed during LOD cache validation');
+            cached={stamp,hash:digest.digest('hex')};
+            if(this.lodDigests.size>=64)this.lodDigests.delete(this.lodDigests.keys().next().value);
+            this.lodDigests.set(source,cached);
+        }
+        const identity=lodArtifactIdentity(cached.hash,profile);
+        const folder='.xactora-lod/'+data.id;
+        const paths=lodLevelPaths(sourcePath,data.meshIndex??0,identity);
+        const recipe=paths[0].split('/')[0];
+        const readLevels=async()=>{
+            const parts=[];
+            for(const path of paths){
+                try{parts.push(await readBinaryAsset(await inside(p.assets,folder+'/'+path,false),64*1024*1024));}
+                catch(error){if(error.code==='ENOENT')break;throw error;}
+            }
+            if(!parts.length)return null;
+            const levels=deserializeLODLevels(parts,identity);
+            return new Uint8Array(serializeLODArtifact(levels,identity));
+        };
+        if(op==='lodCacheInvalidate'){
+            let dir;
+            try{dir=await inside(p.assets,folder);}catch(error){if(error.code==='ENOENT')return {invalidated:0};throw error;}
+            let count=0;
+            for(const entry of await readdir(dir,{withFileTypes:true})){
+                if(!entry.isDirectory()||!entry.name.endsWith('-'+profile))continue;
+                if(data.meshIndex!==undefined&&!entry.name.startsWith(data.meshIndex+'-'))continue;
+                const target=await inside(p.assets,folder+'/'+entry.name);
+                count+=(await readdir(target)).filter(name=>/-lod[123]\.xlod$/.test(name)).length>0?1:0;
+                await rm(target,{recursive:true});
+            }
+            // Remove legacy recipe files as well; they are not valid in the new layout.
+            for(const entry of await readdir(dir,{withFileTypes:true}))if(entry.isFile()&&
+                (data.meshIndex===undefined||entry.name.startsWith(data.meshIndex+'-'))&&entry.name.endsWith('-'+profile+'-v2.xlod')){
+                await unlink(await inside(p.assets,folder+'/'+entry.name,false));count++;
+            }
+            return {invalidated:count};
+        }
+        if(op==='lodCacheRead'||op==='lodCacheStatus'){
+            try{
+                const bytes=await readLevels();
+                return op==='lodCacheStatus'?{status:bytes?'Cached':'Not baked',sourceHash:identity.sourceHash}:{bytes};
+            }catch(error){if(error.code==='ENOENT'||/Invalid LOD artifact|LOD artifact identity|Invalid individual LOD/.test(error.message))return op==='lodCacheStatus'?{status:'Not baked'}:{bytes:null};throw error;}
+        }
+        if(op!=='lodCacheWrite'||!upload)throw Error('Invalid LOD cache operation');
+        const bytes=await uploadedBytes(upload,64*1024*1024);
+        signal?.throwIfAborted();
+        const levels=deserializeLODArtifact(bytes,identity);
+        if(!levels.length)throw Error('LOD cache requires at least one level');
+        const parts=serializeLODLevels(levels,identity);
+        for(const part of ['.xactora-lod',folder,folder+'/'+recipe]){
+            try{await mkdir(join(p.assets,part));}catch(error){if(error.code!=='EEXIST')throw error;}
+            await inside(p.assets,part);
+        }
+        const dir=await inside(p.assets,folder+'/'+recipe);
+        for(let i=0;i<parts.length;i++)await atomicFile(join(dir,paths[i].split('/')[1]),parts[i]);
+        // A shorter recook must not leave a stale higher LOD behind.
+        for(let i=parts.length;i<paths.length;i++)await unlink(join(dir,paths[i].split('/')[1])).catch(error=>{if(error.code!=='ENOENT')throw error;});
+        // Retire obsolete recipes only after the replacement has been written.
+        const parent=await inside(p.assets,folder);
+        for(const entry of await readdir(parent,{withFileTypes:true})){
+            if(entry.isDirectory()&&entry.name!==recipe&&entry.name.startsWith(data.meshIndex+'-')&&entry.name.endsWith('-'+profile))
+                await rm(await inside(p.assets,folder+'/'+entry.name),{recursive:true});
+            if(entry.isFile()&&entry.name.startsWith(data.meshIndex+'-')&&entry.name.endsWith('-'+profile+'-v2.xlod'))
+                await unlink(await inside(p.assets,folder+'/'+entry.name,false));
+        }
+        return {stored:true,bytes:parts.reduce((sum,part)=>sum+part.byteLength,0),levels:parts.length};
+    }
     async textureCache(p,registry,op,data,upload,signal){
         const path=registeredPath(registry,data.id);
         if(!textureMime(path)&&!/\.glb$/i.test(path))throw Error('Invalid texture cache asset');
@@ -644,7 +731,7 @@ export class EditorProjects {
             return derived;
         };
         const document=await collect(source);
-        delete document.editorCursor;delete document.editorViewport;
+        delete document.metadata;
         const prefabs=runtimePrefabSelection(p.manifest.runtimePrefabs);
         for(const id of prefabs){
             const path=registeredPath(p.registry,id);
@@ -680,7 +767,7 @@ export class EditorProjects {
         return {id,scene};
     }
     async servePlay(req,res,url){
-        if(!['GET','HEAD'].includes(req.method))throw Error('Read only');
+        if(!['GET','HEAD','POST'].includes(req.method))throw Error('Read only');
         const parts=url.pathname.split('/').slice(2),id=parts.shift(),session=this.playSessions?.get(id);
         if(!session||Date.now()-session.created>3600000)throw Error('Play session expired');
         if(!this.opened.has(session.root))throw Error('Project closed');
@@ -692,6 +779,20 @@ export class EditorProjects {
             res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Content-Length':bytes.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
             res.end(req.method==='HEAD'?undefined:bytes);
         };
+        if(path.startsWith('lod/')){
+            const [_,op,id,index,profile]=path.split('/');
+            if(!['read','write'].includes(op)||!session.manifest.assets[id]||!/\.glb$/i.test(session.manifest.assets[id])||
+                !/^[0-9]{1,5}$/.test(index)||!['performance','balanced','quality'].includes(profile))throw Error('Invalid Play LOD request');
+            if(op==='write'&&req.method!=='POST'||op==='read'&&req.method==='POST')throw Error('Invalid Play LOD method');
+            if(op==='write'&&(req.headers.origin!==`http://${req.headers.host}`||req.headers['content-type']!=='application/octet-stream'))throw Error('Invalid Play LOD origin');
+            const result=await this.lodCache(p,p.registry,op==='read'?'lodCacheRead':'lodCacheWrite',
+                {id,meshIndex:Number(index),profile},op==='write'?req:null);
+            if(op==='write'){json(result);return;}
+            if(!result.bytes){res.writeHead(404,{'Cache-Control':'no-store'});res.end();return;}
+            res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,'Cache-Control':'no-store'});
+            res.end(req.method==='HEAD'?undefined:result.bytes);return;
+        }
+        if(req.method==='POST')throw Error('Read only');
         if(path==='game.json'){json(session.manifest);return;}
         if(path==='scenes/'+session.scene){json(session.document);return;}
         if(path==='game-scripts.js'){
@@ -753,7 +854,7 @@ export class EditorProjects {
                 const source=checkScene(await readJSON(await inside(p.scenes,sceneName(scene),false),SCENE_LIMIT));
                 if(source.version!==2)throw Error('Worker games require v2 scene identities; save the scene in the editor before export');
                 const document=await collectDocument(source,scene);
-                delete document.editorCursor;delete document.editorViewport;
+                delete document.metadata;
                 await writeFile(join(target,'scenes',scene),sceneJSON(document),{flag:'wx'});
             }
             const hud=gameHUD(p.manifest.hud),layout=touchLayout(p.manifest.touchLayout);
@@ -796,13 +897,55 @@ export class EditorProjects {
                 }
             }
             textureDerivatives.sort();
+            const lodDerivatives=[],lodMissing=[];
+            const lodProfiles=new Set();
+            for(const scene of data.scenes){
+                const document=checkScene(await readJSON(await inside(p.scenes,scene,false),SCENE_LIMIT));
+                const policy=sceneSettings(document.settings).rendering.geometryLOD;
+                if(policy.mode!=='off')lodProfiles.add(resolveGeometryLODProfile(policy,{profile:settings.quality}));
+            }
+            for(const id of models){
+                const source=await inside(p.assets,registeredPath(p.registry,id),false);
+                const digest=createHash('sha256');
+                for await(const part of createReadStream(source))digest.update(part);
+                const sourceHash=digest.digest('hex');
+                for(const profile of lodProfiles){
+                    const identity=lodArtifactIdentity(sourceHash,profile);
+                    const folder='.xactora-lod/'+id;
+                    let entries=[];
+                    try{entries=await readdir(await inside(p.assets,folder),{withFileTypes:true});}
+                    catch(error){if(error.code!=='ENOENT')throw error;}
+                    let found=0;
+                    for(const entry of entries){
+                        if(!entry.isDirectory()||!new RegExp(`^[0-9]+-${sourceHash}-${profile}$`).test(entry.name))continue;
+                        const meshIndex=Number(entry.name.split('-')[0]);
+                        const paths=lodLevelPaths(registeredPath(p.registry,id),meshIndex,identity);
+                        const parts=[];
+                        for(const relative of paths){
+                            try{parts.push(await readBinaryAsset(await inside(p.assets,folder+'/'+relative,false),64*1024*1024));}
+                            catch(error){if(error.code==='ENOENT')break;throw error;}
+                        }
+                        if(!parts.length)continue;
+                        try{deserializeLODLevels(parts,identity);}
+                        catch(error){lodMissing.push({asset:id,profile,meshIndex,reason:error.message});continue;}
+                        for(let i=0;i<parts.length;i++){
+                            const path=folder+'/'+paths[i];
+                            await copy(await inside(p.assets,path,false),'assets/'+path);
+                            lodDerivatives.push('assets/'+path);
+                        }
+                        found++;
+                    }
+                    if(!found)lodMissing.push({asset:id,profile,reason:'Not baked'});
+                }
+            }
+            lodDerivatives.sort();
             if(scripts.size){
                 await validateExportScripts(target,[...scripts].map(id=>'assets/'+assets.get(id)),[...assets.values()].filter(path=>/\.js$/i.test(path)).map(path=>'assets/'+path));
                 const entries=[...scripts].map(id=>[id,'./assets/'+assets.get(id).split('/').map(encodeURIComponent).join('/')]);
                 const registration=`import {registerModuleScripts} from './src/core/scripts.js';\nconst entries=${JSON.stringify(entries)};\nexport function registerSimulationScripts(registry){return registerModuleScripts(registry,entries.map(([id,path])=>[id,new URL(path,import.meta.url)]));}\n`;
                 await writeFile(join(target,'game-scripts.js'),registration,{flag:'wx'});
             }
-            const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(textureDerivatives.length?{textureDerivatives}:{}),...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
+            const manifest={version:2,name:p.manifest.name,startScene,scenes:data.scenes,assets:Object.fromEntries(assets),modelLinks,settings,hud,touchLayout:layout,...(textureDerivatives.length?{textureDerivatives}:{}),...(lodDerivatives.length?{lodDerivatives}:{}),...(lodMissing.length?{lodMissing}:{}),...(prefabs.length?{prefabs}:{}),...(scripts.size?{scripts:[...scripts]}:{})};
             validateGameManifest(manifest);
             return manifest;
         }catch(error){try{await rm(target,{recursive:true,force:true});}catch(cleanup){throw new AggregateError([error,cleanup],'Export failed; cleanup incomplete');}throw error;}
@@ -900,7 +1043,7 @@ if errorlevel 1 (
                 }
             }
             await inventory(output);files.sort((a,b)=>a.path.localeCompare(b.path));
-            return {path:output,files,totalBytes:files.reduce((sum,file)=>sum+file.bytes,0),scenes:scenes.length};
+            return {path:output,files,totalBytes:files.reduce((sum,file)=>sum+file.bytes,0),scenes:scenes.length,lodMissing:manifest.lodMissing??[],lodCached:manifest.lodDerivatives?.length??0};
         }catch(error){
             if(!published){await rm(stage,{recursive:true,force:true}).catch(()=>{});if(backedUp)await rename(backup,output).catch(()=>{});}
             throw error;
@@ -968,9 +1111,9 @@ if errorlevel 1 (
         // The same service queue and atomic writer order them with ordinary saves.
         let document;
         if(data.document===undefined&&viewport){
-            document=checkScene(await readJSON(file,SCENE_LIMIT));document.editorViewport=viewport;
+            document=normalizeSceneComponentDefaults(checkScene(await readJSON(file,SCENE_LIMIT)));(document.metadata??={}).editorViewport=viewport;
         }else{
-            const source=viewport?{...data.document,editorViewport:viewport}:data.document;
+            const source=viewport?{...migrateSceneMetadata(data.document),metadata:{...migrateSceneMetadata(data.document).metadata,editorViewport:viewport}}:data.document;
             document=await this.sceneDocument(p,p.registry,source);
         }
         await atomicFile(file,sceneJSON(document));
@@ -1158,6 +1301,7 @@ if errorlevel 1 (
         if(op==='projectFiles')return this.listProjectFiles(p,data,register);
         if(op==='texturePagePrepare'||op==='texturePageRead')return this.texturePages(p,registry,op,data,signal);
         if(op==='textureCacheRead'||op==='textureCacheWrite')return this.textureCache(p,registry,op,data,upload,signal);
+        if(['lodCacheRead','lodCacheWrite','lodCacheStatus','lodCacheInvalidate'].includes(op))return this.lodCache(p,registry,op,data,upload,signal);
         if(op==='previewRead'||op==='previewWrite')return this.previewCache(p,registry,op,data,upload);
         if(op==='assetReferences')return this.assetReferences(p,registry,data.ids);
         if(op==='scriptLinks')return this.scriptLinks(p,registry,data.ids);
@@ -1464,9 +1608,9 @@ export async function editorRequest(req,res,projects){
             }finally{clearTimeout(discardTimer);}
         }
         if(sceneWrite&&(upload||!sceneWriteOperation(op)))throw Error('Invalid scene write request');
-        if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&(op==='previewWrite'||op==='textureCacheWrite')))throw Error('Invalid upload request');
-        const read=(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')&&req.headers.accept==='application/octet-stream';
-        if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead')data={...data,binary:read};
+        if(upload!==(['assetImport','textureReplace','modelReimport','scriptSave'].includes(op)||binary&&(['previewWrite','textureCacheWrite','lodCacheWrite'].includes(op))))throw Error('Invalid upload request');
+        const read=(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead'||op==='lodCacheRead')&&req.headers.accept==='application/octet-stream';
+        if(op==='assetRead'||op==='scriptRead'||op==='previewRead'||op==='textureCacheRead'||op==='texturePageRead'||op==='lodCacheRead')data={...data,binary:read};
         const controller=new AbortController();res.once('close',()=>{if(!res.writableFinished)controller.abort(new Error('Project request cancelled'));});
         const result=await projects.run(op,data,binary?req:null,controller.signal);
         if(read&&result.stream){
@@ -1474,7 +1618,7 @@ export async function editorRequest(req,res,projects){
             await pipeline(result.stream,res,{signal:controller.signal});
         }
         else if(read&&result.bytes){
-            res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='textureCacheRead'&&result.version?{'X-WebGPU-Texture-Version':result.version,'X-WebGPU-Texture-Bytes':result.totalBytes}:{}),...((op==='textureCacheRead'||op==='texturePageRead')?{}:op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});
+            res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':result.bytes.length,...(op==='textureCacheRead'&&result.version?{'X-WebGPU-Texture-Version':result.version,'X-WebGPU-Texture-Bytes':result.totalBytes}:{}),...((op==='textureCacheRead'||op==='texturePageRead'||op==='lodCacheRead')?{}:op!=='previewRead'?{'X-WebGPU-Asset-Path':encodeURIComponent(result.path)}:{'X-WebGPU-Preview-Key':result.key}),'Cache-Control':'no-store'});
             res.end(result.bytes);
         }
         else send(200,result);

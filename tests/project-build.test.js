@@ -113,7 +113,7 @@ test('publication collects referenced assets, preserves scene sources and reject
     const used=await call('assetCreate',{name:'Used',kind:'material'});
     await call('assetCreate',{name:'Unused',kind:'material'});
     const document=scene();document.entities[document.root].components.render={mesh:'box',material:used.id};
-    document.editorViewport={position:[1,2,3],rotation:[0,0,0]};
+    (document.metadata??={}).editorViewport={position:[1,2,3],rotation:[0,0,0]};
     await call('sceneSave',{name:'Main.json',document});
     const original=await readFile(join(project.path,'scenes','Main.json'));
     const result=await call('projectBuild',{trustedScripts:true});
@@ -121,7 +121,7 @@ test('publication collects referenced assets, preserves scene sources and reject
     assert.deepEqual(manifest.assets,{[used.id]:'Used.mat'});
     assert.deepEqual(await readFile(join(result.path,'assets','Used.mat')),await readFile(join(project.path,'assets','Used.mat')));
     assert.deepEqual(await readFile(join(project.path,'scenes','Main.json')),original);
-    assert.equal(Object.hasOwn(JSON.parse(await readFile(join(result.path,'assets','scenes','Main.json'))),'editorViewport'),false);
+    assert.equal(Object.hasOwn(JSON.parse(await readFile(join(result.path,'assets','scenes','Main.json'))),'metadata'),false);
     await assert.rejects(stat(join(result.path,'assets','Unused.mat')),{code:'ENOENT'});
     await call('sceneSave',{name:'Main.json',document:scene()});
     const originalBuild=await readFile(join(result.path,'index.html'));

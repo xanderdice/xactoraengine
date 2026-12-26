@@ -205,8 +205,9 @@ export class OcclusionManager {
         const available=this.enabled&&r.culling&&this.occluderCount&&r.stats?.instances!==1;
         let depthEnabled=!!available;
         if(available&&this.settings){
-            if(!this.plan||this.policy!==r.resourcePolicy?.plan){
-                this.policy=r.resourcePolicy?.plan;this.plan=occlusionPlan(this.settings,r.resourcePolicy);
+            if(!this.plan||this.policy!==r.resourcePolicy?.plan||this.plannedQualityLevel!==(this.qualityLevel??0)){
+                this.plannedQualityLevel=this.qualityLevel??0;
+                this.policy=r.resourcePolicy?.plan;this.plan=occlusionPlan(this.settings,r.resourcePolicy,this.qualityLevel??0);
                 this.bias=this.plan.depthBias;
             }
             if(this.cells.chunkSize!==r.worldChunkSize&&r.worldChunkSize)this.cells.configure(this.settings,this.world,r.worldChunkSize);

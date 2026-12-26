@@ -1,10 +1,10 @@
 import {isConstrainedHardware} from '../../../src/gpu/resource-policy.js';
 import {assessBestEffortCase} from './unified-update-audit.js';
 export {assessBestEffortCase};
-import {waitForGPUProfile} from './post-benchmark.js';
-import {inventorySignature} from '../memory-trace.js';
+import {waitForGPUProfile} from '../../../editor/public/audits/post-benchmark.js';
+import {inventorySignature} from '../../../editor/public/audits/../memory-trace.js';
 import {SimulationWorker} from '../../../src/core/simulation-worker.js';
-import {verifyPhysicsModules} from './physics-comparison.js';
+import {verifyPhysicsModules} from '../../../editor/public/audits/physics-comparison.js';
 import {startReferenceLoop,prepareReferenceLoop} from './reference-loop.js';
 import {getGLBSourceIdentity,resolveGLBSourceActant} from '../../../src/assets/glb-identity.js';
 import {samplePose} from '../../../src/animation/pose.js';
@@ -1377,7 +1377,7 @@ export async function auditConcurrentPhysicsAB(engine,assets,moduleURL,{onProgre
     const releaseQuality=engine.quality.suspend();
     try{
         const ref=new URL('./reference-physics-09184/',import.meta.url),current=new URL('../../../',import.meta.url);
-        const response=await fetch(new URL('./physics-ab-manifest.json',import.meta.url),{cache:'no-store'});
+        const response=await fetch(new URL('../../../editor/public/audits/physics-ab-manifest.json',import.meta.url),{cache:'no-store'});
         if(!response.ok)throw Error('Concurrent A/B manifest missing');
         const manifest=await response.json();
         report.versions=[await verifyPhysicsModules(ref,manifest.reference),await verifyPhysicsModules(current,manifest.candidate)];

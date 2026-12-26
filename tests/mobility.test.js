@@ -16,8 +16,14 @@ test('scripted parent and explicit mobility, deformation remains ineligible',()=
  e.updateComponent('render',{mobility:'static'});assert.equal(lodFlags(r),0);
  p.addComponent('animator');assert.equal(renderMobility(r),'deforming');assert.equal(lodFlags(r),1);
 });
-test('occluders remain full geometry even with explicit LOD',()=>{
- const [e,r]=actant();e.updateComponent('render',{occluder:true,lod:true,impostor:true});assert.equal(lodFlags(r),1);
+test('explicit occluders can use visual LOD and impostors independently of their original depth mesh',()=>{
+ const [e,r]=actant();
+ e.updateComponent('render',{occluder:true,lod:true,impostor:true});
+ assert.equal(lodFlags(r),0);
+ e.updateComponent('render',{impostor:false});
+ assert.equal(lodFlags(r),2);
+ e.updateComponent('render',{lod:false});
+ assert.equal(lodFlags(r),1);
 });
 test('atlas mips update disjoint regions covering exactly one quarter of the page',()=>{
  for(let mip=0;mip<3;mip++){

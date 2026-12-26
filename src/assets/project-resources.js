@@ -1,3 +1,4 @@
+import { lodSourceHash, lodArtifactIdentity, serializeLODArtifact, deserializeLODArtifact } from './lod-artifact.js';
 import {splatFormat} from './gaussian-splat.js';
 import {environmentCubeDocument,isEnvironmentAsset,isEnvironmentFaceAsset,isEnvironmentCubeAsset,isEnvironmentVideoAsset} from './environment-document.js';
 import {prepareEnvironmentHDRStream, prepareEnvironmentImages, releaseEnvironmentSky, releaseEnvironmentIBL, iblSize, lightingFields, IBL_SIZES} from '../renderer/environment.js';
@@ -31,7 +32,7 @@ export function environmentLoadOptions(settings,id){
     return {includeSky:b?.asset===id&&b.type!=='solid',lighting:l};
 }
 export class ProjectResources {
-    constructor(engine,builtins,read,modelLinks=async()=>[],{textureCache=null}={}){this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
+    constructor(engine,builtins,read,modelLinks=async()=>[],{textureCache=null,lodProvider=null,lodMode='auto',lodProfile='balanced'}={}){this.lodProvider=lodProvider;this.lodMode=lodMode;this.lodProfile=lodProfile;this.textureCache=textureCache;this.engine=engine;this.assets=new Map(builtins);this.read=read;this.modelLinks=modelLinks;this.loaded=new Map();}
     async prepareEnvironmentSettings(settings,signal){
         const retained=new Set(this.loaded.keys());
         try{for(const id of new Set([settings.environment.background.asset,settings.environment.lighting.asset]))if(id)await this.load(id,{...environmentLoadOptions(settings,id),signal});}
@@ -200,7 +201,28 @@ export class ProjectResources {
         if(!/\.glb$/i.test(file.path))throw Error('Expected GLB or material asset');
         let animated;
         const canonical=new Map();
-        const model=await this.engine.loadGLB(file.assetURL??file.blob??assetBytes(file),{signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,textureCache:index=>this.textureCache?.(id,'image'+index),forceCompression:file.reimport===true,
+        let glbInput=file.assetURL??file.blob??assetBytes(file);
+        let lodCache=null;
+        if (this.lodProvider && this.lodMode !== 'off' && !forPreview && !nativeStreaming) {
+            // Hash the actual source bytes, not a filename, mtime or untrusted manifest field.
+            const bytes=glbInput instanceof Uint8Array ? glbInput :
+                glbInput instanceof Blob ? new Uint8Array(await glbInput.arrayBuffer()) :
+                new Uint8Array(await (async()=>{
+                    const response=await fetch(glbInput,{signal});
+                    if(!response.ok)throw Error(`GLB source HTTP ${response.status}`);
+                    return response.arrayBuffer();
+                })());
+            glbInput=bytes;
+            const identity=lodArtifactIdentity(await lodSourceHash(bytes),this.lodProfile);
+            const provider=this.lodProvider;
+            lodCache={mode:this.lodMode,identity,
+                read:meshIndex=>provider.read({id,meshIndex,identity,signal}),
+                write:provider.write ? (meshIndex,bytes)=>provider.write({id,meshIndex,identity,bytes,signal}) : null,
+                encode:levels=>serializeLODArtifact(levels,identity),
+                decode:bytes=>deserializeLODArtifact(bytes,identity)};
+        }
+        const model=await this.engine.loadGLB(glbInput,{lodCache,
+            lodOptions:lodCache?{...lodCache.identity?.parameters}:undefined,signal,name:file.path.split('/').pop(),streaming:nativeStreaming?'auto':false,autoImpostor:false,textureCache:index=>this.textureCache?.(id,'image'+index),forceCompression:file.reimport===true,
             prepareImport:async(json,signal)=>{
                 animated=!!(json.animations?.length||json.skins?.length||json.meshes?.some(m=>m.primitives?.some(p=>p.targets?.length)));
                 if(animated&&!forPreview&&!forScene)throw Error('Animated GLB requires a native model instance');
@@ -216,7 +238,7 @@ export class ProjectResources {
                 }
                 const overrides=new Map();
                 for(const [index,materialId] of links){const item=await this.load(materialId,{signal});if(item.kind!=='material')throw Error('Expected linked material');overrides.set(index,item.material);canonical.set(item.material,materialId);}
-                return {materialOverrides:overrides.size?overrides:null,autoLOD:!animated&&!forPreview};
+                return {materialOverrides:overrides.size?overrides:null,autoLOD:!animated&&!forPreview&&this.lodMode!=='off'&&(this.lodMode!=='baked-only'||!!lodCache)};
             }});
         const keys=[],aliases=new Map();
         try{

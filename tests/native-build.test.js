@@ -7,7 +7,7 @@ import {pathToFileURL,fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {Worker as NodeWorker} from 'node:worker_threads';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
-import {makeWorkerScene} from '../editor/public/audits/worker-scene-fixture.js';
+import {makeWorkerScene} from './fixtures/audits/worker-scene-fixture.js';
 import * as source from '../src/index.js';
 import * as previousAPI from '../src/engine.js';
 

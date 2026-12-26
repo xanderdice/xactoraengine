@@ -49,7 +49,21 @@ async function main(){
     const project=params.get('project'),scene=params.get('scene');
     if(!project||!/^[0-9a-f-]{36}$/.test(project)||!scene||!/^[^/\\]+\.json$/i.test(scene))throw Error('Invalid Play URL');
     if(!navigator.gpu)throw Error('WebGPU is not available in this browser');
-    const opened=await openProjectGame(canvas,`/__play/${project}/game.json`,{allowProjectScripts:true,onError:fail});
+    const lodBase=`/__play/${project}/lod/`;
+    const lodProvider={
+        read:async({id,meshIndex,identity,signal})=>{
+            const response=await fetch(lodBase+`read/${id}/${meshIndex}/${identity.profile}`,{signal,cache:'no-store'});
+            if(response.status===404)return null;
+            if(!response.ok)throw Error('Play LOD cache HTTP '+response.status);
+            return new Uint8Array(await response.arrayBuffer());
+        },
+        write:async({id,meshIndex,identity,bytes,signal})=>{
+            const response=await fetch(lodBase+`write/${id}/${meshIndex}/${identity.profile}`,{
+                method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes,signal});
+            if(!response.ok)throw Error('Play LOD cache write HTTP '+response.status);
+        }
+    };
+    const opened=await openProjectGame(canvas,`/__play/${project}/game.json`,{allowProjectScripts:true,lodProvider,onError:fail});
     game=opened;
     if(disposed){await opened.dispose();game=null;return;}
     window.addEventListener('resize',resize);

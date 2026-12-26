@@ -17,3 +17,15 @@ test('laboratory and its asset audits use compiled engine, never browser source 
  const server=await readFile(new URL('../editor/server.js',import.meta.url),'utf8');
  assert.match(server,/if\(path\.startsWith\('\/src\/'\)\)throw Error/);
 });
+
+
+test('laboratory authors editor cursor only through opaque scene metadata',async()=>{
+ const files=(await readdir(lab)).filter(name=>name.endsWith('.js'));
+ for(const name of files){
+  const source=await readFile(new URL(name,lab),'utf8');
+  assert.doesNotMatch(source,/\b(?:original|scene|document)\.editor(?:Cursor|Viewport)\s*=/,name);
+  assert.doesNotMatch(source,/\bvalidateEditorViewport\b/,name);
+ }
+ const main=await readFile(new URL('main.js',lab),'utf8');
+ assert.match(main,/\(original\.metadata\?\?=\{\}\)\.editorCursor\s*=\s*\[2,1,3\]/);
+});

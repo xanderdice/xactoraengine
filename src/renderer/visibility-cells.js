@@ -11,6 +11,7 @@ export const occlusionFields=freezeSchema({
     enabled:{value:true},processing:choice('global',subsystemQualityProfiles),
     mode:choice('hybrid',['realtime','baked','hybrid']),
     automaticOccluders:{value:true},cache:{value:true},adaptive:{value:true},
+    adaptiveBudget:{value:true},
     runtimeCache:{value:true},persistentCache:{value:true},cacheBudgetKiB:integer(512,16,8192),
     maxOccluders:custom(integer(64,1,1024)),minCoverage:custom(number(.04,0,1)),
     maxDistance:custom(number(500,1,1e6)),depthBias:custom(number(.0002,0,.01)),
@@ -19,11 +20,19 @@ export const occlusionFields=freezeSchema({
 const presets={
     performance:[16,.08,200,4],balanced:[64,.04,500,2],realistic:[128,.02,1000,2]
 };
-export function occlusionPlan(settings,policy){
+export function occlusionPlan(settings,policy,qualityLevel=0){
     const processing=resolveQualityPreset(settings.processing,policy);
-    if(processing==='manual')return settings;
-    const [maxOccluders,minCoverage,maxDistance,depthReduction]=presets[processing];
-    return {...settings,processing,maxOccluders,minCoverage,maxDistance,depthReduction,depthBias:.0002};
+    const base=processing==='manual'?settings:(()=>{
+        const [maxOccluders,minCoverage,maxDistance,depthReduction]=presets[processing];
+        return {...settings,processing,maxOccluders,minCoverage,maxDistance,depthReduction,depthBias:.0002};
+    })();
+    if(!settings.adaptiveBudget||!settings.adaptive||qualityLevel<3)return base;
+    // Quality level is already hysteretic. Bound occluder selection and Hi-Z
+    // resolution without changing authored settings or accepting unsafe geometry.
+    const severe=qualityLevel>=4;
+    return {...base,maxOccluders:Math.max(1,Math.min(base.maxOccluders,severe?16:32)),
+        minCoverage:Math.max(base.minCoverage,severe?.08:.06),
+        depthReduction:Math.max(base.depthReduction,severe?8:4)};
 }
 
 // A record is a list of (target, witness) pairs. External records are untrusted

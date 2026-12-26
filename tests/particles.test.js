@@ -126,6 +126,18 @@ test('authored VFX presets reuse bounded emitter buffers, screen admission and r
  for(const a of actors)a.destroy();p.prepare(.5);assert.equal(r.resources.bytes,0);
 });
 
+test('AVI project performance quality stays independent of scene geometry LOD profile',()=>{
+ const {r,p,actant}=fixture();viewport(r,480,270);
+ r.lod={profile:'balanced'};r.volumeQualityProfile='performance';
+ const a=actant();a.transform.setPosition(0,0,-6);
+ a.addComponent('volumeEffect',{preset:'fireball',size:[.4,.4,.4]});
+ p.prepare(0);
+ assert.equal(p.stats.volumeInstances,1);
+ assert.equal(p.stats.volumeSamples,2);
+ assert.equal(p.stats.volumeBudgetPixels,2*480*270);
+ p.dispose();
+});
+
 test('AVI uses one instanced quad and a packed record, independent of particle count',()=>{
  const {r,p,actant,writes,draws,pass}=fixture();viewport(r);r.lod={profile:'performance'};
  const actor=actant();actor.transform.setPosition(0,0,-6);actor.addComponent('volumeEffect',{preset:'fireball',size:[.4,.4,.4]});

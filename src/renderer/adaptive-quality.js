@@ -112,7 +112,7 @@ export function qualityPlan(renderer,level,{adaptPost=true,adaptShadows=true,ada
   if(level===MIN_QUALITY_LEVEL&&post?.aa?.enabled&&post.aa.mode==='temporal'&&post.aa.preset!=='manual')caps.aa={mode:'spatial'};
  }
  const ceiling=renderer.resolutionScale;
- return {...(Object.keys(caps).length?{postCaps:caps}:{}),scale:adaptResolution?Math.min(ceiling,Math.max(minResolutionScale,ceiling*scale)):ceiling,...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?tier.lod:null,postLow:changes};
+ return {...(Object.keys(caps).length?{postCaps:caps}:{}),scale:adaptResolution?Math.min(ceiling,Math.max(minResolutionScale,ceiling*scale)):ceiling,...(bestEffort?{shadowDistanceScale:adaptShadows?scale:1}:{}),shadowResolution:adaptShadows&&renderer.shadows?.enabled?Math.min(renderer.shadows.resolution,tier.shadowCap):renderer.shadows?.resolution,lodProfile:adaptLOD&&renderer.lod?.enabled&&renderer.lod.mode==='auto'?(renderer.resourcePolicy?.plan?.profile==='auto'?(level===0&&renderer.resourcePolicy.plan.tier==='large'?'quality':level<3?'balanced':'performance'):tier.lod):null,postLow:changes};
 }
 export class AdaptiveQuality {
  constructor(renderer){this.r=renderer;this.policy=new QualityPolicy();this.enabled=false;this.targetFPS=DEFAULT_PRESENTATION_FPS;this.adaptPost=true;this.adaptShadows=true;this.adaptLOD=true;this.adaptResolution=true;this.minResolutionScale=MIN_RESOLUTION_SCALE;this.bestEffort=false;this.suspended=0;this.transitions=[];this.signature=[];this.resetSampling();}
@@ -206,7 +206,8 @@ export class AdaptiveQuality {
    shadow:shadows?.resolution,
    shadowDistanceScale:shadows?.distanceScale,
    lod:lod?.adaptiveProfile,
-   interval:p.interval
+   interval:p.interval,
+   occlusionQuality:r.occlusion?.qualityLevel
   };
   // Adapt only the current presentation, never the authored configuration.
   const restored=plan.postCaps?[]:null;
@@ -217,6 +218,7 @@ export class AdaptiveQuality {
     if(this.bestEffort)shadows.distanceScale=plan.shadowDistanceScale;
    }
    if(lod)lod.adaptiveProfile=plan.lodProfile;
+   if(r.occlusion)r.occlusion.qualityLevel=this.policy.level;
    if(restored)for(const [name,fields] of Object.entries(plan.postCaps)){
     const effect=r.postprocessing[name];
     for(const [key,value] of Object.entries(fields)){
@@ -234,6 +236,7 @@ export class AdaptiveQuality {
     if(this.bestEffort)shadows.distanceScale=saved.shadowDistanceScale;
    }
    if(lod)lod.adaptiveProfile=saved.lod;
+   if(r.occlusion)r.occlusion.qualityLevel=saved.occlusionQuality;
    p.interval=saved.interval;
    // postLow contains only effects that were originally high.
    for(const name of plan.postLow)r.postprocessing[name].quality='high';

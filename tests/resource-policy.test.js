@@ -6,7 +6,7 @@ import {xactoraengine} from '../src/engine.js';
 import {LODManager} from '../src/renderer/lod.js';
 import {generateLODs} from '../src/assets/simplify.js';
 import {generateSkinLODs} from '../src/assets/skin-lod.js';
-import {skinLODFixture} from '../editor/public/audits/skin-lod-audit.js';
+import {skinLODFixture} from './fixtures/audits/skin-lod-audit.js';
 import {World} from '../src/core/world.js';
 import {SkinningManager} from '../src/renderer/skinning.js';
 import {AnimationSystem} from '../src/animation/animator.js';

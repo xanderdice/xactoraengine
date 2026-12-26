@@ -65,9 +65,14 @@ function rectangularLightmapLOD(g){
     corners.forEach((i,k)=>{vertices.set(v.subarray(i*8,i*8+8),k*8);uv2.set(uv.subarray(i*2,i*2+2),k*2);});
     return {vertices,uv2,indices:new Uint16Array(sign>0?[0,1,3,0,3,2]:[0,3,1,0,2,3]),radius:g.radius,lodErrorRatio:0};
 }
-export function generateLODs(g,{ratios=[.5,.2],minTriangles=64,vertexKeys=null,representative=false,adaptiveLast=false}={}){
+export function generateLODs(g,{ratios=[.55,.28,.12],minTriangles=64,vertexKeys=null,representative=false,adaptiveLast=false}={}){
     if(!Array.isArray(ratios)||ratios.length>3||ratios.some((v,i)=>!(v>0&&v<1)||(i>0&&v>=ratios[i-1])))throw Error('Ratios LOD inválidos');
-    if(!ratios.length||g.indices.length/3<minTriangles)return [];
+    if(!ratios.length)return [];
+    if(g.indices.length/3<minTriangles){
+        const empty=[];
+        Object.defineProperty(empty,'diagnostic',{value:`Malla con ${g.indices.length/3} triángulos; mínimo ${minTriangles}`});
+        return empty;
+    }
     if(g.uv2){const level=rectangularLightmapLOD(g);return level?[level]:[];}
     const best=ratios.map(()=>null);
     let lastFallback=null;
@@ -88,6 +93,11 @@ export function generateLODs(g,{ratios=[.5,.2],minTriangles=64,vertexKeys=null,r
         let m=best[i];
         if(!m&&i===2&&adaptiveLast&&lastFallback&&lastFallback.indices.length<=previous*.75)m=lastFallback;
         if(m&&m.indices.length<previous){results.push(m);previous=m.indices.length;}
+    }
+    if(results.length<ratios.length){
+        Object.defineProperty(results,'diagnostic',{value:g.uv2
+            ? 'La malla UV2 solo admite reducción rectangular exacta'
+            : `Solo ${results.length}/${ratios.length} niveles: la agrupación de vértices no produjo más mallas progresivas válidas`});
     }
     return results;
 }

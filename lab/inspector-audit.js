@@ -14,7 +14,7 @@ export async function auditInspector(){
     let clipboard=null;
     const draw=(ids)=>{host.replaceChildren();const nodes=ids.map(id=>doc.entities[id]),actions={project:true,clipboardType:clipboard?.type,edit:(type,key,v,axis)=>patchComponents(doc,ids,type,key,typeof v==='function'?v(doc.entities[ids[0]].components[type]):v,axis),pick:(kind,current,apply)=>apply(id),add:type=>nodes.forEach(n=>{n.components[type]=componentDefaults(type);}),remove:type=>nodes.forEach(n=>{delete n.components[type];}),copy:(type,data)=>{clipboard={type,data:structuredClone(data)};},paste:type=>nodes.forEach(n=>{n.components[type]={...n.components[type],...structuredClone(clipboard.data)};})};renderComponentAdd(host,nodes,actions);renderComponents(host,nodes,actions);};
     try{
-        draw(['a','b']);const range=control('range');checks.optional=range?.type==='number'&&range.valueAsNumber===10;
+        draw(['a','b']);const range=control('range');checks.optional=range?.type==='number'&&range.value===''&&range.placeholder==='Sugerido: 10'&&!Object.hasOwn(a.components.light,'range')&&!Object.hasOwn(b.components.light,'range');
         range.value='18';range.dispatchEvent(new Event('change'));checks.groupRange=a.components.light.range===18&&b.components.light.range===18;
         const y=host.querySelector('[aria-label="color G"]');checks.mixed=y?.value==='';y.value='.7';y.dispatchEvent(new Event('change'));checks.groupAxis=JSON.stringify(a.components.light.color)===JSON.stringify([.1,.7,.3])&&JSON.stringify(b.components.light.color)===JSON.stringify([.4,.7,.6]);
         draw(['a','b']);const clear=control('range')?.closest('.inline-property')?.querySelector('button');clear?.click();checks.inheritance=!Object.hasOwn(a.components.light,'range')&&!Object.hasOwn(b.components.light,'range');
@@ -29,6 +29,21 @@ export async function auditInspector(){
         a.components.light.type='directional';draw(['a']);checks.directionalHelp=host.textContent.includes('primera luz direccional activa')&&host.textContent.includes('Si atmosphere.sunSource = directional, también controla el cielo y el IBL procedural vinculados.');
         setLanguage('en',null);try{draw(['a']);checks.directionalHelpEnglish=host.textContent.includes('first active directional light')&&host.textContent.includes('If atmosphere.sunSource = directional, it also controls the linked procedural sky and IBL.');}finally{setLanguage('es',null);}
         a.components={script:{enabled:true,asset:id}};draw(['a']);[...host.querySelectorAll('button')].find(x=>x.textContent==='Añadir script')?.click();checks.bindings=scriptBindings(a.components.script).length===2&&!Object.hasOwn(a.components.script,'asset');
+        a.components = {particleSystem:{enabled:true, preset:'fire'}};
+        b.components = {particleSystem:{enabled:true, preset:'smoke'}};
+        draw(['a','b']);
+        const velocity = host.querySelector('[aria-label="velocity X"]');
+        velocity.value = '7';
+        velocity.dispatchEvent(new Event('change'));
+        const first = a.components.particleSystem.velocity;
+        const second = b.components.particleSystem.velocity;
+        checks.inheritedGroupAxis = first?.[0] === 7 && second?.[0] === 7 && first[1] !== second[1];
+        a.components = {volumeEffect:componentDefaults('volumeEffect')};
+        draw(['a']);
+        const size = host.querySelector('[aria-label="size X"]');
+        size.value = '2';
+        size.dispatchEvent(new Event('change'));
+        checks.inheritedSingleAxis = a.components.volumeEffect.size?.[0] === 2;
         host.replaceChildren();let position;const vector=field(host,'position',[1,2,3],v=>{position=v;});
         const axes=[...vector.querySelectorAll('.axis-control')];checks.vectorAxisLabels=axes.map(e=>e.firstElementChild.textContent).join('')==='XYZ'&&axes.every((e,i)=>e.firstElementChild.dataset.axis==='XYZ'[i]&&e.querySelector('input').getAttribute('aria-label')==='position '+'XYZ'[i]);
         const z=axes[2].querySelector('input');z.value='4';z.dispatchEvent(new Event('change'));checks.vectorAxisCommit=JSON.stringify(position)==='[1,2,4]';

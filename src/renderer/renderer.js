@@ -531,20 +531,50 @@ export class Renderer {
             work.check();return publishMesh(this,geometry,bounds,vertex,index,uv2Buffer,options,stride);
         }catch(error){try{await this.device.queue.onSubmittedWorkDone?.();}finally{for(const b of [vertex,index,uv2Buffer])if(b)this.resources.release(b);}throw error;}
     }
+    installLOD(mesh, levels, options={}) {
+        if (this.disposed || !this.meshes.has(mesh)) throw Error('LOD mesh unavailable');
+        if (mesh.lod) return mesh.lod.meshes.slice(1);
+        const meshes = [];
+        const reservation = this.resourcePolicy?.reserveLOD(levels.reduce((sum, level) => sum + staticLODBytes(level), 0));
+        if (this.resourcePolicy && !reservation) { mesh.lodDiagnostic = 'Presupuesto de memoria LOD insuficiente'; return []; }
+        try {
+            for (const level of levels) {
+                if (!!level.uv2 !== !!mesh.uv2) throw Error('LOD UV2 mismatch');
+                const bytes = staticLODBytes(level);
+                if (reservation && !reservation.canFit(bytes)) break;
+                const child = this.createMesh(level, { compactVertices: mesh.vertexStride !== 32 });
+                meshes.push(child);
+                reservation?.commit([child.vertex, child.index, child.uv2]);
+            }
+            if (meshes.length) this.lod.set(mesh, meshes, options.thresholds?.slice(0, meshes.length));
+            mesh.lodDiagnostic = meshes.length < 3 ? `Disponibles ${meshes.length}/3 LOD; el artefacto o presupuesto no contiene más niveles` : null;
+            return meshes;
+        } catch (error) {
+            for (const child of meshes) releaseStaticMesh(this, child);
+            throw error;
+        } finally { reservation?.close(); }
+    }
     async generateLOD(mesh,geometry,options={},consumeGeometry=false){
         if(this.lodJobs?.terminalError)throw this.lodJobs.terminalError;
         if(mesh.lod)return mesh.lod.meshes.slice(1);
         // UV2 reduction is restricted to verified affine rectangular charts.
         if(!!geometry.uv2!==!!mesh.uv2)return [];
         if(mesh.lodJob)return mesh.lodJob;
-        if(geometry.indices.length/3<(options.minTriangles??64))return [];
+        if(geometry.indices.length/3<(options.minTriangles??64)){
+            mesh.lodDiagnostic=`Malla con ${geometry.indices.length/3} triángulos; mínimo ${options.minTriangles??64}`;
+            return [];
+        }
         const policy=this.resourcePolicy, reservation=policy?.reserveLOD(staticLODBytes(geometry)*Math.min(3,options.ratios?.length??2));
-        if(policy&&!reservation)return [];
-        mesh.lodJob=Promise.resolve().then(()=>this.lodJobs.generate(geometry,options,consumeGeometry)).then(levels=>{
+        if(policy&&!reservation){mesh.lodDiagnostic='Presupuesto de memoria LOD insuficiente';return [];}
+        mesh.lodJob=Promise.resolve().then(()=>this.lodJobs.generate(geometry,(({onLODCooked, ...workerOptions}) => workerOptions)(options),consumeGeometry)).then(async levels=>{
             if(this.lodJobs?.terminalError)throw this.lodJobs.terminalError;
             if(this.disposed||mesh.lod||!this.meshes.has(mesh))return [];
             const meshes=[];
             try{
+                if (options.onLODCooked && levels.length) {
+                    // The callback may serialize immediately; it must not retain the geometry.
+                    await options.onLODCooked(levels);
+                }
                 for(const g of levels){
                     const bytes=staticLODBytes(g);
                     if(reservation&&!reservation.canFit(bytes))break;
@@ -553,6 +583,7 @@ export class Renderer {
                     reservation?.commit([m.vertex,m.index,m.uv2]);
                 }
                 if(meshes.length)this.lod.set(mesh,meshes,options.thresholds?.slice(0,meshes.length));
+                mesh.lodDiagnostic=meshes.length<3?`Solo ${meshes.length}/3 niveles LOD: geometría no simplificable o presupuesto insuficiente`:null;
                 return meshes;
             }
             catch(error){for(const m of meshes){releaseStaticMesh(this,m);}throw error;}

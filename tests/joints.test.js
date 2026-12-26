@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {World} from '../src/core/world.js';
 import {Physics} from '../src/physics/physics.js';
-import {auditJoints} from '../editor/public/audits/joint-audit.js';
+import {auditJoints} from './fixtures/audits/joint-audit.js';
 const make=()=>{const w=new World(),p=new Physics(w);p.gravity=[0,0,0];return {w,p};};
 function body(w,x,mass=1,opts={}){const e=w.createActant();e.transform.setPosition(x,0,0);e.addComponent('collider',{type:'sphere',radius:.5});e.addComponent('rigidbody',{type:'dynamic',mass,...opts});return e;}
 test('pendulum, rope, angular impulse and anchor lifecycle audit',()=>assert.ok(auditJoints().maxDistanceError<.002));

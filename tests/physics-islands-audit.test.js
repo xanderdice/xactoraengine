@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BrowserWorkerAdapter} from './helpers/browser-worker.js';
 import {physicsWorkerPlan} from '../src/gpu/resource-policy.js';
-import {auditPhysicsIslands} from '../editor/public/audits/physics-islands-audit.js';
+import {auditPhysicsIslands} from './fixtures/audits/physics-islands-audit.js';
 const plan={cores:6,memoryHint:4,availableBytes:1048576,requiredBytes:32768};
 test('physics lane admission reserves Main/browser capacity and fails closed under pressure',()=>{
     assert.equal(physicsWorkerPlan(plan).lanes,2);
@@ -20,7 +20,7 @@ test('actual Workers preserve exact contacts and rope across nominal partition i
 });
 
 test('adaptive audit retains step-only timing and reports the same snapshot exchange without extra steps',async()=>{
-    const {auditAdaptivePhysics}=await import('../editor/public/audits/physics-islands-audit.js');
+    const {auditAdaptivePhysics}=await import('./fixtures/audits/physics-islands-audit.js');
     const {openTestWorker}=await import('./fixtures/simulation-worker-node.js');
     const descriptor=Object.getOwnPropertyDescriptor(globalThis,'crossOriginIsolated');
     Object.defineProperty(globalThis,'crossOriginIsolated',{value:true,configurable:true});

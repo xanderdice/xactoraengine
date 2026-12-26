@@ -85,11 +85,11 @@ The original four-category preferences dialog was reduced to Interface, Tools an
 
 ## 0.10.17 — Shared engine namespace
 
-All production editor modules access engine functions through `engineAPI` from `editor/public/engine-api.js`. Do not import implementation modules from `src/` in the editor. The generated HTML contains only one external module import, `./xactora.min.js`. Local editor-to-editor imports remain modular during development.
+All production editor modules access engine functions through `engineAPI` from `editor/public/engine-api.js`. Do not import implementation modules from `src/` in the editor. The generated HTML contains only one external module import, `./xactora-engine.min.js`. Local editor-to-editor imports remain modular during development.
 
 ## 0.10.18 — Local HTTP build launch
 
-The generated editor uses one conditional dynamic import of the shared engine namespace. Direct file URLs display launch instructions before importing the engine. Open through `START.bat --build`, which generates missing outputs. The local HTTP service remains required.
+The generated editor uses one conditional dynamic import of the shared engine namespace. Direct file URLs display launch instructions before importing the engine. Open through `START.bat`, which generates missing outputs. The local HTTP service remains required.
 
 ## 0.10.19 — Viewport visibility recovery
 

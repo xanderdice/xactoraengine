@@ -6,7 +6,7 @@ Build 3D browser games and interactive websites with **JavaScript, WebGPU and WG
 
 [Quick start](#quick-start) · [First scene in JavaScript](#first-scene-in-javascript) · [Editor guide](docs/EDITOR.md) · [API](docs/API.md) · [Performance test](#webgpu-occlusion-test) · [Changelog](CHANGELOG.md)
 
-**0.10.64 · Pre-1.0** · No npm packages to install for the core build.
+**0.10.128 · Pre-1.0** · No npm packages to install for the core build.
 
 ## Quick start
 
@@ -100,7 +100,7 @@ These counts cover instanced geometry in a controlled scene. They exclude depth 
 
 ## Building and reporting issues
 
-`npm run build` generates `build/xactora.min.js` and `build/editor.html`. Import the engine as an ES module. Keep the generated package layout intact when deploying a game. Only enable project scripts you trust.
+`npm run build` generates `build/xactora-engine.min.js` and `build/editor.html`. Import the engine as an ES module. Keep the generated package layout intact when deploying a game. Only enable project scripts you trust.
 
 Run `npm run check` for JavaScript syntax and `npm test` for automated regression tests. For rendering issues, include the engine version, browser, OS, GPU, reproduction steps, expected result and a minimal scene you can share. Remove private project data from reports.
 
@@ -108,4 +108,53 @@ Read [AGENTS.md](AGENTS.md) before making changes. Only the project owner edits 
 
 ## License
 
-The 0.10.64 source distribution includes no project-wide license grant. Contact the maintainer for permission before redistributing the engine or using it commercially. Bundled third-party components retain their own terms.
+The 0.10.128 source distribution includes no project-wide license grant. Contact the maintainer for permission before redistributing the engine or using it commercially. Bundled third-party components retain their own terms.
+
+
+### Optional external GLB regression fixtures
+
+The source archive intentionally excludes binary GLB test assets. Unified Update Lab
+provides an optional **GLB for LOD** file picker for physical WebGPU testing.
+The Node regression suite requires specific assets and cannot substitute an
+arbitrary operator-selected model.
+
+To provide those assets without changing the source distribution, set
+`XACTORA_TEST_ASSETS` to a local directory that mirrors repository paths:
+
+```text
+Xactora Test Assets/
+  tests/fixtures/animated-robot.glb
+  editor/public/audits/assets/lod-sample.glb
+  editor/public/audits/assets/animated-robot.glb
+  editor/public/audits/assets/material-emissive.glb
+  editor/public/audits/assets/material-ao.glb
+```
+
+Other paths, when required, are listed in the audit JSON's `product.fixtureStatus.missing`.
+For Windows PowerShell, set `$env:XACTORA_TEST_ASSETS = 'C:\Xactora Test Assets'`
+before starting the editor or running the suite. The product audit temporarily
+installs only absent assets and removes its own copies afterward. Without the
+folder, missing-resource tests still run and report failures; they are not
+skipped or counted as successful. The browser's file picker does not grant
+Node access to local folders.
+
+### Optional native regression assets
+
+The six original GLB regression assets are distributed separately from the source ZIP.
+Extract the companion `xactora-test-assets.zip` **beside** the extracted engine folder:
+
+```text
+parent/
+  xactora-engine-0.10.128/
+  xactora-test-assets/
+    editor/public/audits/assets/*.glb
+    tests/fixtures/animated-robot.glb
+```
+
+The Node product audit temporarily installs these resources for its tests, then
+removes the temporary copies. The local editor server reads only the exact
+`lod-sample.glb` viewport regression file from the external directory.
+`XACTORA_TEST_ASSETS` can point to a different external fixture directory.
+The Unified Update Lab still requires only one manually selected operator GLB.
+Without the companion assets, the corresponding regression checks report missing
+fixtures; they are not silently skipped.

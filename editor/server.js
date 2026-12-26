@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {serveFile} from './media-stream.js';
 import {EditorProjects,editorRequest} from './editor-projects.js';
 import {buildFingerprint} from '../tools/build-fingerprint.js';
+import {productFixtureDirectory} from '../tools/product-fixtures.js';
 const root=await realpath(fileURLToPath(new URL('../',import.meta.url)));
 const {version}=JSON.parse(await readFile(resolve(root,'package.json'),'utf8'));
 const port=Number(process.env.PORT??8918);
@@ -47,6 +48,22 @@ const server=createServer(async(req,res)=>{
   if(!['GET','HEAD'].includes(req.method))throw Error('Read only');
   if(path==='/__engine/version'){res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({version}));return;}
   if(path==='/'||path==='/editor/'||path==='/editor'){res.writeHead(302,{Location:editorPath});res.end();return;}
+  if(path==='/src/core/game-ui.css'){
+   await serveFile(req,res,resolve(root,'src/core/game-ui.css'),{...headers,'Content-Type':types['.css'],'Cache-Control':'no-store'});
+   return;
+  }
+  // Serve only the exact viewport regression GLB from the external fixture pack.
+  // No arbitrary filesystem paths or project assets are exposed.
+  if(path==='/editor/public/audits/assets/lod-sample.glb'){
+   const local=resolve(root,'editor/public/audits/assets/lod-sample.glb');
+   const external=resolve(productFixtureDirectory(root),'editor/public/audits/assets/lod-sample.glb');
+   const selected=(await stat(local).catch(()=>null))?.isFile()?local:external;
+   const canonical=await realpath(selected);
+   const boundary=selected===local?resolve(root,'editor/public/audits/assets'):resolve(productFixtureDirectory(root),'editor/public/audits/assets');
+   if(!canonical.startsWith(await realpath(boundary)+sep))throw Error('Forbidden');
+   await serveFile(req,res,canonical,{...headers,'Content-Type':types['.glb'],'Cache-Control':'no-store'});
+   return;
+  }
   if(path.startsWith('/src/'))throw Error('Source modules are not served to the browser');
   if(path.startsWith('/projects/')&&!path.startsWith('/projects/demo/'))throw Error('Forbidden');
   if(path.startsWith('/build/')&&!['/build/editor.html','/build/xactora-engine.min.js'].includes(path))throw Error('Forbidden');

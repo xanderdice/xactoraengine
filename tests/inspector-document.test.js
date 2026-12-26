@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {componentFields,componentDefaults,patchComponents,availableComponents} from '../editor/public/inspector.js';
+import {componentFields,componentDefaults,patchComponents,availableComponents,normalizeSceneRenderDefaults} from '../editor/public/inspector.js';
 import {sceneComponentSchemas,validateSceneComponent} from '../src/core/scene.js';
 import {scriptBindings} from '../src/core/scripts.js';
 const asset='asset-00000000-0000-4000-8000-000000000001';
@@ -45,6 +45,90 @@ test('component menu offers only common valid additions and excludes native mode
 test('box depth defaults are inherited per selection and authored false wins',()=>{
     const components=[{mesh:'box'},{mesh:'sphere'},{mesh:'box',occluder:false}];
     const field=componentFields('render',components).find(f=>f.key==='occluder');
-    assert.deepEqual(field.values,[true,false,false]);
+    assert.deepEqual(field.effective,[undefined,undefined,false]);
+    assert.deepEqual(field.values,[undefined,undefined,false]);
     assert.deepEqual(field.authored,[undefined,undefined,false]);
+});
+
+test('legacy GLB renders materialize defaults without changing explicit overrides',()=>{
+ const scene={version:2,entities:{a:{components:{render:{mesh:asset,material:asset}}},b:{components:{render:{mesh:asset,lod:false,impostor:false,occlusionCull:false}}}}};
+ const result=normalizeSceneRenderDefaults(scene);
+ assert.equal(result.entities.a.components.render.lod,true);
+ assert.equal(result.entities.a.components.render.impostor,true);
+ assert.equal(result.entities.b.components.render.lod,false);
+ assert.equal(result.entities.b.components.render.impostor,false);
+ assert.equal(result.entities.b.components.render.occlusionCull,false);
+ assert.equal(Object.hasOwn(result.entities.a.components.render,'occluder'),false);
+ assert.equal(Object.hasOwn(scene.entities.a.components.render,'lod'),false);
+ assert.equal(normalizeSceneRenderDefaults(result),result);
+});
+
+test('engine codec is the source of editor defaults and preserves dynamic LOD policy',async()=>{
+ const {createSceneComponent,sceneComponentDefaultValue,normalizeSceneComponentDefaults}=await import('../src/core/scene.js');
+ for(const type of Object.keys(sceneComponentSchemas))assert.deepEqual(componentDefaults(type),createSceneComponent(type));
+ assert.equal(sceneComponentDefaultValue('render','occluder',{mesh:'box'}),undefined);
+ const scene={version:2,entities:{a:{components:{render:{mesh:'box',mobility:'dynamic'}}},b:{components:{render:{mesh:'box',mobility:'static',lod:false,occluder:false}}}}};
+ const normalized=normalizeSceneComponentDefaults(scene);
+ assert.equal(Object.hasOwn(normalized.entities.a.components.render,'lod'),false);
+ assert.equal(Object.hasOwn(normalized.entities.a.components.render,'impostor'),false);
+ assert.equal(normalized.entities.b.components.render.lod,false);
+ assert.equal(normalized.entities.b.components.render.occluder,false);
+ assert.equal(normalized.entities.b.components.render.occlusionCull,true);
+});
+
+test('new component values are independent of other creations and Inspector hints', () => {
+    const camera = componentDefaults('camera');
+    assert.deepEqual(camera, {enabled:true, followPlayer:false, followOffset:[0,2,-5], near:.1, far:1000, fov:60});
+    const collider = componentDefaults('collider');
+    assert.deepEqual(collider, {enabled:true, type:'box', radius:.5, halfExtents:[.5,.5,.5], trigger:false, layer:1, mask:0xffffffff});
+    const light = componentDefaults('light');
+    assert.equal(light.range, 10);
+    assert.equal(light.castShadows, false);
+    assert.equal(light.intensity, 1);
+    for (const key of ['direction','shadowNear','shadowDistance','shadowCasterDistance','shadowStrength','shadowFilter']) {
+        assert.equal(Object.hasOwn(light, key), false, key);
+    }
+    assert.deepEqual(componentDefaults('audioListener'), {enabled:true});
+    assert.deepEqual(componentDefaults('script'), {enabled:true, bindings:[]});
+    camera.followOffset[1] = 99;
+    collider.halfExtents[0] = 99;
+    componentFields('light', [light]).find(field => field.key === 'color').hint[1] = 99;
+    assert.deepEqual(componentDefaults('camera').followOffset, [0,2,-5]);
+    assert.deepEqual(componentDefaults('collider').halfExtents, [.5,.5,.5]);
+    assert.deepEqual(componentDefaults('light').color, [1,1,1]);
+});
+
+test('mixed preset axis edits use each inherited vector and clearing restores inheritance', () => {
+    const d = doc('particleSystem', {enabled:true, preset:'fire'}, {enabled:true, preset:'smoke'});
+    const components = () => Object.values(d.entities).map(node => node.components.particleSystem);
+    const velocity = () => componentFields('particleSystem', components()).find(field => field.key === 'velocity');
+    const before = velocity();
+    assert.equal(before.hint, undefined);
+    assert.notDeepEqual(before.effective[0], before.effective[1]);
+    patchComponents(d, ['a','b'], 'particleSystem', 'velocity', 7, 0);
+    assert.deepEqual(velocity().values, before.effective.map(([,y,z]) => [7,y,z]));
+    patchComponents(d, ['a','b'], 'particleSystem', 'velocity', undefined);
+    assert.deepEqual(velocity(), before);
+    for (const component of components()) assert.equal(Object.hasOwn(component, 'velocity'), false);
+});
+
+test('legacy Render migration follows implicit motion on the Actant and its parents', () => {
+    for (const motion of [{rigidbody:{type:'dynamic'}}, {character:{}}, {script:{}}, {render:{mobility:'dynamic'}}]) {
+        const scene = {version:2, entities:{
+            parent:{components:motion},
+            child:{parent:'parent', components:{render:{}}},
+            fixed:{parent:'parent', components:{render:{mobility:'static'}}}
+        }};
+        const result = normalizeSceneRenderDefaults(scene);
+        const child = result.entities.child.components.render;
+        assert.equal(Object.hasOwn(child, 'lod'), false);
+        assert.equal(Object.hasOwn(child, 'impostor'), false);
+        assert.equal(result.entities.fixed.components.render.lod, true);
+        assert.equal(normalizeSceneRenderDefaults(result), result);
+    }
+    const scene = {version:2, entities:{a:{components:{script:{}, render:{lod:true, occluder:true}}}}};
+    const render = normalizeSceneRenderDefaults(scene).entities.a.components.render;
+    assert.equal(render.lod, true);
+    assert.equal(render.occluder, true);
+    assert.equal(Object.hasOwn(render, 'impostor'), false);
 });

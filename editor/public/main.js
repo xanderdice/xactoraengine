@@ -1,5 +1,7 @@
+import {migrateSceneMetadata} from './scene-metadata.js';
 import {engineAPI} from './engine-api.js';
-const {openProjectGame,xactoraengine,Gizmos,sceneSettings,materialDocument,materialSnapshot,isMaterialAsset,textureMime,assetBytes,runtimeFieldValue,environmentCubeDocument,isEnvironmentFaceAsset,isAudioAsset,hudImage,cameraViewTarget,viewAngles,flyAxes,splatModelMatrix,isGaussianSplatAsset}=engineAPI;
+import {EditorGizmos} from './editor-gizmos.js';
+const {openProjectGame,xactoraengine,sceneSettings,materialDocument,materialSnapshot,isMaterialAsset,textureMime,assetBytes,runtimeFieldValue,environmentCubeDocument,isEnvironmentFaceAsset,isAudioAsset,hudImage,cameraViewTarget,viewAngles,flyAxes,splatModelMatrix,isGaussianSplatAsset}=engineAPI;
 import {ASSET_LIMIT,JSON_LIMIT,SCENE_LIMIT,ProjectSession,projectRequest,openProjectKTXWriter,readProject,writeProject} from './projects.js';
 import {snapshotJSON,renderSceneSettings,renderProjectRuntimeSettings} from './scenes.js';
 import {componentSection} from './fields.js';
@@ -70,7 +72,7 @@ function applyPreferences(){
         const renderer=gizmos.renderer;
         if(prefs.stats&&!renderer.geometryMetricsInterval){
             statsSession=null;
-            for(const id of ['statTriangles','statMeshDraws','statRejected'])$(id).textContent='—';
+            for(const id of ['statTriangles','statMeshDraws','statRejected','statLODInstances','statLODSaved','statImpostors','statImpostorSaved'])$(id).textContent='—';
             $('statTriangles').removeAttribute('title');
         }
         renderer.geometryMetricsInterval=prefs.stats?600:0;
@@ -160,7 +162,7 @@ async function textSaved(doc,saved){
                 const next=await project.openScene(project.current.scene);
                 previewCamera=false;
                 $('preview').setAttribute('aria-pressed','false');
-                view=structuredClone(next.document.editorViewport??view);
+                view=structuredClone(next.document.metadata?.editorViewport??view);
                 staged=next.document;
                 await game.load('authoring.json');
                 authored=next.document;
@@ -241,7 +243,20 @@ function projectSource(path,doc,settings){
     return {manifest:{version:2,scenes:['authoring.json'],startScene:'authoring.json',assets:Object.fromEntries((doc.assets??[]).map(a=>[a.id,a.path])),modelLinks:{},settings:{...settings,touch:false}},
         readScene:async()=>viewportDocument(staged??authored,view,viewportId,prefs,previewCamera),
         readAsset:(id,maxBytes,signal,options)=>request('assetRead',{id,maxBytes:Math.min(maxBytes,ASSET_LIMIT),...options},signal),
-        modelLinks:(id,signal)=>request('modelLinks',{id},signal),textureCache:cache};
+        modelLinks:(id,signal)=>request('modelLinks',{id},signal),
+        lodMode:doc.settings?.rendering?.geometryLOD?.mode??'auto',
+        lodProfile:engineAPI.resolveGeometryLODProfile(doc.settings?.rendering?.geometryLOD, {profile:settings?.quality??'auto'}),
+        lodProvider:{
+            read:async({id,meshIndex,identity,signal})=>{
+                const result=await request('lodCacheRead',{id,meshIndex,profile:identity.profile},signal);
+                window.dispatchEvent(new CustomEvent('xactora-lod-status',{detail:{id,status:result.bytes?'Cached':'Cooking...'}}));
+                return result.bytes;
+            },
+            write:async({id,meshIndex,identity,bytes,signal})=>{
+                await request('lodCacheWrite',{id,meshIndex,profile:identity.profile,file:new Blob([bytes])},signal);
+                window.dispatchEvent(new CustomEvent('xactora-lod-status',{detail:{id,status:'Cached'}}));
+            }
+        },textureCache:cache};
 }
 async function newGame(path,doc,settings={}){
     const source=path?projectSource(path,doc,settings):{manifest:{version:2,scenes:['authoring.json'],startScene:'authoring.json',assets:{},modelLinks:{},settings:{touch:false}},readScene:async()=>viewportDocument(staged??authored,view,viewportId,prefs,previewCamera),readAsset:async()=>{throw Error('El demo no usa archivos externos');}};
@@ -252,7 +267,7 @@ async function newGame(path,doc,settings={}){
         game=await openProjectGame(canvas,null,{source,systems:{scripts:false,physics:false,animation:false,audio:false},createEngine:async(canvas,options)=>{
             const engine=await xactoraengine.create(canvas,{...options,floatingOrigin:false});
             try{
-                gizmos=await Gizmos.create(engine.renderer);
+                gizmos=await EditorGizmos.create(engine.renderer);
                 gizmos.root=engine.root;
                 gizmos.pickFilter=a=>a.guid===cursorId||!!authoredPickId(a);
                 gizmos.setMode(gizmoMode);
@@ -289,16 +304,16 @@ async function saveViewport(){
     const doc=authored,current=project.current,activeGame=game;
     await refreshView(false);
     if(busy||doc!==authored||current!==project.current||activeGame!==game){if(current===project.current&&activeGame===game)scheduleViewportSave();return;}
-    const pose=structuredClone(view),previous=doc.editorViewport;viewportPending=false;
+    const pose=structuredClone(view),previous=doc.metadata?.editorViewport;viewportPending=false;
     if(JSON.stringify(previous)===JSON.stringify(pose))return;
-    doc.editorViewport=pose;
+    (doc.metadata??={}).editorViewport=pose;
     try{await project.save(undefined,{editorViewport:pose});}
-    catch(e){if(authored===doc&&project.current===current&&doc.editorViewport===pose){if(previous===undefined)delete doc.editorViewport;else doc.editorViewport=previous;viewportPending=true;}throw e;}
+    catch(e){if(authored===doc&&project.current===current&&doc.metadata.editorViewport===pose){if(previous===undefined)delete doc.metadata.editorViewport;else doc.metadata.editorViewport=previous;viewportPending=true;}throw e;}
 }
 async function persist(){
     if(!authored||!project.current)return;
     clearViewportTimer();await refreshView();
-    authored.editorViewport=structuredClone(view);
+    (authored.metadata??={}).editorViewport=structuredClone(view);
     viewportPending=false;
     try{
         await project.save(snapshotJSON(authored),{serialized:true});
@@ -348,7 +363,10 @@ function refreshEditedScene(treeChanged=true){
     syncSelection();
 }
 async function structural(mutate){
-    const previous=snapshotJSON(authored),next=structuredClone(authored);const choice=mutate(next);
+    const previous = snapshotJSON(authored);
+    const draft = structuredClone(authored);
+    const choice = mutate(draft);
+    const next = engineAPI.normalizeSceneComponentDefaults(draft);
     for(const [id,node] of Object.entries(authored.entities))if(branchMarked(authored,id,locked)&&JSON.stringify(node)!==JSON.stringify(next.entities[id]))throw Error('Edición bloqueada en la jerarquía');
     const treeChanged=hierarchyChanged(authored,next);
     if(!await applyDocumentEdit(next))return;
@@ -371,7 +389,7 @@ async function commitPose(entries,next){
     try{
         const {actants}=await game.editActants(entries);if(actants?.length!==entries.length)throw Error('Cambio no confirmado');
         for(const [i,{guid,patch}] of entries.entries()){
-            const accepted=actants[i];if(guid===cursorId){next.editorCursor=accepted.transform.position;continue;}
+            const accepted=actants[i];if(guid===cursorId){(next.metadata??={}).editorCursor=accepted.transform.position;continue;}
             const node=next.entities[guid];for(const key of transformKeys)if(Object.hasOwn(patch,key))node[key]=accepted.transform[key];
             if(Object.hasOwn(patch,'enabled'))node.enabled=accepted.enabled;
         }
@@ -411,11 +429,11 @@ async function adopt(result,{confirmed=false}={}){
     $('preview').setAttribute('aria-pressed','false');
     if(project.current?.path!==result.path||project.current?.scene!==result.scene){locked.clear();hiddenBranches.clear();}
     if(game&&project.current?.path===result.path){
-        await replace(doc,doc.editorViewport??viewportDefaults);
+        await replace(doc,doc.metadata?.editorViewport??viewportDefaults);
         applyViewportQuality(game.engine,canvas,result.info.gameSettings);
     }
     else{
-        view=structuredClone(doc.editorViewport??viewportDefaults);
+        view=structuredClone(doc.metadata?.editorViewport??viewportDefaults);
         try{await newGame(result.path,doc,result.info.gameSettings);}catch(e){
             try{await game?.dispose();}finally{
                 game=null;
@@ -697,6 +715,27 @@ function renderInspector(){
         panel.scrollTop=scroll;
     }
 }
+function renderLODCacheControls(assetId){
+    if(!assetId||!project.current)return;
+    const mode=authored?.settings?.rendering?.geometryLOD?.mode??'auto';
+    const profile=engineAPI.resolveGeometryLODProfile(authored?.settings?.rendering?.geometryLOD,game?.engine?.renderer?.resourcePolicy?.plan);
+    const state=document.createElement('p');
+    state.textContent='LOD: '+(mode==='off'?'Off':'Checking...');inspector.append(state);
+    window.addEventListener('xactora-lod-status',event=>{
+        if(event.detail.id===assetId&&state.isConnected)state.textContent='LOD: '+event.detail.status;
+    },{signal:inspectorAbort.signal});
+    if(mode!=='off')void projectRequest('lodCacheStatus',{project:project.current.path,id:assetId,meshIndex:0,profile},inspectorAbort.signal)
+        .then(result=>{if(state.isConnected)state.textContent='LOD: '+result.status;})
+        .catch(error=>{if(error.name!=='AbortError'&&state.isConnected)state.textContent='LOD: Not baked';});
+    actionButton(inspector,'Recocinar LODs',()=>run(async()=>{
+        await projectRequest('lodCacheInvalidate',{project:project.current.path,id:assetId,profile});
+        if(authored){
+            state.textContent='LOD: Cooking...';
+            await newGame(project.current.path,authored,project.current.info?.gameSettings??{});
+            renderInspector();
+        }
+    },{refresh:true}));
+}
 function renderInspectorContent(){
     inspectorAbort?.abort();inspectorAbort=new AbortController();
     for(const audio of inspector.querySelectorAll('audio')){audio.pause();audio.removeAttribute('src');audio.load();}
@@ -704,8 +743,8 @@ function renderInspectorContent(){
     if(scenePanel==='cursor'){
         const value=cursorPosition(authored);
         properties(inspector,'Cursor 3D',{Uso:'Origen de nuevos Actantes y prefabs'});
-        field(inspector,'Posición',value,v=>run(()=>structural(d=>{d.editorCursor=v;}),{refreshOnError:true}),null,{kind:3});
-        actionButton(inspector,'Restablecer cursor',()=>run(()=>structural(d=>{d.editorCursor=[0,0,0];})));
+        field(inspector,'Posición',value,v=>run(()=>structural(d=>{(d.metadata??={}).editorCursor=v;}),{refreshOnError:true}),null,{kind:3});
+        actionButton(inspector,'Restablecer cursor',()=>run(()=>structural(d=>{(d.metadata??={}).editorCursor=[0,0,0];})));
         return;
     }
     if(scenePanel==='project'){
@@ -742,7 +781,15 @@ function renderInspectorContent(){
         }),
         clearBake:()=>run(()=>structural(d=>{d.settings=sceneSettings(d.settings);d.settings.occlusion.bake='';})),
         clearRuntime:()=>run(()=>game.engine.renderer.occlusion.clearRuntime(),{refresh:true})
-    });return;}
+    },game?{
+        get enabled(){return !!game?.engine?.renderer?.lod?.debug;},
+        set(enabled){
+            const renderer=game?.engine?.renderer;
+            if(!renderer)return;
+            renderer.lod.debug=enabled;
+            renderer.lod.cacheFrame=-1;
+        }
+    }:null);return;}
     if(assetSelection){
         const entries=selectedAssets();
         if(entries.length>1){
@@ -756,7 +803,10 @@ function renderInspectorContent(){
         properties(inspector,item.id,{Tipo:item.kind,Tamaño:formatBytes(item.bytes),GUID:item.assetId,...item.properties});
         if(item.assetId){actionButton(inspector,'Consultar referencias',()=>run(()=>assetReferences([item])));if(!texture)void inspectAsset(item,inspectorAbort.signal);}
         if(item.assetId&&isGaussianSplatAsset(item.id))actionButton(inspector,'Añadir a escena',()=>run(()=>addSplat(item)));
-        if(item.assetId&&/\.glb$/i.test(item.id))actionButton(inspector,'Añadir a escena',()=>run(()=>addModel(item)));
+        if(item.assetId&&/\.glb$/i.test(item.id)){
+            actionButton(inspector,'Añadir a escena',()=>run(()=>addModel(item)));
+            renderLODCacheControls(item.assetId);
+        }
         if(item.assetId&&isAssetText(item))actionButton(inspector,t('Abrir en scripts'),()=>run(()=>openAssetScript(item)));
         if(item.assetId&&isMaterialAsset(item.id))void showMaterial(item);
         if(item.assetId&&isPrefabAsset(item.id)){
@@ -776,6 +826,7 @@ function renderInspectorContent(){
         });
         return;
     }
+    if(node.model?.asset&&project.current?.path)renderLODCacheControls(node.model.asset);
     const nodes=ids.map(key=>authored.entities[key]),section=componentSection(inspector,nodes.length>1?`${nodes.length} Actantes`:node.name,true,false);
     if(nodes.length===1)field(section,'Nombre',node.name,value=>run(()=>structural(d=>{
         if(!value.trim())throw Error('Nombre vacío');
@@ -808,6 +859,58 @@ function renderInspectorContent(){
     if(nodes.some(n=>n.matrix)){tr.textContent='Matriz de transformación importada · solo lectura';}
     else for(const key of transformKeys)field(tr,key,node[key],(value,axis)=>run(()=>editTransforms(ids,n=>({[key]:axis===undefined?value:n[key].map((v,i)=>i===axis?value:v)})),{refreshOnError:true}),null,{values:nodes.map(n=>n[key]),kind:3});
     renderComponents(inspector,nodes,{project:!!project.current,edit:patch,clipboardType:clipboard?.type,paste,
+        lodDiagnostic:node=>{
+            const r=game?.engine?.renderer,actor=game?.engine?.world?.guids?.get(id);
+            const component=actor?.getComponent('render'),mesh=component?.mesh,material=component?.material;
+            const policy=component?engineAPI.inspectRenderPolicy(component):null;
+            if(!r||!mesh)return {'Estado':'Sin malla GPU activa para este Actante'};
+            const levels=mesh.lod?.meshes??[mesh];
+            const info={
+                'LOD configurado':String(node.components.render.lod ?? 'No fijado'),
+                'Impostor configurado':String(node.components.render.impostor ?? 'No fijado'),
+                'Movilidad configurada':node.components.render.mobility??'Automática',
+                'Movilidad efectiva':policy?.mobility??'No disponible',
+                'LOD geométrico efectivo':policy?.geometricLOD?'Permitido':'LOD0 obligatorio',
+                'Impostor efectivo':policy?.impostors?'Permitido por política':'No permitido por política',
+                'Motivo de política':policy?.reason??'Sin componente Render activo'
+            };
+            levels.slice(0,4).forEach((m,i)=>{info[`LOD${i}`]=`${Math.floor(m.indexCount/3).toLocaleString('es-AR')} tris`;});
+            for(let i=levels.length;i<4;i++)info[`LOD${i}`]='No generado';
+            if(mesh.lodDiagnostic)info['Diagnóstico LOD']=mesh.lodDiagnostic;
+            if(mesh.lodCacheError)info['Caché LOD']=mesh.lodCacheError;
+            else if(mesh.lodSource)info['Origen LOD']=mesh.lodSource==='disk'?'Caché en disco':'Cocinado en Worker';
+            const impostors=r.impostors;
+            if(policy&&!policy.impostors)info['Impostor por Actante']='No elegible; el atlas compartido no modifica esta restricción';
+            if(!impostors||!impostors.enabled)info['Impostor']='Deshabilitado';
+            else if(!material)info['Impostor']='Sin material GPU';
+            else {
+                const key=impostors.key(mesh,material),record=impostors.records.get(key);
+                if(record){
+                    info['Impostor']='Capturado · 64×64 × 6 vistas';
+                    info['Atlas VRAM']=`Página ${impostors.pages.indexOf(record.page)+1}, slot ${record.slot+1}`;
+                }else if(impostors.pending.has(key))info['Impostor']='Captura pendiente';
+                else if(impostors.failed.has(key))info['Impostor']=impostors.error??'Captura GPU fallida';
+                else if(mesh.indexCount/3<impostors.minTriangles)info['Impostor']=`Malla < ${impostors.minTriangles} triángulos`;
+                else if(material.lightmap||material.water||material.emissiveMap||material.customPipeline||(material.alphaMode??'opaque')!=='opaque')info['Impostor']='Material incompatible (transparencia, lightmap o shader especial)';
+                else {
+                    const count=[...r.batches.values()].filter(b=>b.mesh===mesh&&b.material===material).reduce((n,b)=>n+(b.impostorEligible??0),0);
+                    const singleComplex=count===1&&mesh.indexCount/3>=impostors.singleInstanceTriangles;
+                    info['Impostor']=count>=impostors.minInstances||singleComplex?'Elegible; pendiente de descubrimiento GPU':`Requiere ${impostors.minInstances} instancias o una malla individual de ${impostors.singleInstanceTriangles} triángulos (hay ${count})`;
+                }
+            }
+            info['LOD activo']='La muestra GPU disponible es agregada por lote, no individual';
+            return info;
+        },
+        lightDiagnostic:node=>{
+            const actor=game?.engine?.world?.guids?.get(node.resource_id);
+            const component=actor?.getComponent('light');
+            if(!component)return {'Estado':'Sin luz activa en el runtime'};
+            return {
+                'Bake configurado':node.components.light.bakeMode ?? 'No fijado',
+                'Bake efectivo':engineAPI.lightBakeMode(component),
+                'Movilidad efectiva':engineAPI.renderMobility(component,true)
+            };
+        },
         interior:()=>run(async()=>{
             const actor=game.engine.world.guids.get(id),asset=game.engine.renderer.splats.assets.get(node.components.gaussianSplat.asset);
             if(!actor||!asset)throw Error('Splat no disponible en el visor');
@@ -1376,7 +1479,7 @@ $('openSceneJSON').onclick=()=>$('sceneJSONFile').click();$('sceneJSONFile').onc
         if(!confirm('Cargar este JSON en la escena activa? Los cambios se podrán deshacer.'))return;
         const next=textValidationDocument('scene',await file.text()),previous=snapshotJSON(authored);
         if(previewCamera)await toggleCameraPreview();
-        await replace(next,next.editorViewport??viewportDefaults);
+        await replace(next,next.metadata.editorViewport??viewportDefaults);
         selection.clear();
         selected=null;
         locked.clear();
@@ -1622,7 +1725,7 @@ async function finishDrag(cancel=false){
     try{await drainDrag(job);while(job.work)await job.work;if(job.error)throw job.error;
         if(!cancel&&job.accepted){
             for(const actor of job.accepted){
-                if(actor.guid===cursorId)authored.editorCursor=actor.transform.position;else for(const key of transformKeys)authored.entities[actor.guid][key]=actor.transform[key];
+                if(actor.guid===cursorId)(authored.metadata??={}).editorCursor=actor.transform.position;else for(const key of transformKeys)authored.entities[actor.guid][key]=actor.transform[key];
             }
             remember(job.previous);
             dirty=true;
@@ -1730,6 +1833,10 @@ function stats(){
         $('statTriangles').title=geometry.title;
         $('statMeshDraws').textContent=geometry.draws;
         $('statRejected').textContent=geometry.rejected;
+        $('statLODInstances').textContent=geometry.lodInstances;
+        $('statLODSaved').textContent=geometry.lodSaved;
+        $('statImpostors').textContent=geometry.impostors;
+        $('statImpostorSaved').textContent=geometry.impostorSaved;
     }
     if(!refresh)return;
     lastStat=now;

@@ -1,6 +1,6 @@
 import {VisualStreaming} from '../../../src/streaming/visual.js';
-import {terrainGeometry,TILE} from './mountain-geometry.js';
-const module=new URL('./mountain-geometry.js',import.meta.url);
+import {terrainGeometry,TILE} from '../../../editor/public/audits/mountain-geometry.js';
+const module=new URL('../../../editor/public/audits/mountain-geometry.js',import.meta.url);
 const distribution=values=>{const v=[...values].sort((a,b)=>a-b),at=p=>v[Math.max(0,Math.ceil(v.length*p)-1)]??null;return {samples:v.length,p50:at(.5),p95:at(.95),p99:at(.99),max:v.at(-1)??null};};
 const same=(a,b)=>a.radius===b.radius&&a.vertices.length===b.vertices.length&&a.indices.length===b.indices.length&&a.vertices.every((v,i)=>Object.is(v,b.vertices[i]))&&a.indices.every((v,i)=>v===b.indices[i]);
 // The same procedural terrain, region itinerary and renderer allocations in both

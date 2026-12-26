@@ -1,5 +1,4 @@
-import {engineAPI} from './engine-api.js';
-const {gizmoSnapDefaults}=engineAPI;
+import {gizmoSnapDefaults} from './editor-gizmos.js';
 // Editor preferences only; never persisted in a scene or used by the runtime.
 export const defaults = Object.freeze({language:'es', theme:'ice', fontScale:'1', speed:6, sensitivity:1, stats:true, grid:true, icons:true, cursorVisible:true, snap:false, ...gizmoSnapDefaults});
 const key = 'xePreferences';

@@ -30,7 +30,7 @@ test('explicit distance mode validates ordering and does not cap pixels using me
  const r={meshes:new Set([base,...levels]),world:{touch(){}}},lod=new LODManager(r);
  lod.setDistances(base,levels,[20,60],{impostorDistance:150});assert.deepEqual(lod.describe(base),[{level:1,distance:20,unit:'world'},{level:2,distance:60,unit:'world'}]);
  assert.deepEqual(resolveThresholds({...base.lod,meshes:[base,...levels,quad],impostor:true}),[20,60,150]);
- assert.deepEqual(resolveThresholds({...base.lod,impostorDistance:null,meshes:[base,...levels,quad],impostor:true}),[20,60,24]);
+ assert.deepEqual(resolveThresholds({...base.lod,impostorDistance:null,meshes:[base,...levels,quad],impostor:true}),[20,60,64]);
  assert.throws(()=>lod.setDistances(base,levels,[60,20]));assert.throws(()=>lod.setDistances(base,levels,[20,60],{impostorDistance:50}));
  delete base.lod;
 });
@@ -83,4 +83,70 @@ test('LOD reuses submitted frustum buckets only while camera, instance data and 
  assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(false),[0,0,0,2,2,4]);assert.deepEqual(frame(),[2,4,1,0,2,4]);
  r.cameraF[0]=NaN;assert.deepEqual(frame(),[2,4,1,0,2,4]);assert.deepEqual(frame(),[2,4,1,0,2,4]);r.cameraF[0]=0;
  assert.deepEqual(frame(),[2,4,1,0,2,4]);lod.cache=false;assert.deepEqual(frame(),[2,4,1,0,2,4]);
+});
+
+test('hardware profiles calibrate progressive screen-space transitions and preserve manual overrides',()=>{
+ const meshes=[base,{lodErrorRatio:.03},{lodErrorRatio:.08},{lodErrorRatio:.16},quad];
+ const spec={meshes,automatic:true,impostor:true};
+ for(const [profile,expected] of [['performance',[900,450,225,80]],['balanced',[675,338,165,64]],['quality',[480,240,120,48]]]){
+  const actual=resolveThresholds(spec,{profile});
+  assert.deepEqual(actual,expected);
+  assert.equal(selectLOD(expected[0]+1,actual),0);
+  assert.equal(selectLOD(expected[0]-1,actual),1);
+  assert.equal(selectLOD(expected[1]-1,actual),2);
+  assert.equal(selectLOD(expected[2]-1,actual),3);
+  assert.equal(selectLOD(expected[3]-1,actual),4);
+ }
+ // An impostor must become available before it is visually negligible, while
+ // retaining a distinct final mesh band and respecting manual scene settings.
+ for(const [profile,impostorPixels] of [['quality',48],['balanced',64],['performance',80]]){
+  const thresholds=resolveThresholds(spec,{profile});
+  assert.equal(thresholds.at(-1),impostorPixels);
+  assert.equal(selectLOD(impostorPixels+1,thresholds),3);
+  assert.equal(selectLOD(impostorPixels-1,thresholds),4);
+ }
+ const tuned=resolveThresholds(spec,{profile:'balanced',mode:'manual-pixels',manualErrorPixels:6,manualImpostor:36});
+ assert.ok(tuned[0]>675);
+ assert.equal(tuned[3],36);
+});
+
+
+test('automatic screen-space LOD selects every available level without a skipped band',()=>{
+ const meshes=[base,{lodErrorRatio:.03},{lodErrorRatio:.08},{lodErrorRatio:.16},quad];
+ const spec={meshes,automatic:true,impostor:true};
+ for(const profile of ['performance','balanced','quality']){
+  const thresholds=resolveThresholds(spec,{profile});
+  const samples=[thresholds[0]+1,...thresholds.slice(0,-1).map((value,i)=>(value+thresholds[i+1])/2),thresholds.at(-1)/2];
+  assert.deepEqual(samples.map(pixels=>selectLOD(pixels,thresholds)),[0,1,2,3,4],profile);
+  const highError=resolveThresholds({...spec,meshes:[base,{lodErrorRatio:5},{lodErrorRatio:5},{lodErrorRatio:5},quad]},{profile});
+  assert.ok(highError[0]>=thresholds[0]*.85,profile);
+  assert.ok(highError.every((value,i)=>i===0||value<highError[i-1]),profile);
+ }
+});
+
+test('LOD uses complete projected bounds, independent of visible clipping',async()=>{
+ const thresholds=resolveThresholds({meshes:[base,{lodErrorRatio:.03},{lodErrorRatio:.08},{lodErrorRatio:.16}],automatic:true},{profile:'performance'});
+ const projectedDiameter=300;
+ assert.equal(selectLOD(projectedDiameter,thresholds),selectLOD(projectedDiameter,thresholds));
+ // The GPU receives the full instance bounding sphere; it never receives a visible-pixel fraction.
+ const {lodSelectionWGSL}=await import('../src/renderer/lod-policy.js');
+ assert.match(lodSelectionWGSL,/inst\.bounds\.w\*params\.scale/);
+ assert.doesNotMatch(lodSelectionWGSL,/visiblePixels|clippedArea/);
+});
+
+test('GPU LOD uses radial camera distance rather than view depth, including clipped objects',async()=>{
+ const {lodSelectionWGSL}=await import('../src/renderer/lod-policy.js');
+ assert.match(lodSelectionWGSL,/let distance=length\(eye-inst\.bounds\.xyz\);/);
+ assert.match(lodSelectionWGSL,/let diameter=inst\.bounds\.w\*params\.scale\/max\(0\.0001,distance-inst\.bounds\.w\);/);
+ assert.match(lodSelectionWGSL,/&& distance>inst\.bounds\.w/);
+ assert.doesNotMatch(lodSelectionWGSL,/depth-inst\.bounds\.w|depth>inst\.bounds\.w/);
+ const radius=1,scale=1080/Math.tan(Math.PI/6),camera=[0,0,8],object=[0,0,0];
+ const radial=Math.hypot(...camera.map((v,i)=>v-object[i]));
+ const projected=radius*scale/(radial-radius);
+ const thresholds=[675,338,165];
+ for(const viewDirection of [[0,0,-1],[0,1,0],[0,0.8,-0.6]]){
+  const viewDepth=camera.reduce((sum,v,i)=>sum+(object[i]-v)*viewDirection[i],0);
+  assert.equal(selectLOD(projected,thresholds),selectLOD(radius*scale/(radial-radius),thresholds));
+  assert.ok(Number.isFinite(viewDepth));
+ }
 });

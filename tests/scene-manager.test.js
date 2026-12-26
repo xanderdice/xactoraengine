@@ -58,7 +58,7 @@ test('direct destruction unregisters managed roots and recovers the surviving sc
 });
 
 test('runtime prefab instantiates independent v1 subtrees with resident assets and registered scripts; rejects invalid templates atomically',async()=>{
-    const {makeRuntimePrefab}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeRuntimePrefab}=await import('./fixtures/audits/worker-scene-fixture.js');
     const {world,engine,doc}=fixture(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
     engine.renderer.meshes.add(mesh);engine.renderer.materials.add(material);
     const root=engine.scenes.load(doc,{assets});const prefab=makeRuntimePrefab(),id=prefab.nodes[0].components[1].data.bindings[0].asset;
@@ -82,7 +82,7 @@ test('runtime prefab instantiates independent v1 subtrees with resident assets a
 });
 
 test('runtime prefab budget ignores detached templates but rejects overflow of the managed subtree',async()=>{
-    const {makeRuntimePrefab}=await import('../editor/public/audits/worker-scene-fixture.js'),{sceneLimits}=await import('../src/core/scene.js');
+    const {makeRuntimePrefab}=await import('./fixtures/audits/worker-scene-fixture.js'),{sceneLimits}=await import('../src/core/scene.js');
     const {world,engine,doc}=fixture(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
     engine.renderer.meshes.add(mesh);engine.renderer.materials.add(material);
     const root=engine.scenes.load(doc,{assets}),prefab=makeRuntimePrefab();prefab.nodes[0].components.pop();

@@ -45,13 +45,23 @@ The custom source path is the same one used by the editor. A valid scene has a v
 
 Project scripts extend `Script`, using `this.actant` and `this.dt`. Lifecycle callbacks: `onInitialize`, `onEnable`, `onUpdate()`, `onDisable`, `onDestroy`. The `sceneComponentSchemas` and `sceneComponentOptions` exports define authored fields; `validateSceneComponent` validates them. `materialDocument()` defines material records; `.mat` remains authoritative. Coordinates are left-handed, Y up, +Z forward. GUIDs identify authored records; do not reuse destroyed runtime identities. See [assets](ASSETS.md).
 
+### Scene component defaults
+
+Use `createSceneComponent(type)` for a new authored component. Each call returns independent data, including `enabled`. The toolbar and starter scene apply their specific choices, such as a Sun's color and intensity, to this same record. The Inspector reads the authored value first. `sceneComponentDefaultValue(type, key, component)` supplies an editing hint for an absent field. A hint can differ from the renderer's final decision.
+
+- A camera or listener can derive its target from its pose. A light can derive its direction, shadow distances, near plane and sampling settings from the scene and renderer. Automatic Render occluders depend on geometry and material. Omission preserves those choices.
+- Particle and volume components store a preset and explicit overrides. Changing one vector axis keeps the other axes from each selected component's own preset. Clearing the override restores inheritance.
+- Existing Gaussian splats without a basis keep native axes. New splats use 3DGS axes. New scripts use an ordered `bindings` array. Editing a legacy script replaces its single `asset` reference with bindings.
+
+The editor uses `normalizeSceneComponentDefaults(document)` on v2 scenes. Missing Render color, shadow flags and occlusion participation reset to their creation values. Missing LOD and impostor flags reset only for static renders. An explicit mobility choice takes precedence over inferred motion. Other unset optional properties stay absent across saves, including camera-only saves. Explicit false, zero, empty strings and arrays are preserved.
+
 ## Application entry point (0.10.17)
 
-Use `import * as engineAPI from './src/index.js'` for the complete application-facing engine namespace or import it from `build/xactora.min.js` in a distribution. The 59 existing named exports from `src/engine.js` remain available; the additional exports expose existing shared runtime and document utilities without copying implementations. `openProjectGame` is now available directly from this application entry.
+Use `import * as engineAPI from './src/index.js'` for the complete application-facing engine namespace or import it from `build/xactora-engine.min.js` in a distribution. The 59 existing named exports from `src/engine.js` remain available; the additional exports expose existing shared runtime and document utilities without copying implementations. `openProjectGame` is now available directly from this application entry.
 
 ### Public boundary review (0.10.25)
 
-The application entry retains its previous 126 named exports. Runtime lifecycle and quality operations belong to the engine (`openProjectGame`, `Engine`, `applyPresentationQuality`); document codecs and authoring utilities share the same validations, and are not additional simulation systems. `validateEditorViewport` remains a compatible document codec for existing project metadata, not a requirement for rendering. The generated module's `__xactoraModule` is an internal build/transport diagnostic, not a recommended application API. No public exports were removed just because the editor does not consume them.
+The application entry retains its previous 126 named exports. Runtime lifecycle and quality operations belong to the engine (`openProjectGame`, `Engine`, `applyPresentationQuality`); document codecs and authoring utilities share the same validations, and are not additional simulation systems. Editor viewport validation and migration are editor-owned; the engine accepts only opaque optional scene `metadata` and ignores it during simulation. The generated module's `__xactoraModule` is an internal build/transport diagnostic, not a recommended application API. No public exports were removed just because the editor does not consume them.
 
 ## Current reference (0.10.32)
 

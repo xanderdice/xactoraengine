@@ -48,7 +48,7 @@ export async function auditEditorScale(){
         checks.assetToggle=markup.querySelectorAll('#assetViewToggle').length===1&&markup.querySelectorAll('[data-asset-view]').length===0;
         checks.projectPosition=markup.querySelector('#menubar').nextElementSibling?.id==='projectName';
         checks.statsCompact=!!markup.querySelector('#statsHeader #statFPS')&&!!markup.querySelector('#statsHeader #closeStats')&&!markup.querySelector('#viewStats dl #statFPS');
-        checks.statsOnlyMetrics=!markup.querySelector('#viewStats #statResolution,#viewStats #statAA')&&[...markup.querySelectorAll('#viewStats dl dd')].map(el=>el.id).join(',')==='statFrame,statCPU,statGPU,statTriangles,statMeshDraws,statRejected,statDraws,statVRAM,statHeap';
+        checks.statsOnlyMetrics=!markup.querySelector('#viewStats #statResolution,#viewStats #statAA')&&[...markup.querySelectorAll('#viewStats dl dd')].map(el=>el.id).join(',')==='statFrame,statCPU,statGPU,statTriangles,statMeshDraws,statRejected,statLODInstances,statLODSaved,statImpostors,statImpostorSaved,statDraws,statVRAM,statHeap';
         return {scope:'Real browser DOM and scroll geometry; synthetic providers, not resident ECS or filesystem catalogue',checks,samples,passed:Object.values(checks).every(Boolean)};
     }finally{rows?.dispose();dialog?.close();frame.remove();}
 }

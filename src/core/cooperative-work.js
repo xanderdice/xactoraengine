@@ -39,7 +39,7 @@ export class CooperativeWork {
     checkpoint(force=false,normalPriority=false){
         this.check();if(!force&&this.sliceMs<this.budgetMs)return null;
         const presenting=this.engine.running||this.engine._workerScene?.running,visibleUI=globalThis.document&&!globalThis.document.hidden;
-        // Stopping the simulation does not stop editor rendering. Retain real
+        // Stopping the simulation does not stop presentation. Retain real
         // task boundaries for a visible UI even when the engine is paused.
         if(!force&&!presenting&&!visibleUI){this.sliceMs=0;return null;}
         this.yields++;return (normalPriority||!presenting&&visibleUI?this.normalYieldTask():this.yieldTask()).then(()=>{this.sliceMs=0;this.check();});

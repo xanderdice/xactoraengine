@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {encodeSnapshotDelta,applySnapshotDelta,deltaEligible} from '../src/core/snapshot-delta.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
-import {makeSnapshotDeltaScene} from '../editor/public/audits/worker-scene-fixture.js';
+import {makeSnapshotDeltaScene} from './fixtures/audits/worker-scene-fixture.js';
 
 test('delta block codec bit-exact at boundaries, signed zero, sparse, unchanged, dense and invalid payload',()=>{
     for(const count of [128,129,1024,1025,4097]){
@@ -52,9 +52,9 @@ test('dense motion returns to recycled full buffers and periodically retries a b
 
 
 test('sparse transport 1000 Actants compares 121 real Worker states bit for bit',async()=>{
-    const {auditSnapshotTransport}=await import('../editor/public/audits/worker-scene-audit.js');
+    const {auditSnapshotTransport}=await import('./fixtures/audits/worker-scene-audit.js');
     const open=async(scene,{moduleURL,startPaused})=>{const {client}=openTestWorker();try{await client.request('init',{scene,moduleURL,startPaused});return client;}catch(error){client.dispose();throw error;}};
-    const result=await auditSnapshotTransport(new URL('../editor/public/audits/worker-scene-fixture.js',import.meta.url).href,{open});
+    const result=await auditSnapshotTransport(new URL('./fixtures/audits/worker-scene-fixture.js',import.meta.url).href,{open});
     assert.equal(result.maxBitDifferences,0);assert.equal(result.snapshots,121);assert.ok(result.reductionPercent>90);console.log('Snapshot A/B',JSON.stringify(result));
 });
 

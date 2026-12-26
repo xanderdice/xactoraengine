@@ -4,7 +4,7 @@ import {vfxSettings,vfxPresetNames} from '../src/renderer/particle-settings.js';
 import {validateSceneComponent,createWorkerScenePresentation} from '../src/core/scene.js';
 import {componentDefaults,componentFields,patchComponents} from '../editor/public/inspector.js';
 import {World} from '../src/core/world.js';
-import {makeWorkerScene} from '../editor/public/audits/worker-scene-fixture.js';
+import {makeWorkerScene} from './fixtures/audits/worker-scene-fixture.js';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 
 test('VFX preset catalogue is validated, inherited and isolated from modifications',()=>{
@@ -14,7 +14,7 @@ test('VFX preset catalogue is validated, inherited and isolated from modificatio
  const d={entities:{a:{components:{particleSystem:componentDefaults('particleSystem')}},b:{components:{particleSystem:{enabled:true,preset:'smoke'}}}}};
  patchComponents(d,['a'],'particleSystem','preset','smoke');assert.equal(d.entities.a.components.particleSystem.count,undefined);assert.equal(componentFields('particleSystem',[d.entities.a.components.particleSystem]).find(x=>x.key==='count').hint,vfxSettings({preset:'smoke'}).count);
  patchComponents(d,['a','b'],'particleSystem','count',11);patchComponents(d,['a'],'particleSystem','preset','fireball');assert.equal(d.entities.a.components.particleSystem.count,11);
- patchComponents(d,['a'],'particleSystem','count',undefined);assert.equal(d.entities.a.components.particleSystem.count,undefined);assert.equal(componentFields('particleSystem',[d.entities.a.components.particleSystem]).find(x=>x.key==='count').values[0],40);
+ patchComponents(d,['a'],'particleSystem','count',undefined);assert.equal(d.entities.a.components.particleSystem.count,undefined);assert.equal(componentFields('particleSystem',[d.entities.a.components.particleSystem]).find(x=>x.key==='count').effective[0],40);
 });
 
 test('actual Worker publishes authored VFX, dynamic creation, edits and removal through the existing layout',async()=>{

@@ -4,6 +4,8 @@ import {configureViewportLayout,geometryStatDisplay} from '../editor/public/visu
 const {openProjectGame}=__xactoraModule('src/assets/project-game.js');
 import {nodeDocument,insertNode} from '../editor/public/authoring.js';
 import {proceduralSource} from './procedural-source.js';
+const {releaseStaticMesh}=__xactoraModule('src/gpu/resources.js');
+const {transitionDepth,LOD_COLORS}=__xactoraModule('src/renderer/lod-policy.js');
 
 // Exercise the actual editor stylesheet in a separate layout; never resize
 // the operator's scene or change its settings.
@@ -41,6 +43,158 @@ async function expandedLayout(css){
     }finally{frame.remove();}
 }
 
+// Actual WebGPU LOD selection and geometry counters, isolated from the authored scene.
+// A separate camera looks at an off-scene fixture, so occlusion cannot explain savings.
+async function auditDistanceLOD(engine){
+    const r=engine.renderer;
+    const previous={profile:r.lod.profile,mode:r.lod.mode,enabled:r.lod.enabled,
+        errorPixels:r.lod.manualErrorPixels,thresholds:r.lod.manualThresholds,
+        impostor:r.lod.manualImpostor,occlusion:r.occlusion.enabled,impostors:r.impostors.enabled,debug:r.lod.debug};
+    let actor,camera,mesh,levels=[],sharedActors=[];
+    try{
+        const cells=24,vertices=new Float32Array((cells+1)**2*8),indices=[];
+        for(let y=0;y<=cells;y++)for(let x=0;x<=cells;x++){
+            const i=y*(cells+1)+x;
+            vertices.set([x/cells*2-1,y/cells*2-1,0,0,0,1,x/cells,y/cells],i*8);
+            if(x<cells&&y<cells){const b=i+cells+1;indices.push(i,i+1,b,i+1,b+1,b);}
+        }
+        const geometry={vertices,indices:Uint16Array.from(indices),radius:Math.SQRT2};
+        mesh=r.createMesh(geometry);
+        const cooked=await r.lodJobs.generate(geometry,{ratios:[.4,.15],minTriangles:64});
+        if(cooked.length<2)throw Error('LOD worker did not cook two geometry levels');
+        cooked[0].lodErrorRatio=.03;cooked[1].lodErrorRatio=.08;
+        levels=r.installLOD(mesh,cooked);
+        if(levels.length<2)throw Error('LOD GPU budget did not admit two levels');
+        actor=engine.createActant('GPU LOD distance fixture');
+        actor.transform.setPosition(0,10000,0);
+        const material=r.createMaterial({});
+        actor.addComponent('render',{mesh,material,castShadows:false,impostor:true});
+        camera=engine.createActant('GPU LOD distance camera');
+        camera.addComponent('camera',{target:[0,10000,0],fov:60,near:.1,far:1000});
+        r.occlusion.enabled=false;r.impostors.enabled=false;r.lod.enabled=true;
+        // Sample the actual GPU at each available band's midpoint. Fixed pixel
+        // probes from earlier profiles cannot assert which LOD should be selected.
+        const thresholdsFor=()=>r.lod.effectiveThresholds(mesh.lod);
+        const sample=async(profile,pixels,target=[0,10000,0])=>{
+            r.lod.configure({profile,mode:'auto'});
+            const thresholds=thresholdsFor();
+            camera.transform.setPosition(0,10000,transitionDepth(mesh.radius,r.height,60,pixels));
+            camera.updateComponent('camera',{target});
+            const g=await r.captureGeometryNow(camera);
+            return {profile,pixels,thresholds,triangles:g.submittedTriangles,saved:g.lodTrianglesSaved,
+                lodInstances:g.lodInstances,impostors:g.impostorInstances};
+        };
+        r.lod.configure({profile:'performance',mode:'auto'});
+        const effective=r.lod.effectiveThresholds(mesh.lod);
+        const pixels=[effective[0]*1.2,(effective[0]+effective[1])/2,effective[1]*.5];
+        const progression=[];
+        for(const size of pixels)progression.push(await sample('performance',size));
+        const rotation=await sample('performance',pixels[1],[.25,10000,0]);
+        const quality=await sample('quality',pixels[1]);
+        const sameLevel=(entry,index)=>entry.lodInstances[index]===1&&entry.lodInstances.reduce((a,b)=>a+b,0)===1;
+        // Validate automatic discovery and GPU atlas capture for a single complex mesh.
+        r.impostors.enabled=true;
+        r.impostors.revision=-1;
+        r.impostors.discover();
+        const autoQueued=r.impostors.pending.has(r.impostors.key(mesh,material));
+        r.impostors.tick();
+        const atlas=r.impostors.stats();
+        const impostor=await sample('performance',8);
+        const impostorSaved=(await r.captureGeometryNow(camera)).impostorTrianglesSaved;
+        // Probe both sides of the actual GPU impostor boundary for each quality
+        // profile, then approach the object again to verify mesh restoration.
+        const transitions=[];
+        for(const profile of ['quality','balanced','performance']){
+            r.lod.configure({profile,mode:'auto'});
+            const boundary=r.lod.effectiveThresholds(r.impostors.spec({mesh,material,items:[actor],impostorEligible:1})).at(-1);
+            const near=await sample(profile,boundary*1.05);
+            const far=await sample(profile,boundary*.95);
+            const restored=await sample(profile,boundary*1.05);
+            transitions.push({profile,boundary,near,far,restored,
+                passed:near.impostors===0&&near.lodInstances.reduce((a,b)=>a+b,0)===1&&
+                    far.impostors===1&&far.triangles===2&&
+                    restored.impostors===0&&restored.triangles===near.triangles});
+        }
+        // Three independent Actants share exactly the same GPU mesh and material.
+        // Verify the GPU selects their LODs independently, then swap their depths.
+        actor.transform.setPosition(10000,10000,0);
+        r.lod.configure({profile:'performance',mode:'auto'});
+        const sizes=[1080,675,40];
+        for(let index=0;index<3;index++){
+            const instance=engine.createActant(`Shared LOD instance ${index}`);
+            instance.addComponent('render',{mesh,material,castShadows:false,impostor:true});
+            sharedActors.push(instance);
+        }
+        const captureShared=async order=>{
+            for(let index=0;index<sharedActors.length;index++){
+                const depth=transitionDepth(mesh.radius,r.height,60,sizes[order[index]]);
+                sharedActors[index].transform.setPosition(0,10000,-depth);
+            }
+            camera.transform.setPosition(0,10000,0);
+            camera.updateComponent('camera',{target:[0,10000,-1]});
+            const geometry=await r.captureGeometryNow(camera);
+            return {order,triangles:geometry.submittedTriangles,lodInstances:geometry.lodInstances,
+                impostors:geometry.impostorInstances,saved:geometry.lodTrianglesSaved,
+                impostorSaved:geometry.impostorTrianglesSaved};
+        };
+        const sharedFirst=await captureShared([0,1,2]);
+        const sharedSwapped=await captureShared([2,0,1]);
+        const sharedExpected=1152+450+2;
+        const sharedPassed=[sharedFirst,sharedSwapped].every(result=>
+            result.triangles===sharedExpected&&result.lodInstances[0]===1&&
+            result.lodInstances[1]===1&&result.impostors===1);
+        // Read actual GPU fragment colors, not only indirect draw counters.
+        // Isolate each instance for a center-pixel probe: overlapping objects
+        // at different depths would otherwise obscure the farther fragments.
+        const debugColors=[];
+        r.lod.debug=true;
+        const expectedColors=[LOD_COLORS[0],LOD_COLORS[1],LOD_COLORS[4]];
+        for(const order of [[0,1,2],[2,0,1]]){
+            const samples=[];
+            for(let index=0;index<sharedActors.length;index++){
+                for(let other=0;other<sharedActors.length;other++){
+                    const depth=transitionDepth(mesh.radius,r.height,60,sizes[order[other]]);
+                    sharedActors[other].transform.setPosition(other===index?0:10000,10000,-depth);
+                }
+                r.render(camera);
+                const x=Math.floor(r.width/2),y=Math.floor(r.height/2);
+                const raw=await r.readHDR({x,y,width:1,height:1});
+                const expected=expectedColors[order[index]];
+                // Compare half-float channels via a small decoder to tolerate
+                // normal float16 rounding and backend representation.
+                const decode=value=>{
+                    const sign=value&0x8000?-1:1,exponent=(value>>10)&31,mantissa=value&1023;
+                    return sign*(exponent===0?mantissa*2**-24:exponent===31?Infinity:(1+mantissa/1024)*2**(exponent-15));
+                };
+                const actual=Array.from(raw,decode);
+                samples.push({instance:index,level:order[index],actual,
+                    passed:expected.every((channel,k)=>Math.abs(channel-actual[k])<.035)});
+            }
+            debugColors.push({order,samples,passed:samples.every(s=>s.passed)});
+        }
+        r.lod.debug=previous.debug;
+        const sharedInstances={sameMesh:true,first:sharedFirst,swapped:sharedSwapped,
+            debugColors,passed:sharedPassed&&debugColors.every(entry=>entry.passed)};
+        return {effectiveThresholds:effective,progression,rotation,quality,transitions,sharedInstances,
+            impostor:{...impostor,saved:impostorSaved,autoQueued,atlas},
+            passed:progression.every((entry,index)=>sameLevel(entry,index))&&
+                progression[0].triangles>progression[1].triangles&&
+                progression[1].triangles>progression[2].triangles&&
+                sameLevel(rotation,1)&&rotation.triangles===progression[1].triangles&&
+                quality.lodInstances.reduce((a,b)=>a+b,0)===1&&
+                autoQueued&&atlas.impostorAssets>0&&atlas.impostorAtlasBytes>0&&
+                impostor.impostors>0&&impostorSaved>0&&transitions.every(x=>x.passed)&&sharedInstances.passed};
+    }finally{
+        for(const instance of sharedActors)instance.destroy();
+        actor?.destroy();camera?.destroy();
+        if(mesh){for(const child of levels)releaseStaticMesh(r,child);releaseStaticMesh(r,mesh);}
+        r.lod.enabled=previous.enabled;
+        r.lod.configure({profile:previous.profile,mode:previous.mode,
+            thresholds:previous.thresholds,impostor:previous.impostor,errorPixels:previous.errorPixels});
+        r.occlusion.enabled=previous.occlusion;r.impostors.enabled=previous.impostors;r.lod.debug=previous.debug;
+    }
+}
+
 export async function auditViewport(){
     const row={scope:'Actual editor canvas layout, plus native GPU scene mesh counts before/after Hi-Z; sampled primary-pass geometry, not total GPU primitives'};
     try{row.layout=await layout();}catch(error){row.layout={passed:false,error:String(error.message??error)};}
@@ -53,7 +207,7 @@ export async function auditViewport(){
             if(id!==glbId)throw Error('Unexpected viewport audit asset');
             const path=source.manifest.assets[id];
             const response=await fetch('/editor/public/audits/assets/'+path,{signal});
-            if(!response.ok)throw Error('GLB fixture unavailable');
+            if(!response.ok)throw Error(`Required viewport regression fixture unavailable: /editor/public/audits/assets/${path} (HTTP ${response.status}). A separately uploaded GLB is not this test fixture.`);
             const bytes=new Uint8Array(await response.arrayBuffer());
             if(bytes.length>budget)throw Error('GLB fixture exceeds import budget');
             return {path,bytes};
@@ -168,10 +322,11 @@ export async function auditViewport(){
         };
         const partial=await mixedSample(15),full=await mixedSample(0);
         row.mixedGLB={partial,full};
+        row.distanceLOD=await auditDistanceLOD(game.engine);
         row.mixedGLBPassed=partial.selectedSources===2&&partial.hidden===675&&
             partial.triangles===1536+12&&partial.hiZ&&full.selectedSources===1&&
             full.hidden===676&&full.triangles===12&&!full.hiZ;
     }catch(error){row.error=String(error.message??error);row.geometryPassed=false;}
     finally{try{await game?.dispose();row.released=!!game&&game.engine.renderer.resources.bytes===0;}catch(error){row.cleanup=String(error.message??error);row.released=false;}canvas.remove();}
-    row.passed=row.layout.passed&&row.geometryPassed&&row.originPassed&&row.manualWallPassed&&row.rigidGLBPassed&&row.mixedGLBPassed&&row.released;return row;
+    row.passed=row.layout.passed&&row.distanceLOD?.passed&&row.geometryPassed&&row.originPassed&&row.manualWallPassed&&row.rigidGLBPassed&&row.mixedGLBPassed&&row.released;return row;
 }

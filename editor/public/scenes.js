@@ -1,9 +1,9 @@
 import {engineAPI} from './engine-api.js';
-const {isPrefabAsset,prefabDocument,audioDocuments,referencedAssets,renderDocuments,sceneCount,scriptDocuments,runtimeSettingsSchema,runtimeFieldValue,ENVIRONMENT_FACES,isEnvironmentVideoAsset,sceneSettingsSchema}=engineAPI;
+const {isPrefabAsset,prefabDocument,audioDocuments,referencedAssets,renderDocuments,sceneCount,scriptDocuments,runtimeSettingsSchema,runtimeFieldValue,ENVIRONMENT_FACES,isEnvironmentVideoAsset,sceneSettingsSchema,normalizeSceneComponentDefaults}=engineAPI;
 export {isPrefabAsset,prefabDocument,audioDocuments,referencedAssets,renderDocuments,sceneCount,scriptDocuments};
 import { SCENE_LIMIT } from './projects.js';
 export function snapshotJSON(document){
-    const json=JSON.stringify(document);
+    const json=JSON.stringify(normalizeSceneComponentDefaults(document));
     // UTF-8 uses at most three bytes per UTF-16 code unit, including surrogates.
     // Only ambiguous sizes require allocating a Blob to measure exact bytes.
     if(json.length>SCENE_LIMIT||(json.length>Math.floor(SCENE_LIMIT/3)&&new Blob([json]).size>SCENE_LIMIT))throw Error('Escena supera 8 MiB');
@@ -23,7 +23,7 @@ export function backgroundModeChange(background,type,assetPath){
     return {...background,type};
 }
 // The authoring schema supplies every field; this is presentation, not validation.
-export function renderSceneSettings(form,info,settings,change,listHDR,backgroundInfo,cubeAuthoring,visibility){
+export function renderSceneSettings(form,info,settings,change,listHDR,backgroundInfo,cubeAuthoring,visibility,lodDebug){
     const doc=form.ownerDocument;form.replaceChildren();
     if(info)properties(form,'Archivo de escena',{Nombre:info.name,Tamaño:formatBytes(info.bytes),Modificado:info.modified,Actantes:info.count});
     const atmosphereSettings=settings.environment.atmosphere;
@@ -47,6 +47,17 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
                 icon.setAttribute('aria-hidden','true');
                 heading.prepend(icon);
                 section(body,d,value,next);
+                if(next.join('.')==='rendering.geometryLOD'&&lodDebug){
+                    const toggle=doc.createElement('input');
+                    toggle.type='checkbox';
+                    toggle.checked=lodDebug.enabled;
+                    toggle.onchange=()=>lodDebug.set(toggle.checked);
+                    labelControl(body,'Debug LOD (solo editor)',toggle);
+                    const legend=doc.createElement('p');
+                    legend.className='readonly';
+                    legend.textContent='LOD0 verde · LOD1 azul · LOD2 naranja · LOD3 violeta · Impostor rojo. Vista de diagnóstico: desactiva temporalmente el posprocesado del viewport. No se guarda en la escena ni se exporta.';
+                    body.append(legend);
+                }
                 continue;
             }
             if(sectionPath==='occlusion'&&key==='bake')continue;
@@ -151,6 +162,18 @@ export function renderSceneSettings(form,info,settings,change,listHDR,background
                 row.append(name,input);
                 parent.append(row);
             }else labelControl(parent,key==='videoFrameRate'?t('FPS del fondo (0 = original)'):key==='videoUpdateHz'?t('Frecuencia IBL (Hz, 0 = auto)'):isLighting&&key==='asset'?t('Imagen IBL independiente'):key,input);
+            if(sectionPath==='rendering.geometryLOD'&&key==='profile'){
+                const explanation=doc.createElement('p');
+                explanation.className='readonly';
+                explanation.textContent=t('Global hereda la calidad del proyecto. Auto adapta el perfil al hardware. Performance, Balanced y Quality fijan el perfil; Realistic utiliza Quality. Manual habilita los umbrales de error e impostores en píxeles.');
+                parent.append(explanation);
+            }
+            if(sectionPath==='rendering.geometryLOD'&&key==='mode'){
+                const explanation=doc.createElement('p');
+                explanation.className='readonly';
+                explanation.textContent=t('Auto genera LOD cuando se necesitan; baked-only utiliza solo niveles precalculados; off desactiva LOD e impostores en esta escena.');
+                parent.append(explanation);
+            }
             if(input===assetInput&&backgroundInfo&&!isLighting){
                 const kind=backgroundInfo.projection==='cube'?'Cubemap ×6':backgroundInfo.range??'HDR';
                 const info=doc.createElement('p');

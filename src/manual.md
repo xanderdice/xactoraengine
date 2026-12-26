@@ -1,8 +1,8 @@
 # Xactora Engine — Programming Manual
 
-**API reference for 0.10.64** · [Visibility and world grid](../docs/OCCLUSION.md) · [README](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Editor](../docs/EDITOR.md) · [Asset formats](../docs/ASSETS.md) · [Performance](../docs/PERFORMANCE.md)
+**API reference for 0.10.128** · [Visibility and world grid](../docs/OCCLUSION.md) · [README](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Editor](../docs/EDITOR.md) · [Asset formats](../docs/ASSETS.md) · [Performance](../docs/PERFORMANCE.md)
 
-This manual is written for JavaScript developers integrating Xactora into games, interactive websites and tools, with or without the visual editor. It documents the current application entry, runtime lifecycle, scene and material contracts, resource handling, graphics configuration and public exports. The field tables and member inventory at the end were regenerated from the current source rather than copied from historical line numbers. The source validators remain authoritative; an exported implementation detail is not necessarily a supported high-level application operation.
+This manual is written for JavaScript developers integrating Xactora into games, interactive websites and tools, with or without the visual editor. It documents the current application entry, runtime lifecycle, scene and material contracts, resource handling, graphics configuration and public exports. The field tables and member inventory at the end were regenerated from the current source rather than copied from historical line numbers. Scene `metadata` is an optional plain object opaque to the runtime; authoring applications own their metadata contracts and migration. The source validators remain authoritative; an exported implementation detail is not necessarily a supported high-level application operation.
 
 ## 1. Installation and deployment
 
@@ -13,9 +13,9 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:8918/editor/`. On Windows, `START.bat` starts the local server and opens the editor; `START.bat --build` selects the compiled editor. Rebuild after source changes. Use `npm start -- --build` on other supported hosts.
+Open `http://127.0.0.1:8918/editor/`. On Windows, `START.bat` starts the local server and opens the editor; `START.bat` ensures the compiled engine and editor are current. On other supported hosts run `npm run build` then `npm start`.
 
-The canonical source entry is `src/index.js`. The generated ES module is `build/xactora.min.js`. It also carries Worker entry points. Do not load it as a classic script. Preserve same-origin Worker URLs and correct JavaScript MIME types. Production games can be served as static files; the local editor project service is not a public web server. Do not expose it to the internet. Some optional Worker facilities depend on browser capabilities and cross-origin isolation (COOP/COEP); the local server supplies the headers. Do not disable security policies to bypass errors. A secure context alone does not guarantee GPU support.
+The canonical source entry is `src/index.js`. The generated ES module is `build/xactora-engine.min.js`. It also carries Worker entry points. Do not load it as a classic script. Preserve same-origin Worker URLs and correct JavaScript MIME types. Production games can be served as static files; the local editor project service is not a public web server. Do not expose it to the internet. Some optional Worker facilities depend on browser capabilities and cross-origin isolation (COOP/COEP); the local server supplies the headers. Do not disable security policies to bypass errors. A secure context alone does not guarantee GPU support.
 
 The source ZIP excludes generated builds, screenshots and user projects. There is currently no public npm installation contract. The project license must be selected by its owner before public redistribution or use rights can be asserted.
 
@@ -153,6 +153,25 @@ Use the scene schema for visual settings and project runtime settings for presen
 | Geometry | Instancing, frustum/Hi-Z, LOD, impostors, spatial streaming and optional command bundles. Bundle admission is an experimental low-level renderer control; the default remains disabled. |
 
 `engine.setQuality(profile)` accepts `auto`, `performance`, `balanced`, `realistic`, `manual`. Subsystem presets may inherit `global`. `applyPresentationQuality(engine, settings)` applies the shared package presentation contract. `resolution` sets the output size or null for automatic sizing; `resolutionScale` is the internal dimension multiplier, not the fraction of pixels. `0.70710678` uses about half the pixels, `0.5` about a quarter. `minResolutionScale` sets the adaptation floor. The editor and packaged game use the same project presentation settings, without a separate viewport quality ceiling. Project presentation edits update the active viewport without reloading the scene. Automatic output size follows each canvas; adaptive decisions are evaluated independently in each session. `adaptResolution`, `adaptShadows`, `adaptLOD`, `adaptPost` opt in/out of specific adaptive changes; authored values are preserved and manual effect presets are respected. Profiles do not guarantee a particular FPS on a device.
+
+### Geometry LOD quality (0.10.92)
+
+`rendering.geometryLOD.profile` defaults to `global` and inherits the project
+`quality` setting (`performance`, `balanced`, `realistic`, `auto`, or `manual`).
+Legacy explicit `performance`, `balanced`, and `quality` scene values remain valid.
+The renderer uses projected pixels, not fixed world distances: performance targets
+5.5 px error and 40 px impostor activation, balanced 3/24 px, and realistic
+1.5/12 px. Automatic quality can cap LOD on sustained GPU/CPU pressure; on
+large-memory devices its top level may use the realistic LOD tier. This does not
+change the simplifier's disk artifact identity or the GPU selection shader.
+
+Select `profile: 'manual'` to expose `errorPixels` (0.5–16) and `impostorPixels`
+(2–256) in the scene inspector. These apply to automatic rigid mesh LODs.
+`renderer.lod.setDistances()` remains available for assets requiring explicit
+world-distance transitions. Skin/morph animation cadence continues to follow the
+project's existing animation quality presets and adaptive pressure policy.
+The new viewport laboratory samples real GPU triangle savings at different
+projected sizes; a physical browser run is required to validate that audit.
 
 ## 8. Diagnostics and troubleshooting
 
@@ -608,7 +627,6 @@ The following original 126 names and the eight additions listed under Effects be
 | `gameHUD(value=[])` | Function | [core/game-ui.js](core/game-ui.js) |
 | `getAnimationTracks(clip)` | Function | [animation/pose.js](animation/pose.js) |
 | `getSkeletonDefinition(skeleton)` | Function | [animation/pose.js](animation/pose.js) |
-| `gizmoSnapDefaults` | Data / schema | [renderer/gizmos.js](renderer/gizmos.js) |
 | `hudActions` | Array | [core/game-ui.js](core/game-ui.js) |
 | `hudAnchors` | Array | [core/game-ui.js](core/game-ui.js) |
 | `hudImage(read,id,signal)` | Function | [assets/project-resources.js](assets/project-resources.js) |
@@ -664,7 +682,6 @@ The following original 126 names and the eight additions listed under Effects be
 | `toLinear(x)` | Function | [gpu/textures.js](gpu/textures.js) |
 | `toSRGB(x)` | Function | [gpu/textures.js](gpu/textures.js) |
 | `touchLayout(value=defaultTouchLayout)` | Function | [core/input.js](core/input.js) |
-| `validateEditorViewport(value)` | Function | [core/scene.js](core/scene.js) |
 | `validateSceneComponent(type,data,context)` | Function | [core/scene.js](core/scene.js) |
 | `validateSceneComponents(type,documents,{assets=new Map(),renderer}={})` | Function | [core/scene.js](core/scene.js) |
 | `validateSceneSettingsAssets(settings,assets)` | Function | [core/scene-settings.js](core/scene-settings.js) |
@@ -829,30 +846,15 @@ The following are current own prototype and static members of exported classes (
 
 #### `Gizmos` — [source](renderer/gizmos.js)
 
+The engine exposes immediate GPU overlay drawing only (`vertex`, `line`, `worldLine`, `screenCircle`, `encode`, `dispose`). Selection, picking, handles, snapping and TRS gestures belong exclusively to `editor/public/editor-gizmos.js`.
+
 | Member | Kind |
 | --- | --- |
 | `static create(renderer)` | Method |
-| `setSelection(actant,group=null,editTarget=null,editGroup=null)` | Method |
-| `setMode(mode)` | Method |
-| `setSpace(space)` | Method |
-| `setPivot(pivot)` | Method |
 | `vertex(p,color,depth)` | Method |
 | `line(a,b,color,width=1,depth=false)` | Method |
 | `worldLine(a,b,color,width=1,depth=false)` | Method |
 | `screenCircle(p,r,color,width=1,n=20)` | Method |
-| `drawGrid(eye)` | Method |
-| `drawIcon(e,p)` | Method |
-| `selectionBounds(entities)` | Method |
-| `drawSelection(e,bounds)` | Method |
-| `drawHandles(e,bounds)` | Method |
-| `build()` | Method |
-| `hit(x,y)` | Method |
-| `pick(x,y)` | Method |
-| `begin(x,y)` | Method |
-| `move(x,y,snap=false)` | Method |
-| `moveGroup(d,delta)` | Method |
-| `end()` | Method |
-| `cancel()` | Method |
 | `encode(encoder,output)` | Method |
 | `dispose()` | Method |
 

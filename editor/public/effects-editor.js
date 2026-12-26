@@ -40,7 +40,11 @@ export class EffectsEditor {
                 patchComponents(draft,['subject'],this.type,key,value,axis??null);
                 await this.change(this.type,draft.entities.subject.components[this.type]);
             });
-            field(fields,key,values[0],change,options,{kind,values,hint,inherited:this.component[key]===undefined,clear:required?null:()=>change(undefined)});
+            const unset = this.component[key] === undefined;
+            field(fields, key, values[0], change, options, {
+                kind, values, hint, effective:f.effective, unset, inherited:unset && hint !== undefined,
+                clear:required ? null : () => change(undefined)
+            });
         }
         this.get('effectsApply').disabled=!this.canApply;
     }

@@ -1,8 +1,9 @@
+import {validateEditorViewport} from './scene-metadata.js';
 import {engineAPI} from './engine-api.js';
-const {sceneSettings,sceneLimits,prefabDocument,migrateEffectComponents,sceneComponentSchemas,validateEditorViewport,compose,multiply,parentLocalDelta}=engineAPI;
+const {sceneSettings,sceneLimits,createSceneComponent,normalizeSceneComponentDefaults,prefabDocument,migrateEffectComponents,sceneComponentSchemas,compose,multiply,parentLocalDelta}=engineAPI;
 
 export const transformKeys=Object.freeze(['position','rotation','scale']);
-export const cursorPosition=document=>document.editorCursor??[0,0,0];
+export const cursorPosition=document=>document.metadata?.editorCursor??[0,0,0];
 export const viewportCursorId=id=>id+'-cursor';
 // Cursor coordinates are authored relative to the scene root. Nonvisual
 // parents and the cursor need not have a Main-thread graphical projection.
@@ -37,10 +38,18 @@ export function insertNode(document,node){
     document.entities[node.resource_id]=node;document.entities[node.parent].children.push(node.resource_id);return node.resource_id;
 }
 export function newDocument(name='Main'){
-    const root=nodeDocument(name,null),document={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},settings:sceneSettings()};
-    insertNode(document,nodeDocument('Floor',document.root,{render:{enabled:true,mesh:'box',material:'matte',color:[.35,.42,.5,1]},collider:{enabled:true,type:'box'}},{position:[0,-.5,3],scale:[8,1,8]}));
-    insertNode(document,nodeDocument('Camera',document.root,{camera:{enabled:true,near:.1,far:1000,fov:60},cameraController:{enabled:true,mode:'wasdFly'}},{position:[0,1.7,-2]}));
-    insertNode(document,nodeDocument('Sun',document.root,{light:{enabled:true,type:'directional',intensity:3,color:[1,.95,.85],castShadows:true}},{rotation:[1.1,-.75,0]}));
+    const root=nodeDocument(name,null),document={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},metadata:{},settings:sceneSettings()};
+    insertNode(document, nodeDocument('Floor', document.root, {
+        render: {...createSceneComponent('render'), color:[.35,.42,.5,1]},
+        collider: createSceneComponent('collider')
+    }, {position:[0,-.5,3], scale:[8,1,8]}));
+    insertNode(document, nodeDocument('Camera', document.root, {
+        camera: createSceneComponent('camera'),
+        cameraController: {...createSceneComponent('cameraController'), mode:'wasdFly'}
+    }, {position:[0,1.7,-2]}));
+    insertNode(document, nodeDocument('Sun', document.root, {
+        light: {...createSceneComponent('light'), type:'directional', intensity:3, color:[1,.95,.85], castShadows:true}
+    }, {rotation:[1.1,-.75,0]}));
     return document;
 }
 // Authoring uses a detached scene recipe, never a second simulated World.
@@ -145,8 +154,14 @@ export function branchMarked(document,id,marks){for(let key=id;key!=null;key=doc
 // Text validation is detached. Prefab validation uses a minimal ordinary scene,
 // never the authoring World; the engine's actual loader resolves all resources.
 export function textValidationDocument(kind,source){
-    const document=migrateEffectComponents(JSON.parse(source));if(kind==='scene'){if(document?.version!==2||document.coordinates!=='LH-Y-up-Z-forward'||!document.entities?.[document.root])throw Error('Se requiere una escena v2 válida');return document;}
-    if(kind!=='prefab')throw Error('Documento no admitido');const root=nodeDocument('Validation',null),candidate={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},settings:sceneSettings()};insertPrefab(candidate,document,candidate.root);return candidate;
+    const document = migrateEffectComponents(JSON.parse(source));
+    if (kind === 'scene') {
+        if (document?.version !== 2 || document.coordinates !== 'LH-Y-up-Z-forward' || !document.entities?.[document.root]) {
+            throw Error('Se requiere una escena v2 válida');
+        }
+        return normalizeSceneComponentDefaults(document);
+    }
+    if(kind!=='prefab')throw Error('Documento no admitido');const root=nodeDocument('Validation',null),candidate={version:2,coordinates:'LH-Y-up-Z-forward',origin:[0,0,0],root:root.resource_id,entities:{[root.resource_id]:root},metadata:{},settings:sceneSettings()};insertPrefab(candidate,document,candidate.root);return candidate;
 }
 export async function validateTextSession(game,candidate,previous,stage){
     let failure;try{stage(candidate);await game.load('authoring.json');}catch(e){failure=e;}

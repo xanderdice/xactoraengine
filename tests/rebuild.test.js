@@ -73,16 +73,37 @@ test('both consumers open the exact project loader and Engine scene session with
   const detached=gestureTarget(doc.entities[id],game.engine.world.guids.get(id));detached.transform.setPosition(4,2,4);assert.equal(detached.transform.update()[12],4);assert.equal(game.engine.world.guids.get(id).transform.update()[12],3);
   const result=await game.editActants([{guid:id,patch:{position:[4,2,4]}},{guid:child,patch:{position:[1,0,0]}}]);assert.equal(result.actants.length,2);assert.equal(game.engine._workerScene,old);assert.equal(game.engine.world.guids.get(child).transform.update()[12],5);
   const copy=duplicateBranch(doc,id);reparent(doc,child,doc.root);removeBranch(doc,id);await game.load('authoring.json');assert.equal(old.closed,true);assert.ok(game.inspectorTargets.some(a=>a.guid===copy));assert.ok(game.inspectorTargets.some(a=>a.guid===child));assert.ok(!game.inspectorTargets.some(a=>a.guid===id));assert.equal(game.presentation().camera,'viewport');assert.equal(Object.hasOwn(doc.entities,'viewport'),false);
-  const nextPose={position:[2,5,-7],rotation:[.25,-.5,0]};await game.editActant('viewport',nextPose);pose=await readViewportPose(game,'viewport');assert.deepEqual(pose,nextPose);doc.editorViewport=structuredClone(pose);
+  const nextPose={position:[2,5,-7],rotation:[.25,-.5,0]};await game.editActant('viewport',nextPose);pose=await readViewportPose(game,'viewport');assert.deepEqual(pose,nextPose);(doc.metadata??={}).editorViewport=structuredClone(pose);
   const beforePreview=structuredClone(doc),camera=Object.values(doc.entities).find(n=>n.components.camera).resource_id;preview=true;await game.load('authoring.json');assert.equal(game.presentation().camera,camera);preview=false;await game.load('authoring.json');assert.equal(game.presentation().camera,'viewport');assert.deepEqual(await readViewportPose(game,'viewport'),nextPose);assert.deepEqual(doc,beforePreview);
   assert.equal(game.engine.world.guids.has(doc.root),false);assert.equal(game.engine.world.guids.has('viewport-cursor'),false);
-  doc.editorCursor=[2,3,4];const group=insertPrimitive(doc,'empty',doc.root);const created=['box','directional','point','spot','sphere','camera'].map(type=>insertPrimitive(doc,type,group));const rootCube=insertPrimitive(doc,'box',doc.root);
+  (doc.metadata??={}).editorCursor=[2,3,4];const group=insertPrimitive(doc,'empty',doc.root);const created=['box','directional','point','spot','sphere','camera'].map(type=>insertPrimitive(doc,type,group));const rootCube=insertPrimitive(doc,'box',doc.root);
   await game.load('authoring.json');for(const key of created){assert.ok(game.inspectorTargets.some(a=>a.guid===key));assert.ok(game.engine.world.guids.has(key));assert.deepEqual((await game.inspectActant(key)).actant.transform.position,[0,0,0]);}assert.ok(game.inspectorTargets.some(a=>a.guid===rootCube));assert.deepEqual((await game.inspectActant(rootCube)).actant.transform.position,[2,3,4]);assert.ok(game.inspectorTargets.some(a=>a.guid===group));assert.deepEqual((await game.inspectActant(group)).actant.transform.position,[2,3,4]);await game.waitForPresentation();
  }finally{await game.dispose();}
  const {proceduralSource}=await import('../lab/procedural-source.js');
- const example=await openProjectGame({},null,{source:proceduralSource(),createEngine:make,systems:{scripts:false,physics:false,audio:false}});
- try{assert.equal(example.presentation().camera,'camera');assert.ok(example.inspectorTargets.some(a=>a.guid==='cube'));await example.step();assert.ok(example.presentation().submitted>=1);}finally{await example.dispose();}
- assert.equal(threads.length,8);
+ const auditSource=proceduralSource();
+ const original=await auditSource.readScene();
+ const readScene=()=>viewportDocument(original,{position:[0,0,-3],rotation:[0,0,0]},'audit-viewport');
+ const example=await openProjectGame({},null,{source:{...auditSource,readScene},createEngine:make,systems:{scripts:false,physics:false,audio:false}});
+ try{
+  assert.equal(example.presentation().camera,'audit-viewport');
+  const cursor=await example.editActant('audit-viewport-cursor',{position:[2,1,3]});
+  assert.deepEqual(cursor.actant.transform.position,[2,1,3]);
+  (original.metadata??={}).editorCursor=[2,1,3];
+  const group=insertPrimitive(original,'empty',original.root);
+  const cube=insertPrimitive(original,'box',group);
+  const light=insertPrimitive(original,'point',original.root);
+  assert.equal(Object.hasOwn(original,'editorCursor'),false);
+  await example.load(auditSource.manifest.startScene);
+  await example.waitForPresentation();
+  const actor=await example.inspectActant(cube);
+  const lamp=await example.inspectActant(light);
+  assert.equal(actor.actant.parent,group);
+  assert.deepEqual(actor.actant.transform.position,[0,0,0]);
+  assert.deepEqual(lamp.actant.transform.position,[2,1,3]);
+  assert.equal(example.engine.world.guids.has(original.root),false);
+  assert.equal(example.engine.world.guids.has('audit-viewport-cursor'),false);
+ }finally{await example.dispose();}
+ assert.equal(threads.length,9);
 });
 
 test('authoring scene preserves authored content and rejects cyclic hierarchy; detached gestures never mutate a mirror',()=>{

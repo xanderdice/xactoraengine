@@ -1,4 +1,4 @@
-# Native Gaussian splatting — experimental 0.10.64
+# Native Gaussian splatting — experimental feature (documented for 0.10.127)
 
 The 0.10.44 physical checkpoint remains the rollback. This is an initial integration, not a low-end certification or a complete PlayCanvas-compatible importer.
 

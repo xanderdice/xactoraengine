@@ -41,16 +41,16 @@ fn orderedLOD(lane:u32){
 @compute @workgroup_size(64) fn orderedMain(@builtin(local_invocation_index) lane:u32){orderedLOD(lane);}
 `;
 export class LODManager {
-    constructor(renderer){this.r=renderer;this.enabled=true;this.cache=true;this.cachedBatches=0;this.drawnBatches=0;this.dispatches=0;this.drawCalls=0;this.cachedCamera=new Float32Array(44);this.cacheFrame=-1;this.submittedFrame=-1;this.debug=false;this.profile='balanced';this.mode='auto';this.manualThresholds=[100,35,12];this.manualImpostor=12;this.policyRevision=0;} 
+    constructor(renderer){this.r=renderer;this.enabled=true;this.cache=true;this.cachedBatches=0;this.drawnBatches=0;this.dispatches=0;this.drawCalls=0;this.cachedCamera=new Float32Array(44);this.cacheFrame=-1;this.submittedFrame=-1;this.debug=false;this.profile='balanced';this.mode='auto';this.manualThresholds=[100,35,12];this.manualImpostor=12;this.manualErrorPixels=3;this.policyRevision=0;} 
     async init(module){const d=this.r.device,types=['uniform','read-only-storage','read-only-storage','read-only-storage','storage','storage','uniform'];
         this.computeLayout=d.createPipelineLayout({bindGroupLayouts:[d.createBindGroupLayout({entries:types.map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))})]});
         this.pipeline=await d.createComputePipelineAsync({layout:this.computeLayout,compute:{module:await module(shader,'GPU LOD'),entryPoint:'main'}});
         this.debugBuffers=LOD_COLORS.map((c,i)=>this.r.resources.buffer('LOD debug '+i,16,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST,new Float32Array(c)));
     }
     async prepareOrdered(module){return this.r.device.createComputePipelineAsync({layout:this.computeLayout,compute:{module:await module(orderedShader,'Ordered GPU LOD'),entryPoint:'orderedMain'}});}
-    configure({mode=this.mode,profile=this.profile,thresholds=this.manualThresholds,impostor=this.manualImpostor}={}){
-        if(!['auto','manual'].includes(mode)||!Object.hasOwn(LOD_PROFILES,profile)||thresholds.length!==3||thresholds.some((x,i)=>!Number.isFinite(x)||x<=0||(i&&x>=thresholds[i-1]))||!Number.isFinite(impostor)||impostor<=0)throw Error('Configuración LOD inválida');
-        this.mode=mode;this.profile=profile;this.manualThresholds=[...thresholds];this.manualImpostor=impostor;this.policyRevision++;
+    configure({mode=this.mode,profile=this.profile,thresholds=this.manualThresholds,impostor=this.manualImpostor,errorPixels=this.manualErrorPixels}={}){
+        if(!['auto','manual','manual-pixels'].includes(mode)||!Object.hasOwn(LOD_PROFILES,profile)||thresholds.length!==3||thresholds.some((x,i)=>!Number.isFinite(x)||x<=0||(i&&x>=thresholds[i-1]))||!Number.isFinite(impostor)||impostor<=0||!Number.isFinite(errorPixels)||errorPixels<.5||errorPixels>16)throw Error('Configuración LOD inválida');
+        this.mode=mode;this.profile=profile;this.manualThresholds=[...thresholds];this.manualImpostor=impostor;this.manualErrorPixels=errorPixels;this.policyRevision++;
     }
     effectiveThresholds(spec){const profile=this.adaptiveProfile;if(profile&&this.mode==='auto'&&spec.automatic&&!spec.distanceMode)return resolveThresholds(spec,{...this,profile});return resolveThresholds(spec,this);}
     describe(mesh,{radius=mesh.radius,height=this.r.height,fov=60}={}){

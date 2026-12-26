@@ -1,7 +1,8 @@
 import {worldFields,resolveChunkSize} from '../streaming/world-grid.js';
 import {occlusionFields,readBake} from '../renderer/visibility-cells.js';
 import {assetIdValid} from '../assets/asset-input.js';
-import {freezeSchema,fieldValid} from './settings-schema.js';
+import {freezeSchema,fieldValid,choice,number,manual} from './settings-schema.js';
+import {resolveGeometryLODProfile} from '../renderer/lod-quality.js';
 import {backgroundFields,lightingFields,weatherFields,atmosphereFields,readAtmosphere,applyEnvironmentSettings} from '../renderer/environment.js';
 import {fogFields} from '../renderer/fog.js';
 import {windFields} from '../renderer/wind.js';
@@ -18,7 +19,7 @@ export const sceneSettingsSchema=freezeSchema({
     world:worldFields,
     occlusion:occlusionFields,
     physics:physicsFields,
-    rendering:renderingFields,
+    rendering:{...renderingFields,geometryLOD:{mode:choice('auto',['auto','baked-only','off']),profile:choice('global',['global','performance','balanced','realistic','quality','auto','manual']),errorPixels:manual(number(3,.5,16),'profile'),impostorPixels:manual(number(24,2,256),'profile'),impostors:{value:true}}},
     shadows:shadowFields,
     globalIllumination:giFields,
     volumetricLighting:volumeFields,
@@ -88,6 +89,13 @@ export function applyValidatedSceneSettings(engine,s,assets){
         validateSceneSettingsAssets(s,assets);
         applyEnvironmentSettings(r,s.environment,assets);
         applyRenderingSettings(r,s.rendering,s.globalIllumination,s.volumetricLighting);
+        if(r.lod){
+            r.lod.enabled=s.rendering.geometryLOD.mode!=='off';
+            const lod=s.rendering.geometryLOD;
+            const profile=resolveGeometryLODProfile(lod,r.resourcePolicy?.plan);
+            r.lod.configure({profile,mode:lod.profile==='manual'?'manual-pixels':'auto',errorPixels:lod.errorPixels,impostor:lod.impostorPixels});
+        }
+        if(r.impostors)r.impostors.enabled=s.rendering.geometryLOD.mode!=='off'&&s.rendering.geometryLOD.impostors;
         if(r.shadows.configureQuality)r.shadows.configureQuality(s.shadows);else r.shadows.enabled=s.shadows.enabled;
         r.bakingLights=s.lightmapping.bakingLights;
         const size=resolveChunkSize(s.world,r.projectChunkSize);

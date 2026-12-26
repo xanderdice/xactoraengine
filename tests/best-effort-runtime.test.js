@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Clock} from '../src/core/clock.js';
-import {assessBestEffortCase} from '../editor/public/audits/worker-scene-audit.js';
+import {assessBestEffortCase} from './fixtures/audits/worker-scene-audit.js';
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
 test('best effort caps work, reports discarded time and retains only fractional phase',()=>{
  const c=new Clock({runtimePolicy:'best-effort',fixedHz:60,maxFPS:30});let count=0,renders=0;

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {openTestWorker} from './fixtures/simulation-worker-node.js';
 import {World} from '../src/core/world.js';
 import {instantiateScene} from '../src/core/scene.js';
-import {makeWorkerScene} from '../editor/public/audits/worker-scene-fixture.js';
-import {auditWorkerScene} from '../editor/public/audits/worker-scene-audit.js';
-const fixture=new URL('../editor/public/audits/worker-scene-fixture.js',import.meta.url).href;
+import {makeWorkerScene} from './fixtures/audits/worker-scene-fixture.js';
+import {auditWorkerScene} from './fixtures/audits/worker-scene-audit.js';
+const fixture=new URL('./fixtures/audits/worker-scene-fixture.js',import.meta.url).href;
 const clientFor=()=>openTestWorker().client;
 test('actual worker loads authored scene with GUIDs, script bindings, physics, nested transforms and camera; parity every step',async()=>{
     const client=clientFor(),scene=makeWorkerScene();
@@ -80,7 +80,7 @@ test('graceful endpoint close invokes trusted lifecycle exactly once',async()=>{
 
 test('actual Worker projects only visual mirrors, with renderer-owned resource references and exact nested matrices',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerVisualScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerVisualScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const scene=makeWorkerVisualScene(),original=JSON.stringify(scene),world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     const presentation=createWorkerScenePresentation(renderer,scene,{assets}),client=clientFor();
     try{
@@ -105,7 +105,7 @@ test('actual Worker projects only visual mirrors, with renderer-owned resource r
 });
 test('visual projection validates ownership and unsupported capabilities before touching World',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerVisualScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerVisualScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     const cases=[
         [s=>s.entities['worker-tip'].components.render.mesh='absent',/missing render asset/],
@@ -122,7 +122,7 @@ test('visual projection validates ownership and unsupported capabilities before 
 
 test('visual projection rolls back a failed commit without releasing caller resources',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerVisualScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerVisualScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     const register=world.register.bind(world);world.register=(type,c)=>{register(type,c);if(type==='render')throw Error('injected visual commit failure');};
     assert.throws(()=>createWorkerScenePresentation(renderer,makeWorkerVisualScene(),{assets}),/injected visual commit failure/);
@@ -130,8 +130,8 @@ test('visual projection rolls back a failed commit without releasing caller reso
 });
 
 test('real worker accepts ordered processed input and samples existing rigid interpolation without changing authoritative state',async()=>{
-    const {makeWorkerInputScene}=await import('../editor/public/audits/worker-scene-fixture.js');
-    const {auditWorkerInput}=await import('../editor/public/audits/worker-scene-audit.js');
+    const {makeWorkerInputScene}=await import('./fixtures/audits/worker-scene-fixture.js');
+    const {auditWorkerInput}=await import('./fixtures/audits/worker-scene-audit.js');
     const client=clientFor(),scene=makeWorkerInputScene();
     try{
         const ready=await client.request('init',{scene,moduleURL:fixture,startPaused:true,options:{remoteInput:true,interpolatePhysics:true}});Object.assign(client,ready);
@@ -154,7 +154,7 @@ test('remote input state coalesces native-style impulses and clears focus/pause 
     assert.throws(()=>input.accept({...sample,camera:{...sample.camera,dx:Infinity}}),/Invalid remote/);
     input.accept(sample);input.accept({...sample,focused:false});assert.equal(input.focused(),false);assert.deepEqual(input.readCharacterControls(),{x:0,z:0,jump:false});assert.equal(input.readCameraControls().dx,0);
     const client=clientFor();try{
-        const {makeWorkerInputScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+        const {makeWorkerInputScene}=await import('./fixtures/audits/worker-scene-fixture.js');
         const ready=await client.request('init',{scene:makeWorkerInputScene(),moduleURL:fixture,startPaused:true,options:{remoteInput:true}});Object.assign(client,ready);
         await client.sendInput(sample);await client.pause();const before=await client.snapshot();await client.step();const after=await client.snapshot();
         const o=client.targets.findIndex(t=>t.guid==='worker-npc')*17+1;assert.equal(new Float32Array(before.buffer)[o+12],new Float32Array(after.buffer)[o+12]);assert.equal(new Float32Array(before.buffer)[o+14],new Float32Array(after.buffer)[o+14]);
@@ -163,7 +163,7 @@ test('remote input state coalesces native-style impulses and clears focus/pause 
 });
 
 test('combined input and snapshot request preserves the authoritative step and does not consume edges when busy',async()=>{
-    const {makeWorkerInputScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerInputScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const client=clientFor(),sample={focused:true,character:{x:0,z:1,jump:false},camera:{x:0,y:0,z:0,dx:0,dy:0,wheel:0,buttons:0,locked:false,fast:false}};
     try{
         const ready=await client.request('init',{scene:makeWorkerInputScene(),moduleURL:fixture,startPaused:true,options:{remoteInput:true,interpolatePhysics:true}});Object.assign(client,ready);
@@ -183,7 +183,7 @@ test('combined input and snapshot request preserves the authoritative step and d
 
 test('Worker audio opt-in carries exact state on polls, validates atomically and coalesces voice invalidation across missed images',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerVisualScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerVisualScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const scene=makeWorkerVisualScene(),world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     scene.entities['worker-tip'].components.audioSource={enabled:true,clip:'asset-audio',loop:true,volume:.5};
     scene.entities['worker-marker'].components.audioSource={enabled:true,clip:'asset-audio',loop:true};
@@ -212,7 +212,7 @@ test('Worker audio opt-in carries exact state on polls, validates atomically and
 
 // Same fixed layout; rigid hierarchy changes neither create nor replace GPU assets.
 test('actual Worker supports rigid reparenting within one managed scene, including disabled parents and camera/collider targets',async()=>{
-    const {makeWorkerReparentScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerReparentScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
     const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     const projection=createWorkerScenePresentation(renderer,makeWorkerReparentScene(),{assets,interpolatePhysics:true,remoteAudio:true}),client=clientFor();
@@ -237,7 +237,7 @@ test('Worker World never reassigns issued GUIDs, including transient actors',()=
 
 test('actual Worker reconciles rigid creation, destruction, component lifecycle and GPU retirement on polls',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerTopologyScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerTopologyScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const {Resources}=await import('../src/gpu/resources.js');
     const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
     let resolveFence,destructions=0,fences=0,rebuilds=0;
@@ -271,7 +271,7 @@ test('actual Worker reconciles rigid creation, destruction, component lifecycle 
 });
 
 test('actual Worker rejects reuse of a retired runtime GUID without publishing a new layout',async()=>{
-    const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerTopologyScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerTopologyScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
     const projection=createWorkerScenePresentation(renderer,makeWorkerTopologyScene(true),{assets,remoteAudio:true}),client=clientFor();
     try{
@@ -282,7 +282,7 @@ test('actual Worker rejects reuse of a retired runtime GUID without publishing a
 });
 
 test('dynamic render layout validates every asset and identity before creating mirrors',async()=>{
- const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerVisualTopologyScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+ const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerVisualTopologyScene}=await import('./fixtures/audits/worker-scene-fixture.js');
  const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
  const projection=createWorkerScenePresentation(renderer,makeWorkerVisualTopologyScene(),{assets}),client=clientFor();
  try{
@@ -314,7 +314,7 @@ test('dynamic render layout validates every asset and identity before creating m
 });
 
 test('dynamic Worker rejects forged logical render handles without publishing a partial layout',async()=>{
- const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerVisualTopologyScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+ const {createWorkerScenePresentation}=await import('../src/core/scene.js'),{makeWorkerVisualTopologyScene}=await import('./fixtures/audits/worker-scene-fixture.js');
  const world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]),renderer={world,meshes:new Set([mesh]),materials:new Set([material])};
  const projection=createWorkerScenePresentation(renderer,makeWorkerVisualTopologyScene(true),{assets}),client=clientFor();
  try{
@@ -327,7 +327,7 @@ test('dynamic Worker rejects forged logical render handles without publishing a 
 
 test('shared render resource validation is reused within publication but never across snapshots',async()=>{
     const {createWorkerScenePresentation}=await import('../src/core/scene.js');
-    const {makeWorkerVisualScene}=await import('../editor/public/audits/worker-scene-fixture.js');
+    const {makeWorkerVisualScene}=await import('./fixtures/audits/worker-scene-fixture.js');
     const scene=makeWorkerVisualScene(),world=new World(),mesh={},material={},assets=new Map([['box',mesh],['mat',material]]);
     let checks=0;class CountedSet extends Set{has(value){checks++;return super.has(value);}}
     const renderer={world,meshes:new CountedSet([mesh]),materials:new CountedSet([material])};
@@ -341,8 +341,8 @@ test('shared render resource validation is reused within publication but never a
 });
 
 test('soak retains all three 100 second windows and exact failure reason even after physics continuity failure',async()=>{
-    const {auditWorkerSoak}=await import('../editor/public/audits/worker-scene-audit.js');
-    const {assessCheckpoint}=await import('../editor/public/audits/unified-update-audit.js');
+    const {auditWorkerSoak}=await import('./fixtures/audits/worker-scene-audit.js');
+    const {assessCheckpoint}=await import('./fixtures/audits/unified-update-audit.js');
     let width=752,height=336;
     const inventory=()=>({trackedBytes:width*height*12,retiringBytes:0,resources:1,categories:{renderTargets:width*height*12},byResource:[{label:'HDR/depth fixture',kind:'texture',category:'renderTargets',width,height,count:1,bytes:width*height*12}]}),memoryReport=()=>({importSourcePendingBytes:0,importDecodedPendingBytes:0});
     let resized=0;const engine={renderer:{resize(){resized++;width=1368;height=610;},resources:{inventory,waitForRetirements:async()=>{}}},memoryReport};

@@ -1,4 +1,6 @@
 export {sceneSettings,sceneSettingsSchema,applySceneSettings} from './core/scene-settings.js';
+export {resolveGeometryLODProfile} from './renderer/lod-quality.js';
+export {inspectRenderPolicy, renderMobility, lightBakeMode} from './renderer/mobility.js';
 import {StaticAssetStreaming} from './streaming/static-assets.js';
 export {StaticAssetStreaming} from './streaming/static-assets.js';
 import {VisualStreaming} from './streaming/visual.js';
@@ -29,7 +31,7 @@ import {isConstrainedHardware} from './gpu/resource-policy.js';
 import { Input } from './core/input.js';
 export { Input } from './core/input.js';
 export { Gizmos } from './renderer/gizmos.js';
-export { serializeScene, instantiateScene, createWorkerScenePresentation, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneLimits, validateSceneComponent,validateSceneComponents,captureSceneComponent, sceneModelRoot, sceneActantCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
+export { serializeScene, instantiateScene, createWorkerScenePresentation, sceneNodeDocument, sceneComponentSchemas, sceneComponentOptions, sceneComponentDefaultValue, createSceneComponent, normalizeSceneComponentDefaults, sceneLimits, validateSceneComponent,validateSceneComponents,captureSceneComponent, sceneModelRoot, sceneActantCount, sceneModelAnimation, setSceneModelClip, controlSceneModelAnimation, seekSceneModelAnimation } from './core/scene.js';
 import { inspectBakeLights, captureBakeDependencies, validateBakeDependencies } from './renderer/mobility.js';
 import { inspectBakeCoverage } from './renderer/material-policy.js';
 import { FrameDiagnostics } from './core/frame-diagnostics.js';
@@ -198,6 +200,8 @@ export class xactoraengine {
     // One public profile; existing subsystem controls remain optional advanced overrides.
     setQuality(profile='auto') {
         const r=this.renderer, policy=r.resourcePolicy, plan=policy.configure(profile);
+        // AVI quality follows the project preset, independently of scene geometry LOD.
+        r.volumeQualityProfile=plan.lodProfile;
         this.quality.configure({enabled:profile==='auto',targetFPS:plan.targetFPS,bestEffort:(this.simulationConfig.runtimePolicy==='best-effort'),lightStart:(this.simulationConfig.runtimePolicy==='best-effort')&&isConstrainedHardware(plan.memoryHint,globalThis.navigator?.hardwareConcurrency,'both')&&(this.presentationFPS===0||this.presentationFPS===DEFAULT_PRESENTATION_FPS)});
         if(profile!=='manual'){
             r.lod.configure({mode:'auto',profile:plan.lodProfile});

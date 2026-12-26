@@ -1,8 +1,8 @@
 import {VisualStreaming} from '../../../src/streaming/visual.js';
 import {releaseStaticMesh} from '../../../src/gpu/resources.js';
 import {boxGeometry} from '../../../src/renderer/geometry.js';
-import {TILE,terrainGeometry,terrainSurface,vegetationPlacements} from './mountain-geometry.js';
-import {grassGeometry,vegetationItem} from './mountain.js';
+import {TILE,terrainGeometry,terrainSurface,vegetationPlacements} from '../../../editor/public/audits/mountain-geometry.js';
+import {grassGeometry,vegetationItem} from '../../../editor/public/audits/mountain.js';
 // Isolated regions, real shared GPU mesh allocations and a deterministic return.
 export async function auditVegetationStreaming(engine,camera,material){
  const r=engine.renderer,w=engine.world,stream=new VisualStreaming(r,w),cam=w.createActant('Vegetation audit camera'),altitude=10000;
@@ -11,7 +11,7 @@ export async function auditVegetationStreaming(engine,camera,material){
  try{
   grass=r.createMesh(grassGeometry());rock=r.createMesh(boxGeometry());const sharedBytes=r.resources.bytes-before;
   const resolve=(geometry,x,z)=>[{geometry,material,position:[(x+.5)*TILE,altitude,(z+.5)*TILE],castShadows:false},...vegetationPlacements(geometry,x,z).map(p=>{const item=vegetationItem(p,grass,material,rock,material);item.position[1]+=altitude;item.castShadows=false;item.lod=false;return item;})];
-  stream.configure({chunkSize:TILE,contains:(x,z)=>z===0&&[0,1,12,13].includes(x),source:(x,z)=>resolve(terrainGeometry(x,z),x,z),worker:{module:new URL('./mountain-geometry.js',import.meta.url),exportName:'terrainGeometry',resolve}});
+  stream.configure({chunkSize:TILE,contains:(x,z)=>z===0&&[0,1,12,13].includes(x),source:(x,z)=>resolve(terrainGeometry(x,z),x,z),worker:{module:new URL('../../../editor/public/audits/mountain-geometry.js',import.meta.url),exportName:'terrainGeometry',resolve}});
   cam.addComponent('camera',{near:.1,far:30,fov:60,target:[32,altitude,32]});
   const move=x=>{const wx=(x+.5)*TILE,y=terrainSurface(wx,32)+altitude;cam.transform.setPosition(wx,y+12,32+10);cam.getComponent('camera').target=[wx,y,32];};
   const settle=async()=>{let maxCommitMs=0;for(let i=0;i<1200;i++){const committed=stream.update(cam);if(committed)maxCommitMs=Math.max(maxCommitMs,stream.uploadMs);if(stream.settled){const report=stream.report();for(const t of stream.tiles.values())for(const m of t.meshes)owned.add(m);if(report.failedChunks||report.missingChunks)throw Error('Vegetation chunk missing: '+report.firstError);return {...report,maxCommitMs};}await stream.waitForPreparation();}throw Error('Vegetation did not settle');};

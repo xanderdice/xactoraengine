@@ -475,6 +475,7 @@ async function importGLB(engine,input,{
     activate=true,
     autoImpostor=true,
     lodOptions={},
+    lodCache=null,
     name='GLB model',
     strict=false,
     sharePose=true,
@@ -650,13 +651,42 @@ async function importGLB(engine,input,{
         }
         catch(error){diagnostic.reason='error';warnings.push(`Skin LOD conserva niveles válidos: ${error.message}`);}finally{reservation?.close();}}
 
+    let lodMeshOrdinal = 0;
     async function createRigidMesh(geometry,consumeGeometry=false){
-        const options={autoLOD,lodOptions,consumeGeometry,rigidGLB:true};
+        const ordinal = lodMeshOrdinal++;
+        const options={autoLOD:autoLOD&&!lodCache,lodOptions,consumeGeometry,rigidGLB:true};
         if(typeof Worker==='function')options.packChunk=async(scratch,stride,count)=>{
             const size=scratch.byteLength,result=await assetTask(r,work,{kind:'packVertices',scratch,stride,count},[scratch.buffer],size,true);
             if(!(result instanceof Uint8Array)||result.byteLength!==size)throw Error('Invalid packed vertex worker result');return result;
         };
-        await work.checkpoint();return r.createMeshAsync?await r.createMeshAsync(geometry,options,work):work.run('meshUpload',()=>r.createMesh(geometry,options));
+        await work.checkpoint();
+        const mesh = r.createMeshAsync ? await r.createMeshAsync(geometry,options,work) : work.run('meshUpload',()=>r.createMesh(geometry,options));
+        if (lodCache && autoLOD) {
+            mesh.lodReady = (async () => {
+                try {
+                    const cached = await lodCache.read(ordinal);
+                    if (cached !== null && cached !== undefined) {
+                        const levels = lodCache.decode(cached);
+                        mesh.lodSource = 'disk';
+                        return r.installLOD(mesh,levels,lodOptions);
+                    }
+                    if (lodCache.mode === 'baked-only') { mesh.lodDiagnostic = 'Sin artefacto LOD precocinado'; return []; }
+                    mesh.lodSource = 'worker';
+                    return r.generateLOD(mesh,geometry,{
+                        ...lodOptions,
+                        onLODCooked: async levels => {
+                            try { await lodCache.write?.(ordinal,lodCache.encode(levels)); }
+                            catch (error) { mesh.lodCacheError = String(error.message || error); }
+                        }
+                    },consumeGeometry);
+                } catch (error) {
+                    mesh.lodCacheError = String(error.message || error);
+                    if (lodCache.mode === 'baked-only') { mesh.lodDiagnostic = 'Sin artefacto LOD precocinado'; return []; }
+                    return r.generateLOD(mesh,geometry,lodOptions,consumeGeometry);
+                }
+            })();
+        }
+        return mesh;
     }
     async function visit(index,parent){
         await work.checkpoint();
